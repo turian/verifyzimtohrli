@@ -9,9 +9,14 @@ help test verify deploy:
 
 check: verify
 
+.PHONY: verify-extraction
+verify-extraction:
+	@bakery ci-wait -workflow "Rust alignment step extraction"
+
 .PHONY: maintenance-help
 help: maintenance-help
 maintenance-help:
+	@echo "make verify-extraction reads the separate hosted proof on changes to the alignment step."
 	@echo "make check-deps checks update rules. make audit queries GitHub and OSV for advisories."
 	@echo "make cite prints BibTeX for this commit. make update-citation refreshes the citation."
 

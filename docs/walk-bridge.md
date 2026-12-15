@@ -52,7 +52,7 @@ the expected field and recheck the original. We require exactly one of
 each and report `tie=1, stop=1` alongside the 689 grid comparisons.
 
 We trust the Rust rank conversion and the file exchange. We have no
-extracted Rust semantics or proof of the prefix recurrence. We have
+proof of the complete Rust loop or the prefix recurrence. We have
 not established waveform reachability for these controls. The
 [separate native probes](alignment.md) test supplied frames. This replay
 makes no claim about Google C++, Torch, CUDA or global path optimality.

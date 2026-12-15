@@ -90,22 +90,24 @@ constructor requires an edge. A singleton at a starting edge remains valid.
   walk and rejects a forced step to the far corner. This tests the
   abstract stop rule. It makes no waveform claim.
 
-The [Rust walker](../src/alignment.rs) uses a stable sort of three
-binary64 costs. Its [tests](../tests/alignment.rs) compare each
+The [Rust walker](../src/alignment.rs) passes three binary64 comparisons
+to the [integer step](../src/alignment_step.rs). We check the selected
+coordinates against a stable sort when we compute the margin.
+Our [tests](../tests/alignment.rs) compare each
 decision on 689 small grids against the inequalities above and check
 the allowed steps and first-edge stop independently. In the
 [Rust and Lean comparison](walk-bridge.md) we check every returned
 pair on those grids. A changed tie rule can preserve both the final
-cell and the move count. We have no checked translation
-from Rust or proof about C++, Torch, CUDA, the prefix-cost recurrence
-or listener preferences.
+cell and the move count. We make no claim here about C++, Torch,
+CUDA, the prefix-cost recurrence or listener preferences.
 
 ## How we audit the proof
 
 We budget ten minutes for this [V16](https://github.com/turian/verifyzimtohrli/issues/10)
-modeling pass. We leave the correspondence between executable Rust
-transitions and `Step` open. The [extraction pins](../extraction.toml)
-record prospective tools only.
+modeling pass. We check [one Rust transition](extraction.md) separately
+with the [paired extraction tools](../extraction.toml). That check
+uses the same independent `Step` relation and assumes that the caller
+provides the three strict comparisons of the ranked successors.
 
 We use [Lean 4.25.2](../lean-toolchain) with `Std` and no additional
 Lake packages. On the [hosted worker](../.github/workflows/ci.yml)

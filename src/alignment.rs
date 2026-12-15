@@ -3,6 +3,7 @@
 //! Constants from Zimtohrli (Copyright 2025 The Zimtohrli Authors, Apache-2.0).
 //! We use independent scalar enumeration and direct sums instead of Highway and prefix windows.
 
+use crate::alignment_step::step;
 use serde::Serialize;
 
 pub type Position = (usize, usize);
@@ -109,16 +110,24 @@ pub fn from_costs(rows: usize, cols: usize, interior: &[f64]) -> Result<Alignmen
         }
     }
 
+    // check_grid bounds both nonempty axes by 4096, so all indices fit u32.
+    let (a, b) = ((rows - 1) as u32, (cols - 1) as u32);
     let mut walk = Vec::new();
     let mut path = vec![(0, 0)];
     let (mut i, mut j) = (0, 0);
     while i + 1 < rows && j + 1 < cols {
         let next = [(i + 1, j + 1), (i + 1, j), (i, j + 1)];
         let costs = next.map(|(r, c)| prefix[r][c]);
-        // A stable sort gives the strict-comparison priority, including exact ties.
+        let [d, r, e] = costs;
+        let (u, v) = step(i as u32, j as u32, a, b, r < d, e < r, e < d);
+        let selected = (u as usize, v as usize);
+        // Independently check tie priority while finding the runner-up for the margin.
         let mut order = [0_usize, 1, 2];
         order.sort_by(|&x, &y| costs[x].partial_cmp(&costs[y]).unwrap());
-        let selected = next[order[0]];
+        assert_eq!(
+            selected, next[order[0]],
+            "walk at ({i}, {j}), costs {costs:?}"
+        );
         walk.push(Decision {
             at: (i, j),
             costs,
