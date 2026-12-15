@@ -90,10 +90,10 @@ jobs:
           python3 -I adapters/reference/stage.py "$RUNNER_TEMP/zimt" --replay --fixtures "$RUNNER_TEMP/inputs"
       - name: Check exact repeatability in fresh native processes
         run: |
-          python3 -I -B adapters/reference/test_repeat.py
+          cargo test --locked --offline --bin native_repeat
           mv "$RUNNER_TEMP/zimt/fixtures.json" "$RUNNER_TEMP/zimt/first.json"
           python3 -I adapters/reference/stage.py "$RUNNER_TEMP/zimt" --replay --fixtures "$RUNNER_TEMP/inputs"
-          python3 -I adapters/reference/repeat.py "$RUNNER_TEMP/zimt" "$RUNNER_TEMP/inputs"
+          target/debug/native_repeat "$RUNNER_TEMP/zimt" "$RUNNER_TEMP/inputs"
       - name: Prepare the pinned Torch checkout
         if: inputs.full_odaq || inputs.torch_controls
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

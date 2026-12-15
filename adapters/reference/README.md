@@ -26,16 +26,16 @@ The replay uses an already trusted stage and local image. The build manifest
 detects accidental substitution, and provides no signature for untrusted stages.
 
 ```sh
-cargo build --locked --bin build_reference
+cargo build --locked --bin build_reference --bin native_repeat
 python3 -I adapters/reference/stage.py "$RUNNER_TEMP/zimt"
 cargo run --locked --offline --bin synthetic -- export "$RUNNER_TEMP/inputs"
 python3 -I adapters/reference/stage.py "$RUNNER_TEMP/zimt" --replay \
   --fixtures "$RUNNER_TEMP/inputs"
-python3 -I adapters/reference/test_repeat.py
+cargo test --locked --offline --bin native_repeat
 mv "$RUNNER_TEMP/zimt/fixtures.json" "$RUNNER_TEMP/zimt/first.json"
 python3 -I adapters/reference/stage.py "$RUNNER_TEMP/zimt" --replay \
   --fixtures "$RUNNER_TEMP/inputs"
-python3 -I adapters/reference/repeat.py "$RUNNER_TEMP/zimt" "$RUNNER_TEMP/inputs"
+target/debug/native_repeat "$RUNNER_TEMP/zimt" "$RUNNER_TEMP/inputs"
 ```
 
 We build the tools and run the smoke checks. We then replay the
@@ -71,7 +71,8 @@ These observations do not freeze numerical tolerances or qualify a candidate.
 
 ## Which Python versions do we exercise?
 
-We run the offline ODAQ parsing, receipt and dispatch controls with CPython
+We check the native replay receipts in Rust. We run the offline ODAQ
+parser and reference dispatch controls with CPython
 3.11.18, 3.12.16, 3.13.18, 3.14.10 and 3.15.2 in one
 [hosted job](../../.github/workflows/reference.yml). We compile the native
 references once and preserve their separate CPython 3.13.9 ABI. Passing

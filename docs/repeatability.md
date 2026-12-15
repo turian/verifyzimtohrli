@@ -5,11 +5,9 @@ We run each profile in its own Python process on each replay.
 
 ## Offline controls
 
-We exercise the [receipt tests](../adapters/reference/test_repeat.py) with
-`python3 -I -B adapters/reference/test_repeat.py`. These offline controls include
-a signed-zero score change. They need only the standard library. The Python
-matrix checks portable parsing, and the system interpreter exercises the
-environment that actually reads the hosted receipts.
+We run the [receipt tests](../adapters/reference/repeat_tests.rs) offline
+with `cargo test --locked --offline --bin native_repeat`. We include a
+signed-zero score change. The two native scorers run in separate processes.
 
 ## Hosted procedure
 
@@ -23,10 +21,10 @@ we preserve the receipt and start a second container.
 
 ```sh
 stage="$RUNNER_TEMP/zimt"
-python3 -I -B adapters/reference/test_repeat.py
+cargo test --locked --offline --bin native_repeat
 mv "$stage/fixtures.json" "$stage/first.json"
 python3 -I adapters/reference/stage.py "$stage" --replay --fixtures "$RUNNER_TEMP/inputs"
-python3 -I adapters/reference/repeat.py "$stage" "$RUNNER_TEMP/inputs"
+target/debug/native_repeat "$stage" "$RUNNER_TEMP/inputs"
 ```
 
 We use the trusted build and smoke records for the execution environment.
@@ -62,7 +60,7 @@ We keep listening-study operands and per-trial scores private.
 
 ## Which binary32 gap is largest?
 
-The [native receipt](../adapters/reference/repeat.py) and [CPU recount](../src/bin/controls.rs)
+The [native receipt](../adapters/reference/repeat.rs) and [CPU recount](../src/bin/controls.rs)
 use binary64 subtraction to summarize absolute differences. Subtracting
 two binary32 values can still round in binary64. To inspect a possible tie
 we use the [operand diagnostic](../src/bin/repeatability.rs). We supply
@@ -138,7 +136,7 @@ order, then ascending zero-based channel order. Each scored observation is
 digits of the binary32 bits, most significant first. Each excluded observation
 is `[id,channel,"unsupported","cannot ensure eight frames"]`.
 We keep machine metadata in the full receipt so the score digest remains
-comparable across hosts. The [control](../adapters/reference/test_repeat.py)
+comparable across hosts. The [control](../adapters/reference/repeat_tests.rs)
 changes the same score by one ULP in both runs. The two runs still agree
 and the cross-run comparison identifies the changed profile. Restoring
 both words restores the match. A digest alone cannot locate a difference
@@ -148,7 +146,7 @@ or reconstruct individual reference outputs.
 
 We compare the recorded digests on Linux x86-64 Actions workers with the
 [same build inputs](../adapters/reference/pins.json) and verified runtime
-metadata. We require `pins_sha256` to match the [baseline pin](../adapters/reference/repeat.py)
+metadata. We require `pins_sha256` to match the [baseline pin](../adapters/reference/repeat.rs)
 `7f12c0fd3b9bf14eaaae0ff978efc3b729d3a170fb9456ca1970e4314c42cc9e`.
 The earlier jobs recorded the worker class but omitted the CPU model.
 We retain the current CPU model privately. Identical hashes establish
