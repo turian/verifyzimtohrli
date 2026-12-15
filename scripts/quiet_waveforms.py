@@ -47,3 +47,16 @@ with torch.inference_mode():
     assert (channels > 0).all() and mixed == 0
     for actual in (reverse, single):
         torch.testing.assert_close(actual, batched, atol=1e-6, rtol=0)
+
+with torch.inference_mode():
+    offsets = torch.tensor([0., .25, -.25, .5, -.5, 1., -1., 40.5, -40.5, 41., -41.])
+    base = offsets[:, None].expand(-1, len(tone)) / 32768
+    estimate = base + tone
+    assert torch.equal(estimate - base, tone.expand_as(base))
+    distances = zimtohrli(estimate, base)
+    inverted = zimtohrli(-estimate, -base)
+    print("shared DC", offsets.tolist(), "fixed residual", distances.tolist(),
+          "sign delta", (inverted-distances).abs().max().item())
+    assert torch.isfinite(distances).all() and (distances > 0).all()
+    assert (zimtohrli(base, base) == 0).all()
+    torch.testing.assert_close(inverted, distances, atol=1e-6, rtol=0)
