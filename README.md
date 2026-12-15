@@ -3,14 +3,15 @@
 We show that Zimtohrli can assign zero distance to distinct waveforms
 when its alignment skips the final reference frame.
 
-- [Zimtohrli](https://arxiv.org/abs/2509.26133v1) estimates perceptual distance
-  by comparing aligned frames of an auditory representation.
-- In [a pair differing by one sample](https://github.com/turian/verifyzimtohrli/issues/187#issuecomment-7749223502),
-  we measured zero with Google’s implementation and 0.0031 when we forced
-  frame-by-frame alignment.
-- We [compare alignment paths in Rust](docs/comparison.md#replay-a-tie)
-  and [prove in Lean](docs/lean.md) how the alignment model resolves ties
-  and when it stops for a given grid of costs.
+- [Zimtohrli](https://arxiv.org/abs/2509.26133v1) estimates how different two recordings
+  sound by aligning short frames in a model of human hearing.
+- For [two clips differing by one sample](https://github.com/turian/verifyzimtohrli/issues/187#issuecomment-7749223502),
+  we measured zero with Google’s implementation and 0.0031 when we paired
+  frames at matching times.
+- Different paths can [yield the same score](docs/comparison.md#replay-a-tie).
+  We compare paths in Rust and [prove in Lean](docs/lean.md) that our alignment
+  model selects a unique path from the origin on every nonempty finite grid
+  of ranked costs.
 
 **Development preview.** We still need to [qualify the exact Torch wheel](https://github.com/turian/verifyzimtohrli/issues/9)
 for [0.9.0](https://github.com/turian/verifyzimtohrli/milestone/1).
