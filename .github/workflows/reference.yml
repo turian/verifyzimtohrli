@@ -57,7 +57,7 @@ jobs:
             uv python install "$version"
             interpreter=$(uv python find --managed-python "$version")
             "$interpreter" -I -B -V
-            for suite in adapters/odaq/test_stage.py adapters/reference/test_repeat.py adapters/reference/test_dispatch.py; do
+            for suite in adapters/egfxset/test_stage.py adapters/odaq/test_stage.py adapters/reference/test_repeat.py adapters/reference/test_dispatch.py; do
               "$interpreter" -I -B "$suite"
             done
           done
