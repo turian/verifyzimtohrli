@@ -1,3 +1,4 @@
+use sha2::{Digest, Sha256};
 use std::process::Command;
 use verifyzimtohrli::schema::{Authority, Bundle, Dtype, Fixture};
 
@@ -5,20 +6,20 @@ fn example() -> Bundle {
     serde_json::from_str(include_str!("../schemas/example.json")).unwrap()
 }
 
-fn go_encode(fault: &str) -> Bundle {
-    let output = Command::new("go")
-        .args(["run", "schemas/example.go", "-fault", fault])
-        .env("GOPROXY", "off")
-        .env("GOTOOLCHAIN", "local")
+fn encode(args: &[&str]) -> Vec<u8> {
+    let output = Command::new(env!("CARGO_BIN_EXE_wire_example"))
+        .args(args)
         .output()
-        .expect("Go is required for the independent encoder");
+        .unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    serde_json::from_slice(&output.stdout).unwrap()
+    output.stdout
 }
 
 #[test]
 fn independent_wire_round_trip() {
-    let mut bundle = go_encode("");
+    let bytes = encode(&[]);
+    assert_eq!(bytes.as_slice(), include_bytes!("../schemas/example.json"));
+    let mut bundle: Bundle = serde_json::from_slice(&bytes).unwrap();
     bundle.validate().unwrap();
     assert_eq!(bundle, example());
 
@@ -50,12 +51,16 @@ fn independent_wire_round_trip() {
 
 #[test]
 fn portable_invalid_submissions() {
-    for (fault, diagnostic) in [
-        ("transpose", "axes"),
-        ("hash", "sha256"),
-        ("duplicate", "duplicate case id"),
+    // Hashes of the original independent producer's output, including the final LF.
+    for (fault, diagnostic, pin) in [
+        ("transpose", "axes", "de47df72d00afeaa1914ea58e76e57bf3361c3577fab3aad5ea28e845b3a9c6e"),
+        ("hash", "sha256", "14d54886d3a21aa62d36267cda7bd05c827fef94d16c5490d3af6df676a500fe"),
+        ("duplicate", "duplicate case id", "33197092338ddf2ee06f7071567dff408d5900e64092efaacb2f8db70458156b"),
     ] {
-        let error = go_encode(fault).validate().unwrap_err();
+        let wire = encode(&["-fault", fault]);
+        assert_eq!(format!("{:x}", Sha256::digest(&wire)), pin, "{fault}");
+        let bundle: Bundle = serde_json::from_slice(&wire).unwrap();
+        let error = bundle.validate().unwrap_err();
         assert!(error.contains(diagnostic), "{fault}: {error}");
     }
 }
@@ -106,7 +111,6 @@ fn padding_and_malformed_layouts() {
 #[test]
 fn incompatible_wire_formats_require_explicit_migration() {
     use serde_json::Value;
-    use sha2::{Digest, Sha256};
     use verifyzimtohrli::compare::{compare, Verdict};
 
     let original = include_bytes!("../fixtures/comparison/expected.json");
