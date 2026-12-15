@@ -1,5 +1,6 @@
 //! Google ODAQ v1 + BSU study replay. The independent manifest binds the
 //! provider's trial/file keys and listener means, not a count of unique sources.
+use verifyzimtohrli::compare::Budget;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::HashMap, env, fs, path::Path, process::ExitCode};
@@ -99,11 +100,45 @@ fn evaluate(manifest: Manifest, pin: &str, scores: Scores) -> Result<Value, Stri
     }))
 }
 
+// Supply the device policy and its digest from the budgets reader for this manifest.
+fn channel_budget(path: &str, pin: &str) -> Result<Budget, String> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Policy {
+        version: u32,
+        id: String,
+        budgets: Vec<Budget>,
+    }
+
+    let raw = read_pinned(Path::new(path), pin).map_err(|_| "cannot verify device policy")?;
+    let policy: Policy = serde_json::from_slice(&raw).map_err(|_| "invalid device policy")?;
+    if policy.version != 1 || policy.id.trim().is_empty() {
+        return Err("invalid policy version or ID".into());
+    }
+    let mut channel = None;
+    let mut reduced = false;
+    for rule in policy.budgets {
+        if rule.units != "dimensionless"
+            || !rule.absolute.is_finite() || !rule.relative.is_finite()
+            || rule.absolute < 0.0 || rule.relative < 0.0
+        {
+            return Err("invalid score allowance".into());
+        }
+        match rule.field.as_str() {
+            "channel_distance" if channel.is_none() => channel = Some(rule),
+            "distance" if !reduced => reduced = true,
+            _ => return Err("unexpected or duplicate score rule".into()),
+        }
+    }
+    channel.ok_or_else(|| "missing channel_distance rule".into())
+}
+
 fn compare(
     manifest: &Manifest,
     pin: &str,
     google: Scores,
     torch: Scores,
+    budget: Option<&Budget>,
 ) -> Result<(Value, Value), String> {
     if google.profile != "google" || torch.profile != "torch" {
         return Err("expected Google followed by Torch".into());
@@ -114,9 +149,17 @@ fn compare(
     let (mut different_channels, mut different_rms) = (0usize, 0usize);
     let (mut max_abs_channel, mut max_abs_rms) = (0.0, 0.0);
     let (mut channel, mut rms) = (Value::Null, Value::Null);
+    let mut exceeded = 0usize;
     for ((pair, a), b) in manifest.pairs.iter().zip(google).zip(torch) {
         for index in 0..2 {
             let diff = (a.channels[index] - b.channels[index]).abs();
+            if let Some(rule) = budget {
+                let limit = rule.absolute + rule.relative * a.channels[index].abs();
+                if !limit.is_finite() {
+                    return Err("channel budget overflow".into());
+                }
+                exceeded += usize::from(diff > limit);
+            }
             different_channels += usize::from(diff != 0.0);
             if diff > max_abs_channel {
                 max_abs_channel = diff;
@@ -129,6 +172,9 @@ fn compare(
             max_abs_rms = diff;
             rms = json!({"id": pair.id});
         }
+    }
+    if exceeded != 0 {
+        return Err(format!("channels over budget: {exceeded}"));
     }
     let summary = json!({
         "pairs": manifest.pairs.len(), "channels": manifest.pairs.len() * 2,
@@ -158,8 +204,8 @@ fn write_private(path: &str, locator: &Value) -> Result<(), String> {
 fn run() -> Result<Value, String> {
     let args: Vec<_> = env::args().skip(1).collect();
     if args.first().is_some_and(|arg| arg == "compare") {
-        let [_, path, pin, google, torch, private] = args.as_slice() else {
-            return Err("usage: odaq compare MANIFEST SHA256 GOOGLE TORCH PRIVATE_LOCATOR".into());
+        let [_, path, pin, google, torch, private, extra @ ..] = args.as_slice() else {
+            return Err("usage: odaq compare MANIFEST SHA256 GOOGLE TORCH PRIVATE_LOCATOR [POLICY POLICY_SHA256]".into());
         };
         let raw = read_pinned(Path::new(path), pin).map_err(|_| "cannot verify manifest")?;
         let manifest = serde_json::from_slice(&raw).map_err(|_| "invalid manifest")?;
@@ -167,7 +213,13 @@ fn run() -> Result<Value, String> {
             let bytes = fs::read(file).map_err(|_| "cannot read predictions")?;
             serde_json::from_slice(&bytes).map_err(|_| "invalid prediction data")
         };
-        let (summary, locator) = compare(&manifest, pin, load(google)?, load(torch)?)?;
+        let budget = match extra {
+            [] => None,
+            [path, hash] => Some(channel_budget(path, hash)?),
+            _ => return Err("expected POLICY POLICY_SHA256".into()),
+        };
+        let (summary, locator) =
+            compare(&manifest, pin, load(google)?, load(torch)?, budget.as_ref())?;
         write_private(private, &locator)?;
         return Ok(summary);
     }
