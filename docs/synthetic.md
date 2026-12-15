@@ -9,12 +9,28 @@ and reject duplicate bytes, reordered or missing cases and changes to the shape
 or recipe. The inventory SHA-256 is
 `bfb6fba02f9cb89e24056236aeb1bb56ff3b5e3b26c291d0da29339f16042bee`.
 
-**Reference scores remain UNMEASURED.** These are development inputs.
-Before confirmation, we need the [profile decision](https://github.com/turian/verifyzimtohrli/issues/15),
-observations from the [two isolated builds](https://github.com/turian/verifyzimtohrli/issues/2)
-and evidence that at least 64 distinct pairs are scored. We must preserve any
-rejections separately and freeze the observed conformance set before candidate
-measurement. No implementation under test supplies expected values.
+In the [native replay](https://github.com/turian/verifyzimtohrli/actions/runs/49495131498),
+Google scored 154 channels. The historical proxy scored 88 and reported 66
+as unsupported. Both runs matched their [pinned baselines](repeatability.md).
+We use these controls for regression testing. They contribute zero pairs
+to the [listening benchmark](odaq.md).
+
+## Compare the installed Torch scorer
+
+We can run [Native references](../.github/workflows/reference.yml) with
+`torch_controls` enabled and `full_odaq` disabled. We rebuild the native
+observations and check their repeatability before staging the
+[pinned Torch package](https://github.com/turian/torchzimtohrli/tree/2c9413c9c4509fd9ac7cf3a4c2fdb70988a77c00).
+We run the installed public scorer offline from the worker’s temporary
+directory. We pass the inventory and the observed native rows so the
+[reader](https://github.com/turian/torchzimtohrli/blob/2c9413c9c4509fd9ac7cf3a4c2fdb70988a77c00/tools/replay_controls.py)
+must reproduce the native digest before comparing channel words.
+
+We report the number of different channel words and the candidate digest.
+We discard the detailed diagnostic with the worker. Differences remain
+observations until we have an independent [numerical policy](https://github.com/turian/verifyzimtohrli/issues/17).
+The separate resonator check requires exact agreement on its supplied
+operands. Neither check qualifies the [release wheel](candidate.md).
 
 ## Reproduction
 

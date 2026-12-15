@@ -5,6 +5,10 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      torch_controls:
+        description: "Compare the pinned Torch package with the native regression controls"
+        type: boolean
+        default: false
       full_odaq:
         description: "Run the full ODAQ study for permitted noncommercial research"
         type: boolean
@@ -65,21 +69,33 @@ jobs:
           mv "$RUNNER_TEMP/zimt/fixtures.json" "$RUNNER_TEMP/zimt/first.json"
           python3 -I adapters/reference/stage.py "$RUNNER_TEMP/zimt" --replay --fixtures "$RUNNER_TEMP/inputs"
           python3 -I adapters/reference/repeat.py "$RUNNER_TEMP/zimt" "$RUNNER_TEMP/inputs"
-      - name: Prepare a pinned Torch checkout for the optional study
-        if: inputs.full_odaq
+      - name: Prepare the pinned Torch checkout
+        if: inputs.full_odaq || inputs.torch_controls
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: turian/torchzimtohrli
-          ref: 1a8fea14f19a85c6bef137db1ee5ea6ba0b10334
+          ref: 2c9413c9c4509fd9ac7cf3a4c2fdb70988a77c00
           path: candidate
           persist-credentials: false
-      - name: Stage both original archives on this worker only
-        if: inputs.full_odaq
+      - name: Install the locked CPU package without editable imports
+        if: inputs.full_odaq || inputs.torch_controls
+        working-directory: candidate
         env:
           UV_PYTHON: 3.13.18
+        run: uv sync --locked --no-editable
+      - name: Compare all ordered control channels against the native rows
+        if: inputs.torch_controls
         run: |
           umask 077
-          (cd candidate && uv sync --locked --no-editable)
+          cd "$RUNNER_TEMP"
+          sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups \
+            --no-new-privs env -i HOME="$HOME" PATH="$PATH" OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 \
+            "$GITHUB_WORKSPACE/candidate/.venv/bin/python" -I "$GITHUB_WORKSPACE/candidate/tools/replay_controls.py" \
+            "$GITHUB_WORKSPACE/fixtures/synthetic/v1.json" inputs candidate-controls.json --native zimt/fixtures.json
+      - name: Stage both original archives on this worker only
+        if: inputs.full_odaq
+        run: |
+          umask 077
           cd "$RUNNER_TEMP"
           curl --proto '=https' -fsSL -o ODAQ.zip https://zenodo.org/api/records/10405774/files/ODAQ.zip/content
           curl --proto '=https' -fsSL -o BSU.zip https://zenodo.org/api/records/13377284/files/ODAQ_v1_BSU.zip/content
@@ -126,7 +142,7 @@ jobs:
             "$RUNNER_TEMP/odaq/manifest.json" "$pin" "$RUNNER_TEMP/zimt/odaq.json" \
             "$RUNNER_TEMP/torch.json" "$RUNNER_TEMP/odaq-worst.json"
       - name: Compare CPU resonator operands with the independent native trace
-        if: inputs.full_odaq
+        if: inputs.full_odaq || inputs.torch_controls
         run: |
           umask 077
           sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups \
