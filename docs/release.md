@@ -24,6 +24,18 @@ noncommercial material. If any source terms preclude the intended use,
 we report BLOCKED. Neither the 119-row license screen nor eight-second
 timing excerpts can replace the full study.
 
+## Follow progress
+
+We run `make verify` to follow the hosted checks. While we wait, stderr
+shows the active workflow, completed count and elapsed time every 30 seconds.
+The final `suite: PASS 0` covers hosted checks only.
+
+In the hosted Lean log we count five phases. We check the original, reject
+a weaker theorem, a changed selector and an extra axiom, then recheck the
+original. We estimate the time left from the first completed phase onward.
+For [standalone Torch scoring](https://github.com/turian/torchzimtohrli/blob/5b5c3fb92dcda5988163187390eb6ed8ea4bea3c/docs/odaq.md#diagnose-a-private-run)
+we use `--progress` when redirecting stderr. The private replay stays silent.
+
 ## Qualify the exact artifacts
 
 We retrieve the [retained manifest, sdist and wheel](candidate.md) into a
