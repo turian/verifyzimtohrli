@@ -88,3 +88,24 @@ coordinate even for clipped or padded walks, using `null` for an absent
 pair. Missing fields, stale hashes and missing, duplicate or reordered
 cases block the comparison (exit 2). A blocked comparison, failed install
 or crash cannot establish [mutation sensitivity](mutations.md).
+
+## Replay an observed development wheel
+
+We retain three [observations](../fixtures/installed-tie.jsonl) from the
+[Python 3.13.18 job](https://github.com/turian/torchzimtohrli/actions/runs/49515756817)
+at [the producer revision](https://github.com/turian/torchzimtohrli/tree/28d4adfa007c2724af8b46ee39d71267cd45f1c0).
+We select only `INSTALLED_TIE` wheel records, keep their order and write
+one compact JSON object per line with sorted keys and a final newline.
+The SHA-256 of these bytes is `967607b99d34224e638ad11ad50e9ebb1d7f955c4e653907de1a9f4d2753f6c4`.
+We compare against the [independent predictions](https://github.com/turian/verifyzimtohrli/blob/e66cd573069890dadec29eb2456d7b8753f27902/docs/installed-tie.md).
+We derived the two module pins from the original source bytes and the
+single comparison edit. The producer’s [installation audit](https://github.com/turian/torchzimtohrli/blob/28d4adfa007c2724af8b46ee39d71267cd45f1c0/tools/check_dist.py)
+checks archive bytes and import ownership. The verifier replays the recorded
+observations offline. It cannot reconstruct a retained wheel from a log.
+
+Run `cargo test --locked --offline --test tie installed_wheel_wrong_move_and_restoration`.
+We require identical original and restored reports, a single changed tie
+and the same public waveform distance in all three observations. This
+experiment returned to the unchanged installation in a fresh interpreter.
+A fresh reinstall of the original archive is a separate check. Neither
+a development version string nor a digest in a log qualifies a release.
