@@ -53,6 +53,18 @@ class ReleaseTest(unittest.TestCase):
             self.assertEqual(code, expected)
             self.assertEqual(line, f"suite-ci {verdict} {expected} ref={REF} stage={stage} wheel=UNMEASURED")
 
+    def test_run_pin_only_applies_to_core_before_run_creation(self):
+        core = receipt(release.GATES[0], 11)
+        missing = [[], {"object": {"sha": REF}}]
+        for replies, expected, verdict, stage in [
+            (missing, 2, "BLOCKED", "ci.yml"),
+            ([*core, *missing], 3, "PENDING", "reference.yml"),
+        ]:
+            with self.subTest(stage=stage):
+                code, line = self.cli(replies, "--run", "11")
+                self.assertEqual(code, expected)
+                self.assertEqual(line, f"suite-ci {verdict} {expected} ref={REF} stage={stage} wheel=UNMEASURED")
+
     def test_rerun_evidence(self):
         gate = release.GATES[0]
         rows, run = receipt(gate, 11)
