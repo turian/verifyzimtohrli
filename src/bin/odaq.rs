@@ -3,9 +3,12 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::HashMap, env, fs, path::Path, process::ExitCode};
-use verifyzimtohrli::{compare::Budget, holdout::read_pinned};
-
-use verifyzimtohrli::odaq::{Manifest, ScorePolicy, TRIALS, VERSION, score_policy, validate_manifest};
+use verifyzimtohrli::{
+    budgets::{self, RegisteredPolicy},
+    compare::Budget,
+    holdout::read_pinned,
+    odaq::{Manifest, TRIALS, VERSION, validate_manifest},
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -13,6 +16,7 @@ struct Scores {
     version: String,
     manifest_sha256: String,
     profile: String,
+    device: Option<String>,
     rows: Vec<Row>,
 }
 
@@ -99,12 +103,41 @@ fn evaluate(manifest: Manifest, pin: &str, scores: Scores) -> Result<Value, Stri
     }))
 }
 
-fn outside(rule: &Budget, google: f64, diff: f64) -> Result<bool, String> {
-    let limit = rule.absolute + rule.relative * google.abs();
-    if !limit.is_finite() {
-        return Err("score budget overflow".into());
+#[derive(Default)]
+struct Violations {
+    count: usize,
+    first: Option<Value>,
+}
+
+impl Violations {
+    fn check(
+        &mut self,
+        rule: &Budget,
+        id: &str,
+        index: Option<usize>,
+        google: f64,
+        torch: f64,
+    ) -> Result<(), String> {
+        let limit = rule.absolute + rule.relative * google.abs();
+        if !limit.is_finite() {
+            return Err("score budget overflow".into());
+        }
+        let diff = (google - torch).abs();
+        if diff > limit {
+            self.count += 1;
+            self.first.get_or_insert_with(|| json!({
+                "id": id, "index": index, "google": google, "torch": torch,
+                "absolute_difference": diff, "limit": limit,
+            }));
+        }
+        Ok(())
     }
-    Ok(diff > limit)
+}
+
+struct DeviceBudget<'a> {
+    registration_sha256: &'a str,
+    device: &'a str,
+    selected: RegisteredPolicy,
 }
 
 fn compare(
@@ -112,10 +145,17 @@ fn compare(
     pin: &str,
     google: Scores,
     torch: Scores,
-    budget: Option<&ScorePolicy>,
-) -> Result<(Value, Value), String> {
+    budget: Option<DeviceBudget<'_>>,
+    private: &str,
+) -> Result<Value, String> {
     if google.profile != "google" || torch.profile != "torch" {
         return Err("expected Google followed by Torch".into());
+    }
+    if let Some(b) = &budget
+        && (torch.device.as_deref() != Some(b.device)
+            || google.device.as_deref().is_some_and(|d| d != "cpu"))
+    {
+        return Err("missing or mismatched score device".into());
     }
     // Never forward untrusted field values or private trial IDs to the log.
     let google = validated(manifest, pin, &google).map_err(|_| "invalid Google study or scores")?;
@@ -123,13 +163,16 @@ fn compare(
     let (mut different_channels, mut different_rms) = (0usize, 0usize);
     let (mut max_abs_channel, mut max_abs_rms) = (0.0, 0.0);
     let (mut channel, mut rms) = (Value::Null, Value::Null);
-    let mut exceeded = 0usize;
-    let mut rms_exceeded = 0usize;
+    let policy = budget.as_ref().map(|b| &b.selected.policy);
+    let mut channels_over = Violations::default();
+    let mut rms_over = Violations::default();
     for ((pair, a), b) in manifest.pairs.iter().zip(google).zip(torch) {
         for index in 0..2 {
             let diff = (a.channels[index] - b.channels[index]).abs();
-            if let Some(rule) = budget {
-                exceeded += usize::from(outside(&rule.channel, a.channels[index], diff)?);
+            if let Some(p) = policy {
+                channels_over.check(
+                    &p.channel, &pair.id, Some(index), a.channels[index], b.channels[index],
+                )?;
             }
             different_channels += usize::from(diff != 0.0);
             if diff > max_abs_channel {
@@ -138,8 +181,8 @@ fn compare(
             }
         }
         let diff = (a.rms - b.rms).abs();
-        if let Some(rule) = budget.and_then(|p| p.rms.as_ref()) {
-            rms_exceeded += usize::from(outside(rule, a.rms, diff)?);
+        if let Some(rule) = policy.and_then(|p| p.rms.as_ref()) {
+            rms_over.check(rule, &pair.id, None, a.rms, b.rms)?;
         }
         different_rms += usize::from(diff != 0.0);
         if diff > max_abs_rms {
@@ -147,18 +190,28 @@ fn compare(
             rms = json!({"id": pair.id});
         }
     }
-    if exceeded != 0 || rms_exceeded != 0 {
-        return Err(format!("channels over budget: {exceeded}, RMS over budget: {rms_exceeded}"));
-    }
-    let summary = json!({
+    let mut summary = json!({
         "pairs": manifest.pairs.len(), "channels": manifest.pairs.len() * 2,
         "different_channels": different_channels, "different_rms": different_rms,
         "max_abs_channel": max_abs_channel, "max_abs_rms": max_abs_rms,
     });
-    Ok((
-        summary,
-        json!({"manifest_sha256": pin, "channel": channel, "rms": rms}),
-    ))
+    let mut locator = json!({"manifest_sha256": pin, "channel": channel, "rms": rms});
+    if let Some(b) = budget {
+        for report in [&mut summary, &mut locator] {
+            report["registration_sha256"] = json!(b.registration_sha256);
+            report["policy_sha256"] = json!(b.selected.sha256);
+            report["device"] = json!(b.device);
+        }
+        locator["first_channel_over_budget"] = json!(channels_over.first);
+        locator["first_rms_over_budget"] = json!(rms_over.first);
+    }
+    write_private(private, &locator)?;
+    if channels_over.count != 0 || rms_over.count != 0 {
+        return Err(format!(
+            "channels over budget: {}, RMS over budget: {}", channels_over.count, rms_over.count
+        ));
+    }
+    Ok(summary)
 }
 
 fn write_private(path: &str, locator: &Value) -> Result<(), String> {
@@ -179,7 +232,7 @@ fn run() -> Result<Value, String> {
     let args: Vec<_> = env::args().skip(1).collect();
     if args.first().is_some_and(|arg| arg == "compare") {
         let [_, path, pin, google, torch, private, extra @ ..] = args.as_slice() else {
-            return Err("usage: odaq compare MANIFEST SHA256 GOOGLE TORCH PRIVATE_LOCATOR [POLICY POLICY_SHA256]".into());
+            return Err("usage: odaq compare MANIFEST SHA256 GOOGLE TORCH PRIVATE_LOCATOR [DIR REGISTRATION_SHA256 DEVICE]".into());
         };
         let raw = read_pinned(Path::new(path), pin).map_err(|_| "cannot verify manifest")?;
         let manifest = serde_json::from_slice(&raw).map_err(|_| "invalid manifest")?;
@@ -189,17 +242,25 @@ fn run() -> Result<Value, String> {
         };
         let budget = match extra {
             [] => None,
-            [path, hash] => Some(score_policy(&read_pinned(Path::new(path), hash)
-                .map_err(|_| "cannot verify device policy")?)?),
-            _ => return Err("expected POLICY POLICY_SHA256".into()),
+            [dir, hash, device] => {
+                let registration = budgets::check(Path::new(dir), hash)?;
+                if registration.manifest_sha256 != *pin {
+                    return Err("manifest does not match registration".into());
+                }
+                let selected = match device.as_str() {
+                    "cpu" => registration.cpu,
+                    "cuda" => registration.cuda,
+                    _ => return Err("expected cpu or cuda".into()),
+                };
+                Some(DeviceBudget {
+                    registration_sha256: hash,
+                    device,
+                    selected,
+                })
+            }
+            _ => return Err("expected DIR REGISTRATION_SHA256 DEVICE".into()),
         };
-        let (mut summary, locator) =
-            compare(&manifest, pin, load(google)?, load(torch)?, budget.as_ref())?;
-        if let [_, hash] = extra {
-            summary["policy_sha256"] = json!(hash);
-        }
-        write_private(private, &locator)?;
-        return Ok(summary);
+        return compare(&manifest, pin, load(google)?, load(torch)?, budget, private);
     }
     let [path, pin, scores] = args.as_slice() else {
         return Err("usage: odaq STAGE/manifest.json MANIFEST_SHA256 SCORES.json".into());
@@ -256,7 +317,10 @@ mod tests {
         rows.reverse();
         (
             Manifest { version: VERSION.into(), sample_rate: 48000, pairs },
-            Scores { version: VERSION.into(), manifest_sha256: "a".repeat(64), profile: "google".into(), rows },
+            Scores {
+                version: VERSION.into(), manifest_sha256: "a".repeat(64),
+                profile: "google".into(), device: None, rows,
+            },
         )
     }
 

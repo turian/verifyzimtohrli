@@ -2,19 +2,25 @@ mod support;
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{fs, process::Command};
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Output},
+};
 use support::Scratch;
 
-#[test]
-fn private_comparison_aligns_channels_and_rejects_incomplete_or_misbound_inputs() {
-    let scratch = Scratch::new();
-    let root = &scratch.0;
+fn hash(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn study(root: &Path) -> (String, Value, Value) {
     let mut pairs = Vec::new();
     let mut rows = Vec::new();
     for i in 0..210 {
         let id = format!("private{}/file{}.wav", i / 7, i % 7);
         pairs.push(json!({
-            "id": id, "reference_sha256": "a".repeat(64), "estimate_sha256": format!("{i:064x}"),
+            "id": id, "reference_sha256": format!("{:064x}", 1000 + (i / 7) % 22),
+            "estimate_sha256": format!("{:064x}", if i >= 154 && i % 7 < 2 { i - 154 } else { i }),
             "channels": 2, "samples_per_channel": 48_000, "ratings": 42, "mos": i % 100,
         }));
         let distances = if i == 0 { [0., 1.] } else { [0.25, 0.25] };
@@ -22,7 +28,7 @@ fn private_comparison_aligns_channels_and_rejects_incomplete_or_misbound_inputs(
     }
     let manifest = json!({"version": "odaq-v1-bsu", "sample_rate": 48_000, "pairs": pairs});
     let bytes = serde_json::to_vec(&manifest).unwrap();
-    let pin = format!("{:x}", Sha256::digest(&bytes));
+    let pin = hash(&bytes);
     fs::write(root.join("manifest"), bytes).unwrap();
     let google = json!({
         "version": "odaq-v1-bsu", "profile": "google", "manifest_sha256": pin, "rows": rows,
@@ -31,18 +37,27 @@ fn private_comparison_aligns_channels_and_rejects_incomplete_or_misbound_inputs(
     torch["profile"] = "torch".into();
     torch["rows"].as_array_mut().unwrap().reverse();
 
+    (pin, google, torch)
+}
+
+fn compare(root: &Path, a: &Value, b: &Value, digest: &str, extra: &[&str]) -> Output {
+    fs::write(root.join("a"), a.to_string()).unwrap();
+    fs::write(root.join("b"), b.to_string()).unwrap();
+    Command::new(env!("CARGO_BIN_EXE_odaq"))
+        .current_dir(root)
+        .args(["compare", "manifest", digest, "a", "b", "locator"])
+        .args(extra)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn private_comparison_aligns_channels_and_rejects_incomplete_or_misbound_inputs() {
+    let scratch = Scratch::new();
+    let root = &scratch.0;
+    let (pin, google, torch) = study(root);
     let locator = root.join("locator");
-    let compare = |a: &Value, b: &Value, digest: &str, extra: &[&str]| {
-        fs::write(root.join("a"), a.to_string()).unwrap();
-        fs::write(root.join("b"), b.to_string()).unwrap();
-        Command::new(env!("CARGO_BIN_EXE_odaq"))
-            .current_dir(root)
-            .args(["compare", "manifest", digest, "a", "b", "locator"])
-            .args(extra)
-            .output()
-            .unwrap()
-    };
-    let run = |a: &Value, b: &Value, digest: &str| compare(a, b, digest, &[]);
+    let run = |a: &Value, b: &Value, digest: &str| compare(root, a, b, digest, &[]);
     let read = |scores: &Value| {
         let output = run(&google, scores, &pin);
         assert!(output.status.success() && output.stderr.is_empty());
@@ -92,34 +107,6 @@ fn private_comparison_aligns_channels_and_rejects_incomplete_or_misbound_inputs(
         })
     );
 
-    let policy = json!({"version": 1, "id": "fixture", "budgets": [
-        {"field": "distance", "units": "dimensionless", "absolute": 0.5, "relative": 0.},
-        {"field": "channel_distance", "units": "dimensionless", "absolute": 0.125, "relative": 0.5}
-    ]}).to_string();
-    let hash = format!("{:x}", Sha256::digest(policy.as_bytes()));
-    fs::write(root.join("cpu.json"), &policy).unwrap();
-    let checked = |b: &Value| compare(&google, b, &pin, &["cpu.json", &hash]);
-
-    // The largest gap passes at Google 1. The last channel has a tighter limit.
-    let mut edge = torch.clone();
-    edge["rows"][209]["distances"] = json!([0.125, 1.5]);
-    edge["rows"][0]["distances"][1] = json!(0.5_f64.next_down());
-    assert!(checked(&edge).status.success());
-    fs::remove_file(&locator).unwrap();
-    edge["rows"][0]["distances"][1] = json!(0.5_f64.next_up());
-    let failure = checked(&edge);
-    assert!(!failure.status.success() && failure.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&failure.stderr).contains("channels over budget: 1"));
-    assert!(!locator.exists());
-    let strict = policy.replacen(r#""absolute":0.5"#, r#""absolute":0.0"#, 1);
-    let strict_hash = format!("{:x}", Sha256::digest(strict.as_bytes()));
-    fs::write(root.join("cpu.json"), strict).unwrap();
-    edge["rows"][0]["distances"][1] = json!(0.25);
-    let failure = compare(&google, &edge, &pin, &["cpu.json", &strict_hash]);
-    assert!(String::from_utf8_lossy(&failure.stderr).contains("RMS over budget: 1"));
-    assert!(!locator.exists());
-    assert!(!checked(&torch).status.success());
-
     for fault in 0..9 {
         let mut b = torch.clone();
         match fault {
@@ -151,4 +138,157 @@ fn private_comparison_aligns_channels_and_rejects_incomplete_or_misbound_inputs(
     let output = run(&google, &torch, &pin);
     assert!(!output.status.success() && output.stdout.is_empty());
     assert_eq!(fs::read(locator).unwrap(), b"existing");
+}
+
+// CPU permits a small RMS change. CUDA requires exact RMS on the same inputs.
+fn register(root: &Path, pin: &str) -> (String, Value) {
+    fs::copy(root.join("manifest"), root.join("manifest.json")).unwrap();
+    let write = |name: &str, bytes: &[u8]| {
+        fs::write(root.join(name), bytes).unwrap();
+        hash(bytes)
+    };
+    let decision = |device: &str, rms: f64| {
+        let policy = json!({"version": 1, "id": device, "budgets": [
+            {"field": "distance", "units": "dimensionless", "absolute": rms, "relative": 0.},
+            {"field": "channel_distance", "units": "dimensionless", "absolute": 0.125, "relative": 0.5}
+        ]});
+        json!({
+            "status": "approved", "environment": "private-worker", "justification": "fixture",
+            "policy_sha256": write(&format!("{device}.json"), policy.to_string().as_bytes()),
+        })
+    };
+    let registration = json!({
+        "schema": "forward-budgets-v1", "profile": "google_latest",
+        "pins_sha256": hash(include_bytes!("../adapters/reference/pins.json")),
+        "manifest_sha256": pin,
+        "grants_sha256": write("grants.json", b"{}"),
+        "variability_sha256": write("variability", b"receipt"),
+        "cpu_vs_google": decision("cpu", 0.5), "cuda_vs_google": decision("cuda", 0.0),
+    });
+    let digest = write("registration.json", registration.to_string().as_bytes());
+    (digest, registration)
+}
+
+#[test]
+fn requires_the_registered_manifest_policies_and_observed_device() {
+    let scratch = Scratch::new();
+    let root = &scratch.0;
+    let (pin, google, mut torch) = study(root);
+    let (digest, registration) = register(root, &pin);
+    let cpu = [".", digest.as_str(), "cpu"];
+    let policy = registration["cpu_vs_google"]["policy_sha256"]
+        .as_str()
+        .unwrap();
+    let reject = |out: Output| {
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("private"));
+        assert!(!root.join("locator").exists());
+    };
+    reject(compare(root, &google, &torch, &pin, &cpu));
+    torch["device"] = json!({"invalid": "private-marker"});
+    reject(compare(root, &google, &torch, &pin, &cpu));
+    torch["device"] = json!("cpu");
+    let mut wrong_google = google.clone();
+    wrong_google["device"] = json!("cuda");
+    reject(compare(root, &wrong_google, &torch, &pin, &cpu));
+    reject(compare(root, &google, &torch, &pin, &["cpu.json", policy]));
+    reject(compare(root, &google, &torch, &pin, &[".", &digest, "cuda"]));
+    reject(compare(root, &google, &torch, &pin, &[".", &digest, "auto"]));
+    reject(compare(root, &google, &torch, &pin, &[".", &"0".repeat(64), "cpu"]));
+
+    // Both policies must match, including the unselected device.
+    for file in ["cpu.json", "cuda.json"] {
+        let original = fs::read_to_string(root.join(file)).unwrap();
+        fs::write(root.join(file), original.replace("0.125", "0.25")).unwrap();
+        reject(compare(root, &google, &torch, &pin, &cpu));
+        fs::write(root.join(file), original).unwrap();
+    }
+
+    // Both score receipts agree with a valid but unregistered manifest.
+    let original = fs::read(root.join("manifest")).unwrap();
+    let mut changed = original.clone();
+    changed.push(b'\n');
+    let other = hash(&changed);
+    fs::write(root.join("manifest"), changed).unwrap();
+    let (mut a, mut b) = (google.clone(), torch.clone());
+    a["manifest_sha256"] = json!(other);
+    b["manifest_sha256"] = json!(other);
+    reject(compare(root, &a, &b, &other, &cpu));
+    fs::write(root.join("manifest"), original).unwrap();
+
+    let out = compare(root, &google, &torch, &pin, &cpu);
+    assert!(out.status.success() && out.stderr.is_empty());
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["device"], "cpu");
+    assert_eq!(report["registration_sha256"], digest);
+    assert_eq!(report["policy_sha256"], policy);
+}
+
+#[test]
+fn retains_first_private_violations_in_manifest_order_and_refuses_overwrite() {
+    let scratch = Scratch::new();
+    let root = &scratch.0;
+    let (pin, google, mut edge) = study(root);
+    let (digest, registration) = register(root, &pin);
+    let locator = root.join("locator");
+    let run = |b: &Value, device: &str| compare(root, &google, b, &pin, &[".", &digest, device]);
+    edge["device"] = json!("cpu");
+    edge["rows"][209]["distances"] = json!([0.125, 1.5]);
+    edge["rows"][0]["distances"][1] = json!(0.5_f64.next_down());
+    let check_failure = |out: Output, channels: usize, rms: usize| {
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+        let message = format!(
+            "ODAQ comparison failed: channels over budget: {channels}, RMS over budget: {rms}\n"
+        );
+        assert_eq!(out.stderr, message.as_bytes());
+        serde_json::from_slice::<Value>(&fs::read(&locator).unwrap()).unwrap()
+    };
+    let baseline = run(&edge, "cpu");
+    assert!(baseline.status.success());
+    fs::remove_file(&locator).unwrap();
+
+    // The largest gap passes at Google 1. A smaller gap exceeds its own limit.
+    let mut failed = edge.clone();
+    failed["rows"][0]["distances"][1] = json!(0.5_f64.next_up());
+    let witness = check_failure(run(&failed, "cpu"), 1, 0);
+    let saved = fs::read(&locator).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(&locator).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    assert_eq!(witness["channel"]["id"], "private0/file0.wav");
+    assert_eq!(witness["first_channel_over_budget"], json!({
+        "id": "private29/file6.wav", "index": 1, "google": 0.25,
+        "torch": 0.5_f64.next_up(), "absolute_difference": 0.5_f64.next_up() - 0.25, "limit": 0.25,
+    }));
+    assert!(witness["first_rms_over_budget"].is_null());
+
+    failed["rows"][208]["distances"] = json!([0.75, 0.75]);
+    assert!(!run(&failed, "cpu").status.success());
+    assert!(!run(&edge, "cpu").status.success());
+    assert_eq!(fs::read(&locator).unwrap(), saved);
+    fs::remove_file(&locator).unwrap();
+    let witness = check_failure(run(&failed, "cpu"), 3, 0);
+    assert_eq!(witness["first_channel_over_budget"]["id"], "private0/file1.wav");
+    assert_eq!(witness["first_channel_over_budget"]["index"], 0);
+    fs::remove_file(&locator).unwrap();
+
+    let mut cuda = edge.clone();
+    cuda["device"] = json!("cuda");
+    cuda["rows"][0]["distances"][1] = json!(0.25);
+    let witness = check_failure(run(&cuda, "cuda"), 0, 1);
+    assert_eq!(witness["registration_sha256"], digest);
+    assert_eq!(witness["policy_sha256"], registration["cuda_vs_google"]["policy_sha256"]);
+    assert_eq!(witness["device"], "cuda");
+    assert!(witness["first_channel_over_budget"].is_null());
+    assert_eq!(witness["first_rms_over_budget"]["id"], "private0/file0.wav");
+    assert_eq!(witness["first_rms_over_budget"]["google"], 0.5_f64.sqrt());
+    assert_eq!(witness["first_rms_over_budget"]["limit"], 0.0);
+    fs::remove_file(&locator).unwrap();
+    let restored = run(&edge, "cpu");
+    assert!(restored.status.success());
+    assert_eq!(restored.stdout, baseline.stdout);
 }

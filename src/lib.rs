@@ -3,6 +3,7 @@
 
 pub mod alignment;
 pub mod alignment_step;
+pub mod budgets;
 pub mod compare;
 pub mod gradient;
 pub mod holdout;
