@@ -57,6 +57,30 @@ for the altered function and a failure inside the unchanged interior
 proof. Restoration must reproduce the generated Lean bytes and pass both
 proofs. We inspect the source, intermediate and generated hashes and
 allow only `propext`, `Classical.choice` and `Quot.sound` in the reported
-axioms. We rely on the Rust frontend, Charon, Aeneas and Lean’s kernel.
-A missing or incomplete run leaves the [correspondence question](https://github.com/turian/verifyzimtohrli/issues/69)
-open.
+axioms.
+
+## Would a weaker statement pass?
+
+After restoring the Rust source, we check the generated function against
+a pinned SHA-256 digest. The [challenge](../extraction/StepChallenge.lean)
+imports that function and [frozen rank definitions](../extraction/StepRules.lean).
+Its two proof holes serve only to state the questions. The solution imports
+neither challenge file. We check both theorem types and the definitions
+they use with [Comparator](../extraction/comparator.json).
+
+In the disposable backend we make the refinement the default target.
+The [driver](../extraction/compare_step.sh) runs `lake check` and
+`lake comparator --paranoid` in Bubblewrap. We require [six verdicts](../scripts/check_kernels.py),
+including nanoda. We then add $a=b$ to the interior hypotheses. This
+restricts the result to square grids. The same proof must pass `lake check`,
+but Comparator must reject `VerifyZimtohrli.Extracted.step_interior`
+for a statement mismatch. We restore and replay both checks.
+
+The workflow records hashes and elapsed time. Run `make verify-extraction`
+to read the separate receipt on changes to the extraction files, pins,
+Rust step or caller, Lean model, audit scripts or sandbox setup. A missing
+receipt leaves [the check](https://github.com/turian/verifyzimtohrli/issues/85)
+unmeasured. Replay covers the exported proof dependencies. We still trust
+the compiler, Charon and Aeneas translation, exporter and sandbox. We
+reuse the built Aeneas library and downloaded Mathlib cache and do not
+rebuild every imported module from source.

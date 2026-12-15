@@ -9,6 +9,18 @@ private def observation (path : List (Nat × Nat)) : List Nat :=
 private def firstDiff (expected actual : List Nat) : Option Nat :=
   (List.range (max expected.length actual.length)).find? fun k => expected[k]? != actual[k]?
 
+-- On a 3×3 grid of binary local costs the two axial increments are
+-- either zero or one. The final diagonal increment is zero or the
+-- discount, so neither axial predecessor can be cheaper. Encode these
+-- three ordered increments by 0, 1, 2 and reserve 4 for the sentinel.
+private def threeRanks (bits : Nat) : List Nat :=
+  let base := bits % 2
+  let e := base + 2 * ((bits / 2) % 2)
+  let r := base + 2 * ((bits / 4) % 2)
+  let d := base + (bits / 8) % 2
+  let costs := [0, 4, 4, 4, base, e, 4, r, d]
+  costs.map fun x => (costs.filter fun y => decide (y < x)).length
+
 private inductive Fault where
   | tie
   | stop
@@ -40,6 +52,10 @@ private def checkRow (a b bits : Nat) (line : String) : IO (Option Mutation) := 
       let r := grid i j
       unless (if border then r == ordinary else decide (r < ordinary)) do
         throw <| IO.userError s!"wrong border rank at {key}, cell ({i},{j}): {r}"
+  if rows == 3 && cols == 3 then
+    let predicted := threeRanks bits
+    if let some k := firstDiff predicted ranks then
+      throw <| IO.userError s!"grid {key}, rank {k}: expected {predicted[k]!}, got {ranks[k]!}"
   if key == [4, 4, 320] then
     unless grid 2 2 == grid 2 1 && grid 2 2 == grid 1 2 do
       throw <| IO.userError "missing three-way tie at (1,1)"
@@ -106,6 +122,24 @@ def main (args : List String) : IO Unit := do
     let fields := (lines[1]!.splitOn " ").toArray
     let badBorder := String.intercalate " " (fields.set! 4 "0").toList
     replay 1 badBorder s!"wrong border rank at {[1, 2, 0]}, cell (0,1): 0"
+    -- Mask 9 is the supplied one-band axial tie. Mask 8 immediately
+    -- precedes it and takes exactly the same route on different ranks.
+    let mut axial := 0
+    for index in [:lines.size] do
+      if lines[index]!.startsWith "3 3 9 " then
+        let key := [3, 3, 9]
+        let previous := (lines[index - 1]!.splitOn " ").toArray
+        let mislabeled := String.intercalate " " (previous.set! 2 "9").toList
+        replay index mislabeled s!"grid {key}, rank 4: expected 1, got 0"
+        let ranks := threeRanks 9
+        let winner := advance 1 1 (changedTie ranks[8]! ranks[7]! ranks[5]!)
+        unless winner == (1, 2) do throw <| IO.userError "missing axial tie reversal"
+        let expected := observation [(0, 0), (1, 1), (2, 1)]
+        let wrong := observation [(0, 0), (1, 1), winner]
+        let row := String.intercalate " " ((key ++ ranks ++ wrong).map toString)
+        replay index row s!"grid {key}, field 1: Lean {expected}, Rust {wrong}"
+        axial := axial + 1
+    unless axial == 1 do throw <| IO.userError "missing axial control"
     let mut rejected : List Fault := []
     for (index, mutation) in changes do
       replay index mutation.row mutation.reason
