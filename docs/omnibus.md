@@ -117,3 +117,9 @@ Until we set `date-released` in the citation file, the entry describes a
 development snapshot. Include a top-level `doi` only for that release.
 
 [Back to the project](../README.md)
+
+## Does the installed scorer preserve the alignment tie?
+
+We [replay an observed wrong move](installed-tie.md) that leaves the
+distance unchanged. We check the observed path against the Rust model
+and compare the original and restored reports.
