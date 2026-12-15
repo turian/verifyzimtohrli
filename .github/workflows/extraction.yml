@@ -6,6 +6,7 @@ on:
     paths: &inputs
       - .github/workflows/extraction.yml
       - extraction.toml
+      - lean-toolchain
       - extraction/**
       - src/alignment_step.rs
       - src/alignment.rs
@@ -41,6 +42,8 @@ jobs:
 
           pins = tomllib.loads(Path("extraction.toml").read_text())
           a, c, lean = pins["aeneas"], pins["charon"], pins["lean"]
+          if Path("lean-toolchain").read_text().strip() != "leanprover/lean4:v" + lean["version"]:
+              raise SystemExit("The extraction backend and model require different Lean versions")
           if not a["release"].endswith("-" + a["revision"][:7]):
               raise SystemExit("Aeneas release and source revision disagree")
           for key, value, pattern in [

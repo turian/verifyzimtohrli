@@ -1,0 +1,12 @@
+{
+  "challenge_module": "Challenge",
+  "solution_module": "VerifyZimtohrli",
+  "theorem_names": [
+    "VerifyZimtohrli.diagonal_priority"
+  ],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ]
+}

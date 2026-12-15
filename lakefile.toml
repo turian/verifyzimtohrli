@@ -1,5 +1,11 @@
 name = "verifyzimtohrli"
-defaultTargets = ["VerifyZimtohrli"]
+defaultTargets = ["VerifyZimtohrli", "PaperChannels"]
 
 [[lean_lib]]
 name = "VerifyZimtohrli"
+
+[[lean_lib]]
+name = "PaperChannels"
+
+[[lean_lib]]
+name = "Challenge"

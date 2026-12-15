@@ -28,7 +28,7 @@ behavior and unresolved ambiguities in the [V05 · profile ledger](https://githu
 
 We compare the [complete route on 689 grids](walk-bridge.md) and check
 [one extracted Rust step](extraction.md) against the independent Lean model.
-The second study uses a separate pinned toolchain. On revisions changing
+The second study uses the same Lean release with a pinned extraction backend. On revisions changing
 the step, use `make verify-extraction` to read its hosted result.
 
 [V16 · Alignment semantics](https://github.com/turian/verifyzimtohrli/issues/10) and [V17 · Resonator bounds](https://github.com/turian/verifyzimtohrli/issues/22) have independent
@@ -57,6 +57,33 @@ on hosted workers. We leave deployment disabled.
 | Native observations | [Compiled target](dispatch.md), [FIR and drive trace](filter.md) and [repeatability](repeatability.md) |
 | First disagreement | [Portable records](schema.md), [alignment witnesses](alignment.md) and [comparison CLI](comparison.md) |
 | Coverage | [Synthetic inputs](synthetic.md), [ODAQ listening trials](odaq.md), [paired differences](odaq-comparison.md), [confirmation inventory](holdout.md) and [gradient protocol](gradient.md) |
+
+## Independent statement check
+
+We pin [Rust](../rust-toolchain.toml) for executable checks and
+[Lean](../lean-toolchain) for the model. The workflow verifies the Linux
+archive by SHA-256. We use the same stable releases in both audio verifiers.
+Charon requires a separate compiler nightly for extraction. We evaluate
+the compiler, Charon, Aeneas, Lean backend and Mathlib revisions together.
+Routine upgrades wait 14 days after publication of the required binaries.
+We expedite relevant security and kernel soundness fixes after review.
+
+On the hosted Linux worker we run `bash scripts/check_statement.sh` with
+[Bubblewrap 0.13.1](../.github/stage-bubblewrap.sh) and Lean 4.36.0.
+We follow [Lean Eval’s sandbox setup](https://github.com/leanprover/lean-eval/blob/063acb7e9c63ae1c1a6b40fcecd58c5406796994/scripts/install_bwrap.sh)
+and grant namespace creation only to the pinned binary on the temporary worker. We build the default model from source in a
+fresh directory and run `lake check`. We use `lake comparator --paranoid`
+to compare [VerifyZimtohrli.diagonal_priority](../VerifyZimtohrli.lean) against the independent
+[challenge](../Challenge.lean), including the definitions in the statement.
+We restrict the [axioms](../comparator.json) to `propext`, `Quot.sound`
+and `Classical.choice`. We require all bundled checkers, including nanoda,
+to accept the proof.
+
+We restrict the two axial costs to equality in a temporary copy.
+That valid proof still passes `lake check`. We require Comparator to
+reject the named statement, then replay the original. This checks the
+scope of one model theorem. The Rust implementation, translation and
+public PyTorch call each require separate evidence.
 
 ## Checking dependencies
 

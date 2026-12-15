@@ -1,4 +1,4 @@
-"""Check the complete Lean 4.25.2 axiom report for the alignment and channel models."""
+"""Check the complete Lean axiom report for the alignment and channel models."""
 
 import json
 from pathlib import Path
@@ -177,8 +177,8 @@ namespace Audit
 axiom extra : True
 theorem probe : True ∧ (∀ d r e, Preferred d r e (choose d r e)) :=
   ⟨extra, choose_spec⟩
-#print axioms probe
 end Audit
+#print axioms Audit.probe
 """
         control.write_text(probe)
         require_rejection(
@@ -186,7 +186,7 @@ end Audit
         )
         # A line of plausible prose from #eval has the right name but wrong origin.
         fake = '''#eval IO.println "'Audit.probe' does not depend on any axioms"'''
-        control.write_text(probe.replace("#print axioms probe", fake))
+        control.write_text(probe.replace("#print axioms Audit.probe", fake))
         require_rejection(
             control, lean(control), {"Audit.probe"},
             "Audit.probe: report outside its #print axioms command",
