@@ -22,8 +22,8 @@ REQUIRED = {
     for name in (
         "diagonal_priority", "axial_priority", "choose_spec", "preferred_unique",
         "interior_step", "step_unique", "step_bounds", "walk_bounds", "walk_exists",
-        "from_origin", "route_walk", "runWalk_route", "runWalk_spec", "fuel_required",
-        "tie_mutation", "forced_tail_rejected",
+        "from_origin", "route_unique", "route_walk", "runWalk_route", "runWalk_spec",
+        "zero_fuel_rejected", "fuel_required", "tie_mutation", "forced_tail_rejected",
     )
 }
 REPORT = re.compile(
@@ -135,19 +135,24 @@ private theorem hidden : True := trivial
 #eval r##"a " theorem raw "# theorem stillRaw"##
 """, {"Audit.attributed'", "Audit.hidden", "Audit.visible"})
 
-    source = MODEL.read_text()
-    for altered in (
-        source + "\n  private theorem unexpected' : True := trivial\n",
-        source.replace("theorem runWalk_spec ", "theorem runWalk_spec' "),
+    for model, required, name in (
+        (MODEL, REQUIRED, "runWalk_spec"),
+        (CHANNELS, CHANNEL_CLAIMS, "unequal_channels"),
     ):
-        try:
-            inventory(altered, REQUIRED)
-        except ValueError as error:
-            if str(error) != "review changed theorem inventory":
-                raise
-        else:
-            raise ValueError("a changed theorem inventory passed unexpectedly")
-    inventory(source, REQUIRED)
+        source = model.read_text()
+        inventory(source, required)
+        for altered in (
+            source + "\n  private theorem unexpected' : True := trivial\n",
+            source.replace(name, name + "'"),  # Rename the declaration and its report together.
+        ):
+            try:
+                inventory(altered, required)
+            except ValueError as error:
+                if str(error) != "review changed theorem inventory":
+                    raise
+            else:
+                raise ValueError(f"{model}: a changed theorem inventory passed unexpectedly")
+        inventory(source, required)
 
 
 def main():
@@ -187,6 +192,7 @@ end Audit
             "Audit.probe: report outside its #print axioms command",
         )
     check(MODEL, messages, REQUIRED)
+    check(CHANNELS, channel_messages, CHANNEL_CLAIMS)
     print(f"Audited {len(messages) + len(channel_messages)} Lean theorems. Rejected extra axiom, missing and fake reports.")
 
 
