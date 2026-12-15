@@ -54,7 +54,7 @@ record = f"{name}-0.9.0.dist-info/RECORD"
 with zipfile.ZipFile(wheel) as archive:
     rows = csv.reader(io.StringIO(archive.read(record).decode()))
     expected = [record_entry(path, archive.read(path))
-                for path in archive.namelist() if path != record]
+                for path in archive.namelist() if path != record and not path.endswith("/")]
     if sorted(rows) != sorted(expected + [[record, "", ""]]):
         reject("wrong wheel RECORD")
 installed = csv.reader(io.StringIO(dist.read_text("RECORD")))

@@ -32,12 +32,12 @@ check_modules "$reviewed/src/torchzimtohrli" || blocked "source identity"
 [[ ! -e $work && ! -L $work && $(realpath -m "$work") != "$PWD"/* ]] || blocked "environment"
 export UV_PROJECT_ENVIRONMENT="$work" UV_PYTHON=3.13.18 UV_OFFLINE=1
 uv sync --project candidate --locked --no-dev --no-install-project \
-    > "$reviewed/dependencies.log" 2>&1 || blocked "dependencies"
+    > "$reviewed/dependencies.log" 2>&1 || blocked "dependency sync"
 cp "$stage/$wheel" "$work/$wheel"
 [[ $(digest "$work/$wheel") == "$pin" ]] || blocked "staged digest"
 uv pip install --python "$work/bin/python" --no-deps "$work/$wheel" \
     > "$reviewed/install.log" 2>&1 || blocked "installation"
-uv pip check --python "$work/bin/python" > "$reviewed/check.log" 2>&1 || blocked "dependencies"
+uv pip check --python "$work/bin/python" > "$reviewed/check.log" 2>&1 || blocked "dependency consistency"
 modules="$work/lib/python3.13/site-packages/torchzimtohrli"
 check_modules "$modules" || blocked "installed bytes"
 
