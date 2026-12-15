@@ -5,18 +5,49 @@ with the [opt-in Torch worker](https://github.com/turian/torchzimtohrli/blob/2e3
 We use each worker’s existing `pairs.jsonl` and `scores.jsonl` before any
 host reduction. A table of means cannot distinguish a channel swap.
 
-## Recount a private call
+## Replay one staged call offline
 
-We freeze the SHA-256 of the staged manifest before scoring. We preserve
-the two workers’ manifests and results separately and keep the original
-WAVs available at the staged paths. We run the [reader](../src/bin/application.rs)
-in the same working directory if the paths are relative.
+On an approved Linux x86_64 runner we start in a private scratch directory
+with an authorized Audio Factors `pairs.jsonl` and its WAVs. We preserve
+the working directory for relative paths through the recount. We include
+a known-good pair and a stereo pair with unequal channel distances.
+We use absolute paths for these already staged inputs:
+
+- `AF` points to the read-only [Audio Factors checkout at 6de41a16](https://github.com/turian-2027/audio-factors/blob/6de41a16d526a97936abeb8dee538215abd675c3/metric_environments/zimtohrli/README.md).
+  `RUNTIME` is the unpacked sealed runtime whose archive was verified against
+  the [zimtohrli runtime_sha256](https://github.com/turian-2027/audio-factors/blob/6de41a16d526a97936abeb8dee538215abd675c3/config/reconstruction_scoring.yaml#L148-L153).
+- `TZ_ROOT` points to the [adapter checkout at 2e3c6877](https://github.com/turian/torchzimtohrli/blob/2e3c6877d30f416f13edb465ca9b5ca0592b4a1c/docs/adapter.md).
+  `CANDIDATE_PYTHON` is the isolated interpreter with the staged 0.9.0
+  wheel, Torch, NumPy and SciPy. We retain the wheel hash and imported
+  module path privately. We stop if either environment is unavailable.
+- `VERIFY` points to this verifier checkout with offline dependencies.
+
+We create fresh output directories so a failed call cannot leave an old
+score file in the comparison. Only the native worker receives the protocol
+path. It launches each build in a separate interpreter.
 
 ```sh
-cargo run --locked --offline --bin application -- "$PAIRS_SHA256" \
-  native/pairs.jsonl native/scores.jsonl torch/pairs.jsonl torch/scores.jsonl
+set -eu
+umask 077
+mkdir native torch
+PAIRS_SHA256=$(sha256sum pairs.jsonl)
+PAIRS_SHA256=${PAIRS_SHA256%% *}
+cp pairs.jsonl native/pairs.jsonl
+cp pairs.jsonl torch/pairs.jsonl
+PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 \
+  PYTHONPATH="$AF/zoo_environments/worker_protocol" \
+  "$RUNTIME/python/bin/python3.13" "$AF/metric_environments/zimtohrli/score_pairs.py" \
+  --pairs native/pairs.jsonl --scores native/scores.jsonl
+"$CANDIDATE_PYTHON" -I -B "$TZ_ROOT/integrations/audio_factors/score_pairs.py" \
+  --pairs torch/pairs.jsonl --scores torch/scores.jsonl --device cpu --batch-size 14
+sha256sum pairs.jsonl native/scores.jsonl torch/scores.jsonl
+cargo run --manifest-path "$VERIFY/Cargo.toml" --locked --offline --bin application -- \
+  "$PAIRS_SHA256" native/pairs.jsonl native/scores.jsonl torch/pairs.jsonl torch/scores.jsonl
 ```
 
+## Recount a private call
+
+We use the [reader](../src/bin/application.rs) on both workers’ files.
 We require both manifests to match the frozen bytes. For each distinct
 pair key we verify both file digests and read the same bytes as 48 kHz
 mono or stereo float32. We support the application’s
