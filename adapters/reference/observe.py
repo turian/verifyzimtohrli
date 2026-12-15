@@ -4,6 +4,7 @@ import hashlib
 import importlib
 import json
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -141,9 +142,16 @@ def synthetic(np, directory):
         yield key, *signals
 
 
-def worker(profile, fixtures):
+def verified_build():
+    built = json.loads(MANIFEST.read_text())
+    if built["inputs"] != PINS:
+        raise ValueError("build inputs differ from pins.json")
+    return built
+
+
+def load_metric(profile, built):
     directory = STAGE / profile
-    hashes = json.loads(MANIFEST.read_text())["files"][profile]
+    hashes = built["files"][profile]
     verify(profile, directory, hashes)
     sys.path.insert(0, str(directory))
     wrapper = importlib.import_module(MODULES[profile])
@@ -158,6 +166,65 @@ def worker(profile, fixtures):
     metric = wrapper.Pyohrli()
     if metric.sample_rate != 48000:
         raise ValueError(f"{profile}: expected 48 kHz")
+    return metric, loaded, np
+
+
+def odaq_pairs(np, directory, expected):
+    raw = (directory / "manifest.json").read_bytes()
+    if digest(raw) != expected:
+        raise ValueError("ODAQ: manifest SHA-256 mismatch")
+    manifest = json.loads(raw)
+    pairs = manifest["pairs"]
+    if (
+        manifest["version"] != "odaq-v1-bsu"
+        or manifest["sample_rate"] != 48000
+        or len(pairs) != 210
+    ):
+        raise ValueError("ODAQ: unexpected version, sample rate or pair count")
+    seen = set()
+    for pair in pairs:
+        key, samples = pair["id"], pair["samples_per_channel"]
+        if not isinstance(key, str) or not key or key in seen:
+            raise ValueError("ODAQ: invalid or duplicate pair ID")
+        seen.add(key)
+        if pair["channels"] != 2 or type(samples) is not int or samples <= 0:
+            raise ValueError("ODAQ: invalid stereo shape")
+        signals = []
+        for side in ("reference", "estimate"):
+            sha = pair[side + "_sha256"]
+            if not re.fullmatch(r"[0-9a-f]{64}", sha):
+                raise ValueError(f"ODAQ: invalid {side} digest")
+            path = directory / (sha + ".f32le")
+            if path.is_symlink() or not path.is_file():
+                raise ValueError(f"ODAQ: missing or indirect {side} PCM")
+            data = path.read_bytes()
+            if len(data) != 8 * samples or digest(data) != sha:
+                raise ValueError(f"ODAQ: {side} PCM shape or SHA-256 mismatch")
+            wave = np.frombuffer(data, dtype="<f4").reshape(2, samples)
+            if not np.isfinite(wave).all() or np.abs(wave).max() > 1:
+                raise ValueError(f"ODAQ: {side} samples outside the normalized domain")
+            signals.append(wave)
+        yield key, *signals
+
+
+def measure_odaq(directory, expected):
+    metric, _, np = load_metric("google_latest", verified_build())
+    rows = []
+    for key, ref, est in odaq_pairs(np, directory, expected):
+        distances = [float(metric.distance(a, b)) for a, b in zip(ref, est, strict=True)]
+        if not np.isfinite(distances).all():
+            raise ValueError("google_latest: nonfinite ODAQ distance")
+        rows.append({"id": key, "distances": distances})
+    return {
+        "version": "odaq-v1-bsu",
+        "manifest_sha256": expected,
+        "profile": "google",
+        "rows": rows,
+    }
+
+
+def worker(profile, fixtures):
+    metric, loaded, np = load_metric(profile, verified_build())
     rows = []
     for key, ref, est in synthetic(np, fixtures) if fixtures else smoke(np):
         for channel, (a, b) in enumerate(zip(ref, est, strict=True)):
@@ -180,9 +247,7 @@ def worker(profile, fixtures):
 
 
 def measure(fixtures):
-    built = json.loads(MANIFEST.read_text())
-    if built["inputs"] != PINS:
-        raise ValueError("build inputs differ from pins.json")
+    built = verified_build()
     check(STAGE / "native", "native", built["native"])
     result = {
         "schema": "native-smoke-v1",
@@ -223,6 +288,8 @@ def measure(fixtures):
 if __name__ == "__main__":
     if sys.argv[1:] == ["--seal"]:
         seal()
+    elif sys.argv[1:2] == ["--odaq"]:
+        print(json.dumps(measure_odaq(Path("/odaq"), sys.argv[2]), allow_nan=False))
     elif sys.argv[1:2] == ["--worker"]:
         print(
             json.dumps(

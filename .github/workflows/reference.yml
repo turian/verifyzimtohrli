@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      full_odaq:
+        description: "Run the full ODAQ study for permitted noncommercial research"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -12,12 +17,14 @@ jobs:
   smoke:
     name: Native reference smoke
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: ${{ inputs.full_odaq && 75 || 15 }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - name: Check offline ODAQ parsing controls
+        run: python3 -I adapters/odaq/test_stage.py
       - name: Build pinned references and replay offline
         run: python3 -I adapters/reference/stage.py "$RUNNER_TEMP/zimt"
       - name: Replay the independent synthetic corpus
@@ -25,3 +32,48 @@ jobs:
           cargo fetch --locked
           cargo run --locked --offline --bin synthetic -- export "$RUNNER_TEMP/inputs"
           python3 -I adapters/reference/stage.py "$RUNNER_TEMP/zimt" --replay --fixtures "$RUNNER_TEMP/inputs"
+      - name: Prepare a pinned Torch checkout for the optional study
+        if: inputs.full_odaq
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: turian/torchzimtohrli
+          ref: ece944926a161d2cd4dab900d4e70b8ee0d942d8
+          path: candidate
+          persist-credentials: false
+      - if: inputs.full_odaq
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.8"
+          checksum: 5acfd9177cfecf0bf87578f059728215ccc884388988f55f7a65041b57387d91
+          enable-cache: false
+      - name: Stage both original archives on this worker only
+        if: inputs.full_odaq
+        env:
+          UV_PYTHON: 3.13.18
+        run: |
+          umask 077
+          command -v ffmpeg >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg; }
+          (cd candidate && uv sync --locked --no-editable)
+          cd "$RUNNER_TEMP"
+          curl --proto '=https' -fsSL -o ODAQ.zip https://zenodo.org/api/records/10405774/files/ODAQ.zip/content
+          curl --proto '=https' -fsSL -o BSU.zip https://zenodo.org/api/records/13377284/files/ODAQ_v1_BSU.zip/content
+          python3 -I "$GITHUB_WORKSPACE/adapters/odaq/stage.py" ODAQ.zip BSU.zip odaq > manifest.sha256
+      - name: Check all full-length Google observations
+        if: inputs.full_odaq
+        run: |
+          pin=$(cat "$RUNNER_TEMP/manifest.sha256")
+          python3 -I adapters/reference/stage.py "$RUNNER_TEMP/zimt" --replay \
+            --odaq "$RUNNER_TEMP/odaq" --manifest-sha256 "$pin"
+          cargo run --locked --offline --bin odaq -- "$RUNNER_TEMP/odaq/manifest.json" "$pin" \
+            "$RUNNER_TEMP/zimt/odaq.json" > "$RUNNER_TEMP/google-summary.json"
+      - name: Check the same full trials on CPU and cross-check both rank statistics
+        if: inputs.full_odaq
+        env:
+          OMP_NUM_THREADS: "1"
+          MKL_NUM_THREADS: "1"
+        run: |
+          pin=$(cat "$RUNNER_TEMP/manifest.sha256")
+          candidate/.venv/bin/python -I candidate/benchmarks/odaq.py "$RUNNER_TEMP/odaq" "$pin" "$RUNNER_TEMP/torch.json"
+          cargo run --locked --offline --bin odaq -- "$RUNNER_TEMP/odaq/manifest.json" "$pin" \
+            "$RUNNER_TEMP/torch.json" > "$RUNNER_TEMP/torch-summary.json"
+          candidate/.venv/bin/python -I adapters/odaq/crosscheck.py "$RUNNER_TEMP"

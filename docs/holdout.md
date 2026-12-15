@@ -1,23 +1,18 @@
 # Real-audio staging and separation
 
 We have an offline inventory check for [V12](https://github.com/turian/verifyzimtohrli/issues/6).
-**The real corpus remains unmeasured.** We have no frozen recording list,
-reviewed grants, staged real samples or paired native results here.
-The tiny generated files in [the controls](../tests/holdout.rs) test the
-checker and contribute zero real pairs.
+We use [ODAQ v1 plus BSU](odaq.md) for the published listening comparison.
+We still need a separate, independently staged confirmation set. The tiny
+files in [the controls](../tests/holdout.rs) contribute zero real pairs.
 
 ## Freeze before candidate inspection
 
-We plan 32 distinct recordings with six conditions each. We choose speech
-and music spanning quiet and dense passages, sustained and transient sounds,
-mono and genuinely asymmetric stereo. Possible sources include
-[LibriSpeech SLR12](https://www.openslr.org/12/) for speech and
-[FMA](https://github.com/mdeff/fma/blob/607364e7d8263f890d23c838802f29637600611f/README.md#L258-L263)
-for music. LibriSpeech lists [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
-and 16 kHz source audio. We would disclose any resampling. FMA separates
-artist-selected track licenses from its metadata license. We would select
-only tracks with documented permission for the intended use and derivatives.
-Neither source is an approved inventory.
+We require at least 192 distinct licensed pairs from at least 32 recordings,
+with a sealed group for confirmation. We take both waveforms and the
+condition labels from the provider. We never generate an impaired signal
+or count a clean recording alone. The legacy six-condition inventory below
+is a checker prototype. We need provider mappings and two-sided permissions
+before we can use it for confirmation.
 
 We assign one stable source ID per original recording. We group associated
 speakers, artists and excerpts before splitting and review possible development
