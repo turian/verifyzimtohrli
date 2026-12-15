@@ -2,6 +2,8 @@ from contextlib import redirect_stderr, redirect_stdout
 from io import BytesIO, StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import json
+from subprocess import CompletedProcess
 import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
@@ -52,6 +54,29 @@ class ReleaseTest(unittest.TestCase):
             code, line = self.cli(replies, *args)
             self.assertEqual(code, expected)
             self.assertEqual(line, f"suite-ci {verdict} {expected} ref={REF} stage={stage} wheel=UNMEASURED")
+
+    def test_cpu_controls_cannot_qualify_a_wheel(self):
+        replies = [r for i, gate in enumerate(release.GATES, 11) for r in receipt(gate, i)]
+        wheel, digest = "b" * 64, "c" * 64
+        args = ["--cpu-replay", "private", wheel, digest]
+        good = dict(verifier=REF, wheel_sha256=wheel, receipt_sha256=digest,
+                    cpu_controls="MATCH", qualification="UNMEASURED", benchmark_pairs=0)
+        for status, change, expected, stage in [
+            (0, {}, 2, "qualification"),
+            (1, dict(cpu_controls="FAIL"), 1, "CPU-controls"),
+            (0, dict(wheel_sha256=digest), 2, "CPU-controls"),
+            (0, dict(qualification="PASS"), 2, "CPU-controls"),
+            (2, {}, 2, "CPU-controls"),
+        ]:
+            reply = CompletedProcess([], status, json.dumps(good | change))
+            with self.subTest(change=change), patch("release.git", return_value=REF), \
+                    patch("release.subprocess.run", return_value=reply) as run:
+                code, line = self.cli(replies, *args)
+                self.assertEqual(run.call_args.args[0][1:], ["check-replay", "private", REF, wheel, digest])
+                self.assertEqual(code, expected)
+                self.assertIn(f"stage=V20-{stage} wheel=UNMEASURED", line)
+        with self.assertRaises(SystemExit):
+            self.cli([], "--suite-only", *args)
 
     def test_run_pin_only_applies_to_core_before_run_creation(self):
         core = receipt(release.GATES[0], 11)

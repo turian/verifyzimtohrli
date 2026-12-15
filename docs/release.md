@@ -79,11 +79,31 @@ For timing, reserve approved CCX53 and A100-SXM4 40 GB workers, save environment
 python3 scripts/release.py --ref "$REF"    # optional --run pins the main ci.yml run
 ```
 
-The current command stops at V20 with BLOCKED after suite success because
-it lacks a reader for installed-wheel evidence. For qualification we
-require complete evidence for both devices. A missing shard or a
-different wheel blocks qualification. Suite success alone authorizes
-neither a tag nor package publication.
+To recheck installed CPU controls we use a clean checkout at `$REF` on a
+prepared Linux worker. We obtain the wheel digest and the SHA-256 of
+`candidate-wheel-replay.json` from an independently reviewed record.
+Computing both pins from the supplied files would only test self-consistency.
+
+```sh
+cargo build --locked --offline --bin controls
+python3 scripts/release.py --ref "$REF" --cpu-replay "$DIR" "$WHEEL_SHA256" "$REPLAY_SHA256"
+```
+
+We keep the replay directory private and immutable during the check. It
+contains the session above, `match.json`, `zimt/{fixtures,repeat}.json`,
+`candidate-controls-{first,second,batched}.json` and
+`candidate-controls-batched.json.batch-order.json`. We check the recorded
+archive identity and recount both scalar and permuted runs in Rust. This
+assumes the original installation check and its reviewed pins are trusted.
+We exercise the same reader on disposable development files in the hosted
+controls run.
+
+A CPU MATCH means the reports agree with our recount and the repeated and
+permuted scores agree. Differences from Google remain visible. These controls
+add zero benchmark pairs. A disagreement gives FAIL 1 and missing or mismatched
+evidence gives BLOCKED 2. Even after MATCH we stop at V20 with BLOCKED 2
+pending both-device qualification. Suite success alone authorizes neither
+a tag nor package publication.
 
 We check core CI and then native references. In `make verify` we use
 `gh run view` to inspect each successful `bakery ci-wait` run for the clean

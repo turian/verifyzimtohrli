@@ -77,7 +77,7 @@ struct Candidate {
     comparison: Comparison,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Environment {
     machine: String,
@@ -456,6 +456,84 @@ fn energy_report(raw: &str) -> Check<Value> {
     Ok(json!({"status":"MEASURED","qualification":"UNMEASURED","energy":record}))
 }
 
+// The independently retained receipt digest pins the complete session, including
+// the build manifest. A candidate cannot nominate its own verifier or wheel.
+fn replay(root: &Path, verifier: &str, wheel: &str, pin: &str) -> Check<(Value, bool)> {
+    let read = |name: &str| {
+        let path = root.join(name);
+        if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+            return Err("missing regular CPU evidence");
+        }
+        fs::read(path).map_err(|_| "unreadable CPU evidence")
+    };
+    let raw = read("candidate-wheel-replay.json")?;
+    if sha(&raw) != pin {
+        return Err("CPU receipt digest");
+    }
+    let session: Value = serde_json::from_slice(&raw).map_err(|_| "CPU receipt format")?;
+    let archive: Value = serde_json::from_slice(&read("match.json")?)
+        .map_err(|_| "archive identity format")?;
+    let hex = |v: &Value, size: usize| v.as_str().is_some_and(|s| {
+        s.len() == size && s.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    });
+    if session["archive"] != archive
+        || archive["schema"] != "candidate-identity-v1"
+        || archive["identity"] != "MATCH"
+        || archive["qualification"] != "UNMEASURED"
+        || archive["source_modules_checked"] != 11
+        || !hex(&archive["commit"], 40)
+        || !["manifest_sha256", "uv_lock_sha256", "wheel_sha256", "sdist_sha256"]
+            .iter().all(|&key| hex(&archive[key], 64))
+        || archive["wheel_sha256"] != wheel
+        || archive["sdist_sha256"] == wheel
+    {
+        return Err("CPU wheel identity");
+    }
+    let positive = |v: &Value| v.as_str().is_some_and(|s| {
+        s.bytes().all(|b| b.is_ascii_digit()) && s.parse::<u64>().is_ok_and(|n| n > 0)
+    });
+    if session["schema"] != "installed-wheel-replay-v1"
+        || session["qualification"] != "UNMEASURED"
+        || session["verifier"] != verifier || !hex(&session["verifier"], 40)
+        || !positive(&session["run_id"]) || !positive(&session["attempt"])
+        || session["runner_os"] != "Linux" || session["device"] != "cpu"
+        || session["module"] != "torchzimtohrli/__init__.py"
+        || session["origin"] != "verified-local-wheel"
+        || session["inventory_sha256"] != INVENTORY || session["benchmark_pairs"] != 0
+    {
+        return Err("CPU replay context");
+    }
+
+    let first = root.join("candidate-controls-first.json");
+    let second = root.join("candidate-controls-second.json");
+    let batched = root.join("candidate-controls-batched.json");
+    let order = root.join("candidate-controls-batched.json.batch-order.json");
+    let native = root.join("zimt/fixtures.json");
+    let repeat = root.join("zimt/repeat.json");
+    let (scalar, same) = compare_files(&native, &repeat, &first, &second)?;
+    let (batch, permuted) = compare_files(&native, &repeat, &first, &batched)?;
+    let sidecar = check_batches(&batched, &order)?;
+    if session["receipts_sha256"] != json!({
+        "first":scalar["candidate_sha256"],
+        "second":scalar["candidate_repeat"]["candidate_sha256"],
+        "batched":batch["candidate_repeat"]["candidate_sha256"],
+        "batch_order":sidecar["batch_order_sha256"],
+    }) {
+        return Err("CPU replay file digests");
+    }
+    let (cpu, _) = read_candidate(&first)?;
+    if session["environment"] != json!(cpu.environment) {
+        return Err("CPU replay environment");
+    }
+    Ok((json!({
+        "cpu_controls": if same && permuted { "MATCH" } else { "FAIL" },
+        "qualification":"UNMEASURED", "benchmark_pairs":0, "verifier":verifier,
+        "wheel_sha256":wheel, "manifest_sha256":archive["manifest_sha256"],
+        "receipt_sha256":pin, "run_id":session["run_id"], "attempt":session["attempt"],
+        "scalar":scalar, "permuted":batch,
+    }), same && permuted))
+}
+
 fn run() -> Check<(Value, bool)> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     if let [mode, dir] = args.as_slice()
@@ -475,15 +553,25 @@ fn run() -> Check<(Value, bool)> {
     {
         return Ok((check_batches(Path::new(candidate), Path::new(sidecar))?, true));
     }
+    if let [mode, root, verifier, wheel, pin] = args.as_slice()
+        && mode == "check-replay"
+    {
+        return replay(Path::new(root), verifier.to_str().ok_or("verifier")?,
+            wheel.to_str().ok_or("wheel")?, pin.to_str().ok_or("receipt")?);
+    }
     let [native, repeat, first, second] = args.as_slice() else {
         return Err("usage: controls NATIVE REPEAT CANDIDATE_FIRST CANDIDATE_SECOND");
     };
+    compare_files(Path::new(native), Path::new(repeat), Path::new(first), Path::new(second))
+}
+
+fn compare_files(native: &Path, repeat: &Path, first: &Path, second: &Path) -> Check<(Value, bool)> {
     let raw = fs::read(native).map_err(|_| "missing native rows")?;
     let native: Native = serde_json::from_slice(&raw).map_err(|_| "native format")?;
     let receipt = fs::read(repeat).map_err(|_| "missing repeatability receipt")?;
     let repeat: Repeat = serde_json::from_slice(&receipt).map_err(|_| "repeatability format")?;
     check_native(&raw, &native, &repeat)?;
-    let file = |path: &std::ffi::OsString| {
+    let file = |path: &Path| {
         fs::symlink_metadata(path)
             .ok()
             .filter(|info| info.is_file())
@@ -500,8 +588,8 @@ fn run() -> Check<(Value, bool)> {
     if same {
         return Err("expected two candidate receipts");
     }
-    let (a, first_bytes) = read_candidate(Path::new(first))?;
-    let (b, second_bytes) = read_candidate(Path::new(second))?;
+    let (a, first_bytes) = read_candidate(first)?;
+    let (b, second_bytes) = read_candidate(second)?;
     if a.environment.cpu_dispatch != b.environment.cpu_dispatch {
         return Err("candidate dispatch changed");
     }

@@ -95,3 +95,29 @@ jq -n --slurpfile archive "$identity" --slurpfile first "$first" \
      receipts_sha256:{first:$scalar,second:$repeat,batched:$batch,batch_order:$order}}' \
     > "$RUNNER_TEMP/candidate-wheel-replay.json"
 echo "Verified wheel origin and bound CPU replay receipts. Qualification remains UNMEASURED."
+
+# Challenge the reader with the same worker-local files, then restore the receipt.
+receipt="$RUNNER_TEMP/candidate-wheel-replay.json"
+proof=$(digest "$receipt")
+replay() {
+    target/debug/controls check-replay "$RUNNER_TEMP" "$verifier" "$1" "$2"
+}
+reject_replay() {
+    local status=0
+    replay "$1" "$2" 2> "$reviewed/$3" || status=$?
+    [[ $status == 2 && $(< "$reviewed/$3") == "BLOCKED $3" ]] || blocked "$3 challenge"
+}
+replay "$pin" "$proof" > "$reviewed/recount.json"
+reject_replay "$sdist" "$proof" "CPU wheel identity"
+(
+    mv "$receipt" "$receipt.original"
+    trap 'mv -f "$receipt.original" "$receipt"' EXIT
+    jq '.device = "cuda"' "$receipt.original" > "$receipt"
+    reject_replay "$pin" "$proof" "CPU receipt digest"
+    reject_replay "$pin" "$(digest "$receipt")" "CPU replay context"
+    jq '.receipts_sha256.second = .receipts_sha256.batch_order' "$receipt.original" >| "$receipt"
+    reject_replay "$pin" "$(digest "$receipt")" "CPU replay file digests"
+)
+replay "$pin" "$proof" | cmp - "$reviewed/recount.json"
+jq -ce 'select(.cpu_controls == "MATCH" and .benchmark_pairs == 0 and .qualification == "UNMEASURED")
+    | {cpu_controls, benchmark_pairs, qualification, verifier, wheel_sha256, receipt_sha256}' "$reviewed/recount.json"
