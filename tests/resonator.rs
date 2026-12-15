@@ -39,9 +39,28 @@ fn pinned_quadratic_contracts_and_a_single_changed_coefficient_expands() {
 }
 
 #[test]
+fn leading_input_and_bound_use_the_complete_pinned_kernel() {
+    let report = study();
+    assert_eq!(report["authority"], "predicted");
+    assert_eq!(
+        report["fir"],
+        json!({
+            "taps": 32,
+            "first_tap_word": "bbf9d8ad",
+            "taps_sha256": "d195a8464bb8e0ed2d4a6a69ad4506ca869ddda0ce6479cabf6b95d81cd21f4d",
+            "bound_numerator": 8_857_943_235_u64,
+            "bound_denominator": 1_u64 << 36,
+        })
+    );
+    assert_eq!(
+        report["cases"][0]["first_rounded_difference"]["before"][0],
+        report["fir"]["first_tap_word"]
+    );
+}
+
+#[test]
 fn independent_scalar_replay_distinguishes_rounding_and_state_order() {
-    // From a separate scalar calculation using Python struct.pack("<f")
-    // after each primitive operation. See docs/resonator-stability.md.
+    // scripts/resonator.py derives these from the pinned header alone.
     let expected = [
         (
             "leading",

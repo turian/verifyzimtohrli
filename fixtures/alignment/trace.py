@@ -69,8 +69,13 @@ void V09Trace(const char* tag, Values... values) {
       V09Trace("walk", from.first, from.second, inspected[0], inspected[1],
                inspected[2], pos.first, pos.second, ranked[1] - ranked[0]);
     }""")
+    clamp = "hn::IfThenElse(hn::Lt(structure_base, C8), C8, structure_base)"
+    if code.count(clamp) != 2:
+        raise ValueError("V09: expected full-vector and tail structure floors")
+    code = code.replace(clamp, "skip_floor ? structure_base : " + clamp)
     after("double nsim_sum = 0.0;", """
-  const bool tiny = num_steps == 3 && num_channels == 1;""")
+  const bool tiny = num_steps == 3 && num_channels == 1;
+  const bool skip_floor = tiny && std::getenv("V09_NO_FLOOR") != nullptr;""")
     after("const Vf structure = hn::Pow(df, structure_clamped, P1);", """
       if (tiny) {
         V09Trace("window", step_index, step_a(step_index), step_b(step_index),
@@ -121,7 +126,7 @@ def check_windows(baseline, shortened, restored):
         raise ValueError(f"V09: operand {name}: step {i}, expected {want}, got {got}")
 
     # C8 and clamp in https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L315-L344
-    floor = struct.unpack("<f", struct.pack("<f", 0.6325126087671703))[0]
+    floor = binary32(0.6325126087671703)
     for i, (window, terms) in enumerate(zip(shortened[::3], baseline[1::3], strict=True)):
         x, y = expected[i][:2]
         for name, want, got in zip(names, (x, y, x, y, 0, 0, 0), window[6:], strict=True):
@@ -145,7 +150,7 @@ def check_windows(baseline, shortened, restored):
         raise ValueError("V09: restoring the two-step window changed the trace")
 
 
-def validate(rows, *, zero_only=False):
+def validate(rows, *, zero_only=False, floor_only=False):
     # Preserve invocation order. The public wrapper repeats the supplied path.
     pos = 0
 
@@ -226,6 +231,12 @@ def validate(rows, *, zero_only=False):
                 raise ValueError("V09: unexpected NSIM order")
         return rows[start:pos]
 
+    if floor_only:
+        nsim([2, 2], 2)
+        if pos != len(rows):
+            raise ValueError("V09: trailing structure-floor observations")
+        return
+
     zeros = [0, 0, 0]
     zero_walk = dtw([2, 2], (zeros, zeros))
     if zero_only:
@@ -254,27 +265,32 @@ def validate(rows, *, zero_only=False):
     return supplied, first, second
 
 
-def check_zero_tie():
-    def run(binary, *, mutate=False):
-        env = os.environ.copy()
-        env.pop("V09_LAST_TIE", None)
-        if mutate:
-            env["V09_LAST_TIE"] = "1"
-        return subprocess.run(
-            [binary, "--zero-tie"], env=env, capture_output=True, check=True
-        )
+def probe(case, *, binary="/tmp/observed", mutation=None):
+    env = os.environ.copy()
+    for flag in ("V09_LAST_TIE", "V09_NO_FLOOR"):
+        env.pop(flag, None)
+    if mutation:
+        env[mutation] = "1"
+    return subprocess.run([binary, case], env=env, capture_output=True, check=True)
 
-    pristine = run("/stage/native")
-    baseline = run("/tmp/observed")
+
+def pristine_control(case):
+    pristine = probe(case, binary="/stage/native")
+    baseline = probe(case)
     if pristine.stdout != baseline.stdout or pristine.stderr:
-        raise ValueError("V09: pristine zero-tie probe differs")
+        raise ValueError(f"V09: pristine {case} probe differs")
+    return baseline
+
+
+def check_zero_tie():
+    baseline = pristine_control("--zero-tie")
     result = json.loads(baseline.stdout)
     if result["path"] != [[0, 0], [1, 1], [2, 2]] or not math.isfinite(result["similarity"]):
         raise ValueError("V09: invalid zero-tie result")
     rows = [json.loads(line) for line in baseline.stderr.splitlines()]
     walk = validate(rows, zero_only=True)
 
-    mutant = run("/tmp/observed", mutate=True)
+    mutant = probe("--zero-tie", mutation="V09_LAST_TIE")
     altered = [json.loads(line) for line in mutant.stderr.splitlines()]
     try:
         validate(altered, zero_only=True)
@@ -293,10 +309,75 @@ def check_zero_tie():
     result["path"][2] = [1, 2]
     if altered != expected or json.loads(mutant.stdout) != result:
         raise ValueError("V09: wrong first difference or side effect of last-tie mutation")
-    restored = run("/tmp/observed")
-    if restored.stdout != pristine.stdout or restored.stderr != baseline.stderr:
+    restored = probe("--zero-tie")
+    if restored.stdout != baseline.stdout or restored.stderr != baseline.stderr:
         raise ValueError("V09: restoring strict tie priority changed the result or trace")
     print(first, "(last-tie control, unchanged similarity, restored)")
+
+
+def binary32(value):
+    return struct.unpack("<f", struct.pack("<f", value))[0]
+
+
+def check_floor(rows, similarity, *, skip=False):
+    validate(rows, floor_only=True)
+    # Each pulse has height 2. Each nonzero centered residual is ±1.
+    moments = (
+        [2, 0, 1, 0, 0.5, 0, 0],
+        [0, 2, 1, 1, 1, 0.5, -0.5],
+        [0, 0, 0, 1, 0.5, 1, -0.5],
+    )
+    c1, c3, floor = map(binary32, (26.426389124321354, 1.9522719384622791, 0.6325126087671703))
+    total = 0.0
+    for i, expected in enumerate(moments):
+        window, terms, running = rows[3 * i : 3 * i + 3]
+        if window[6:] != expected:
+            raise ValueError(f"V09: wrong half-pulse samples or moments at step {i}")
+        # The stddev product is zero, then 1 * sqrt(1/2) in either order.
+        divisor = c3 if i == 0 else binary32(c3 + binary32(math.sqrt(0.5)))
+        ratio = binary32(binary32(c3 + expected[-1]) / divisor)
+        if terms[2] != binary32(c1 + expected[2] + expected[3]) or terms[4] != divisor:
+            raise ValueError(f"V09: wrong half-pulse divisor at step {i}")
+        if terms[5] != ratio:
+            raise ValueError(
+                f"V09: operand structure_ratio: step {i}, expected {ratio}, got {terms[5]}"
+            )
+        want = ratio if skip else max(floor, ratio)
+        if terms[6] != want:
+            return i, want, terms[6]
+        # Single active lane. Both binary32 powers are promoted before multiplication.
+        total += terms[3] * terms[7]
+        if running[2] != total:
+            raise ValueError(f"V09: wrong half-pulse accumulation at step {i}")
+    if not 0 < similarity < 1 or binary32(similarity) != binary32(total / 3):
+        raise ValueError("V09: wrong half-pulse similarity")
+
+
+def check_structure_floor():
+    baseline = pristine_control("--structure-floor")
+    rows = [json.loads(line) for line in baseline.stderr.splitlines()]
+    score = json.loads(baseline.stdout)
+    if mismatch := check_floor(rows, score):
+        i, want, got = mismatch
+        raise ValueError(f"V09: operand structure_clamped: step {i}, expected {want}, got {got}")
+
+    mutant = probe("--structure-floor", mutation="V09_NO_FLOOR")
+    changed = [json.loads(line) for line in mutant.stderr.splitlines()]
+    lower = json.loads(mutant.stdout)
+    # The first difference must be the clamp at step 1. At both affected
+    # steps everything up to and including the raw ratio must stay equal.
+    first = check_floor(changed, lower)
+    if first != (1, rows[4][6], rows[4][5]) or changed[:3] != rows[:3]:
+        raise ValueError("V09: missed the first structure-floor difference")
+    if check_floor(changed, lower, skip=True) or not lower < score:
+        raise ValueError("V09: bypassing the floor did not lower similarity as predicted")
+    for j in (4, 7):
+        if changed[j][:6] != rows[j][:6] or not 0 < changed[j][7] < rows[j][7]:
+            raise ValueError(f"V09: unexpected structure response at step {rows[j][1]}")
+    restored = probe("--structure-floor")
+    if restored.stdout != baseline.stdout or restored.stderr != baseline.stderr:
+        raise ValueError("V09: restoring the structure floor changed the result or trace")
+    print("V09: structure_clamped (step, expected, observed)", first, "restored")
 
 
 def check(path):
@@ -321,5 +402,6 @@ if __name__ == "__main__":
     if sys.argv[1] == "--check":
         check(Path(sys.argv[2]))
         check_zero_tie()
+        check_structure_floor()
     else:
         instrument(Path(sys.argv[1]), Path(sys.argv[2]))

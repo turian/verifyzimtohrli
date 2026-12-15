@@ -127,6 +127,29 @@ call, and require the shortened window to increase similarity in both
 builds. This control varies a public argument on supplied frames. It
 does not establish that the analyzer can produce these frames.
 
+## Does the structure floor matter for positive ratios?
+
+We halve both pulses to A = (2, 0, 0) and B = (0, 2, 0). We keep the
+diagonal path and two-step window. The means halve and the variances
+and covariance fall to one quarter of the entries above. At step 0 the
+structure ratio stays one. At steps 1 and 2 the covariance is −1/2 and
+the product of standard deviations is $\sqrt{1/2}$. We therefore predict
+$(C_3-1/2)/(C_3+\sqrt{1/2})$. With [the pinned constants and operations](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L310-L391)
+rounded to binary32 at each step, the ratio is 0.5460944175720215.
+It lies strictly between zero and the floor 0.632512629032135. Both
+choices give a finite fractional power.
+
+We compare the pristine and instrumented `--structure-floor` probes.
+In a fresh instrumented process we set `V09_NO_FLOOR=1` to feed the raw
+ratio to the power. We require the first difference at `structure_clamped`
+on step 1, smaller structure terms at steps 1 and 2 and a lower returned
+similarity. We compare the observed moments and ratio with our predictions.
+The observer reconstructs the divisors. We use the two captured powers
+to recompute the single-band sum in binary64 and the returned average in
+binary32. This checks accumulation without assuming a particular power
+approximation. We restore the floor and require the original output and
+trace byte for byte. The private build log records the first difference.
+
 ## Replay and limits
 
 On a staged build worker we run `cargo run --locked --offline --bin witness`
@@ -164,8 +187,8 @@ We reconstruct incoming totals and nonlinear divisors from their native
 operands in the observer. The wrapper records the final similarities
 and raw distance. We alter one recorded winning coordinate, require the
 trace check to reject it, then check the original again. This control
-tests trace integrity. The separate executable control covers tie
-priority on one supplied grid. We still need the other
+tests trace integrity. The separate executable controls cover tie
+priority and the structure floor on supplied frames. We still need the other
 [stage mutations](https://github.com/turian/verifyzimtohrli/issues/20)
 and a frozen [numerical policy](https://github.com/turian/verifyzimtohrli/issues/17)
 before qualifying implementations.

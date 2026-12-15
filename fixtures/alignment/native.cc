@@ -59,6 +59,16 @@ int main(int argc, char** argv) {
     std::cout << R"(,"similarity":)" << similarity << "}\n";
     return 0;
   }
+  if (argc == 2 && std::string_view(argv[1]) == "--structure-floor") {
+    // Half-amplitude pulses keep the fractional power finite without a floor.
+    const Spectrogram left(3, 1, std::vector<float>{2, 0, 0});
+    const Spectrogram right(3, 1, std::vector<float>{0, 2, 0});
+    const float similarity = NSIM(left, right, diagonal, 2, 5);
+    if (!std::isfinite(similarity)) return 1;
+    std::cout << std::setprecision(std::numeric_limits<float>::max_digits10)
+              << similarity << "\n";
+    return 0;
+  }
   if (argc != 1) return 2;
 
   Spectrogram empty(0, 1);
