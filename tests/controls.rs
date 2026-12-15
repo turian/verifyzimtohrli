@@ -77,6 +77,27 @@ fn dummy_receipts(path: &std::path::Path) -> (Value, Value) {
 }
 
 #[test]
+fn identical_native_replays_still_require_valid_distances() {
+    let inputs = [json!({"id":"long","channel":0,"samples":4512})];
+    let header = json!({"profiles":{"challenge_era":{},"google_latest":{}}});
+    let mut report = header.clone();
+    for (profile, distance) in [
+        ("challenge_era", 2f64.powi(-25)),
+        ("google_latest", 2f64.powi(-24)),
+    ] {
+        let mut row = inputs[0].clone();
+        row["distance"] = json!(distance);
+        report["profiles"][profile]["rows"] = json!([row]);
+    }
+    let check = |r: &Value| native_repeat::compare(r, r, &header, &inputs);
+    check(&report).unwrap();
+    for bad in [-0.25, f64::from(1.0_f32.next_up()), 2f64.powi(-25)] {
+        report["profiles"]["google_latest"]["rows"][0]["distance"] = json!(bad);
+        assert!(check(&report).is_err());
+    }
+}
+
+#[test]
 fn cli_requires_bound_repeat_and_frozen_inputs_before_reporting_scores() {
     let scratch = Scratch::new();
     let inventory = include_bytes!("../fixtures/synthetic/v1.json");
@@ -334,6 +355,11 @@ fn challenge_batch_order(root: &std::path::Path, mut cpu: Value, order: &Value) 
     }
     fs::write(&sidecar, order.to_string()).unwrap();
     let mut changed = cpu.clone();
+    for bad in [json!(-0.25), json!(1), json!(1.0_f64.next_down())] {
+        changed["rows"][0]["distance"] = bad;
+        fs::write(&batched, changed.to_string()).unwrap();
+        blocked("invalid distance");
+    }
     changed["rows"][0]["distance"] = json!(-0.0);
     fs::write(&batched, changed.to_string()).unwrap();
     blocked("batch score digest");
@@ -459,8 +485,14 @@ fn challenge_each_replay_and_restore() {
         };
         let original = fs::read(source).unwrap();
         let mut replay: Value = serde_json::from_slice(&original).unwrap();
-        let old = (replay["rows"][0]["distance"].as_f64().unwrap() as f32).to_bits();
-        let new = old ^ 1;
+        let distance = replay["rows"][0]["distance"].as_f64().unwrap() as f32;
+        let old = distance.to_bits();
+        // Keep the mutation within [0, 1], including at either signed zero.
+        let new = match old {
+            0x8000_0000 => 1,
+            0x3f80_0000 => old - 1,
+            _ => old ^ 1,
+        };
         replay["rows"][0]["distance"] = json!(f64::from(f32::from_bits(new)));
         fs::write(&altered, replay.to_string()).unwrap();
         let changed = run(left, right, 1);

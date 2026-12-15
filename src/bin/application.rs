@@ -6,6 +6,7 @@ use serde_json::{Number, Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, env, fs, io::Write, path::Path, process::ExitCode};
 use verifyzimtohrli::holdout::read_pinned;
+use verifyzimtohrli::odaq::valid_distance;
 
 const CHALLENGE: &str = "zimtohrli_challenge_era";
 const GOOGLE: &str = "zimtohrli_google_latest";
@@ -140,7 +141,9 @@ fn channels(
                     .value
                     .as_ref()
                     .and_then(Number::as_f64)
-                    .filter(|x| x.is_finite())
+                    // All three profiles report binary32. Only pinned Google
+                    // is held to the spacing of its similarity complement.
+                    .filter(|&d| valid_distance(d, metric == GOOGLE))
                     .ok_or("invalid worker distance")?,
             );
         }

@@ -8,7 +8,7 @@ use verifyzimtohrli::{
     budgets::{self, RegisteredPolicy},
     compare::Budget,
     holdout::read_pinned,
-    odaq::{Manifest, TRIALS, VERSION, validate_manifest},
+    odaq::{Manifest, TRIALS, VERSION, google_rank_key, valid_distance, validate_manifest},
 };
 
 #[derive(Deserialize)]
@@ -65,31 +65,59 @@ struct Observation {
     rms: f64,
 }
 
-// Both modes join by trial/file ID and return scores in pinned manifest order.
-fn validated(manifest: &Manifest, pin: &str, scores: &Scores) -> Result<Vec<Observation>, String> {
-    validate_manifest(manifest)?;
+// Match Goohrli.NormalizedAudioDistance's binary64 accumulation and final square root.
+fn stereo_rms([a, b]: [f64; 2]) -> f64 {
+    ((a * a + b * b) / 2.0).sqrt()
+}
+
+fn check_google_ranks(rows: &[Observation]) -> Result<(), &'static str> {
+    // The integer squared norms are at most 2^49, so the cast preserves every tie and gap.
+    let keys: Vec<_> = rows.iter().map(|row| google_rank_key(row.channels) as f64).collect();
+    let rms: Vec<_> = rows.iter().map(|row| row.rms).collect();
+    if centered_ranks(&rms) != centered_ranks(&keys) {
+        return Err("Google RMS midranks disagree with exact channel norms");
+    }
+    Ok(())
+}
+
+// All modes join by trial/file ID and return scores in pinned manifest order.
+fn validated(
+    manifest: &Manifest,
+    pin: &str,
+    scores: &Scores,
+) -> Result<Vec<Observation>, &'static str> {
+    validate_manifest(manifest).map_err(|_| "invalid study manifest")?;
     if scores.version != VERSION
         || scores.manifest_sha256 != pin || !matches!(scores.profile.as_str(), "torch" | "google")
     {
-        return Err("wrong study, manifest pin or scoring profile".into());
+        return Err("wrong study, manifest pin or scoring profile");
     }
     if scores.rows.len() != manifest.pairs.len() {
-        return Err("expected 210 score rows".into());
+        return Err("expected 210 score rows");
     }
+    let google = scores.profile == "google";
     let mut by_id = HashMap::new();
     for row in &scores.rows {
-        let [a, b] = row.distances;
-        // Match Goohrli.NormalizedAudioDistance's binary64 accumulation and final square root.
-        let rms = ((a * a + b * b) / 2.0).sqrt();
+        if !row.distances.into_iter().all(|d| valid_distance(d, google)) {
+            return Err("invalid channel distance for scoring profile");
+        }
+        let rms = stereo_rms(row.distances);
         let observation = Observation { channels: row.distances, rms };
-        if !rms.is_finite() || by_id.insert(row.id.clone(), observation).is_some() {
-            return Err(format!("{}: nonfinite RMS or duplicate score", row.id));
+        if !rms.is_finite() {
+            return Err("nonfinite stereo RMS");
+        }
+        if by_id.insert(row.id.as_str(), observation).is_some() {
+            return Err("duplicate score");
         }
     }
 
-    manifest.pairs.iter().map(|pair| {
-        by_id.remove(&pair.id).ok_or_else(|| format!("{}: missing score", pair.id))
-    }).collect()
+    let rows = manifest.pairs.iter()
+        .map(|pair| by_id.remove(pair.id.as_str()).ok_or("missing score"))
+        .collect::<Result<Vec<_>, _>>()?;
+    if google {
+        check_google_ranks(&rows)?;
+    }
+    Ok(rows)
 }
 
 fn evaluate(manifest: Manifest, pin: &str, scores: Scores) -> Result<Value, String> {
@@ -202,9 +230,8 @@ fn compare(
     {
         return Err("missing or mismatched score device".into());
     }
-    // Never forward untrusted field values or private trial IDs to the log.
-    let google = validated(manifest, pin, &google).map_err(|_| "invalid Google study or scores")?;
-    let torch = validated(manifest, pin, &torch).map_err(|_| "invalid Torch study or scores")?;
+    let google = validated(manifest, pin, &google).map_err(|why| format!("Google: {why}"))?;
+    let torch = validated(manifest, pin, &torch).map_err(|why| format!("Torch: {why}"))?;
     let (mut different_channels, mut different_rms) = (0usize, 0usize);
     let (mut max_abs_channel, mut max_abs_rms) = (0.0, 0.0);
     let (mut channel, mut rms) = (Value::Null, Value::Null);
@@ -296,7 +323,7 @@ fn variation(manifest: &Manifest, pin: &str, a: Scores, b: Scores) -> Result<Val
         if scores.profile != "google" {
             return Err("expected two Google runs");
         }
-        validated(manifest, pin, scores).map_err(|_| "invalid reference observations")
+        validated(manifest, pin, scores)
     };
     let first = read(&a)?;
     let second = read(&b)?;
@@ -327,14 +354,20 @@ fn variation(manifest: &Manifest, pin: &str, a: Scores, b: Scores) -> Result<Val
     }))
 }
 
+fn read_manifest(path: &str, pin: &str) -> Result<Manifest, &'static str> {
+    let raw = read_pinned(Path::new(path), pin).map_err(|_| "cannot verify manifest")?;
+    serde_json::from_slice(&raw).map_err(|_| "invalid manifest")
+}
+
 fn run() -> Result<Value, String> {
-    let args: Vec<_> = env::args().skip(1).collect();
+    let args = env::args_os().skip(1)
+        .map(|arg| arg.into_string().map_err(|_| "invalid command argument"))
+        .collect::<Result<Vec<_>, _>>()?;
     if args.first().is_some_and(|arg| arg == "compare") {
         let [_, path, pin, google, torch, private, extra @ ..] = args.as_slice() else {
             return Err("usage: odaq compare MANIFEST SHA256 GOOGLE TORCH PRIVATE_LOCATOR [--installed RECEIPT SHA256 WHEEL_SHA256 DEVICE] [DIR REGISTRATION_SHA256 DEVICE]".into());
         };
-        let raw = read_pinned(Path::new(path), pin).map_err(|_| "cannot verify manifest")?;
-        let manifest = serde_json::from_slice(&raw).map_err(|_| "invalid manifest")?;
+        let manifest = read_manifest(path, pin)?;
         let read = |file: &str| fs::read(file).map_err(|_| "cannot read predictions");
         let scores = |raw: &[u8]| serde_json::from_slice::<Scores>(raw).map_err(|_| "invalid prediction data");
         let torch_bytes = read(torch)?;
@@ -386,8 +419,7 @@ fn run() -> Result<Value, String> {
     if let [mode, path, pin, first, second] = args.as_slice()
         && mode == "variation"
     {
-        let raw = read_pinned(Path::new(path), pin).map_err(|_| "cannot verify manifest")?;
-        let manifest = serde_json::from_slice(&raw).map_err(|_| "invalid manifest")?;
+        let manifest = read_manifest(path, pin)?;
         let load = |file: &str| {
             let bytes = fs::read(file).map_err(|_| "cannot read reference scores")?;
             serde_json::from_slice(&bytes).map_err(|_| "invalid reference data")
@@ -397,13 +429,10 @@ fn run() -> Result<Value, String> {
     let [path, pin, scores] = args.as_slice() else {
         return Err("usage: odaq STAGE/manifest.json MANIFEST_SHA256 SCORES.json".into());
     };
-    let manifest = read_pinned(Path::new(path), pin)?;
-    let rows = fs::read(scores).map_err(|e| format!("{scores}: {e}"))?;
-    evaluate(
-        serde_json::from_slice(&manifest).map_err(|e| format!("{path}: {e}"))?,
-        pin,
-        serde_json::from_slice(&rows).map_err(|e| format!("{scores}: {e}"))?,
-    )
+    let manifest = read_manifest(path, pin)?;
+    let rows = fs::read(scores).map_err(|_| "cannot read predictions")?;
+    let scores = serde_json::from_slice(&rows).map_err(|_| "invalid prediction data")?;
+    evaluate(manifest, pin, scores)
 }
 
 fn main() -> ExitCode {
@@ -438,14 +467,14 @@ mod tests {
         let (_, mut b) = control();
         b.rows.reverse();
         let pin = "a".repeat(64);
-        b.rows[1].distances = [2., 2.];
+        b.rows[1].distances = [0.5, 0.5];
         let report = variation(&manifest, &pin, a, b).unwrap();
         assert_eq!(report["different_channels"], 2);
-        assert_eq!(report["max_abs_channel"], 0.5);
+        assert_eq!(report["max_abs_channel"], 0.125);
         assert_eq!(report["changed_rms_midranks"], 105);
         assert_eq!(report["first"]["rms"]["adjacent_ties"], 208);
         assert_eq!(report["second"]["rms"]["adjacent_ties"], 207);
-        assert_eq!(report["second"]["left"]["min_positive_gap"], 0.5);
+        assert_eq!(report["second"]["left"]["min_positive_gap"], 0.125);
         assert_eq!(spacing(vec![1., 1.])["min_positive_gap"], Value::Null);
         let (_, a) = control();
         let (_, mut b) = control();
@@ -465,7 +494,7 @@ mod tests {
                 mos: if i % 2 == 0 { 10. } else { 90. },
             });
             // The arithmetic mean reverses this ranking.
-            rows.push(Row { id, distances: if i % 2 == 0 { [0., 4.] } else { [2.5, 2.5] } });
+            rows.push(Row { id, distances: if i % 2 == 0 { [0., 1.] } else { [0.625, 0.625] } });
         }
         rows.reverse();
         (
@@ -480,45 +509,78 @@ mod tests {
     // The independent predictions are frozen in docs/publication/predictions.md.
     #[test]
     fn c4_3_distinguishes_paper_l2_from_the_study_reduction() {
-        let (manifest, mut scores) = control();
-        // control() reverses the score rows. The reader restores manifest order.
-        for (row, channels) in scores
-            .rows
-            .iter_mut()
-            .rev()
-            .zip([[3., 4.], [4., 3.], [3., 3.]])
-        {
-            row.distances = channels;
-        }
-        let rows = validated(&manifest, &"a".repeat(64), &scores).unwrap();
+        let pairs = [[3., 4.], [4., 3.], [3., 3.]];
         let paper_l2 = 5.0; // 3² + 4² = 25
         let study_rms = 12.5_f64.sqrt();
         let arithmetic_mean = 3.5;
-        assert_eq!(rows[0].channels, [3., 4.]);
-        assert_eq!(rows[1].channels, [4., 3.]);
-        for row in &rows[..2] {
-            assert_eq!(row.rms, study_rms);
-            assert_ne!(row.rms, paper_l2);
-            assert_ne!(row.rms, arithmetic_mean);
+        for &channels in &pairs[..2] {
+            let rms = stereo_rms(channels);
+            assert_eq!(rms, study_rms);
+            assert_ne!(rms, paper_l2);
+            assert_ne!(rms, arithmetic_mean);
         }
-        assert_eq!(rows[2].rms, 3.0); // Duplicating mono preserves RMS.
+        assert_eq!(stereo_rms(pairs[2]), 3.0); // Duplicating mono preserves RMS.
+
+        // Scale the abstract example by 1/4 for the reader and check manifest order.
+        let (manifest, mut scores) = control();
+        for (row, pair) in scores.rows.iter_mut().rev().zip(pairs) {
+            row.distances = pair.map(|d| d / 4.0);
+        }
+        let rows = validated(&manifest, &"a".repeat(64), &scores).unwrap();
+        assert_eq!(rows[0].channels, [0.75, 1.]);
+        assert_eq!(rows[1].channels, [1., 0.75]);
+        assert_eq!(rows[0].rms, study_rms / 4.0);
+        assert_eq!(rows[1].rms, study_rms / 4.0);
+        assert_eq!(rows[2].rms, 0.75);
     }
 
     #[test]
     fn stereo_rounding_can_change_a_tie_before_ranking() {
-        let (manifest, mut scores) = control();
+        // These subquantum operands illustrate binary64 arithmetic outside Google's domain.
         let unit = 1.0 / f64::from(1_u32 << 28);
         let pairs = [[1., 6. * unit], [1., 7. * unit], [1., 1.]];
-        for (row, pair) in scores.rows.iter_mut().rev().zip(pairs) {
-            row.distances = pair;
-        }
-        let rows = validated(&manifest, &"a".repeat(64), &scores).unwrap();
-        let rms = [rows[0].rms, rows[1].rms, rows[2].rms];
+        let rms = pairs.map(stereo_rms);
         let l2 = pairs.map(|[a, b]| (a * a + b * b).sqrt());
         assert_eq!(l2[0], l2[1]);
         assert_eq!(rms[0].next_up(), rms[1]);
         assert_eq!(centered_ranks(&l2), [-0.5, -0.5, 1.]);
         assert_eq!(centered_ranks(&rms), [-1., 0., 1.]);
+    }
+
+    #[test]
+    fn google_rank_check_detects_a_false_binary32_tie() {
+        let step = 1.0 / f64::from(1_u32 << 24);
+        let (manifest, mut scores) = control();
+        for (row, pair) in scores.rows.iter_mut().rev().zip([[1., 0.], [1., step], [step, 1.]]) {
+            row.distances = pair;
+        }
+        let mut rows = validated(&manifest, &"a".repeat(64), &scores).unwrap();
+        assert!(rows[0].rms < rows[1].rms);
+        assert_eq!(rows[1].rms, rows[2].rms);
+        for row in &mut rows {
+            row.rms = f64::from(row.rms as f32);
+        }
+        assert_eq!(rows[0].rms, rows[1].rms);
+        assert!(check_google_ranks(&rows).is_err());
+    }
+
+    #[test]
+    fn checks_each_channel_before_squaring_and_only_google_requires_the_lattice() {
+        let (manifest, mut scores) = control();
+        let pin = "a".repeat(64);
+        for channel in 0..2 {
+            for profile in ["google", "torch"] {
+                scores.profile = profile.into();
+                for bad in [-0.625, f64::from(1.0_f32.next_up()), 0.5_f64.next_up()] {
+                    scores.rows[0].distances[channel] = bad;
+                    assert!(matches!(validated(&manifest, &pin, &scores),
+                        Err("invalid channel distance for scoring profile")));
+                }
+                scores.rows[0].distances[channel] = 1.0 / f64::from(1_u32 << 25);
+                assert_eq!(validated(&manifest, &pin, &scores).is_ok(), profile == "torch");
+                scores.rows[0].distances[channel] = 0.625;
+            }
+        }
     }
 
     // For these triples, use integer pairwise differences independently of
@@ -584,7 +646,7 @@ mod tests {
         let (mut manifest, mut scores) = control();
         scores.rows.reverse();
         for (i, (pair, row)) in manifest.pairs.iter_mut().zip(&mut scores.rows).enumerate() {
-            row.distances = [i as f64; 2];
+            row.distances = [i as f64 / 256.0; 2];
             pair.mos = (7 * (i / 7) + 6 - i % 7) as f64 / 3.0;
         }
         // Inside every trial the ranking reverses, but across trials it increases.
@@ -612,7 +674,16 @@ mod tests {
                     scores.rows[209].id = id.into();
                 }
             }
-            assert!(evaluate(manifest, &"a".repeat(64), scores).is_err(), "fault {fault}");
+            let error = evaluate(manifest, &"a".repeat(64), scores).unwrap_err();
+            let expected = match fault {
+                0 => "expected 210 score rows",
+                1 => "duplicate score",
+                2 => "invalid channel distance for scoring profile",
+                3 => "wrong study, manifest pin or scoring profile",
+                5 => "missing score",
+                _ => "invalid study manifest",
+            };
+            assert_eq!(error, expected, "fault {fault}");
         }
         assert!(serde_json::from_str::<Row>(r#"{"id":"bad","distances":[1]}"#).is_err());
     }

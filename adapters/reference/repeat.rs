@@ -8,6 +8,7 @@ use std::io::Write;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::process::ExitCode;
+use verifyzimtohrli::odaq::valid_distance;
 
 type Check<T> = Result<T, Box<dyn std::error::Error>>;
 const HERE: &str = "adapters/reference";
@@ -311,14 +312,13 @@ fn metadata(stage: &Path) -> Check<(Value, String)> {
     Ok((smoke, pin))
 }
 
-fn word(value: &Value, label: &str) -> Check<u32> {
+fn word(value: &Value, label: &str, google: bool) -> Check<u32> {
     let x = value
         .as_f64()
         .filter(|x| value.is_f64() && x.is_finite())
         .ok_or_else(|| format!("{label} nonfinite or wrong type"))?;
-    let score = x as f32;
-    require(f64::from(score) == x, &format!("{label} not binary32"))?;
-    Ok(score.to_bits())
+    require(valid_distance(x, google), &format!("{label} invalid distance"))?;
+    Ok((x as f32).to_bits())
 }
 
 fn rank(bits: u32) -> i64 {
@@ -372,8 +372,9 @@ pub(crate) fn compare(
                 observations.push(json!([name, channel, "unsupported", UNSUPPORTED]));
                 continue;
             }
-            let x = word(&take(&mut a, "distance")?, &label)?;
-            let y = word(&take(&mut b, "distance")?, &label)?;
+            let google = profile == "google_latest";
+            let x = word(&take(&mut a, "distance")?, &label, google)?;
+            let y = word(&take(&mut b, "distance")?, &label, google)?;
             require(a == *target && b == *target, &label)?;
             scored += 1;
             observations.push(json!([name, channel, "scored", format!("{x:08x}")]));
