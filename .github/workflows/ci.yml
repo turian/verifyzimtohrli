@@ -41,4 +41,6 @@ jobs:
           lean --version
           lake build
           python3 -I -B scripts/check_axioms.py
+          cargo run --locked --offline --bin walk_bridge > "$RUNNER_TEMP/walks.txt"
+          lake env lean --run scripts/WalkBridge.lean "$RUNNER_TEMP/walks.txt"
           git diff --exit-code -- Cargo.lock lake-manifest.json

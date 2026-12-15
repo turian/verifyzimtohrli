@@ -16,13 +16,20 @@ REQUIRED = {
     for name in (
         "diagonal_priority", "axial_priority", "choose_spec", "preferred_unique",
         "interior_step", "step_unique", "step_bounds", "walk_bounds", "walk_exists",
-        "from_origin", "tie_mutation", "forced_tail_rejected",
+        "from_origin", "route_walk", "runWalk_route", "runWalk_spec", "fuel_required",
+        "tie_mutation", "forced_tail_rejected",
     )
 }
 REPORT = re.compile(
     r"'([\w.']+)' (?:does not depend on any axioms|depends on axioms: \[([^\]]+)\])"
 )
-NONCODE = re.compile(r'/-|--[^\n]*|"(?:\\.|[^"\\])*"|«[^»]*»', re.DOTALL)
+NONCODE = re.compile(
+    r'/-|--[^\n]*|«[^»]*»'
+    r"""|(?<![\w'])'(?:\\.|[^'\\\n])'"""
+    r'''|(?<![\w'])r(?P<hashes>#*)".*?"(?P=hashes)'''
+    r'|"(?:\\.|[^"\\])*"',
+    re.DOTALL,
+)
 BLOCK = re.compile(r"/-|-/")
 PRINT = re.compile(r"\s*(#print)\s+axioms\s+([\w.']+)\s*")
 
@@ -108,7 +115,7 @@ def require_rejection(source, messages, required, reason):
         raise ValueError(f"negative control passed unexpectedly: {reason}")
 
 
-def main():
+def check_inventory():
     # Exercise the source scanner separately from elaboration. None of the
     # theorem names in comments or strings should contribute to this list.
     inventory("""
@@ -118,8 +125,27 @@ private theorem hidden : True := trivial
 /- /- theorem nested -/ theorem outer -/
 -- theorem commented
 #eval "theorem quoted"
+#eval '"'
+#eval r##"a " theorem raw "# theorem stillRaw"##
 """, {"Audit.attributed'", "Audit.hidden", "Audit.visible"})
 
+    source = MODEL.read_text()
+    for altered in (
+        source + "\n  private theorem unexpected' : True := trivial\n",
+        source.replace("theorem runWalk_spec ", "theorem runWalk_spec' "),
+    ):
+        try:
+            inventory(altered, REQUIRED)
+        except ValueError as error:
+            if str(error) != "review changed alignment theorem inventory":
+                raise
+        else:
+            raise ValueError("a changed theorem inventory passed unexpectedly")
+    inventory(source, REQUIRED)
+
+
+def main():
+    check_inventory()
     messages = lean(MODEL)
     check(MODEL, messages, REQUIRED)
     for message in messages:

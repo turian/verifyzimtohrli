@@ -6,8 +6,10 @@ use verifyzimtohrli::schema::{Array, Authority, Bundle, Case, Dtype, Field, Fixt
 
 const POLICY: &[u8] = br#"{"version":1,"id":"exact-1","budgets":[]}"#;
 const DISCOUNT: f64 = 0.90394786214451761;
-// Exact binary32 prediction for the clamped structure ratio before exponentiation.
+// Independent binary32 predictions for the floor and both powers (docs/mutations.md).
 const CLAMPED: f64 = f32::from_bits(0x3f21_ec59) as f64;
+const STRUCTURE: f64 = f32::from_bits(0x3f63_7503) as f64;
+const LOWER_STRUCTURE: f64 = f32::from_bits(0x3f56_111f) as f64;
 const REFERENCE: [f32; 2] = [0., 0.125];
 const ESTIMATE: [f32; 2] = [0.125, 1.];
 
@@ -63,7 +65,7 @@ fn bundle(trace: Vec<Field>, channels: [f64; 2], rms: f64) -> Vec<u8> {
         // derived observations on supplied grids and frames, not native traces.
         // Only the stereo reduction uses the sample words in this fixture.
         fixture: Fixture::new(
-            "V14 v2, supplied grids and frames, stereo absolute differences".into(),
+            "V14 v3, supplied grids and frames, stereo absolute differences".into(),
             2,
             &REFERENCE,
             &ESTIMATE,
@@ -81,7 +83,7 @@ fn bundle(trace: Vec<Field>, channels: [f64; 2], rms: f64) -> Vec<u8> {
         source_revision: "bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94".into(),
         policy_id: "exact-1".into(),
         policy_sha256: format!("{:x}", Sha256::digest(POLICY)),
-        execution: "Rust scalar probes v2 on supplied operands".into(),
+        execution: "Rust scalar probes v3 on supplied operands".into(),
         redistribution: "private".into(),
         cases: vec![case],
     };
@@ -100,7 +102,8 @@ enum Fault {
     ZipFrames,
     PartialDivisor,
     SharedMean,
-    LowerFloor,
+    LowerProbeFloor,
+    LowerStructureFloor,
     Swap,
     Mean,
 }
@@ -209,13 +212,21 @@ fn execute(fault: Fault) -> Vec<u8> {
     } else {
         second.variance[1]
     };
-    // Isolate the clamp on the model's ratio before the fractional power.
-    let floor = if fault == LowerFloor {
+    assert!(second.structure_base < 0., "the floor must be active");
+    // The pre-power clamp is reconstructed because Window exposes only the
+    // ratio and the powered term. Test these two observations independently.
+    let floor = if fault == LowerProbeFloor {
         0.5
     } else {
         0.6325126087671703
     };
     let clamped = second.structure_base.max(floor);
+    let structure = if fault == LowerStructureFloor {
+        second.structure_base.max(0.5).powf(0.25808223975919764)
+    } else {
+        // Recomputing this from clamped would hide a floor change in nsim.
+        second.structure
+    };
 
     let mut estimate = ESTIMATE;
     if fault == Swap {
@@ -240,6 +251,7 @@ fn execute(fault: Fault) -> Vec<u8> {
             scalar("first_mean", mean.into()),
             scalar("second_variance_b", variance.into()),
             scalar("structure_clamped", clamped.into()),
+            scalar("structure_powered", structure.into()),
         ],
         channels,
         rms,
@@ -264,6 +276,7 @@ fn each_substitution_changes_the_predicted_operand_and_restores() {
             scalar("first_mean", 1.),
             scalar("second_variance_b", 2.),
             scalar("structure_clamped", CLAMPED),
+            scalar("structure_powered", STRUCTURE),
         ],
         [0.125, 0.875],
         0.625,
@@ -279,11 +292,23 @@ fn each_substitution_changes_the_predicted_operand_and_restores() {
         (ZipFrames, "repeat.path", vec![2, 0], 1., 2.),
         (PartialDivisor, "first_mean", vec![], 1., 4.),
         (SharedMean, "second_variance_b", vec![], 2., 4.),
-        (LowerFloor, "structure_clamped", vec![], CLAMPED, 0.5),
+        (LowerProbeFloor, "structure_clamped", vec![], CLAMPED, 0.5),
+        (
+            LowerStructureFloor,
+            "structure_powered",
+            vec![],
+            STRUCTURE,
+            LOWER_STRUCTURE,
+        ),
         (Swap, "channels", vec![0], 0.125, 1.),
         (Mean, "rms", vec![], 0.625, 0.5),
     ] {
-        assert_eq!(run(Clean).verdict, Verdict::Pass);
+        let clean = run(Clean);
+        assert_eq!(
+            clean.verdict,
+            Verdict::Pass,
+            "{fault:?} baseline: {clean:?}"
+        );
         let report = run(fault);
         assert_eq!(report.verdict, Verdict::Fail, "{fault:?}: {report:?}");
         let first = report.first.expect("a structural rejection does not count");
@@ -306,6 +331,11 @@ fn each_substitution_changes_the_predicted_operand_and_restores() {
             assert_eq!(change.expected_length, change.actual_length);
             assert_eq!((change.expected, change.actual), (Some(from), Some(to)));
         }
-        assert_eq!(run(Clean).verdict, Verdict::Pass);
+        let restored = run(Clean);
+        assert_eq!(
+            restored.verdict,
+            Verdict::Pass,
+            "{fault:?} restored: {restored:?}"
+        );
     }
 }

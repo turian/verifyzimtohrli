@@ -122,6 +122,67 @@ theorem from_origin (c : Grid) (a b : Nat) :
   obtain ⟨hx, hy, edge, count⟩ := walk_bounds w
   exact ⟨x, y, n, w, edge, by omega⟩
 
+-- Fuel counts moves. Even a truncated result includes its current cell.
+def runWalk (c : Grid) (a b : Nat) : Nat → Nat → Nat → List (Nat × Nat)
+  | 0, i, j => [(i, j)]
+  | fuel + 1, i, j =>
+    if i = a ∨ j = b then [(i, j)] else
+      let p := advance i j (choose (c (i + 1) (j + 1)) (c (i + 1) j) (c i (j + 1)))
+      (i, j) :: runWalk c a b fuel p.1 p.2
+
+-- Record every cell of a Walk so an incorrect intermediate pair cannot
+-- be hidden by a matching endpoint and move count.
+inductive Route (c : Grid) (a b : Nat) :
+    Nat → Nat → List (Nat × Nat) → Nat → Nat → Prop where
+  | stop {i j : Nat} (hi : i ≤ a) (hj : j ≤ b) (edge : i = a ∨ j = b) :
+      Route c a b i j [(i, j)] i j
+  | more {i j k l x y : Nat} {ps : List (Nat × Nat)} (s : Step c a b i j k l)
+      (tail : Route c a b k l ps x y) : Route c a b i j ((i, j) :: ps) x y
+
+theorem route_walk {c : Grid} {a b i j x y : Nat} {ps : List (Nat × Nat)}
+    (r : Route c a b i j ps x y) :
+    ∃ n, Walk c a b i j x y n ∧ ps.length = n + 1 := by
+  induction r with
+  | stop hi hj edge => exact ⟨0, .stop hi hj edge, rfl⟩
+  | more s _ ih =>
+    obtain ⟨n, w, len⟩ := ih
+    exact ⟨n + 1, .more s w, by rw [List.length_cons, len]⟩
+
+theorem runWalk_route (c : Grid) (a b fuel : Nat) :
+    ∀ i j : Nat, i ≤ a → j ≤ b → a + b ≤ i + j + fuel →
+      ∃ x y, Route c a b i j (runWalk c a b fuel i j) x y := by
+  induction fuel with
+  | zero =>
+    intro i j hi hj h
+    exact ⟨i, j, .stop hi hj (Or.inl (by omega))⟩
+  | succ fuel ih =>
+    intro i j hi hj h
+    by_cases edge : i = a ∨ j = b
+    · simp only [runWalk, if_pos edge]
+      exact ⟨i, j, .stop hi hj edge⟩
+    · let m := choose (c (i + 1) (j + 1)) (c (i + 1) j) (c i (j + 1))
+      let p := advance i j m
+      have s : Step c a b i j p.1 p.2 :=
+        ⟨by omega, by omega, m, choose_spec _ _ _, rfl⟩
+      obtain ⟨hk, hl, progress⟩ := step_bounds s
+      obtain ⟨x, y, tail⟩ := ih p.1 p.2 hk hl (by omega)
+      simp only [runWalk, if_neg edge]
+      exact ⟨x, y, .more s tail⟩
+
+theorem runWalk_spec (c : Grid) (a b : Nat) :
+    let ps := runWalk c a b (a + b) 0 0
+    ∃ x y n, Route c a b 0 0 ps x y ∧ Walk c a b 0 0 x y n ∧
+      ps.length = n + 1 ∧ (x = a ∨ y = b) ∧ n ≤ a + b := by
+  obtain ⟨x, y, r⟩ := runWalk_route c a b (a + b) 0 0
+    (Nat.zero_le _) (Nat.zero_le _) (by omega)
+  obtain ⟨n, w, len⟩ := route_walk r
+  obtain ⟨hx, hy, edge, count⟩ := walk_bounds w
+  exact ⟨x, y, n, r, w, len, edge, by omega⟩
+
+theorem fuel_required :
+    runWalk (fun _ _ => 0) 1 1 0 0 0 = [(0, 0)] ∧
+    runWalk (fun _ _ => 0) 1 1 2 0 0 = [(0, 0), (1, 1)] := by decide
+
 -- Changing only the last axial comparison to ≤ chooses the wrong winner.
 def changedTie (d r e : Nat) : Move :=
   if r < d then
@@ -154,6 +215,10 @@ theorem forced_tail_rejected (c : Grid) :
 #print axioms walk_bounds
 #print axioms walk_exists
 #print axioms from_origin
+#print axioms route_walk
+#print axioms runWalk_route
+#print axioms runWalk_spec
+#print axioms fuel_required
 #print axioms tie_mutation
 #print axioms forced_tail_rejected
 
