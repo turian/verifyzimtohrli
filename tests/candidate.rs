@@ -19,6 +19,7 @@ fn control(dir: &Path) -> Value {
         "__init__",
         "_alignment",
         "_api",
+        "_cuda_fused",
         "_filterbank",
         "_inputs",
         "_nsim",
@@ -201,6 +202,18 @@ fn a_new_manifest_pin_cannot_override_release_pins_or_required_evidence() {
         *changed.pointer_mut(pointer).unwrap() = value;
         check(root, &save(root, &changed), Some(reason));
     }
+    // A fresh manifest digest cannot authorize two matching omissions.
+    let mut missing = original.clone();
+    for row in missing["artifacts"].as_array_mut().unwrap() {
+        row["module_sha256"]
+            .as_object_mut()
+            .unwrap()
+            .remove("_cuda_fused.py")
+            .unwrap();
+    }
+    check(root, &save(root, &missing), Some("invalid module digests"));
+    check(root, &save(root, &original), None);
+
     let mut changed = original.clone();
     changed["artifacts"].as_array_mut().unwrap().pop();
     check(root, &save(root, &changed), Some("manifest.json"));

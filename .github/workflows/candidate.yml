@@ -4,7 +4,6 @@ on:
   pull_request:
     paths: &inputs
       - .github/workflows/candidate.yml
-      - .github/producer-uv.toml
       - rust-toolchain.toml
       - src/bin/candidate.rs
       - tests/candidate.rs
@@ -24,10 +23,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
-      UV_CONFIG_FILE: ${{ github.workspace }}/.github/producer-uv.toml
       UV_PYTHON: 3.13.18
-      PRODUCER: 0ed04d951085d0f38f6e164b141d6e3a575ec831
-      LOCK: 1c62ca4502f25f3abd8d5dddcf7d78ff280a15a34584fe9cdf1704aa12f2301b
+      PRODUCER: 770a19d0d45307d0fde6694e6e17ca5b12c48219
+      LOCK: 345b9f0befc642ba7237b7ecf8c64837363c9efce3d571b10ec223def58f46fa
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -54,6 +52,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$PRODUCER"
           echo "$LOCK  uv.lock" | sha256sum --check -
           uv python install "$UV_PYTHON"
+          uv lock --check
           uv sync --locked
       - name: Build both archives and check their installations
         working-directory: torch-source
@@ -66,7 +65,7 @@ jobs:
           sha256sum dist/*.tar.gz dist/*.whl > "$RUNNER_TEMP/archives.sha256"
           python_path="$(uv run --locked --offline python -Ic 'import sys; print(sys._base_executable)')"
           sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups \
-            --no-new-privs env -i HOME="$HOME" PATH="$PATH" UV_CONFIG_FILE="$UV_CONFIG_FILE" UV_PYTHON="$python_path" \
+            --no-new-privs env -i HOME="$HOME" PATH="$PATH" UV_PYTHON="$python_path" \
             UV_CACHE_DIR="$(uv cache dir)" UV_OFFLINE=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 \
             uv run --locked --offline --no-sync python -I tools/check_dist.py > "$RUNNER_TEMP/producer.json"
           sha256sum --check --status "$RUNNER_TEMP/archives.sha256"
@@ -100,6 +99,13 @@ jobs:
             . == [{schema:"candidate-identity-v1", identity:"MATCH", qualification:"UNMEASURED",
                    manifest_sha256:$manifest, commit:$commit, uv_lock_sha256:$lock,
                    sdist_sha256:$source, wheel_sha256:$wheel}]' "$RUNNER_TEMP/match.json"
+          # Both archives can agree with each other and still omit required evidence.
+          jq -S 'del(.artifacts[].module_sha256["_cuda_fused.py"])' \
+            "$original/manifest.json" > "$stage/manifest.json"
+          blocked "$(digest "$stage/manifest.json")" "$source_file: invalid module digests"
+          cp "$original/manifest.json" "$stage/"
+          probe "$manifest" | cmp - "$RUNNER_TEMP/match.json"
+
           cp "$original/$source_file" "$stage/$wheel"
           blocked "$manifest" "$wheel: SHA-256 mismatch"
           cp "$original/$wheel" "$stage/$wheel"
