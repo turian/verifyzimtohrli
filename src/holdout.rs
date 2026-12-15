@@ -5,10 +5,11 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::{ErrorKind, Read};
 use std::path::Path;
 
-fn check_hash(bytes: &[u8], expected: &str) -> Result<(), String> {
-    let actual = format!("{:x}", Sha256::digest(bytes));
+fn check_hash(hash: sha2::digest::Output<Sha256>, expected: &str) -> Result<(), String> {
+    let actual = format!("{hash:x}");
     if actual != expected {
         return Err(format!("SHA-256 mismatch: expected {expected}, got {actual}"));
     }
@@ -18,7 +19,7 @@ fn check_hash(bytes: &[u8], expected: &str) -> Result<(), String> {
 /// Read the pinned bytes once. Obtain the expected hash from the independent freeze.
 pub fn read_pinned(path: &Path, expected: &str) -> Result<Vec<u8>, String> {
     let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    check_hash(&bytes, expected).map_err(|e| format!("{}: {e}", path.display()))?;
+    check_hash(Sha256::digest(&bytes), expected).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(bytes)
 }
 
@@ -56,9 +57,37 @@ impl Asset {
     }
 }
 
+// Validate the provenance locator offline. Never dereference it during replay.
 fn source_url(value: &str) -> bool {
-    value.strip_prefix("https://").or_else(|| value.strip_prefix("http://"))
-        .is_some_and(|rest| !rest.starts_with('/') && present(rest) && !rest.contains(char::is_whitespace))
+    let Some((scheme, rest)) = value.split_once("://") else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("https")
+        || rest.contains(|c: char| c.is_whitespace() || c.is_control() || c == '\\')
+    {
+        return false;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.starts_with('[') {
+        return authority
+            .strip_prefix('[')
+            .and_then(|v| v.strip_suffix(']'))
+            .is_some_and(|ip| ip.parse::<std::net::Ipv6Addr>().is_ok())
+            || authority.parse::<std::net::SocketAddrV6>().is_ok_and(|addr| addr.port() != 0);
+    }
+    let host = match authority.split_once(':') {
+        Some((host, port)) if port.bytes().all(|b| b.is_ascii_digit())
+            && port.parse::<u16>().is_ok_and(|p| p != 0) => host,
+        Some(_) => return false,
+        None => authority,
+    };
+    let host = host.strip_suffix('.').unwrap_or(host);
+    host.len() <= 253 && host.split('.').all(|label| {
+        (1..=63).contains(&label.len())
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
 }
 
 #[derive(Deserialize)]
@@ -160,6 +189,7 @@ impl Plan {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Counts {
     pub sources: usize,
+    pub active_groups: usize,
     pub pairs: usize,
     pub held_groups: usize,
     pub held_pairs: usize,
@@ -178,8 +208,18 @@ fn check_original(root: &Path, sha: &str, extension: &str) -> Result<(), String>
     if !meta.is_file() || meta.len() == 0 {
         return Err(format!("{sha}: missing regular nonempty {extension} file"));
     }
-    read_pinned(&path, sha)?;
-    Ok(())
+    let mut file = fs::File::open(&path).map_err(|e| format!("{sha}: {e}"))?;
+    let mut hash = Sha256::new();
+    let mut block = [0; 64 * 1024];
+    loop {
+        match file.read(&mut block) {
+            Ok(0) => break,
+            Ok(n) => hash.update(&block[..n]),
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(format!("{sha}: {e}")),
+        }
+    }
+    check_hash(hash.finalize(), sha).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn check_audio(root: &Path, asset: &Asset, rec: &Grant) -> Result<bool, String> {
@@ -269,6 +309,7 @@ pub fn check_stage(root: &Path, plan: &[u8], grants: &[u8]) -> Result<Counts, St
     let mut conditions = HashSet::new();
     let mut identities = 0;
     let mut active_sources = 0;
+    let mut active_groups = HashSet::new();
     let mut mappings = HashSet::new();
     for r in &plan.recordings {
         let g = approved
@@ -342,6 +383,7 @@ pub fn check_stage(root: &Path, plan: &[u8], grants: &[u8]) -> Result<Counts, St
         // An identity-only group cannot supply a source, a missing stratum or a holdout.
         if changed > 0 {
             active_sources += 1;
+            active_groups.insert(&g.group);
             coverage.extend([r.material.as_str(), r.density.as_str(), r.envelope.as_str()]);
             mono |= g.channels == 1;
             stereo |= asymmetric;
@@ -353,6 +395,7 @@ pub fn check_stage(root: &Path, plan: &[u8], grants: &[u8]) -> Result<Counts, St
     }
     let counts = Counts {
         sources: active_sources,
+        active_groups: active_groups.len(),
         pairs: pairs.len() - identities,
         held_groups: held.len(),
         held_pairs,

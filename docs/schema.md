@@ -90,10 +90,15 @@ On a staged build worker we run the [independent Rust producer](../src/bin/wire_
 It constructs the JSON directly without importing the verification codec.
 
 ```sh
+set -eu
+out=$(mktemp -d)
+trap 'rm -f "$out/transpose.json" "$out/hash.json" "$out/duplicate.json" && rmdir "$out"' EXIT
 cargo run --locked --offline --bin wire_example | cmp - schemas/example.json
-cargo run --locked --offline --bin wire_example -- -fault transpose > transposed.json
-cargo run --locked --offline --bin wire_example -- -fault hash > corrupt.json
-cargo run --locked --offline --bin wire_example -- -fault duplicate > duplicate.json
+for fault in transpose hash duplicate
+do
+  cargo run --locked --offline --bin wire_example -- -fault "$fault" > "$out/$fault.json"
+  sha256sum "$out/$fault.json"
+done
 ```
 
 The [offline integration test](../tests/schema.rs) compares the complete
@@ -101,6 +106,17 @@ example bytes and the three malformed output digests against the
 [original producer](https://github.com/turian/verifyzimtohrli/blob/4e921bd4a6b37671b20fc52cac9ddf9712dae309/schemas/example.go).
 We also decode and reconstruct the fixture and trace words, serialize the
 record again and check all three rejection reasons.
+
+To reconstruct the historical evidence we can use the linked original
+revision on a staged worker with Go. We hash all standard output, including
+the final line feed, for each of the following commands. We need only
+Rust for the current producer.
+
+```sh
+go run schemas/example.go -fault transpose | sha256sum
+go run schemas/example.go -fault hash | sha256sum
+go run schemas/example.go -fault duplicate | sha256sum
+```
 
 We reject unknown versions and unknown fields.
 For any incompatible change we assign a new version, preserve the old bytes

@@ -58,7 +58,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: turian/torchzimtohrli
-          ref: ece944926a161d2cd4dab900d4e70b8ee0d942d8
+          ref: 1a8fea14f19a85c6bef137db1ee5ea6ba0b10334
           path: candidate
           persist-credentials: false
       - name: Stage both original archives on this worker only
@@ -72,7 +72,12 @@ jobs:
           cd "$RUNNER_TEMP"
           curl --proto '=https' -fsSL -o ODAQ.zip https://zenodo.org/api/records/10405774/files/ODAQ.zip/content
           curl --proto '=https' -fsSL -o BSU.zip https://zenodo.org/api/records/13377284/files/ODAQ_v1_BSU.zip/content
-          python3 -I "$GITHUB_WORKSPACE/adapters/odaq/stage.py" ODAQ.zip BSU.zip odaq > manifest.sha256
+          importer="$GITHUB_WORKSPACE/adapters/odaq/stage.py"
+          python3 -I "$importer" --decoder-pin > decoder.sha256
+          python3 -I "$importer" ODAQ.zip BSU.zip odaq \
+            --decoder-sha256 "$(cat decoder.sha256)" > manifest.sha256
+          python3 -I "$importer" --verify-receipt odaq \
+            --decoder-sha256 "$(cat decoder.sha256)" --manifest-sha256 "$(cat manifest.sha256)"
       - name: Check all full-length Google observations
         if: inputs.full_odaq
         run: |
@@ -88,7 +93,32 @@ jobs:
           MKL_NUM_THREADS: "1"
         run: |
           pin=$(cat "$RUNNER_TEMP/manifest.sha256")
-          candidate/.venv/bin/python -I candidate/benchmarks/odaq.py "$RUNNER_TEMP/odaq" "$pin" "$RUNNER_TEMP/torch.json"
+          umask 077
+          # Score the verified input under the runner user, without network access.
+          # Neither successful output nor an unexpected traceback goes to the job log.
+          sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
+            --no-new-privs env -i HOME="$HOME" PATH="$PATH" OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 \
+            candidate/.venv/bin/python -I candidate/benchmarks/odaq.py \
+            "$RUNNER_TEMP/odaq" "$pin" "$RUNNER_TEMP/torch.json" \
+            > "$RUNNER_TEMP/torch-stdout" 2> "$RUNNER_TEMP/torch-stderr" || {
+              echo "Private Torch replay failed"
+              exit 1
+            }
+          if test -s "$RUNNER_TEMP/torch-stdout" || test -s "$RUNNER_TEMP/torch-stderr"; then
+            echo "Private Torch replay was not silent"
+            exit 1
+          fi
           cargo run --locked --offline --bin odaq -- "$RUNNER_TEMP/odaq/manifest.json" "$pin" \
             "$RUNNER_TEMP/torch.json" > "$RUNNER_TEMP/torch-summary.json"
           candidate/.venv/bin/python -I adapters/odaq/crosscheck.py "$RUNNER_TEMP"
+          cargo run --locked --offline --bin odaq -- compare \
+            "$RUNNER_TEMP/odaq/manifest.json" "$pin" "$RUNNER_TEMP/zimt/odaq.json" \
+            "$RUNNER_TEMP/torch.json" "$RUNNER_TEMP/odaq-worst.json"
+      - name: Compare CPU resonator operands with the independent native trace
+        if: inputs.full_odaq
+        run: |
+          umask 077
+          sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
+            --no-new-privs env -i HOME="$HOME" PATH="$PATH" OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 \
+            candidate/.venv/bin/python -I candidate/tools/probe_resonator.py "$RUNNER_TEMP/zimt" \
+            --difference "$RUNNER_TEMP/resonator-difference.json"

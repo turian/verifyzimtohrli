@@ -5,6 +5,8 @@ import csv
 import hashlib
 import io
 import json
+import platform
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -25,6 +27,62 @@ ROOT = "ODAQ/ODAQ_listening_test/"
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def canonical(record):
+    return (json.dumps(record, sort_keys=True, indent=2, allow_nan=False) + "\n").encode()
+
+
+def check_platform():
+    if sys.byteorder != "little" or (array("h").itemsize, array("f").itemsize) != (2, 4):
+        raise ValueError("expected little-endian PCM16 and binary32 arrays")
+
+
+def build_record(executable_sha256, banner):
+    lines = banner.decode().splitlines()
+    libraries = dict(line.split(maxsplit=1) for line in lines if line.startswith("lib"))
+    if not lines or not lines[0].startswith("ffmpeg version ") or not {
+        "libavcodec", "libavformat", "libavutil", "libswresample"
+    }.issubset(libraries):
+        raise ValueError("incomplete FFmpeg build or dependency report")
+    return {
+        "version": "odaq-decoder-v1",
+        "ffmpeg": lines[0],
+        "executable_sha256": executable_sha256,
+        "build_report_sha256": digest(banner),
+        "libraries": libraries,
+        "python": [sys.implementation.name, platform.python_version()],
+        "importer_sha256": digest(Path(__file__).read_bytes()),
+    }
+
+
+def decoder():
+    check_platform()
+    found = shutil.which("ffmpeg")
+    if not found:
+        raise ValueError("FFmpeg is required for ODAQ staging")
+    binary = Path(found).resolve(strict=True)
+    with binary.open("rb") as stream:
+        pin = hashlib.file_digest(stream, "sha256").hexdigest()
+    banner = subprocess.check_output([binary, "-version"], stderr=subprocess.DEVNULL)
+    return binary, build_record(pin, banner)
+
+
+def check_decoder(build, expected):
+    if digest(canonical(build)) != expected:
+        raise ValueError("ODAQ decoder SHA-256 mismatch")
+
+
+def receipt(build, manifest_pin):
+    return canonical({"version": "odaq-receipt-v1", "decoder": build, "manifest_sha256": manifest_pin})
+
+
+def verify_receipt(out, build, decoder_pin, manifest_pin):
+    check_decoder(build, decoder_pin)
+    if digest((out / "manifest.json").read_bytes()) != manifest_pin:
+        raise ValueError("ODAQ manifest SHA-256 mismatch")
+    if (out / "decoder.json").read_bytes() != receipt(build, manifest_pin):
+        raise ValueError("ODAQ decoder receipt mismatch")
 
 
 def checked_zip(file, expected):
@@ -61,6 +119,7 @@ def inventory(audio, bsu):
 
 
 def planar(wav):
+    check_platform()
     with wave.open(io.BytesIO(wav), "rb") as f:
         if (f.getnchannels(), f.getframerate(), f.getsampwidth()) != (2, 48000, 2):
             raise ValueError("expected stereo 48 kHz PCM16")
@@ -69,19 +128,15 @@ def planar(wav):
     if not raw or len(raw) % 4:
         raise ValueError("incomplete stereo PCM")
     counts = array("h", raw)
-    if sys.byteorder == "big":
-        counts.byteswap()
     samples = array("f", (s / 32768 for c in (0, 1) for s in counts[c::2]))
-    if sys.byteorder == "big":
-        samples.byteswap()
     return samples.tobytes()
 
 
-def decode(wav, work):
+def decode(wav, work, binary):
     # Mirror go/aio.Recode and Load. The first pass matters for float WAVs.
     source, flac = work / "input.wav", work / "audio.flac"
     source.write_bytes(wav)
-    cmd = ["ffmpeg", "-nostdin", "-loglevel", "error"]
+    cmd = [binary, "-nostdin", "-loglevel", "error"]
     subprocess.run(cmd + ["-y", "-i", source, "-vn", "-acodec", "flac", "-f", "flac", flac],
                    check=True)
     return planar(subprocess.check_output(
@@ -89,7 +144,11 @@ def decode(wav, work):
     ))
 
 
-def stage(audio, totals, out):
+def stage(audio, totals, out, decoder_pin=None):
+    binary, build = decoder()
+    if decoder_pin is None:
+        decoder_pin = digest(canonical(build))
+    check_decoder(build, decoder_pin)
     out.mkdir(mode=0o700)
     for filename in ("_detailed_license.csv", "_license_disclaimer.txt"):
         (out / filename).write_bytes(audio.read("ODAQ/" + filename))
@@ -107,7 +166,7 @@ def stage(audio, totals, out):
                 if name in files:
                     continue
                 wav = audio.read(ROOT + name)
-                pcm = decode(wav, Path(tmp))
+                pcm = decode(wav, Path(tmp), binary)
                 sha = digest(pcm)
                 (out / (sha + ".f32le")).write_bytes(pcm)
                 files[name] = (digest(wav), sha, len(pcm) // 8)
@@ -126,25 +185,44 @@ def stage(audio, totals, out):
     manifest = {
         "version": "odaq-v1-bsu", "sample_rate": 48000, "pairs": pairs,
         "odaq_sha256": ODAQ, "bsu_sha256": BSU,
-        "ffmpeg": subprocess.check_output(["ffmpeg", "-version"], text=True).splitlines()[0],
+        "ffmpeg": build["ffmpeg"],
     }
-    raw = (json.dumps(manifest, sort_keys=True, indent=2, allow_nan=False) + "\n").encode()
+    raw = canonical(manifest)
+    manifest_pin = digest(raw)
     (out / "manifest.json").write_bytes(raw)
+    (out / "decoder.json").write_bytes(receipt(build, manifest_pin))
+    verify_receipt(out, decoder()[1], decoder_pin, manifest_pin)
     print(f"{len(pairs)} trial pairs, "
           f"{len({p['reference_sha256'] for p in pairs})} distinct PCM references, "
           f"{len({(p['reference_sha256'], p['estimate_sha256']) for p in pairs})} distinct PCM pairs",
           file=sys.stderr)
-    return digest(raw)
+    return manifest_pin
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("odaq_zip", type=Path)
-    parser.add_argument("bsu_zip", type=Path)
-    parser.add_argument("output", type=Path, help="new directory outside the source tree")
+    parser.add_argument("paths", nargs="*", type=Path, help="ODAQ.zip BSU.zip NEW_PRIVATE_DIR")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--decoder-pin", action="store_true", help="print the current decoder SHA-256")
+    mode.add_argument("--verify-receipt", type=Path, metavar="PRIVATE_DIR")
+    parser.add_argument("--decoder-sha256")
+    parser.add_argument("--manifest-sha256")
     args = parser.parse_args()
-    with checked_zip(args.odaq_zip, ODAQ) as audio, checked_zip(args.bsu_zip, BSU) as bsu:
-        print(stage(audio, inventory(audio, bsu), args.output))
+    if args.decoder_pin:
+        if args.paths or args.decoder_sha256 is not None or args.manifest_sha256 is not None:
+            parser.error("--decoder-pin takes no other arguments")
+        print(digest(canonical(decoder()[1])))
+        return
+    if args.verify_receipt is not None:
+        if args.paths or not args.decoder_sha256 or not args.manifest_sha256:
+            parser.error("--verify-receipt requires --decoder-sha256 and --manifest-sha256")
+        verify_receipt(args.verify_receipt, decoder()[1], args.decoder_sha256, args.manifest_sha256)
+        return
+    if len(args.paths) != 3 or args.manifest_sha256 is not None:
+        parser.error("expected ODAQ.zip BSU.zip NEW_PRIVATE_DIR [--decoder-sha256 PIN]")
+    archive, additional, out = args.paths
+    with checked_zip(archive, ODAQ) as audio, checked_zip(additional, BSU) as bsu:
+        print(stage(audio, inventory(audio, bsu), out, args.decoder_sha256))
 
 
 if __name__ == "__main__":
