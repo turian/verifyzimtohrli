@@ -4,7 +4,7 @@ mod support;
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{fs, process::Command};
+use std::{fs, path::Path, process::Command};
 use support::Scratch;
 
 const CHECKER: &str = env!("CARGO_BIN_EXE_holdout");
@@ -21,7 +21,25 @@ if fault == 'duplicate':
     files.append(files[-1])
 if fault == 'changed':
     files[-1] = (files[-1][0], b'substituted notice')
+if fault == 'missing':
+    files.pop()
+if fault == 'unsafe':
+    files.append(('../private.wav', b'restricted control'))
+if fault == 'nul':
+    files[0] = ('LICENSE!hidden', files[0][1])
 with zipfile.ZipFile(target, 'w') if wheel else tarfile.open(target, 'w:gz') as out:
+    directories = [prefix]
+    if fault == 'unexpected-dir':
+        directories.append(prefix + 'unlisted/')
+    if fault == 'duplicate-dir':
+        directories.append(prefix)
+    for directory in directories:
+        if wheel:
+            out.writestr(directory, b'')
+        else:
+            entry = tarfile.TarInfo(directory)
+            entry.type = tarfile.DIRTYPE
+            out.addfile(entry)
     for name, data in files:
         link = fault == 'link' and name == 'LICENSE'
         if wheel:
@@ -35,6 +53,18 @@ with zipfile.ZipFile(target, 'w') if wheel else tarfile.open(target, 'w:gz') as 
             if link:
                 entry.type, entry.linkname, entry.size = tarfile.SYMTYPE, 'THIRD_PARTY_NOTICES.md', 0
             out.addfile(entry, io.BytesIO(data))
+if fault == 'nul':
+    # The writer would truncate at a NUL. Change both names after encoding.
+    raw = Path(target).read_bytes()
+    marker = (prefix + 'LICENSE!hidden').encode()
+    assert raw.count(marker) == 2
+    Path(target).write_bytes(raw.replace(marker, marker.replace(b'!', b'\0')))
+if fault == 'local-dir':
+    # The first entry is the directory. Leave its central name intact.
+    raw = Path(target).read_bytes()
+    name = prefix.encode()
+    assert raw[30:30 + len(name)] == name
+    Path(target).write_bytes(raw.replace(name, b'X' + name[1:], 1))
 "#;
 
 #[test]
@@ -73,12 +103,11 @@ fn private_archives_require_unique_regular_members_and_reviewed_notice_bytes() {
                 .unwrap();
             assert!(output.status.success(), "{output:?}");
         };
-        let probe = |checker: &str, error: Option<&str>| {
-            // Re-pin each changed archive so the membership check must run.
+        let probe = |checker: &str, path: &Path, pin: &str, error: Option<&str>| {
             let output = Command::new("python3")
                 .args(["-I", "-B", "scripts/check_permissions.py", checker])
-                .arg(&archive)
-                .arg(format!("{:x}", Sha256::digest(fs::read(&archive).unwrap())))
+                .arg(path)
+                .arg(pin)
                 .arg(&inventory)
                 .arg(&inventory_pin)
                 .output()
@@ -97,23 +126,63 @@ fn private_archives_require_unique_regular_members_and_reviewed_notice_bytes() {
         };
         pack("original");
         let original = fs::read(&archive).unwrap();
-        probe(CHECKER, None);
+        let pin = format!("{:x}", Sha256::digest(&original));
+        let baseline = || probe(CHECKER, &archive, &pin, None);
+        baseline();
         // A zero exit with the Rust check disabled gives no positive evidence.
-        probe("true", Some("private inventory check failed"));
+        probe("true", &archive, &pin, Some("private inventory check failed"));
+        baseline();
         fs::write(&inventory, b"{}").unwrap();
-        probe(CHECKER, Some("input digest mismatch"));
+        probe(CHECKER, &archive, &pin, Some("input digest mismatch"));
         fs::write(&inventory, &reviewed).unwrap();
-        probe(CHECKER, None);
+        baseline();
+
+        let renamed = scratch.0.join(format!("other-{filename}"));
+        fs::rename(&archive, &renamed).unwrap();
+        probe(CHECKER, &renamed, &pin, Some("unexpected distribution name"));
+        fs::rename(&renamed, &archive).unwrap();
+        baseline();
+
+        // The same malformed bytes must fail at different layers when pinned.
+        let damaged = b"invalid distribution";
+        fs::write(&archive, damaged).unwrap();
+        probe(CHECKER, &archive, &pin, Some("input digest mismatch"));
+        fs::write(&archive, &original).unwrap();
+        baseline();
+        fs::write(&archive, damaged).unwrap();
+        let damaged_pin = format!("{:x}", Sha256::digest(damaged));
+        probe(
+            CHECKER,
+            &archive,
+            &damaged_pin,
+            Some("unreadable archive or inventory"),
+        );
+        fs::write(&archive, &original).unwrap();
+        baseline();
+
+        let reject = |fault: &str, reason: &str| {
+            pack(fault);
+            // Re-pin each changed archive so the membership check must run.
+            let changed_pin = format!("{:x}", Sha256::digest(fs::read(&archive).unwrap()));
+            probe(CHECKER, &archive, &changed_pin, Some(reason));
+            fs::write(&archive, &original).unwrap();
+            baseline();
+        };
         for (fault, reason) in [
             ("extra", "unlisted member"),
             ("duplicate", "duplicate member"),
+            ("duplicate-dir", "duplicate member"),
+            ("unexpected-dir", "unexpected directory"),
+            ("unsafe", "invalid member path"),
             ("link", invalid),
+            ("missing", "private inventory check failed"),
             ("changed", "private inventory check failed"),
         ] {
-            pack(fault);
-            probe(CHECKER, Some(reason));
-            fs::write(&archive, &original).unwrap();
-            probe(CHECKER, None);
+            reject(fault, reason);
+        }
+        if destination == "wheel" {
+            reject("nul", "invalid ZIP member");
+            reject("local-dir", "invalid ZIP directory");
         }
     }
 }

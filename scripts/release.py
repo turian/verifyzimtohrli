@@ -117,15 +117,18 @@ def hosted_gate(ref, gate, selected_id=None):
     if run["conclusion"] in {"failure", "timed_out"}:
         return "FAIL", link
     jobs = [job for job in run["jobs"] if job["name"] == job_name]
-    if len(jobs) == 1 and jobs[0]["conclusion"] in {"failure", "timed_out"}:
+    if (len(jobs) == 1 and jobs[0]["status"] == "completed"
+            and jobs[0]["conclusion"] in {"failure", "timed_out"}):
         return "FAIL", link
     if (run["conclusion"] != "success" or len(jobs) != 1
             or (jobs[0]["status"], jobs[0]["conclusion"]) != ("completed", "success")):
         return "BLOCKED", f"incomplete {job_name} at {link}"
-    for name in steps:
-        matches = [(s["status"], s["conclusion"]) for s in jobs[0]["steps"] if s["name"] == name]
+    for step_name in steps:
+        matches = [(s["status"], s["conclusion"]) for s in jobs[0]["steps"] if s["name"] == step_name]
+        if matches in ([("completed", "failure")], [("completed", "timed_out")]):
+            return "FAIL", f"failed step {step_name!r} at {link}"
         if matches != [("completed", "success")]:
-            return "BLOCKED", f"expected one successful step {name!r} at {link}"
+            return "BLOCKED", f"expected one successful step {step_name!r} at {link}"
     return "PASS", link
 
 

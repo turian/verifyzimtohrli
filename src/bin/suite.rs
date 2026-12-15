@@ -6,12 +6,14 @@ make verify  Wait for those checks and the two native reference smoke tests.
 make check   Alias for verify.
 make deploy  Unsupported. We have no deployment path.
 
-Use a clean PR or main checkout with bakery and GitHub read access.
+Use a clean PR or main checkout with bakery, gh and GitHub read access.
 We report the existing runs for HEAD. We do not build the suite or qualify a wheel.
 Read the final suite receipt for PASS 0, FAIL 1, BLOCKED 2 or PENDING 3.
 Make maps any failed recipe to exit 2.";
 
+const FAIL: u8 = 1;
 const BLOCKED: u8 = 2;
+const PENDING: u8 = 3;
 const LABELS: [&str; 4] = ["PASS", "FAIL", "BLOCKED", "PENDING"];
 const RUNS: &str = "https://github.com/turian/verifyzimtohrli/actions/runs/";
 
@@ -46,29 +48,108 @@ fn wait(workflow: &str) -> Option<(i32, String)> {
     ))
 }
 
-fn valid_receipt(line: &str, code: i32, head: &str) -> bool {
-    let Some(label) = LABELS.get(code as usize) else {
-        return false;
-    };
+fn receipt_id<'a>(line: &'a str, code: i32, head: &str) -> Option<&'a str> {
+    let label = LABELS.get(code as usize)?;
     let prefix = format!("test-full: {label} {code} run=");
-    let Some(run) = line
-        .strip_prefix(&prefix)
-        .and_then(|s| s.strip_suffix(&format!(" sha={head}")))
-    else {
-        return false;
-    };
+    let run = line.strip_prefix(&prefix)?.strip_suffix(&format!(" sha={head}"))?;
     if run == "none" {
-        return code >= i32::from(BLOCKED);
+        return (code >= i32::from(BLOCKED)).then_some(run);
     }
-    run.strip_prefix(RUNS).is_some_and(|id| {
-        !id.is_empty() && !id.starts_with('0') && id.bytes().all(|b| b.is_ascii_digit())
-    })
+    let id = run.strip_prefix(RUNS)?;
+    (!id.is_empty() && !id.starts_with('0') && id.bytes().all(|b| b.is_ascii_digit())).then_some(id)
+}
+
+fn required(workflow: &str) -> (&'static str, &'static [&'static str]) {
+    match workflow {
+        "ci" => (
+            "Offline Rust tests and Lean model",
+            &[
+                "Run the checked-in fixtures without dependency downloads",
+                "Replay the model and reject a weaker theorem in a clean sandbox",
+            ],
+        ),
+        "Native references" => (
+            "Native reference smoke",
+            &[
+                "Check the software citation and update policy",
+                "Build pinned references and replay offline",
+                "Replay the independent synthetic corpus",
+                "Check exact repeatability in fresh native processes",
+            ],
+        ),
+        _ => unreachable!("only the two suite workflows are requested"),
+    }
+}
+
+// bakery already uses gh to find the run. Read that ID directly, without
+// selecting a different run if another workflow has since finished.
+fn details(workflow: &str, id: &str) -> Option<String> {
+    let (job, _) = required(workflow);
+    let query = format!(
+        r#"([.databaseId,.headSha,.event,.headBranch,.workflowName,.url,.attempt,.status,.conclusion] | @tsv),
+           (.jobs[] | select(.name == {job:?}) | (["job",.status,.conclusion] | @tsv),
+           (.steps[] | ["step",.name,.status,.conclusion] | @tsv))"#
+    );
+    let output = Command::new("gh")
+        .args(["run", "view", id, "-R", "turian/verifyzimtohrli", "--json",
+               "databaseId,headSha,event,headBranch,workflowName,status,conclusion,jobs,url,attempt",
+               "--jq", &query])
+        .output()
+        .ok()?;
+    output.status.success().then_some(())?;
+    String::from_utf8(output.stdout).ok()
+}
+
+fn step_status(workflow: &str, id: &str, head: &str, view: &str) -> u8 {
+    let mut lines = view.lines();
+    let fields: Vec<_> = lines.next().unwrap_or_default().split('\t').collect();
+    let [run, sha, event, branch, name, url, attempt, status, conclusion] = fields.as_slice() else {
+        return BLOCKED;
+    };
+    if *run != id || *sha != head || *name != workflow || *url != format!("{RUNS}{id}")
+        || !matches!((*event, *branch), ("push", "main") | ("pull_request", _))
+        || attempt.parse::<u64>().unwrap_or(0) == 0
+    {
+        return BLOCKED;
+    }
+    match *status {
+        "queued" | "in_progress" | "requested" | "waiting" | "pending" => return PENDING,
+        "completed" => {}
+        _ => return BLOCKED,
+    }
+    if matches!(*conclusion, "failure" | "timed_out") {
+        return FAIL;
+    }
+    // Preserve duplicates. One successful row cannot mask another occurrence.
+    let exactly_one = |prefix: &str| {
+        let mut states = lines.clone().filter_map(|line| line.strip_prefix(prefix));
+        match (states.next(), states.next()) {
+            (Some("completed\tsuccess"), None) => 0,
+            (Some("completed\tfailure" | "completed\ttimed_out"), None) => FAIL,
+            _ => BLOCKED,
+        }
+    };
+    let job = exactly_one("job\t");
+    if job != 0 {
+        return job;
+    }
+    if *conclusion != "success" {
+        return BLOCKED;
+    }
+    for step in required(workflow).1 {
+        let result = exactly_one(&format!("step\t{step}\t"));
+        if result != 0 {
+            return result;
+        }
+    }
+    0
 }
 
 fn report(
     target: &str,
     mut snapshot: impl FnMut() -> Option<String>,
     mut run: impl FnMut(&str) -> Option<(i32, String)>,
+    mut inspect: impl FnMut(&str, &str) -> Option<String>,
     mut emit: impl FnMut(&str),
 ) -> u8 {
     let Some(head) = snapshot() else {
@@ -84,12 +165,25 @@ fn report(
             break;
         };
         let line = output.strip_suffix('\n').unwrap_or(&output);
-        if !valid_receipt(line, status, &head) {
+        let Some(id) = receipt_id(line, status, &head) else {
             eprintln!("BLOCKED missing or inconsistent bakery receipt (exit {status})");
             break;
-        }
+        };
+        let checked = if status == 0 {
+            inspect(workflow, id)
+                .map(|view| step_status(workflow, id, &head, &view))
+                .unwrap_or(BLOCKED)
+        } else {
+            status as u8
+        };
         if snapshot().as_deref() != Some(&head) {
             eprintln!("BLOCKED cannot confirm the same clean checkout after waiting");
+            break;
+        }
+        if checked != status as u8 {
+            code = checked;
+            let label = LABELS[code as usize];
+            emit(&format!("steps: {label} {code} run={RUNS}{id} sha={head}"));
             break;
         }
         emit(line);
@@ -119,7 +213,7 @@ fn main() -> ExitCode {
             BLOCKED.into()
         }
         Some(target @ ("test" | "verify")) => {
-            report(target, clean_head, wait, |line| println!("{line}")).into()
+            report(target, clean_head, wait, details, |line| println!("{line}")).into()
         }
         _ => {
             eprintln!("{HELP}");
@@ -141,6 +235,16 @@ mod tests {
 
     fn receipt(id: &str) -> String {
         format!("test-full: PASS 0 run={RUNS}{id} sha={HEAD}\n")
+    }
+
+    fn finished(workflow: &str, id: &str) -> Option<String> {
+        let mut view = format!(
+            "{id}\t{HEAD}\tpush\tmain\t{workflow}\t{RUNS}{id}\t1\tcompleted\tsuccess\njob\tcompleted\tsuccess\n"
+        );
+        for step in required(workflow).1 {
+            view.push_str(&format!("step\t{step}\tcompleted\tsuccess\n"));
+        }
+        Some(view)
     }
 
     #[test]
@@ -172,6 +276,7 @@ mod tests {
                         Some((status, last.clone()))
                     }
                 },
+                finished,
                 |line| lines.push(line.to_owned()),
             );
             assert_eq!(i32::from(code), status);
@@ -213,6 +318,7 @@ mod tests {
                 "test",
                 clean,
                 |_| Some((status, output.clone())),
+                |_, _| panic!("invalid receipt reached the hosted lookup"),
                 |s| lines.push(s.to_owned()),
             );
             assert_eq!(code, BLOCKED);
@@ -222,9 +328,55 @@ mod tests {
     }
 
     #[test]
+    fn require_the_citation_step_on_the_same_run_before_emitting_pass() {
+        let native = "Native references";
+        let view = finished(native, "12").unwrap();
+        let citation = "step\tCheck the software citation and update policy\tcompleted\tsuccess\n";
+        for (evidence, expected) in [
+            (None, BLOCKED),
+            (Some(view.replace(HEAD, OTHER)), BLOCKED),
+            (Some(view.replace("push\tmain", "push\tother")), BLOCKED),
+            (Some(view.replace("push", "workflow_dispatch")), BLOCKED),
+            (Some(view.replace(native, "ci")), BLOCKED),
+            (Some(view.replace("runs/12", "runs/11")), BLOCKED),
+            (Some(view.replace(citation, "")), BLOCKED),
+            (Some(format!("{view}{citation}")), BLOCKED),
+            (Some(view.replace(citation, &citation.replace("success", "skipped"))), BLOCKED),
+            (Some(view.replace(citation, &citation.replace("success", "failure"))), FAIL),
+            (Some(view.replace("job\tcompleted\tsuccess", "job\tcompleted\tcancelled")), BLOCKED),
+            (Some(view.replace("job\tcompleted\tsuccess", "job\tcompleted\ttimed_out")), FAIL),
+            (Some(view.replace("1\tcompleted", "1\tin_progress")), PENDING),
+            (Some(view.replace("push\tmain", "pull_request\tfeature")), 0),
+            (Some(view.clone()), 0),
+        ] {
+            let mut lines = vec![];
+            let code = report(
+                "verify",
+                clean,
+                |name| Some((0, receipt(if name == "ci" { "11" } else { "12" }))),
+                |name, id| {
+                    if name == "ci" {
+                        finished(name, id)
+                    } else {
+                        assert_eq!(id, "12");
+                        evidence.clone()
+                    }
+                },
+                |line| lines.push(line.to_owned()),
+            );
+            assert_eq!(code, expected);
+            let label = LABELS[code as usize];
+            assert_eq!(lines.last().unwrap(), &format!("suite: {label} {code} target=verify sha={HEAD}"));
+            let source = if code == 0 { "test-full" } else { "steps" };
+            assert_eq!(lines[lines.len() - 2], format!("{source}: {label} {code} run={RUNS}12 sha={HEAD}"));
+            assert_eq!(lines.contains(&receipt("12").trim_end().to_owned()), code == 0);
+        }
+    }
+
+    #[test]
     fn reject_dirty_or_moved_head_and_missing_second_run() {
         assert_eq!(
-            report("verify", || None, |_| panic!("dirty checkout"), |_| {}),
+            report("verify", || None, |_| panic!("dirty checkout"), finished, |_| {}),
             BLOCKED
         );
         let mut heads = [clean(), Some(OTHER.into())].into_iter();
@@ -233,6 +385,7 @@ mod tests {
                 "verify",
                 || heads.next().unwrap(),
                 |_| Some((0, receipt("1"))),
+                finished,
                 |s| assert!(!s.contains("PASS"))
             ),
             BLOCKED
@@ -242,6 +395,7 @@ mod tests {
                 "verify",
                 clean,
                 |name| (name == "ci").then(|| (0, receipt("1"))),
+                finished,
                 |s| assert!(!s.starts_with("suite: PASS"))
             ),
             BLOCKED
