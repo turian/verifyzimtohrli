@@ -34,6 +34,25 @@ fn main() -> ExitCode {
             diff.index, diff.expected, diff.expected_word, diff.actual, diff.actual_word,
             diff.allowed_error, diff.path_margin);
     }
+    if let Some(path) = report.path_difference {
+        let operand = |pair: Option<[u32; 2]>, margin: Option<f64>| match pair {
+            None => "end".into(),
+            Some([i, j]) => format!(
+                "({i}, {j}), margin {}",
+                margin.map_or("unknown".into(), |m| m.to_string())
+            ),
+        };
+        eprintln!(
+            "{}/{} step {}: expected {} (length {}), got {} (length {})",
+            path.case,
+            path.field,
+            path.step,
+            operand(path.expected, path.expected_margin),
+            path.expected_length,
+            operand(path.actual, path.actual_margin),
+            path.actual_length
+        );
+    }
     for gap in report.gaps {
         eprintln!("{}/{} {} {:?}: {}", gap.case, gap.field, gap.side, gap.status, gap.reason);
     }

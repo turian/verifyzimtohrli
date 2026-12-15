@@ -76,6 +76,11 @@ impl Observation {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
     Protocol,
+    SweepInventory,
+    ReferenceDigest,
+    DirectionDigest,
+    GradientDigest,
+    SweepInputDigest(usize),
     UpdateInventory,
     EstimateDigest(UpdateStage),
     Shape,
@@ -250,6 +255,69 @@ pub fn probe(
     })
 }
 
+#[derive(Debug, Clone)]
+pub struct DirectionalScore {
+    /// Positive zero for the original, then a signed step for each side.
+    pub offset: f32,
+    pub estimate_sha256: String,
+    pub observation: Observation,
+}
+
+#[derive(Debug, Clone)]
+pub struct RecordedSweep {
+    pub protocol: String,
+    pub reference_sha256: String,
+    pub direction_sha256: String,
+    pub gradient_sha256: String,
+    pub rows: Vec<DirectionalScore>,
+}
+
+/// Replay one supplied channel. The verifier supplies the frozen pair,
+/// direction and nonzero requirement. The adapter supplies observations
+/// and the actual VJP, never a precomputed projection or error budget.
+pub fn replay_probe(
+    reference: &[f32],
+    x: &[f32],
+    direction: &[f32],
+    gradient: &[f32],
+    require_signal: bool,
+    sweep: &RecordedSweep,
+) -> Result<Probe, Error> {
+    if sweep.protocol != PROTOCOL_ID {
+        return Err(Error::Protocol);
+    }
+    let offsets = std::iter::once(0.0_f32).chain(STEPS.into_iter().flat_map(|h| [-h, h]));
+    if !sweep
+        .rows
+        .iter()
+        .map(|r| r.offset.to_bits())
+        .eq(offsets.map(f32::to_bits))
+    {
+        return Err(Error::SweepInventory);
+    }
+    if reference.len() != x.len() {
+        return Err(Error::Shape);
+    }
+    valid_input(reference)?;
+    if sweep.reference_sha256 != sample_digest(reference) {
+        return Err(Error::ReferenceDigest);
+    }
+    if sweep.direction_sha256 != sample_digest(direction) {
+        return Err(Error::DirectionDigest);
+    }
+    if sweep.gradient_sha256 != sample_digest(gradient) {
+        return Err(Error::GradientDigest);
+    }
+    let mut rows = sweep.rows.iter().enumerate();
+    probe(x, direction, gradient, require_signal, |input| {
+        let (i, row) = rows.next().ok_or(Error::SweepInventory)?;
+        if row.estimate_sha256 != sample_digest(input) {
+            return Err(Error::SweepInputDigest(i));
+        }
+        Ok(row.observation.clone())
+    })
+}
+
 #[derive(Debug)]
 pub struct Update {
     pub protocol: &'static str,
@@ -275,7 +343,7 @@ impl Update {
     }
 }
 
-fn estimate_digest(x: &[f32]) -> String {
+fn sample_digest(x: &[f32]) -> String {
     let mut digest = Sha256::new();
     for v in x {
         digest.update(v.to_le_bytes());
@@ -309,8 +377,8 @@ pub fn descent(
         original: evaluate(x)?.checked()?,
         control: evaluate(x)?.checked()?,
         updated: evaluate(&estimate)?.checked()?,
-        start_sha256: estimate_digest(x),
-        updated_sha256: estimate_digest(&estimate),
+        start_sha256: sample_digest(x),
+        updated_sha256: sample_digest(&estimate),
         start_peak: peak_amplitude(x),
         end_peak: peak_amplitude(&estimate),
         peak_step: x

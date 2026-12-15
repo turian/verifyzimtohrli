@@ -55,12 +55,28 @@ pub struct Difference {
     pub path_margin: Option<f64>,
 }
 
+/// A route can diverge before the first missing step. Null denotes an
+/// exhausted path, even if the buffer contains zero padding at that step.
+#[derive(Debug, Serialize)]
+pub struct PathDifference {
+    pub case: String,
+    pub field: String,
+    pub step: usize,
+    pub expected_length: usize,
+    pub actual_length: usize,
+    pub expected: Option<[u32; 2]>,
+    pub actual: Option<[u32; 2]>,
+    pub expected_margin: Option<f64>,
+    pub actual_margin: Option<f64>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Report {
     pub verdict: Verdict,
     pub detail: String,
     pub compared_words: usize,
     pub first: Option<Difference>,
+    pub path_difference: Option<PathDifference>,
     pub gaps: Vec<Gap>,
 }
 
@@ -71,6 +87,7 @@ impl Report {
             detail: detail.into(),
             compared_words: 0,
             first: None,
+            path_difference: None,
             gaps: vec![],
         }
     }
@@ -129,40 +146,115 @@ fn check_layout(id: &str, field: &str, a: &Array, b: &Array) -> Result<(), Strin
     Ok(())
 }
 
+fn is_path(name: &str) -> bool {
+    name == "path" || name.ends_with(".path")
+}
+
+fn path_difference(
+    a: &Case,
+    b: &Case,
+    name: &str,
+    left: &Array,
+    right: &Array,
+    step: usize,
+) -> PathDifference {
+    let pair = |path: &Array| {
+        (step < path.valid[0]).then(|| {
+            // Bundle validation guarantees two canonical u32 words per step.
+            [0usize, 1].map(|axis| u32::from_str_radix(&path.words[2 * step + axis], 16).unwrap())
+        })
+    };
+    let margin_name = format!("{name}_margin");
+    let margin = |case: &Case, length: usize| {
+        fields(case)
+            .find(|f| f.name == margin_name)
+            .and_then(|f| f.data.as_ref())
+            .filter(|arr| {
+                arr.axes == ["step"] && arr.origin == [0] && arr.valid == [length] && step < length
+            })
+            .and_then(|arr| arr.values().ok())
+            .map(|values| values[step])
+    };
+    PathDifference {
+        case: a.id.clone(),
+        field: name.into(),
+        step,
+        expected_length: left.valid[0],
+        actual_length: right.valid[0],
+        expected: pair(left),
+        actual: pair(right),
+        expected_margin: margin(a, left.valid[0]),
+        actual_margin: margin(b, right.valid[0]),
+    }
+}
+
 // Verify both complete inventories before reporting any numerical match.
-fn check_inventory(expected: &Bundle, actual: &Bundle) -> Result<(), String> {
+fn check_inventory(expected: &Bundle, actual: &Bundle) -> Result<(), Report> {
+    let reject = |detail: String| Report::stop(Verdict::Fail, detail);
     if expected.profile != actual.profile || expected.source_revision != actual.source_revision {
-        return Err("reference profile or revision changed".into());
+        return Err(reject("reference profile or revision changed".into()));
     }
     if expected.policy_id != actual.policy_id || expected.policy_sha256 != actual.policy_sha256 {
-        return Err("submission policy ID or digest changed".into());
+        return Err(reject("submission policy ID or digest changed".into()));
     }
     if expected.cases.len() != actual.cases.len() {
-        return Err("case count changed".into());
+        return Err(reject("case count changed".into()));
     }
     for (a, b) in expected.cases.iter().zip(&actual.cases) {
         if a.id != b.id {
-            return Err(format!("expected case {}, found {}", a.id, b.id));
+            return Err(reject(format!("expected case {}, found {}", a.id, b.id)));
         }
         let id = &a.id;
         if a.fixture.recipe != b.fixture.recipe
             || a.fixture.sample_rate != b.fixture.sample_rate
             || a.fixture.units != b.fixture.units
         {
-            return Err(format!("{id}: fixture recipe, rate or units changed"));
+            return Err(reject(format!(
+                "{id}: fixture recipe, rate or units changed"
+            )));
         }
-        check_layout(id, "fixture.reference", &a.fixture.reference, &b.fixture.reference)?;
-        check_layout(id, "fixture.estimate", &a.fixture.estimate, &b.fixture.estimate)?;
+        check_layout(
+            id,
+            "fixture.reference",
+            &a.fixture.reference,
+            &b.fixture.reference,
+        )
+        .map_err(reject)?;
+        check_layout(
+            id,
+            "fixture.estimate",
+            &a.fixture.estimate,
+            &b.fixture.estimate,
+        )
+        .map_err(reject)?;
         if a.trace.len() != b.trace.len() || a.result.len() != b.result.len() {
-            return Err(format!("{id}: changed trace or result count"));
+            return Err(reject(format!("{id}: changed trace or result count")));
         }
         for (x, y) in fields(a).zip(fields(b)) {
             if x.name != y.name || x.required != y.required {
-                return Err(format!("{id}: expected {} (required={}), found {} (required={})",
-                    x.name, x.required, y.name, y.required));
+                return Err(reject(format!(
+                    "{id}: expected {} (required={}), found {} (required={})",
+                    x.name, x.required, y.name, y.required
+                )));
             }
             if let (Some(left), Some(right)) = (&x.data, &y.data) {
-                check_layout(id, &x.name, left, right)?;
+                if let Err(detail) = check_layout(id, &x.name, left, right) {
+                    let mut report = reject(detail);
+                    if is_path(&x.name) && left.valid != right.valid {
+                        // Both bundles have passed schema validation. Count only
+                        // the common prefix of real coordinate pairs.
+                        let step = left
+                            .words
+                            .chunks_exact(2)
+                            .zip(right.words.chunks_exact(2))
+                            .take(left.valid[0].min(right.valid[0]))
+                            .take_while(|(l, r)| l == r)
+                            .count();
+                        report.path_difference =
+                            Some(path_difference(a, b, &x.name, left, right, step));
+                    }
+                    return Err(report);
+                }
             }
         }
     }
@@ -198,12 +290,13 @@ fn coordinates(mut offset: usize, shape: &[usize]) -> Vec<usize> {
 
 fn compare_array(
     report: &mut Report,
-    case: &Case,
+    cases: (&Case, &Case),
     name: &str,
     expected: &Array,
     actual: &Array,
     budget: Option<&Budget>,
 ) -> Result<(), String> {
+    let (case, submission) = cases;
     let left = expected.values()?;
     let right = actual.values()?;
     let padded = expected.valid != expected.shape;
@@ -220,17 +313,9 @@ fn compare_array(
             continue;
         }
         let index = coordinates(i, &expected.shape);
-        // A missing margin is distinct from a measured tie.
-        let path_margin = if name == "path" || name.ends_with(".path") {
-            let margin = format!("{name}_margin");
-            fields(case).find(|f| f.name == margin)
-                .and_then(|f| f.data.as_ref())
-                .filter(|a| a.axes == ["step"] && a.valid == [expected.valid[0]])
-                .and_then(|a| a.values().ok())
-                .and_then(|v| v.get(index[0]).copied())
-        } else {
-            None
-        };
+        if is_path(name) {
+            report.path_difference = Some(path_difference(case, submission, name, expected, actual, index[0]));
+        }
         report.verdict = Verdict::Fail;
         report.detail = format!("{}/{}: first differing operand", case.id, name);
         report.first = Some(Difference {
@@ -242,7 +327,7 @@ fn compare_array(
             expected: x,
             actual: y,
             allowed_error: tolerance,
-            path_margin,
+            path_margin: report.path_difference.as_ref().and_then(|p| p.expected_margin),
         });
         break;
     }
@@ -294,7 +379,7 @@ fn evaluate(expected: &Bundle, actual: &Bundle, policy: &Policy, explore: bool) 
             ("fixture.reference", &a.fixture.reference, &b.fixture.reference),
             ("fixture.estimate", &a.fixture.estimate, &b.fixture.estimate),
         ] {
-            compare_array(&mut report, a, name, x, y, None)?;
+            compare_array(&mut report, (a, b), name, x, y, None)?;
             if report.first.is_some() {
                 return Ok(report);
             }
@@ -302,7 +387,7 @@ fn evaluate(expected: &Bundle, actual: &Bundle, policy: &Policy, explore: bool) 
         for (x, y) in fields(a).zip(fields(b)) {
             if let (Some(left), Some(right)) = (&x.data, &y.data) {
                 let budget = policy.budgets.iter().find(|rule| rule.field == x.name);
-                compare_array(&mut report, a, &x.name, left, right, budget)?;
+                compare_array(&mut report, (a, b), &x.name, left, right, budget)?;
                 if report.first.is_some() {
                     return Ok(report);
                 }
@@ -349,8 +434,8 @@ pub fn compare(pin: &str, expected: &[u8], policy: &[u8], actual: &[u8], explore
         Ok(b) => b,
         Err(e) => return Report::stop(Verdict::Fail, format!("submission: {e}")),
     };
-    if let Err(e) = check_inventory(&expected, &actual) {
-        return Report::stop(Verdict::Fail, e);
+    if let Err(report) = check_inventory(&expected, &actual) {
+        return report;
     }
     evaluate(&expected, &actual, &policy, explore)
         .unwrap_or_else(|e| Report::stop(Verdict::Blocked, e))

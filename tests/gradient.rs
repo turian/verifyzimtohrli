@@ -265,3 +265,80 @@ fn rejects_missing_or_invalid_observations() {
         assert_eq!(failure, expected);
     }
 }
+
+#[test]
+fn replay_binds_both_perturbations_and_recomputes_the_directional_verdict() {
+    use verifyzimtohrli::gradient::{DirectionalScore, RecordedSweep, replay_probe};
+
+    // Exact dyadic offsets in units of 2^-11. The independent byte recipe
+    // in docs/gradient.md needs neither the verifier nor an audio library.
+    let hashes = [
+        "dc924bb9b9ec98f13ffe6c968b37b564b090ae2355295ab8f4cbef4d5dd90af4",
+        "8724de0a6aaf2d627603bbeec74a9d73b736010190774893292ab9fd8f37b7b5",
+        "f192e03be65ac2e9ed8e1b099b38262ad429613b6330757f4063049376f640b7",
+        "a53417a3863235d63d85b7186c524ac9b9b969154ebed9d1c8edc949d7b4cbb4",
+        "0c4b8db161ab15c1fdd0d271449325f32fa9c53895948d39343a074067425fa5",
+        "d2bac7d479f497c21baf2b81c7f87954769ad35da1312f69dfcb92ff0e69a314",
+        "325116facb1a3771f882ab1f1aab67c5d4bdba8418b3caf3ef152447a1a0d979",
+        "0c60ef92e2c047cad0bb1f5a480e39180f6c4db14a335794cd46b51f8ba93243",
+        "6c6558b1d9a2db58e2ebbb1a7092c0a646adf6473913b163601fcfa8b2f32380",
+    ];
+    let reference = [0.125, -0.0625, 0.0];
+    let sweep = RecordedSweep {
+        protocol: PROTOCOL_ID.into(),
+        reference_sha256: "ea94618053e3bdb72fe09428fdefe94a919ac080249b4f5cbcf8d4f10b3c0898".into(),
+        direction_sha256: "480376c6bf738a0227f2bbf2b3506b7cde209152c0ba9a9077e5527169eb292e".into(),
+        gradient_sha256: "d411227db6bb898d0654745be728a332019529892c5f936c7acb8f6187e4a9b3".into(),
+        rows: [0, -8, 8, -4, 4, -2, 2, -1, 1]
+            .into_iter()
+            .zip(hashes)
+            .map(|(n, digest)| {
+                let offset = n as f32 / 2048.0;
+                DirectionalScore {
+                    offset,
+                    estimate_sha256: digest.into(),
+                    observation: analytic(&[X[0] + offset, X[1], X[2]]).unwrap(),
+                }
+            })
+            .collect(),
+    };
+    let replay = |s: &RecordedSweep| replay_probe(&reference, &X, &EARLY, &G, true, s);
+    assert_eq!(replay(&sweep).unwrap().verdict, Verdict::Agreement);
+    for i in 0..sweep.rows.len() {
+        let mut bad = sweep.clone();
+        bad.rows[i].estimate_sha256 = hashes[(i + 1) % hashes.len()].into();
+        assert_eq!(replay(&bad).unwrap_err(), Error::SweepInputDigest(i));
+        bad.rows.remove(i);
+        assert_eq!(replay(&bad).unwrap_err(), Error::SweepInventory);
+    }
+    let mut bad = sweep.clone();
+    bad.rows.swap(1, 2);
+    assert_eq!(replay(&bad).unwrap_err(), Error::SweepInventory);
+    bad.rows.swap(1, 2);
+    bad.rows[0].offset = -0.0;
+    assert_eq!(replay(&bad).unwrap_err(), Error::SweepInventory);
+    let mut changed = sweep.clone();
+    changed.rows[8].observation.branch.scale = Scale::Unscaled;
+    assert_eq!(replay(&changed).unwrap().verdict, Verdict::BranchUnstable);
+    let mut stale = sweep.clone();
+    stale.protocol.clear();
+    assert_eq!(replay(&stale).unwrap_err(), Error::Protocol);
+    let mut stale = sweep.clone();
+    stale.reference_sha256.clear();
+    assert_eq!(replay(&stale).unwrap_err(), Error::ReferenceDigest);
+    let mut stale = sweep.clone();
+    stale.direction_sha256.clear();
+    assert_eq!(replay(&stale).unwrap_err(), Error::DirectionDigest);
+
+    // A stale gradient fails binding. A correctly hashed but detached
+    // gradient reaches the numerical check and fails there instead.
+    let detached = [0.0, 2.0, 2.0];
+    let check_detached =
+        |s: &RecordedSweep| replay_probe(&reference, &X, &EARLY, &detached, true, s);
+    assert_eq!(check_detached(&sweep).unwrap_err(), Error::GradientDigest);
+    let mut broken = sweep.clone();
+    broken.gradient_sha256 =
+        "fc039cdf723882b4c8aa5316411bd1e855338615ece66968a85da69740ba272b".into();
+    assert_eq!(check_detached(&broken).unwrap().verdict, Verdict::Mismatch);
+    assert_eq!(replay(&sweep).unwrap().verdict, Verdict::Agreement);
+}
