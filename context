@@ -38,7 +38,7 @@ def pdf(data):
     return text.decode().replace("\f", "\n\n")
 
 
-def archive(data, suffixes):
+def archive(data, suffixes=""):
     with tarfile.open(fileobj=io.BytesIO(data)) as tar:
         return "\n\n".join(
             f"===== {item.name} =====\n{tar.extractfile(item).read().decode()}"
@@ -53,42 +53,69 @@ def section(title, url, digest, render):
     return f"===== {title} =====\n{url}\nSHA-256 {digest}\n\n{text}"
 
 
+ROOT = Path(__file__).resolve().parent
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], cwd=ROOT)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--paper", action="store_true", help="arXiv v1 PDF text (needs pdftotext)")
     parser.add_argument("--latex", action="store_true", help="original TeX and bibliography")
     parser.add_argument("--core", action="store_true", help="only Google's zimtohrli.h and .cc")
     parser.add_argument("--reference", "--google", action="store_true", help="Google source and tests")
-    parser.add_argument("--all", action="store_true", help="both paper formats and full source")
+    parser.add_argument("--sources", action="store_true", help="both paper formats and full source")
+    parser.add_argument("--repo", action="store_true", help="verifier files at the local Git HEAD")
+    parser.add_argument("--all", action="store_true", help="combine --sources and --repo")
     args = parser.parse_args()
+    sources = args.sources or args.all
+    revision = None
+    if args.repo or args.all:
+        if Path(git("rev-parse", "--show-toplevel").decode().strip()).resolve() != ROOT:
+            sys.exit("Run context from the verifier checkout")
+        revision = git("rev-parse", "HEAD").decode().strip()
     parts = []
-    if args.paper or args.all:
+    if args.paper or sources:
         parts.append(section(
             "Alakuijala et al. · Zimtohrli v1 · CC BY 4.0 · extracted PDF text",
             "https://arxiv.org/pdf/2509.26133v1",
             "6c77ff65c63dd5206f4e887531d63b37829e366530332370fef3443802ebe7e5", pdf,
         ))
-    if args.latex or args.all:
+    if args.latex or sources:
         parts.append(section(
             "Alakuijala et al. · Zimtohrli v1 · CC BY 4.0 · LaTeX",
             "https://arxiv.org/src/2509.26133v1",
             "0facedb054827c86b7fe8a991697c819fb1ce564088f33ae28653421656319f5",
             lambda data: archive(data, (".tex", ".bbl", "refs.bib")),
         ))
-    if args.core or args.reference or args.all:
-        pins = Path(__file__).resolve().parent / "adapters/reference/pins.json"
-        google = json.loads(pins.read_text())["downloads"]["google"]
+    if args.core or args.reference or sources:
+        pins = "adapters/reference/pins.json"
+        raw = git("show", f"{revision}:{pins}") if revision else (ROOT / pins).read_bytes()
+        google = json.loads(raw)["downloads"]["google"]
         suffixes = ("/cpp/zimt/zimtohrli.h", "/cpp/zimt/zimtohrli.cc")
-        if args.reference or args.all:
+        if args.reference or sources:
             suffixes = (".cc", ".h", ".go", ".py", ".sh", ".cmake", "/CMakeLists.txt", "/LICENSE")
         parts.append(section(
             "Google Zimtohrli · Apache-2.0", google["url"], google["sha256"],
             lambda data: archive(data, suffixes),
         ))
-    if not parts:
+    sections = []
+    if parts:
+        sections.append(("REFERENCE MATERIAL", "\n\n".join(parts)))
+    if revision:
+        files = archive(git("archive", "--format=tar", revision))
+        sections.append((f"VERIFIER UNDER REVIEW · turian/verifyzimtohrli @ {revision}", files))
+    if not sections:
         parser.print_help()
         return
-    sys.stdout.buffer.write("\n\n".join(parts).encode())
+    output = "\n".join(
+        f"========== BEGIN {label} ==========\n\n{text}\n\n========== END {label} ==========\n"
+        for label, text in sections
+    )
+    print(f"{len(output):,} characters", file=sys.stderr)
+    sys.stdout.buffer.write(output.encode())
 
 
 if __name__ == "__main__":

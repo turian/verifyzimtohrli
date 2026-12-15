@@ -115,21 +115,26 @@ will accept portable results from other implementations as well.
 
 ## Read the sources together
 
-We use [`./context`](context) for a private audit. It prints one text stream
-with source headings and file names. We can combine flags or pipe the result
-to `pbcopy` on macOS.
+For a private audit we run [`./context --all`](context). It prints the reference
+material first, then the verifier under review, with explicit boundaries, the
+Git revision and file names. We can pipe stdout to `pbcopy` on macOS. The
+character count goes to stderr.
+
+We use `--repo` for the regular text files in the local HEAD archive, including
+docs, tests and fixtures. We omit symlinks, uncommitted edits and untracked
+files. We can add individual sources or use `--sources` for all of them.
 
 ```sh
 ./context --latex             # Read arXiv v1 before looking at Google
 ./context --paper --core      # PDF text, zimtohrli.h and zimtohrli.cc
 ./context --reference         # Google C++, Go, Python, build scripts and tests
-./context --all               # Both paper formats and the reference
+./context --repo --latex --core  # Full verifier and selected sources
 ```
 
 We check equations in the TeX when PDF extraction loses an exponent. We
 omit figures, notebooks, audio and external dependencies.
 
-We need Python 3, curl and, for PDF text, Poppler’s `pdftotext`. We check
+We use Git, Python 3, curl and, for PDF text, Poppler’s `pdftotext`. We check
 SHA-256 on every read and cache downloads in `$XDG_CACHE_HOME/verifyzimtohrli`
 (default `~/.cache/verifyzimtohrli`). We keep the output local and
 respect each source’s terms.
