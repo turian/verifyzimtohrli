@@ -28,7 +28,7 @@ The upstream source does not identify this loop as the basis for the
 README number. We use the loop as a reproducible comparison.
 
 The [hosted workflow](../.github/workflows/reference.yml) runs
-`bash scripts/profile_reference.sh "$STAGE"` on a completed native stage.
+`target/debug/profile_reference "$STAGE"` on a completed native stage.
 We link against the portable build’s objects in the pinned offline image
 and select one available logical CPU. Elapsed time has no pass threshold.
 For a host build we link the same probe against that build’s objects with
@@ -84,11 +84,12 @@ done
 
 ## Measure CPU frequency when available
 
-We run the [CPU wrapper](../scripts/profile_cpu.py) on Linux around one
+We run the [CPU wrapper](../scripts/profile_cpu.rs) on Linux around one
 command. For example, once the C++ executable has been built we run
 
 ```sh
-python3 -I -B scripts/profile_cpu.py -- ./profile_google > samples.json 2> cpu.json
+cargo build --locked --bin profile_cpu
+target/debug/profile_cpu -- ./profile_google > samples.json 2> cpu.json
 ```
 
 We retain the timing program’s stdout. The CPU record goes to stderr.

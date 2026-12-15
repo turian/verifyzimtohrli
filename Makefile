@@ -2,10 +2,17 @@
 .PHONY: help test verify check deploy
 
 # Compile only the dependency-free receipt reader. Cargo runs on the worker.
-help test verify deploy:
-	@set -eu; dir=$$(mktemp -d); trap 'rm -f "$$dir/suite"; rmdir "$$dir"' EXIT; \
-	rustc --edition=2024 src/bin/suite.rs -o "$$dir/suite"; \
-	"$$dir/suite" "$@"
+help test verify deploy: target/suite
+	@target/suite "$@"
+
+RUSTC ?= rustc
+target/suite: src/bin/suite.rs rust-toolchain.toml
+	@mkdir -p "$(@D)"
+	@$(RUSTC) --edition=2024 "$<" -o "$@"
+
+target/context: scripts/context.rs rust-toolchain.toml
+	@mkdir -p "$(@D)"
+	@$(RUSTC) --edition=2024 "$(CURDIR)/$<" -o "$@"
 
 check: verify
 
@@ -20,19 +27,15 @@ maintenance-help:
 	@echo "make check-deps checks update rules. make audit queries GitHub and OSV for advisories."
 	@echo "make cite prints BibTeX for this commit. make update-citation refreshes the citation."
 
-.PHONY: cite update-citation check-deps audit check-uv
-cite update-citation check-deps audit: check-uv
-check-uv:
-	@test "$$(uv --version | cut -d' ' -f2)" = "0.13.10" || { echo "Expected uv 0.13.10" >&2; exit 2; }
-
+.PHONY: cite update-citation check-deps audit
 cite:
-	@uv run --no-build --script scripts/citation.py --bibtex
+	@cargo run --quiet --locked --bin citation -- --bibtex
 
 update-citation:
-	@uv run --no-build --script scripts/citation.py --write
+	@cargo run --quiet --locked --bin citation -- --write
 
 check-deps:
-	@uv run --no-build --script scripts/dependencies.py
+	@cargo run --quiet --locked --bin dependencies
 
 audit:
-	@uv run --no-build --script scripts/dependencies.py --audit
+	@cargo run --quiet --locked --bin dependencies -- --audit

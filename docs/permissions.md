@@ -82,10 +82,14 @@ changes, rights and receipt redactions against the proposed destination.
 The repository owner must separately authorize any public visibility or
 external distribution. We keep unresolved entries excluded.
 
+From the repository root we run `target/debug/source-visibility check` after
+`cargo build --locked --bins`. The [visibility tool](../.github/source-visibility.rs)
+uses the GitHub CLI to read the setting without changing it.
+
 ## Check an archive before installation
 
 A duplicate member can overwrite an earlier copy during extraction. After
-[checking candidate identity](candidate.md), we run the [archive reader](../scripts/check_permissions.py)
+[checking candidate identity](candidate.md), we run the [archive reader](../scripts/check_permissions.rs)
 once per pinned wheel and sdist on a private Linux worker. We use a separate
 reviewed list for each destination in the format above. We give wheel paths
 from the ZIP root and sdist paths relative to `torchzimtohrli-0.9.0/`.
@@ -93,13 +97,13 @@ We use the archive digest from the freeze and the inventory digest from
 the rights review.
 
 ```sh
-cargo build --locked --offline --bin holdout
-python3 -I -B scripts/check_permissions.py target/debug/holdout \
+cargo build --locked --offline --bin holdout --bin check_permissions
+target/debug/check_permissions target/debug/holdout \
   "$ARCHIVE" "$ARCHIVE_SHA256" "$INVENTORY" "$INVENTORY_SHA256"
 cargo test --locked --offline --test permissions
 ```
 
-In Python we check the distribution name and both pins before reading
+In the Rust archive reader we check the distribution name and both pins before reading
 members. We reject duplicate or unsafe paths, links and unlisted files.
 We accept empty directory entries only for parents of reviewed files.
 For ZIP directories we also open the local header so that a name change
@@ -108,8 +112,8 @@ files into a fresh private directory.
 
 The [Rust `bundle` check](../src/holdout.rs) then verifies the inventory
 pin, destination, file kinds, completeness and uncompressed file hashes.
-We discard the directory after the check. An extra file fails in Python.
-A missing or changed notice reaches Rust and fails the inventory check.
+We discard the directory after the check. The reader rejects an extra file.
+A missing or changed notice fails the inventory check.
 
 In the [controls](../tests/permissions.rs) we first reject damaged bytes
 against the original archive digest. We then pin those same bytes to

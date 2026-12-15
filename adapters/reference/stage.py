@@ -130,6 +130,8 @@ def container(directory, build, fixtures=None, *, odaq=None, manifest_sha256=Non
     ]
     if build:
         command += [
+            "--mount",
+            f"type=bind,src={root / 'target/debug/build_reference'},dst=/build_reference,readonly",
             "-v",
             f"{root / 'provenance/source.json'}:/source.json:ro",
             "-v",
@@ -152,7 +154,7 @@ def container(directory, build, fixtures=None, *, odaq=None, manifest_sha256=Non
         command += ["-v", f"{odaq}:/odaq:ro"]
     command += [PINS["image"]]
     if build:
-        command += ["bash", "/adapter/build.sh"]
+        command += ["/build_reference"]
     else:
         command += [PYTHON, "-I", "-B", "/adapter/observe.py"]
         if fixtures:
@@ -188,7 +190,7 @@ if __name__ == "__main__":
         if built.returncode:
             location = root / "build-failure-line"
             step = (
-                f"build.sh line {int(location.read_text())}"
+                f"build.rs line {int(location.read_text())}"
                 if location.is_file()
                 else "container startup"
             )

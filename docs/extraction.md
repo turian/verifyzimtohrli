@@ -45,7 +45,7 @@ integer guard up to `u32::MAX`.
 
 We budget 25 minutes for the separate [hosted extraction](../.github/workflows/extraction.yml).
 With its [pinned tools](../extraction.toml) staged, we run
-`bash extraction/check.sh`. The [driver](../extraction/check_step.py)
+`target/debug/check_extraction`. The [driver](../extraction/check_step.rs)
 regenerates Lean from the original Rust, a copy with `if rd` changed to
 `if !rd`, and the restored source. On a constant 2 × 2 rank grid the
 [executable control](../extraction/replay_step.rs) starts each run at (0,0).
@@ -71,14 +71,14 @@ they use with [Comparator](../extraction/comparator.json).
 We use [Lean’s sandboxed Comparator](https://github.com/leanprover/lean4/blob/v4.36.0/src/lake/Lake/CLI/Check.lean#L515-L539)
 to export both theorem roots and their dependencies from the challenge
 and the solution. We keep the three-axiom policy for every comparison.
-The [driver](../extraction/compare_step.sh) requires [six kernel verdicts](../scripts/check_kernels.py),
+The [driver](../extraction/compare_step.rs) requires [six kernel verdicts](../scripts/check_kernels.rs),
 including nanoda, on the original and restored solution.
 
 We also tried [checking the whole imported environment](https://github.com/turian/verifyzimtohrli/actions/runs/49520210050/job/152457400886).
 That failed. Even with only the refinement as a default target,
 `lake check` saw extra axioms in unrelated Aeneas declarations,
 including `sorryAx` in `Aeneas.Data.ListN.Test.E3`. We cannot certify
-the whole backend. The independent [model check](../scripts/check_statement.sh)
+the whole backend. The independent [model check](../scripts/check_statement.rs)
 continues to run `lake check` on its complete default targets.
 
 We then add $a=b$ to the interior hypotheses. This restricts the result

@@ -18,16 +18,16 @@ application or challenge wheel. See the [source audit](../../docs/source-audit.m
 ## Reproduce on a Linux x86-64 build worker
 
 We use the [hosted job](../../.github/workflows/reference.yml) with a new
-private directory. Staging requires Python 3.11 or later, curl, GNU tar and
-Docker. The digest-pinned container has no network for compilation or scoring.
+private directory. We use the [pinned Rust toolchain](../../rust-toolchain.toml),
+Python 3.11 or later, curl, GNU tar and Docker. The digest-pinned container has no network for compilation or scoring.
 A read-only stage and isolated CPython 3.13.9 processes keep the two extensions
 named `_pyohrli` apart. We check both wrapper and extension paths and digests.
 The replay uses an already trusted stage and local image. The build manifest
 detects accidental substitution, and provides no signature for untrusted stages.
 
 ```sh
+cargo build --locked --bin build_reference
 python3 -I adapters/reference/stage.py "$RUNNER_TEMP/zimt"
-cargo fetch --locked
 cargo run --locked --offline --bin synthetic -- export "$RUNNER_TEMP/inputs"
 python3 -I adapters/reference/stage.py "$RUNNER_TEMP/zimt" --replay \
   --fixtures "$RUNNER_TEMP/inputs"
@@ -38,7 +38,7 @@ python3 -I adapters/reference/stage.py "$RUNNER_TEMP/zimt" --replay \
 python3 -I adapters/reference/repeat.py "$RUNNER_TEMP/zimt" "$RUNNER_TEMP/inputs"
 ```
 
-The first command builds and runs the smoke checks. We then replay the
+We build the tools and run the smoke checks. We then replay the
 same exported inputs in two separate processes and check the
 [repeatability records](../../docs/repeatability.md) in CI order. For a
 standalone smoke replay on an existing stage, we use

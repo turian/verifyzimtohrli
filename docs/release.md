@@ -12,7 +12,7 @@ already been evaluated upstream. We make no claim about unseen sources.
 ## Prepare
 
 ```sh
-REF=$(git rev-parse HEAD) && python3 scripts/release.py --ref "$REF" --suite-only  # clean merged checkout
+REF=$(git rev-parse HEAD) && cargo run --locked --bin release -- --ref "$REF" --suite-only  # clean merged checkout
 ```
 
 We freeze the suite revision, reference builds, [ODAQ manifest and decoder
@@ -88,7 +88,7 @@ For timing, reserve approved CCX53 and A100-SXM4 40 GB workers, save environment
 ## Decide
 
 ```sh
-python3 scripts/release.py --ref "$REF"    # optional --run pins the main ci.yml run
+cargo run --locked --bin release -- --ref "$REF"    # optional --run pins the main ci.yml run
 ```
 
 To recheck installed CPU controls we use a clean checkout at `$REF` on a
@@ -98,7 +98,7 @@ Computing both pins from the supplied files would only test self-consistency.
 
 ```sh
 cargo build --locked --offline --bin controls
-python3 scripts/release.py --ref "$REF" --cpu-replay "$DIR" "$WHEEL_SHA256" "$REPLAY_SHA256"
+cargo run --locked --bin release -- --ref "$REF" --cpu-replay "$DIR" "$WHEEL_SHA256" "$REPLAY_SHA256"
 ```
 
 We keep the replay directory private and immutable during the check. It
@@ -134,7 +134,7 @@ recipe exits to 2. Suite PASS 0 leaves wheel behavior unmeasured.
 ## Publish and verify
 
 ```sh
-make cite && python3 scripts/release.py --ref "$REF" --tag "$TAG" --suite-only
+make cite && cargo run --locked --bin release -- --ref "$REF" --tag "$TAG" --suite-only
 ```
 After review we replay the tested tag from a clean checkout with full history. We match the stable version in Cargo and its lockfile, require a dated CFF and check the hosted citation refresh. We trace the extraction workflow’s input paths back to their last first-parent change and require its successful main run with identical inputs.
 

@@ -1,0 +1,1201 @@
+//! Read exact-main CI receipts from the repository root. This never publishes.
+use serde_json::Value;
+use std::process::{Command, ExitCode, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+const REPO: &str = "turian/verifyzimtohrli";
+const V20: &str = "https://github.com/turian/verifyzimtohrli/issues/9";
+const CONTROLS: &str = "target/debug/controls";
+
+struct Gate {
+    workflow: &'static str,
+    name: &'static str,
+    job: &'static str,
+    steps: &'static [&'static str],
+}
+
+const CORE: Gate = Gate {
+    workflow: "ci.yml",
+    name: "ci",
+    job: "Offline Rust tests and Lean model",
+    steps: &[
+        "Run the checked-in fixtures without dependency downloads",
+        "Replay the model and reject a weaker theorem in a clean sandbox",
+    ],
+};
+const NATIVE: Gate = Gate {
+    workflow: "reference.yml",
+    name: "Native references",
+    job: "Native reference smoke",
+    steps: &[
+        "Check the software citation and update policy",
+        "Build pinned references and replay offline",
+        "Replay the independent synthetic corpus",
+        "Check exact repeatability in fresh native processes",
+    ],
+};
+const EXTRACTION: Gate = Gate {
+    workflow: "extraction.yml",
+    name: "Rust alignment step extraction",
+    job: "Check the extracted Rust step and its mutation in Lean",
+    steps: &["Regenerate the step and check the refinement and controls"],
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Status {
+    Pass = 0,
+    Fail = 1,
+    Blocked = 2,
+    Pending = 3,
+}
+
+use Status::*;
+
+impl Status {
+    fn label(self) -> &'static str {
+        ["PASS", "FAIL", "BLOCKED", "PENDING"][self as usize]
+    }
+}
+
+#[derive(Debug)]
+enum Error {
+    Tag(&'static str),
+    Read(&'static str),
+}
+use Error::{Read, Tag};
+
+type Result<T> = std::result::Result<T, Error>;
+type Runner<'a> = dyn FnMut(&str, &[&str]) -> Result<(i32, String)> + 'a;
+
+// Drain stdout while the child runs. Never forward private arguments or stderr.
+fn command(program: &str, args: &[&str]) -> Result<(i32, String)> {
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => Read("FileNotFoundError"),
+            std::io::ErrorKind::PermissionDenied => Read("PermissionError"),
+            _ => Read("OSError"),
+        })?;
+    let stdout = child.stdout.take().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let (send, recv) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = send.send(std::io::read_to_string(stdout));
+    });
+    loop {
+        if let Some(status) = child.try_wait().map_err(|_| Read("OSError"))? {
+            let text = recv
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .map_err(|_| Read("TimeoutExpired"))?
+                .map_err(|_| Read("UnicodeDecodeError"))?;
+            return Ok((status.code().unwrap_or(-1), text));
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(Read("TimeoutExpired"));
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn checked(run: &mut Runner, program: &str, args: &[&str]) -> Result<String> {
+    match run(program, args)? {
+        (0, text) => Ok(text),
+        _ => Err(Read("CalledProcessError")),
+    }
+}
+
+fn gh(run: &mut Runner, args: &[&str]) -> Result<Value> {
+    let mut args = args.to_vec();
+    if args[0] != "api" {
+        args.extend(["-R", REPO]);
+    }
+    json(&checked(run, "gh", &args)?)
+}
+
+fn json(text: &str) -> Result<Value> {
+    serde_json::from_str(text).map_err(|_| Read("JSONDecodeError"))
+}
+
+fn git(run: &mut Runner, args: &[&str]) -> Result<String> {
+    Ok(checked(run, "git", args)?.trim().to_owned())
+}
+
+fn sha(s: &str) -> bool {
+    s.len() == 40 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn unquote(s: &str) -> Option<&str> {
+    match s.chars().next()? {
+        q @ ('\'' | '"') => s[1..].strip_suffix(q),
+        _ => Some(s),
+    }
+}
+
+// Read the literal name/version fields in our [package] and Cargo-generated
+// [[package]] tables. Refuse ambiguous entries and multiline string contents.
+fn packages<'a>(text: &'a str, header: &str) -> Option<Vec<(&'a str, &'a str)>> {
+    let mut result = Vec::new();
+    let mut in_package = false;
+    let (mut name, mut version) = (None, None);
+    for line in text.lines() {
+        let line = line.split('#').next()?.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.contains("\"\"\"") || line.contains("'''") {
+            return None;
+        }
+        if line.starts_with('[') {
+            if in_package {
+                result.push((name.take()?, version.take()?));
+            }
+            in_package = line == header;
+            if !line.ends_with(']')
+                || (!in_package
+                    && (header == "[[package]]"
+                        || line.trim_matches(['[', ']', ' ', '\t', '"', '\'']) == "package"))
+            {
+                return None;
+            }
+        } else if in_package {
+            // Lockfile dependency arrays have one quoted item per line.
+            if line == "]" || (line.starts_with('"') && line.ends_with("\",")) {
+                continue;
+            }
+            let (key, value) = line.split_once('=')?;
+            let field = match unquote(key.trim())? {
+                "name" => &mut name,
+                "version" => &mut version,
+                _ => continue,
+            };
+            let literal = unquote(value.trim())?;
+            if literal == value.trim()
+                || literal.contains(['\\', '"', '\''])
+                || field.replace(literal).is_some()
+            {
+                return None;
+            }
+        }
+    }
+    if in_package {
+        result.push((name?, version?));
+    }
+    Some(result)
+}
+
+fn check_versions(manifest: &str, lock: &str, version: &str) -> Result<()> {
+    const MISMATCH: Error = Tag("suite and lockfile must match the tag");
+    let suite = "verifyzimtohrli";
+    let project = packages(manifest, "[package]");
+    let locked = packages(lock, "[[package]]").ok_or(MISMATCH)?;
+    if project.as_deref() != Some(&[(suite, version)][..])
+        || !locked
+            .iter()
+            .filter(|p| p.0 == suite)
+            .map(|p| p.1)
+            .eq([version])
+    {
+        return Err(MISMATCH);
+    }
+    Ok(())
+}
+
+fn check_date(cff: &str) -> Result<()> {
+    let mut dates = cff.lines().filter_map(|line| {
+        let day = unquote(line.strip_prefix("date-released: ")?)?;
+        let mut parts = day.split('-');
+        let (y, m, d) = (parts.next()?, parts.next()?, parts.next()?);
+        (parts.next().is_none()
+            && (y.len(), m.len(), d.len()) == (4, 2, 2)
+            && [y, m, d].into_iter().all(digits))
+        .then_some((y, m, d))
+    });
+    let (Some((y, m, d)), None) = (dates.next(), dates.next()) else {
+        return Err(Tag("expected a release date in CITATION.cff"));
+    };
+    let year = y.parse::<u32>().unwrap();
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let last = match m {
+        "02" if leap => 29,
+        "02" => 28,
+        "04" | "06" | "09" | "11" => 30,
+        "01" | "03" | "05" | "07" | "08" | "10" | "12" => 31,
+        _ => 0,
+    };
+    if year == 0 || !(1..=last).contains(&d.parse::<u32>().unwrap()) {
+        return Err(Tag("invalid release date in CITATION.cff"));
+    }
+    Ok(())
+}
+
+// Only this workflow's shared list of literal files and directory subtrees.
+fn extraction_inputs(workflow: &str) -> Result<Vec<&str>> {
+    let mut lines = workflow.lines().skip_while(|s| *s != "    paths: &inputs");
+    lines.next();
+    let mut paths = Vec::new();
+    while let Some(line) = lines.next() {
+        if line == "  push:"
+            && !paths.is_empty()
+            && lines.next() == Some("    branches: [main]")
+            && lines.next() == Some("    paths: *inputs")
+        {
+            return Ok(paths);
+        }
+        let path = line
+            .strip_prefix("      - ")
+            .ok_or(Tag("unrecognized extraction filter"))?;
+        let path = path.strip_suffix("/**").unwrap_or(path);
+        if path.is_empty()
+            || !path
+                .chars()
+                .all(|c| c.is_alphanumeric() || "_./-".contains(c))
+        {
+            return Err(Tag("unrecognized extraction path"));
+        }
+        paths.push(path);
+    }
+    Err(Tag("unrecognized extraction filter"))
+}
+
+fn tag_source(run: &mut Runner, revision: &str, tag: &str) -> Result<String> {
+    let version = tag.strip_prefix('v').unwrap_or(tag);
+    if version.split('.').count() != 3 || !version.split('.').all(digits) {
+        return Err(Tag("expected a stable version tag"));
+    }
+    if git(
+        run,
+        &[
+            "rev-parse",
+            "--verify",
+            &format!("refs/tags/{tag}^{{commit}}"),
+        ],
+    )? != revision
+        || git(run, &["rev-parse", "HEAD"])? != revision
+        || !git(run, &["status", "--porcelain", "--untracked-files=normal"])?.is_empty()
+    {
+        return Err(Tag("expected a clean checkout of the named tag"));
+    }
+    let mut show = |file: &str| git(run, &["show", &format!("{revision}:{file}")]);
+    check_versions(&show("Cargo.toml")?, &show("Cargo.lock")?, version)?;
+    check_date(&show("CITATION.cff")?)?;
+    let workflow = show(".github/workflows/extraction.yml")?;
+    let paths = extraction_inputs(&workflow)?;
+    let mut log = vec!["log", "--first-parent", "-1", "--format=%H", revision, "--"];
+    log.extend_from_slice(&paths);
+    let source = git(run, &log)?;
+    let mut diff = vec!["diff", "--name-only", source.as_str(), revision, "--"];
+    diff.extend_from_slice(&paths);
+    if !sha(&source) || !git(run, &diff)?.is_empty() {
+        return Err(Tag("cannot establish matching extraction inputs"));
+    }
+    Ok(source)
+}
+
+fn unique_named<'a>(items: &'a Value, name: &str) -> Result<Option<&'a Value>> {
+    let mut found = None;
+    for item in items.as_array().ok_or(Read("TypeError"))? {
+        if item.get("name").ok_or(Read("KeyError"))? == name && found.replace(item).is_some() {
+            return Ok(None);
+        }
+    }
+    Ok(found)
+}
+
+fn hosted_gate(
+    run: &mut Runner,
+    revision: &str,
+    gate: &Gate,
+    pin: Option<i128>,
+) -> Result<(Status, String)> {
+    let Gate {
+        workflow,
+        name,
+        job,
+        steps,
+    } = *gate;
+    let rows = gh(
+        run,
+        &[
+            "run",
+            "list",
+            "--branch",
+            "main",
+            "--event",
+            "push",
+            "--commit",
+            revision,
+            "--workflow",
+            workflow,
+            "--limit",
+            "1",
+            "--json",
+            "databaseId,attempt",
+        ],
+    )?;
+    let Some(row) = rows.as_array().ok_or(Read("TypeError"))?.first() else {
+        if pin.is_none()
+            && gh(run, &["api", &format!("repos/{REPO}/git/ref/heads/main")])?["object"]["sha"]
+                == revision
+        {
+            return Ok((
+                Pending,
+                format!("waiting for GitHub to create the main push run for {workflow}"),
+            ));
+        }
+        return Ok((Blocked, format!("missing main push run for {workflow}")));
+    };
+    let Some(id) = row["databaseId"].as_u64().filter(|&n| n > 0) else {
+        return Ok((Blocked, format!("invalid run ID for {workflow}")));
+    };
+    if pin.is_some_and(|pin| pin != i128::from(id)) {
+        return Ok((Blocked, format!("expected --run {id} for {workflow}")));
+    }
+    let Some(attempt) = row["attempt"].as_u64().filter(|&n| n > 0) else {
+        return Ok((Blocked, format!("invalid attempt for {workflow}")));
+    };
+    let view = gh(
+        run,
+        &[
+            "run",
+            "view",
+            &id.to_string(),
+            "--attempt",
+            &attempt.to_string(),
+            "--json",
+            "databaseId,headSha,event,headBranch,workflowName,status,conclusion,jobs,url,attempt",
+        ],
+    )?;
+    let url = format!("https://github.com/{REPO}/actions/runs/{id}");
+    let link = format!("{url}/attempts/{attempt}");
+    if view["databaseId"].as_u64() != Some(id)
+        || view["attempt"].as_u64() != Some(attempt)
+        || (view["url"] != url && view["url"] != link)
+    {
+        return Ok((Blocked, format!("inconsistent run identity for {workflow}")));
+    }
+    if view["headSha"] != revision
+        || view["event"] != "push"
+        || view["headBranch"] != "main"
+        || view["workflowName"] != name
+    {
+        return Ok((
+            Blocked,
+            format!("wrong revision, event, branch or workflow at {link}"),
+        ));
+    }
+    match view["status"].as_str() {
+        Some("queued" | "in_progress" | "requested" | "waiting" | "pending") => {
+            return Ok((Pending, link));
+        }
+        Some("completed") => (),
+        _ => return Ok((Blocked, format!("unknown run status at {link}"))),
+    }
+    let conclusion = view["conclusion"].as_str().ok_or(Read("TypeError"))?;
+    if conclusion != "success" {
+        let status = if matches!(conclusion, "failure" | "timed_out") {
+            Fail
+        } else {
+            Blocked
+        };
+        return Ok((status, format!("run concluded {conclusion} at {link}")));
+    }
+    let required = unique_named(&view["jobs"], job)?.filter(|j| j["status"] == "completed");
+    let required = match required.map(|j| (j, j["conclusion"].as_str())) {
+        Some((_, Some(reason @ ("failure" | "timed_out")))) => {
+            return Ok((Fail, format!("{job} concluded {reason} at {link}")));
+        }
+        Some((j, Some("success"))) => j,
+        _ => return Ok((Blocked, format!("incomplete {job} at {link}"))),
+    };
+    for step in steps {
+        let matched =
+            unique_named(&required["steps"], step)?.filter(|s| s["status"] == "completed");
+        match matched.and_then(|s| s["conclusion"].as_str()) {
+            Some("failure" | "timed_out") => {
+                return Ok((Fail, format!("failed step '{step}' at {link}")));
+            }
+            Some("success") => (),
+            _ => {
+                return Ok((
+                    Blocked,
+                    format!("expected one successful step '{step}' at {link}"),
+                ));
+            }
+        }
+    }
+    Ok((Pass, link))
+}
+
+fn cpu_controls(
+    run: &mut Runner,
+    revision: &str,
+    [dir, wheel, digest]: [&str; 3],
+) -> Result<Status> {
+    if git(run, &["rev-parse", "HEAD"])? != revision {
+        return Ok(Blocked);
+    }
+    let (code, text) = run(CONTROLS, &["check-replay", dir, revision, wheel, digest])?;
+    let (status, expected) = match code {
+        0 => (Pass, "MATCH"),
+        1 => (Fail, "FAIL"),
+        _ => return Ok(Blocked),
+    };
+    let evidence = json(&text)?;
+    if evidence["verifier"] != revision
+        || evidence["wheel_sha256"] != wheel
+        || evidence["receipt_sha256"] != digest
+        || evidence["cpu_controls"] != expected
+        || evidence["qualification"] != "UNMEASURED"
+        || evidence["benchmark_pairs"] != 0
+    {
+        return Ok(Blocked);
+    }
+    Ok(status)
+}
+
+#[derive(Default)]
+struct Args<'a> {
+    revision: &'a str,
+    run: Option<i128>,
+    tag: Option<&'a str>,
+    suite_only: bool,
+    cpu: Option<[&'a str; 3]>,
+}
+
+fn check(args: &Args, run: &mut Runner, stage: &mut &'static str) -> Result<Status> {
+    let revision = args.revision;
+    let mut gates = vec![(revision, &CORE, args.run), (revision, &NATIVE, None)];
+    let source;
+    if let Some(tag) = args.tag {
+        source = tag_source(run, revision, tag)?;
+        println!("tag={tag} ref={revision} extraction={source}");
+        gates.push((&source, &EXTRACTION, None));
+    }
+    for (commit, gate, pin) in gates {
+        *stage = gate.workflow;
+        let (status, evidence) = hosted_gate(run, commit, gate, pin)?;
+        println!(
+            "{} {} {evidence} ref={commit}",
+            gate.workflow,
+            status.label()
+        );
+        if status != Pass {
+            return Ok(status);
+        }
+    }
+    if let Some(cpu) = args.cpu {
+        *stage = "V20-CPU-controls";
+        let status = cpu_controls(run, revision, cpu)?;
+        let label = if status == Pass {
+            "MATCH"
+        } else {
+            status.label()
+        };
+        println!("Installed CPU controls {label} benchmark_pairs=0");
+        if status != Pass {
+            return Ok(status);
+        }
+        *stage = "V20-qualification";
+        println!(
+            "Both-device ODAQ, CUDA controls and other release evidence remain outstanding. {V20}"
+        );
+        return Ok(Blocked);
+    }
+    if args.suite_only {
+        *stage = "complete";
+        return Ok(Pass);
+    }
+    *stage = "V20";
+    println!("Exact-wheel V20 BLOCKED. Missing installed-wheel evidence. Resume at {V20}");
+    Ok(Blocked)
+}
+
+const USAGE: &str = "usage: release --ref REF [--run RUN] [--tag TAG] [--cpu-replay DIR WHEEL_SHA256 REPLAY_SHA256 | --suite-only]";
+const HELP: &str = "Read the suite's exact-main CI receipts and identify the next release handoff.
+
+  --ref REF          full merged verifier commit
+  --run RUN          pin the main ci.yml push run ID
+  --tag TAG          also replay the clean local suite tag and its applicable extraction
+  --cpu-replay DIR WHEEL_SHA256 REPLAY_SHA256
+                     recount independently pinned installed CPU controls only
+  --suite-only       report shared correctness CI only
+  -h, --help         show this help";
+
+fn parse<'a>(argv: &[&'a str]) -> std::result::Result<Option<Args<'a>>, &'static str> {
+    let mut args = Args::default();
+    let mut iter = argv.iter().copied();
+    while let Some(arg) = iter.next() {
+        let (flag, inline) = arg
+            .split_once('=')
+            .map_or((arg, None), |(k, v)| (k, Some(v)));
+        let mut next = || {
+            iter.next()
+                .filter(|s| !s.starts_with('-') || s.parse::<i128>().is_ok())
+                .ok_or("expected an argument")
+        };
+        match flag {
+            "-h" | "--help" if inline.is_none() => return Ok(None),
+            "--ref" => args.revision = inline.map_or_else(&mut next, Ok)?,
+            "--tag" => args.tag = Some(inline.map_or_else(&mut next, Ok)?),
+            "--run" => {
+                args.run = Some(
+                    inline
+                        .map_or_else(&mut next, Ok)?
+                        .parse()
+                        .map_err(|_| "--run requires an integer")?,
+                )
+            }
+            "--cpu-replay" if inline.is_none() => args.cpu = Some([next()?, next()?, next()?]),
+            "--suite-only" if inline.is_none() => args.suite_only = true,
+            _ => return Err("unrecognized argument"),
+        }
+    }
+    if args.suite_only && args.cpu.is_some() {
+        return Err("--cpu-replay and --suite-only are mutually exclusive");
+    }
+    if !sha(args.revision) {
+        return Err("--ref requires a full lowercase commit SHA");
+    }
+    Ok(Some(args))
+}
+
+fn cli(argv: &[&str], run: &mut Runner) -> (u8, String) {
+    let args = match parse(argv) {
+        Ok(Some(args)) => args,
+        Ok(None) => return (0, format!("{USAGE}\n\n{HELP}")),
+        Err(message) => {
+            eprintln!("{USAGE}\nrelease: error: {message}");
+            return (2, String::new());
+        }
+    };
+    let mut stage = "tag";
+    let status = check(&args, run, &mut stage).unwrap_or_else(|error| {
+        match error {
+            Tag(reason) => eprintln!("Tag replay blocked. {reason}"),
+            Read(kind) => eprintln!("Cannot read {stage} evidence ({kind})."),
+        }
+        Blocked
+    });
+    let scope = if stage.starts_with("V20") {
+        "exact-wheel"
+    } else if args.tag.is_some() {
+        "suite-tag"
+    } else {
+        "suite-ci"
+    };
+    let code = status as u8;
+    (
+        code,
+        format!(
+            "{scope} {} {code} ref={} stage={stage} wheel=UNMEASURED",
+            status.label(),
+            args.revision
+        ),
+    )
+}
+
+fn main() -> ExitCode {
+    let argv: Vec<_> = std::env::args().skip(1).collect();
+    let (code, line) = cli(
+        &argv.iter().map(String::as_str).collect::<Vec<_>>(),
+        &mut command,
+    );
+    if !line.is_empty() {
+        println!("{line}");
+    }
+    ExitCode::from(code)
+}
+
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod support;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+    use std::fs;
+    use std::io::{Cursor, Write};
+    use zip::{ZipWriter, write::SimpleFileOptions};
+
+    const REF: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const SOURCE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    fn receipt(gate: &Gate, id: u64, revision: &str) -> [Value; 2] {
+        let steps: Vec<_> = gate
+            .steps
+            .iter()
+            .map(|step| {
+                json!({
+                    "name":step,"status":"completed","conclusion":"success"
+                })
+            })
+            .collect();
+        [
+            json!([{"databaseId":id,"attempt":1}]),
+            json!({
+                "databaseId":id, "attempt":1, "headSha":revision, "event":"push",
+                "headBranch":"main", "workflowName":gate.name, "status":"completed",
+                "conclusion":"success", "url":format!("https://github.com/{REPO}/actions/runs/{id}"),
+                "jobs":[{"name":gate.job,"status":"completed","conclusion":"success","steps":steps}]
+            }),
+        ]
+    }
+
+    fn suite() -> Vec<Value> {
+        [receipt(&CORE, 11, REF), receipt(&NATIVE, 12, REF)].concat()
+    }
+
+    fn invoke(args: &[&str], replies: Vec<Value>, other: &mut Runner) -> (u8, String) {
+        let mut argv = vec!["--ref", REF];
+        argv.extend_from_slice(args);
+        let mut replies = replies.into_iter();
+        let result = cli(&argv, &mut |program, args| {
+            if program != "gh" {
+                return other(program, args);
+            }
+            match args[0] {
+                "api" => assert_eq!(
+                    args,
+                    ["api", "repos/turian/verifyzimtohrli/git/ref/heads/main"]
+                ),
+                "run" => {
+                    assert!(args.ends_with(&["-R", REPO]));
+                    if args[1] == "list" {
+                        assert_eq!(
+                            &args[2..7],
+                            ["--branch", "main", "--event", "push", "--commit"]
+                        );
+                        assert_eq!(
+                            args[7],
+                            if args[9] == "extraction.yml" {
+                                SOURCE
+                            } else {
+                                REF
+                            }
+                        );
+                        assert_eq!(
+                            &args[10..14],
+                            ["--limit", "1", "--json", "databaseId,attempt"]
+                        );
+                    }
+                }
+                _ => panic!("unexpected gh call"),
+            }
+            Ok((0, replies.next().expect("unexpected gh call").to_string()))
+        });
+        assert_eq!(replies.next(), None);
+        result
+    }
+
+    fn expect(args: &[&str], replies: Vec<Value>, code: u8, prefix: &str, stage: &str) {
+        let actual = invoke(args, replies, &mut |_, _| panic!("unexpected command"));
+        assert_eq!(
+            actual,
+            (
+                code,
+                format!("{prefix} {code} ref={REF} stage={stage} wheel=UNMEASURED")
+            )
+        );
+    }
+
+    #[test]
+    fn status_codes_and_first_unfinished_stage() {
+        expect(
+            &["--run", "11", "--suite-only"],
+            suite(),
+            0,
+            "suite-ci PASS",
+            "complete",
+        );
+        expect(&["--run", "11"], suite(), 2, "exact-wheel BLOCKED", "V20");
+        let [rows, mut view] = receipt(&CORE, 11, REF);
+        expect(
+            &["--run", "12"],
+            vec![rows.clone()],
+            2,
+            "suite-ci BLOCKED",
+            "ci.yml",
+        );
+        let mut failed = suite();
+        failed[3]["conclusion"] = json!("failure");
+        expect(&[], failed, 1, "suite-ci FAIL", "reference.yml");
+        for state in ["queued", "in_progress", "requested", "waiting", "pending"] {
+            view["status"] = json!(state);
+            expect(
+                &[],
+                vec![rows.clone(), view.clone()],
+                3,
+                "suite-ci PENDING",
+                "ci.yml",
+            );
+        }
+        expect(
+            &[],
+            vec![json!([]), json!({"object":{"sha":REF}})],
+            3,
+            "suite-ci PENDING",
+            "ci.yml",
+        );
+        expect(
+            &[],
+            vec![json!([]), json!({"object":{"sha":SOURCE}})],
+            2,
+            "suite-ci BLOCKED",
+            "ci.yml",
+        );
+    }
+
+    #[test]
+    fn run_pin_only_applies_to_core_before_run_creation() {
+        let args = ["--run", "11"];
+        expect(&args, vec![json!([])], 2, "suite-ci BLOCKED", "ci.yml");
+        let mut replies = receipt(&CORE, 11, REF).to_vec();
+        replies.extend([json!([]), json!({"object":{"sha":REF}})]);
+        expect(&args, replies, 3, "suite-ci PENDING", "reference.yml");
+    }
+
+    #[test]
+    fn cpu_controls_cannot_qualify_a_wheel() {
+        let (wheel, digest) = ("b".repeat(64), "c".repeat(64));
+        let args = ["--cpu-replay", "private", wheel.as_str(), digest.as_str()];
+        let good = json!({"verifier":REF,"wheel_sha256":wheel,"receipt_sha256":digest,
+            "cpu_controls":"MATCH","qualification":"UNMEASURED","benchmark_pairs":0});
+        for (exit, change, code, stage) in [
+            (0, json!({}), 2, "qualification"),
+            (1, json!({"cpu_controls":"FAIL"}), 1, "CPU-controls"),
+            (1, json!({}), 2, "CPU-controls"),
+            (0, json!({"wheel_sha256":digest}), 2, "CPU-controls"),
+            (0, json!({"receipt_sha256":wheel}), 2, "CPU-controls"),
+            (0, json!({"verifier":SOURCE}), 2, "CPU-controls"),
+            (0, json!({"qualification":"PASS"}), 2, "CPU-controls"),
+            (0, json!({"benchmark_pairs":1}), 2, "CPU-controls"),
+            (2, json!({}), 2, "CPU-controls"),
+        ] {
+            let mut reply = good.clone();
+            reply
+                .as_object_mut()
+                .unwrap()
+                .extend(change.as_object().unwrap().clone());
+            let mut called = false;
+            let actual = invoke(&args, suite(), &mut |program, argv| {
+                if program == "git" {
+                    assert_eq!(argv, ["rev-parse", "HEAD"]);
+                    return Ok((0, REF.into()));
+                }
+                assert_eq!(program, CONTROLS);
+                assert_eq!(argv, ["check-replay", "private", REF, &wheel, &digest]);
+                called = true;
+                Ok((exit, reply.to_string()))
+            });
+            assert!(called);
+            let label = if code == 1 { "FAIL" } else { "BLOCKED" };
+            assert_eq!(
+                actual,
+                (
+                    code,
+                    format!(
+                        "exact-wheel {label} {code} ref={REF} stage=V20-{stage} wheel=UNMEASURED"
+                    )
+                )
+            );
+        }
+        let result = invoke(&args, suite(), &mut |program, _| {
+            assert_eq!(program, "git");
+            Ok((0, SOURCE.into()))
+        });
+        assert!(result.1.contains("BLOCKED 2") && result.1.contains("stage=V20-CPU-controls"));
+        assert!(
+            parse(&[
+                "--ref",
+                REF,
+                "--suite-only",
+                "--cpu-replay",
+                "private",
+                &wheel,
+                &digest
+            ])
+            .is_err()
+        );
+    }
+
+    fn verdict(rows: &Value, view: &Value) -> (Status, String) {
+        let mut replies = [rows, view].into_iter();
+        let result = hosted_gate(
+            &mut |program, args| {
+                assert_eq!(program, "gh");
+                if args[1] == "view" {
+                    assert_eq!(
+                        &args[..5],
+                        [
+                            "run",
+                            "view",
+                            "11",
+                            "--attempt",
+                            &rows[0]["attempt"].to_string()
+                        ]
+                    );
+                }
+                Ok((0, replies.next().unwrap().to_string()))
+            },
+            REF,
+            &CORE,
+            Some(11),
+        )
+        .unwrap();
+        assert!(replies.next().is_none());
+        result
+    }
+
+    #[test]
+    fn rerun_evidence() {
+        let [mut rows, mut view] = receipt(&CORE, 11, REF);
+        rows[0]["attempt"] = json!(2);
+        view["attempt"] = json!(2);
+        let url = view["url"].as_str().unwrap();
+        let link = format!("{url}/attempts/2");
+        let mut failed = view["jobs"][0].clone();
+        failed["conclusion"] = json!("failure");
+        for (change, expected) in [
+            (json!({}), Pass),
+            (json!({"url":link}), Pass),
+            (json!({"attempt":1}), Blocked),
+            (json!({"url":format!("{url}/attempts/1")}), Blocked),
+            (json!({"event":"workflow_dispatch"}), Blocked),
+            (json!({"conclusion":"cancelled","jobs":[failed]}), Blocked),
+            (json!({"status":"in_progress","conclusion":""}), Pending),
+        ] {
+            let mut changed = view.clone();
+            changed
+                .as_object_mut()
+                .unwrap()
+                .extend(change.as_object().unwrap().clone());
+            let (status, evidence) = verdict(&rows, &changed);
+            assert_eq!(status, expected);
+            if matches!(status, Pass | Pending) {
+                assert_eq!(evidence, link);
+            }
+        }
+    }
+
+    #[test]
+    fn run_job_and_step_mutations() {
+        let [rows, view] = receipt(&CORE, 11, REF);
+        let job = &view["jobs"][0];
+        let steps = &job["steps"];
+        for (path, value) in [
+            ("/headSha", json!(SOURCE)),
+            ("/event", json!("pull_request")),
+            ("/headBranch", json!("other")),
+            ("/workflowName", json!("Native references")),
+            ("/databaseId", json!(12)),
+            ("/attempt", json!(0)),
+            ("/attempt", json!(true)),
+            ("/url", json!(format!("{}2", view["url"].as_str().unwrap()))),
+            ("/conclusion", json!("cancelled")),
+            ("/status", json!("unknown")),
+            ("/jobs", json!([])),
+            ("/jobs", json!([job, job])),
+            ("/jobs/0/conclusion", json!("cancelled")),
+            ("/jobs/0/steps", json!([steps[0], steps[1], steps[0]])),
+            ("/jobs/0/steps/1/conclusion", json!("skipped")),
+        ] {
+            let mut changed = view.clone();
+            *changed.pointer_mut(path).unwrap() = value;
+            assert_eq!(verdict(&rows, &changed).0, Blocked, "{path}");
+        }
+        for key in ["attempt", "databaseId"] {
+            for invalid in [json!(0), json!(-1), json!(true), json!("1"), json!(1.0)] {
+                let mut list = rows.clone();
+                list[0][key] = invalid;
+                expect(&[], vec![list], 2, "suite-ci BLOCKED", "ci.yml");
+            }
+        }
+        for reason in ["failure", "timed_out"] {
+            for path in [
+                "/conclusion",
+                "/jobs/0/conclusion",
+                "/jobs/0/steps/0/conclusion",
+            ] {
+                let mut changed = view.clone();
+                *changed.pointer_mut(path).unwrap() = json!(reason);
+                assert_eq!(verdict(&rows, &changed).0, Fail);
+            }
+        }
+        assert_eq!(verdict(&rows, &view).0, Pass);
+    }
+
+    #[test]
+    fn citation_rejection_and_restored_receipt() {
+        let mut replies = suite();
+        let steps = replies[3]["jobs"][0]["steps"].as_array_mut().unwrap();
+        let citation = steps.remove(0);
+        assert_eq!(
+            citation["name"],
+            "Check the software citation and update policy"
+        );
+        for (states, code, prefix) in [
+            (vec![], 2, "suite-ci BLOCKED"),
+            (vec!["success", "success"], 2, "suite-ci BLOCKED"),
+            (vec!["cancelled"], 2, "suite-ci BLOCKED"),
+            (vec!["skipped"], 2, "suite-ci BLOCKED"),
+            (vec!["failure"], 1, "suite-ci FAIL"),
+            (vec!["timed_out"], 1, "suite-ci FAIL"),
+            (vec!["success"], 0, "suite-ci PASS"),
+        ] {
+            let mut changed = replies.clone();
+            for state in states {
+                let mut step = citation.clone();
+                step["conclusion"] = json!(state);
+                changed[3]["jobs"][0]["steps"]
+                    .as_array_mut()
+                    .unwrap()
+                    .insert(0, step);
+            }
+            expect(
+                &["--suite-only"],
+                changed,
+                code,
+                prefix,
+                if code == 0 {
+                    "complete"
+                } else {
+                    "reference.yml"
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn receipt_readers_track_the_hosted_names() {
+        let rust = fs::read_to_string("src/bin/suite.rs").unwrap();
+        let rust = rust.split("#[cfg(test)]").next().unwrap();
+        assert!(rust.contains(&format!(
+            "for workflow in [\"{}\", \"{}\"]",
+            CORE.name, NATIVE.name
+        )));
+        assert!(rust.contains(r#"["PASS", "FAIL", "BLOCKED", "PENDING"]"#));
+        assert!(
+            fs::read_to_string("Makefile")
+                .unwrap()
+                .contains(&format!("-workflow \"{}\"", EXTRACTION.name))
+        );
+        for gate in [&CORE, &NATIVE] {
+            let (_, body) = rust.split_once(&format!("\"{}\" => (", gate.name)).unwrap();
+            let (body, _) = body.split_once("],").unwrap();
+            let names = body
+                .lines()
+                .map(str::trim)
+                .filter(|s| s.starts_with('"'))
+                .map(|s| s.trim_matches(['"', ',']));
+            assert!(names.eq(std::iter::once(gate.job).chain(gate.steps.iter().copied())));
+        }
+        for gate in [&CORE, &NATIVE, &EXTRACTION] {
+            let workflow =
+                fs::read_to_string(format!(".github/workflows/{}", gate.workflow)).unwrap();
+            let lines: Vec<_> = workflow.lines().collect();
+            assert!(lines.contains(&format!("name: {}", gate.name).as_str()));
+            assert!(lines.contains(&format!("    name: {}", gate.job).as_str()));
+            for step in gate.steps {
+                assert!(lines.contains(&format!("      - name: {step}").as_str()));
+            }
+        }
+    }
+
+    #[test]
+    fn release_tag_and_prior_extraction() {
+        let workflow = fs::read_to_string(".github/workflows/extraction.yml").unwrap();
+        let paths = extraction_inputs(&workflow).unwrap();
+        assert!(paths.contains(&"extraction") && paths.contains(&"src/alignment_step.rs"));
+        let package = "name = \"verifyzimtohrli\"\nversion = \"0.9.0\"";
+        let manifest = format!("[package]\n{package}");
+        let lock = format!("[[package]]\n{package}");
+        let replay = |key: &str, value: &str, replies: Vec<Value>| {
+            invoke(
+                &["--tag", "v0.9.0", "--suite-only"],
+                replies,
+                &mut |program, argv| {
+                    assert_eq!(program, "git");
+                    let (field, original) = match argv {
+                        ["rev-parse", "--verify", "refs/tags/v0.9.0^{commit}"] => ("tag", REF),
+                        ["rev-parse", "HEAD"] => ("HEAD", REF),
+                        ["status", "--porcelain", "--untracked-files=normal"] => ("status", ""),
+                        ["show", spec] => {
+                            let file = spec.strip_prefix(&format!("{REF}:")).unwrap();
+                            let text = match file {
+                                "Cargo.toml" => manifest.as_str(),
+                                "Cargo.lock" => lock.as_str(),
+                                "CITATION.cff" => "date-released: 2026-12-15",
+                                ".github/workflows/extraction.yml" => workflow.as_str(),
+                                _ => panic!("unexpected file"),
+                            };
+                            (file, text)
+                        }
+                        [
+                            "log",
+                            "--first-parent",
+                            "-1",
+                            "--format=%H",
+                            REF,
+                            "--",
+                            inputs @ ..,
+                        ] => {
+                            assert_eq!(inputs, paths.as_slice());
+                            ("log", SOURCE)
+                        }
+                        ["diff", "--name-only", SOURCE, REF, "--", inputs @ ..] => {
+                            assert_eq!(inputs, paths.as_slice());
+                            ("diff", "")
+                        }
+                        _ => panic!("unexpected git call {argv:?}"),
+                    };
+                    Ok((0, if key == field { value } else { original }.to_owned()))
+                },
+            )
+        };
+        for (key, value) in [
+            ("tag", SOURCE),
+            ("HEAD", SOURCE),
+            ("status", " M Cargo.lock"),
+            ("log", "short"),
+            ("diff", "src/alignment.rs"),
+            ("Cargo.toml", &manifest.replace("0.9.0", "0.9.0-dev.0")),
+            ("Cargo.lock", &lock.replace("0.9.0", "0.8.0")),
+            ("Cargo.lock", &format!("{lock}\n{lock}")),
+            ("CITATION.cff", ""),
+            ("CITATION.cff", "date-released: 2026-02-30"),
+            (
+                ".github/workflows/extraction.yml",
+                &workflow.replace("extraction/**", "extraction/*"),
+            ),
+        ] {
+            assert_eq!(
+                replay(key, value, vec![]),
+                (
+                    2,
+                    format!("suite-tag BLOCKED 2 ref={REF} stage=tag wheel=UNMEASURED")
+                ),
+                "{key}"
+            );
+        }
+        for (actual, code, status, stage) in [
+            (REF, 2, "BLOCKED", "extraction.yml"),
+            (SOURCE, 0, "PASS", "complete"),
+        ] {
+            let mut replies = suite();
+            replies.extend(receipt(&EXTRACTION, 13, actual));
+            assert_eq!(
+                replay("", "", replies),
+                (
+                    code,
+                    format!("suite-tag {status} {code} ref={REF} stage={stage} wheel=UNMEASURED")
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn tag_metadata_and_cli_refusals() {
+        let manifest = fs::read_to_string("Cargo.toml").unwrap();
+        let lock = fs::read_to_string("Cargo.lock").unwrap();
+        let project = packages(&manifest, "[package]").unwrap();
+        check_versions(&manifest, &lock, project[0].1).unwrap();
+        check_date("date-released: '2000-02-29'").unwrap();
+        check_date("date-released: \"2024-02-29\"").unwrap();
+        assert!(check_date("date-released: 1900-02-29").is_err());
+        assert!(check_date("date-released: 2024-03-01\ndate-released: 2024-03-01").is_err());
+        for args in [
+            vec![],
+            vec!["--ref", "abc"],
+            vec!["--ref", &REF.to_uppercase()],
+            vec!["--ref", REF, "--run", "bad"],
+            vec!["--ref", REF, "--cpu-replay", "dir", "wheel"],
+        ] {
+            assert!(parse(&args).is_err());
+        }
+        assert!(
+            tag_source(
+                &mut |_, _| panic!("unexpected command"),
+                REF,
+                "v0.9.0-dev.0"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn unreadable_evidence_blocks_the_current_stage() {
+        for reply in [
+            Ok((1, String::new())),
+            Ok((0, "{".into())),
+            Err(Read("TimeoutExpired")),
+        ] {
+            let mut reply = Some(reply);
+            let result = cli(&["--ref", REF], &mut |_, _| reply.take().unwrap());
+            assert_eq!(
+                result,
+                (
+                    2,
+                    format!("suite-ci BLOCKED 2 ref={REF} stage=ci.yml wheel=UNMEASURED")
+                )
+            );
+        }
+    }
+
+    // Exercise the separate archive reader via its CLI. The real holdout checker
+    // verifies the staged bytes against the independently pinned notice inventory.
+    #[test]
+    fn wheel_with_implicit_or_explicit_parents() {
+        let prefix = "torchzimtohrli-0.9.0.dist-info";
+        for explicit in [false, true] {
+            let dir = support::Scratch::new();
+            let archive = dir.0.join("torchzimtohrli-0.9.0-py3-none-any.whl");
+            let inventory = dir.0.join("inventory.json");
+            let mut list: Value =
+                serde_json::from_str(include_str!("../rights/notices.json")).unwrap();
+            list["destination"] = json!("wheel");
+            let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+            let options = SimpleFileOptions::default();
+            if explicit {
+                zip.add_directory(format!("{prefix}/"), options).unwrap();
+                zip.add_directory(format!("{prefix}/licenses/"), options)
+                    .unwrap();
+            }
+            for entry in list["files"].as_array_mut().unwrap() {
+                let file = entry["path"].as_str().unwrap();
+                let member = format!("{prefix}/licenses/{file}");
+                zip.start_file(&member, options).unwrap();
+                zip.write_all(&fs::read(file).unwrap()).unwrap();
+                entry["path"] = json!(member);
+            }
+            let reviewed = serde_json::to_vec(&list).unwrap();
+            fs::write(&inventory, &reviewed).unwrap();
+            let raw = zip.finish().unwrap().into_inner();
+            let pin = format!("{:x}", Sha256::digest(&raw));
+            fs::write(&archive, raw).unwrap();
+            let result = Command::new("target/debug/check_permissions")
+                .arg("target/debug/holdout")
+                .arg(&archive)
+                .arg(pin)
+                .arg(&inventory)
+                .arg(format!("{:x}", Sha256::digest(&reviewed)))
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{result:?}");
+            assert_eq!(result.stdout, b"Matched private wheel inventory\n");
+        }
+    }
+}

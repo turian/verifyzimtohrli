@@ -1,0 +1,608 @@
+//! Audit the Lean axiom reports for the alignment and channel models.
+
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::process::Command;
+use std::{env, fs};
+
+const MODEL: &str = "VerifyZimtohrli.lean";
+const CHANNELS: &str = "PaperChannels.lean";
+const ALLOWED: [&str; 3] = ["propext", "Classical.choice", "Quot.sound"];
+const CONFIGS: [&str; 2] = ["comparator.json", "extraction/comparator.json"];
+
+// Keep the inventories independent of both declarations and #print commands.
+const REQUIRED: &[&str] = &[
+    "VerifyZimtohrli.diagonal_priority",
+    "VerifyZimtohrli.axial_priority",
+    "VerifyZimtohrli.choose_spec",
+    "VerifyZimtohrli.preferred_unique",
+    "VerifyZimtohrli.interior_step",
+    "VerifyZimtohrli.step_unique",
+    "VerifyZimtohrli.step_bounds",
+    "VerifyZimtohrli.walk_bounds",
+    "VerifyZimtohrli.walk_exists",
+    "VerifyZimtohrli.from_origin",
+    "VerifyZimtohrli.route_unique",
+    "VerifyZimtohrli.route_walk",
+    "VerifyZimtohrli.runWalk_route",
+    "VerifyZimtohrli.runWalk_spec",
+    "VerifyZimtohrli.zero_fuel_rejected",
+    "VerifyZimtohrli.fuel_required",
+    "VerifyZimtohrli.tie_mutation",
+    "VerifyZimtohrli.forced_tail_rejected",
+];
+const CHANNEL_CLAIMS: &[&str] = &[
+    "PaperChannels.rms_mean_gap",
+    "PaperChannels.duplicated_channel",
+    "PaperChannels.unequal_channels",
+];
+
+type Audit<T> = Result<T, String>;
+
+fn read(path: &Path) -> Audit<String> {
+    fs::read_to_string(path)
+        .map(|s| s.replace("\r\n", "\n").replace('\r', "\n"))
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn require_rejection<T>(result: Audit<T>, reason: &str) -> Audit<()> {
+    match result {
+        Err(error) if error == reason => Ok(()),
+        Err(error) => Err(error),
+        Ok(_) => Err(format!("negative control passed unexpectedly: {reason}")),
+    }
+}
+
+// In valid JSON each colon outside a string denotes one object member.
+// Decoding to Value loses members only for duplicate keys, even when the
+// keys use different escapes or occur in objects nested inside arrays.
+fn members(valid_json: &str) -> usize {
+    let mut quoted = false;
+    let mut count = 0;
+    let mut bytes = valid_json.bytes();
+    while let Some(b) = bytes.next() {
+        match b {
+            b'\\' => {
+                bytes.next();
+            }
+            b'"' => quoted = !quoted,
+            b':' if !quoted => count += 1,
+            _ => {}
+        }
+    }
+    count
+}
+
+const POLICY_ERROR: &str = "expected exactly the three standard axioms";
+
+fn check_config(name: &str, raw: &str) -> Audit<Value> {
+    let config: Value = serde_json::from_str(raw).map_err(|e| format!("{name}: {e}"))?;
+    if members(raw) != members(&config.to_string()) {
+        return Err(format!("{name}: duplicate Comparator key"));
+    }
+    if !config["permitted_axioms"].as_array().is_some_and(|names| {
+        names.len() == ALLOWED.len()
+            && ALLOWED
+                .iter()
+                .all(|&a| names.iter().any(|v| v.as_str() == Some(a)))
+    }) {
+        return Err(format!("{name}: {POLICY_ERROR}"));
+    }
+    Ok(config)
+}
+
+fn config_controls(name: &str, raw: &str, mut config: Value) -> Audit<()> {
+    let [a, b, c] = &config["permitted_axioms"].as_array().unwrap()[..] else {
+        unreachable!("validated axiom list")
+    };
+    let as_object: serde_json::Map<_, _> = ALLOWED
+        .iter()
+        .map(|&key| (key.to_owned(), Value::Null))
+        .collect();
+    let changes = [
+        json!([a, b]),
+        json!([a, b, c, "sorryAx"]),
+        json!([a, b, c, a]),
+        json!([a, b, "sorryAx"]),
+        Value::Object(as_object),
+    ];
+    for altered in changes {
+        config["permitted_axioms"] = altered;
+        require_rejection(
+            check_config(name, &config.to_string()),
+            &format!("{name}: {POLICY_ERROR}"),
+        )?;
+    }
+    // A last-key-wins decoder would still see the original policy.
+    let duplicate = raw.replacen('{', r#"{"permitted_axioms":["sorryAx"],"#, 1);
+    require_rejection(
+        check_config(name, &duplicate),
+        &format!("{name}: duplicate Comparator key"),
+    )?;
+    check_config(name, raw)?;
+    println!("{name}: rejected 6 policy changes and rechecked the original");
+    Ok(())
+}
+
+fn check_configs(staged: Option<&Path>) -> Audit<()> {
+    // Comparator runs in a disposable directory. Always audit the checkout
+    // as well, resolving only the staged path against the caller's directory.
+    for name in CONFIGS {
+        let raw = read(&Path::new(env!("CARGO_MANIFEST_DIR")).join(name))?;
+        let config = check_config(name, &raw)?;
+        if staged.is_none() {
+            config_controls(name, &raw, config)?;
+        }
+    }
+    if let Some(path) = staged {
+        check_config(&format!("staged {}", path.display()), &read(path)?)?;
+    }
+    Ok(())
+}
+
+fn word(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '\'')
+}
+
+fn name_char(c: char) -> bool {
+    word(c) || c == '.'
+}
+
+// Return the length in bytes of a non-code token at the cursor.
+fn noncode(s: &str, boundary: bool) -> Audit<usize> {
+    if s.starts_with("--") {
+        return Ok(s.find('\n').unwrap_or(s.len()));
+    }
+    if s.starts_with("/-") {
+        let mut depth = 1;
+        let mut end = 2;
+        while depth > 0 {
+            let rest = &s[end..];
+            if rest.starts_with("/-") {
+                depth += 1;
+                end += 2;
+            } else if rest.starts_with("-/") {
+                depth -= 1;
+                end += 2;
+            } else {
+                end += rest
+                    .chars()
+                    .next()
+                    .ok_or("unterminated Lean comment")?
+                    .len_utf8();
+            }
+        }
+        return Ok(end);
+    }
+    if s.starts_with('«') {
+        return Ok(s.find('»').map_or(0, |i| i + '»'.len_utf8()));
+    }
+    if boundary && let Some(rest) = s.strip_prefix('r') {
+        let hashes = rest.len() - rest.trim_start_matches('#').len();
+        if let Some(body) = rest[hashes..].strip_prefix('"') {
+            let closing = format!("\"{}", &rest[..hashes]);
+            if let Some(pos) = body.find(&closing) {
+                return Ok(s.len() - body.len() + pos + closing.len());
+            }
+        }
+    }
+    if boundary && let Some(rest) = s.strip_prefix('\'') {
+        let mut chars = rest.chars();
+        match chars.next() {
+            None | Some('\'' | '\n') => return Ok(0),
+            Some('\\') => {
+                chars.next();
+            }
+            _ => {}
+        }
+        if chars.next() == Some('\'') {
+            return Ok(s.len() - chars.as_str().len());
+        }
+    }
+    if let Some(rest) = s.strip_prefix('"') {
+        let mut chars = rest.chars();
+        while let Some(c) = chars.next() {
+            if c == '"' {
+                return Ok(s.len() - chars.as_str().len());
+            }
+            if c == '\\' {
+                chars.next();
+            }
+        }
+    }
+    Ok(0)
+}
+
+/// Mask comments, quoted identifiers and literals without moving Lean positions.
+pub fn code_only(mut text: &str) -> Audit<String> {
+    let mut code = String::with_capacity(text.len());
+    let mut boundary = true;
+    while let Some(c) = text.chars().next() {
+        let n = noncode(text, boundary)?;
+        if n == 0 {
+            code.push(c);
+            boundary = !word(c);
+            text = &text[c.len_utf8()..];
+        } else {
+            code.extend(text[..n].chars().map(|c| if c == '\n' { c } else { ' ' }));
+            boundary = true;
+            text = &text[n..];
+        }
+    }
+    Ok(code)
+}
+
+fn short(name: &str) -> &str {
+    name.rsplit('.').next().unwrap()
+}
+
+type Commands = BTreeMap<(u64, u64), String>;
+const CHANGED: &str = "review changed theorem inventory";
+
+fn inventory(text: &str, required: &[&str]) -> Audit<Commands> {
+    let code = code_only(text)?;
+    // Match after modifiers, retaining primes and repeated short names.
+    let mut declared = Vec::new();
+    for (i, keyword) in code.match_indices("theorem") {
+        let rest = &code[i + keyword.len()..];
+        if !code[..i].ends_with(word) && !rest.starts_with(word) {
+            let name = rest.trim_start().split(|c| !name_char(c)).next().unwrap();
+            declared.push(name);
+        }
+    }
+    let mut expected: Vec<_> = required.iter().map(|name| short(name)).collect();
+    expected.sort_unstable();
+    declared.sort_unstable();
+    if declared != expected {
+        return Err(CHANGED.into());
+    }
+    let mut commands = Commands::new();
+    for (i, line) in code.split('\n').enumerate() {
+        let mut fields = line.split_whitespace();
+        if let (Some("#print"), Some("axioms"), Some(name), None) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+            && name.chars().all(name_char)
+        {
+            let column = line.chars().take_while(|c| c.is_whitespace()).count();
+            commands.insert((i as u64 + 1, column as u64), name.to_owned());
+        }
+    }
+    Ok(commands)
+}
+
+fn report(data: &str) -> Option<(&str, Option<&str>)> {
+    let (name, tail) = data
+        .trim_end_matches('\n')
+        .strip_prefix('\'')?
+        .split_once("' ")?;
+    if name.is_empty() || !name.chars().all(name_char) {
+        return None;
+    }
+    if tail == "does not depend on any axioms" {
+        return Some((name, None));
+    }
+    let deps = tail
+        .strip_prefix("depends on axioms: [")?
+        .strip_suffix(']')?;
+    if deps.is_empty() || deps.contains(']') {
+        return None;
+    }
+    Some((name, Some(deps)))
+}
+
+fn names<'a>(items: impl Iterator<Item = &'a str>) -> String {
+    let quoted: Vec<_> = items.map(|s| format!("'{s}'")).collect();
+    format!("[{}]", quoted.join(", "))
+}
+
+/// Bind each report to its source, command position and independent inventory.
+pub fn check(source: &Path, messages: &[Value], required: &[&str]) -> Audit<()> {
+    let mut commands = inventory(&read(source)?, required)?;
+    let source = source.canonicalize().map_err(|e| e.to_string())?;
+    let mut missing: BTreeSet<_> = required.iter().copied().collect();
+    for message in messages {
+        let file = message["fileName"]
+            .as_str()
+            .and_then(|s| fs::canonicalize(s).ok());
+        if message["severity"] != "information" || file.as_ref() != Some(&source) {
+            return Err("unexpected Lean diagnostic source or severity".into());
+        }
+        let (name, dependencies) = message["data"]
+            .as_str()
+            .and_then(report)
+            .ok_or_else(|| format!("unrecognized Lean report: {}", message["data"]))?;
+        if !missing.remove(name) {
+            return Err(format!("duplicate or unexpected theorem: {name}"));
+        }
+        let pos = &message["pos"];
+        let target = pos["line"]
+            .as_u64()
+            .zip(pos["column"].as_u64())
+            .and_then(|key| commands.remove(&key));
+        if target.as_deref() != Some(name) && target.as_deref() != Some(short(name)) {
+            return Err(format!("{name}: report outside its #print axioms command"));
+        }
+        if let Some(deps) = dependencies {
+            let forbidden: BTreeSet<_> =
+                deps.split(", ").filter(|s| !ALLOWED.contains(s)).collect();
+            if !forbidden.is_empty() {
+                return Err(format!(
+                    "{name}: forbidden axioms {}",
+                    names(forbidden.into_iter())
+                ));
+            }
+        }
+    }
+    if !missing.is_empty() {
+        return Err(format!(
+            "missing Lean reports: {}",
+            names(missing.into_iter())
+        ));
+    }
+    if !commands.is_empty() {
+        return Err(format!("unmatched Lean commands: {:?}", commands.keys()));
+    }
+    Ok(())
+}
+
+fn lean(source: &Path, full_names: bool) -> Audit<Vec<Value>> {
+    let out = Command::new("lake")
+        .args(["env", "lean", "--json", "-DwarningAsError=true"])
+        .arg(format!("-Dpp.fullNames={full_names}"))
+        .arg(source)
+        .output()
+        .map_err(|e| format!("lake env lean: {e}"))?;
+    if !out.status.success() {
+        eprint!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        return Err(format!(
+            "Lean failed for {}: {}",
+            source.display(),
+            out.status
+        ));
+    }
+    // Include diagnostics written to stderr in the same strict audit.
+    let mut messages = Vec::new();
+    for bytes in [out.stdout, out.stderr] {
+        let output = String::from_utf8(bytes).map_err(|e| e.to_string())?;
+        for line in output.lines().filter(|s| !s.trim().is_empty()) {
+            messages
+                .push(serde_json::from_str(line).map_err(|e| format!("Lean JSON: {e}: {line}"))?);
+        }
+    }
+    Ok(messages)
+}
+
+fn check_inventory() -> Audit<()> {
+    inventory(
+        r###"
+  @[simp] theorem attributed' : True := trivial
+private theorem hidden : True := trivial
+  protected theorem visible : True := trivial
+/- /- theorem nested -/ theorem outer -/
+-- theorem commented
+#eval "theorem quoted"
+#eval '"'
+#eval r##"a " theorem raw "# theorem stillRaw"##
+"###,
+        &["Audit.attributed'", "Audit.hidden", "Audit.visible"],
+    )?;
+    for (path, required, name) in [
+        (MODEL, REQUIRED, "runWalk_spec"),
+        (CHANNELS, CHANNEL_CLAIMS, "unequal_channels"),
+    ] {
+        let source = read(Path::new(path))?;
+        inventory(&source, required)?;
+        for altered in [
+            format!("{source}\n  private theorem unexpected' : True := trivial\n"),
+            source.replace(name, &format!("{name}'")),
+        ] {
+            require_rejection(inventory(&altered, required), CHANGED)?;
+        }
+        inventory(&source, required)?;
+    }
+    Ok(())
+}
+
+fn proof_controls(control: &Path) -> Audit<()> {
+    let required = &["Audit.probe"];
+    let probe = "import VerifyZimtohrli
+open VerifyZimtohrli
+namespace Audit
+axiom extra : True
+theorem probe : True ∧ (∀ d r e, Preferred d r e (choose d r e)) :=
+  ⟨extra, choose_spec⟩
+end Audit
+#print axioms Audit.probe
+";
+    // Each probe must elaborate and produce the specific rejection.
+    fs::write(control, probe).map_err(|e| e.to_string())?;
+    require_rejection(
+        check(control, &lean(control, true)?, required),
+        "Audit.probe: forbidden axioms ['Audit.extra']",
+    )?;
+
+    let collision = "import Std
+namespace Audit
+axiom propext : True
+theorem probe : True := Audit.propext
+#print axioms probe
+end Audit
+";
+    fs::write(control, collision).map_err(|e| e.to_string())?;
+    // Measure the short rendering separately. Only full names can authorize a proof.
+    let messages = lean(control, false)?;
+    let printed = match messages.as_slice() {
+        [m] => m["data"]
+            .as_str()
+            .and_then(|s| report(s.trim_end()))
+            .and_then(|(_, deps)| deps),
+        _ => None,
+    };
+    let Some(dep @ ("propext" | "Audit.propext")) = printed else {
+        return Err("expected one short-name collision report".into());
+    };
+    let matches = if ALLOWED.contains(&dep) {
+        "True"
+    } else {
+        "False"
+    };
+    println!(
+        "With pp.fullNames=false, Audit.propext prints as {dep} (matches an allowed name: {matches})"
+    );
+    require_rejection(
+        check(control, &lean(control, true)?, required),
+        "Audit.probe: forbidden axioms ['Audit.propext']",
+    )?;
+
+    let fake = r#"#eval IO.println "'Audit.probe' does not depend on any axioms""#;
+    fs::write(control, probe.replace("#print axioms Audit.probe", fake))
+        .map_err(|e| e.to_string())?;
+    require_rejection(
+        check(control, &lean(control, true)?, required),
+        "Audit.probe: report outside its #print axioms command",
+    )
+}
+
+fn audit() -> Audit<()> {
+    check_configs(None)?;
+    check_inventory()?;
+    let model = Path::new(MODEL);
+    let channels = Path::new(CHANNELS);
+    let messages = lean(model, true)?;
+    check(model, &messages, REQUIRED)?;
+    let channel_messages = lean(channels, true)?;
+    check(channels, &channel_messages, CHANNEL_CLAIMS)?;
+    for m in messages.iter().chain(&channel_messages) {
+        println!("{}", m["data"].as_str().unwrap());
+    }
+    let mut incomplete = messages.clone();
+    incomplete.retain(|m| {
+        !m["data"]
+            .as_str()
+            .unwrap()
+            .starts_with("'VerifyZimtohrli.from_origin' ")
+    });
+    require_rejection(
+        check(model, &incomplete, REQUIRED),
+        "missing Lean reports: ['VerifyZimtohrli.from_origin']",
+    )?;
+
+    let scratch = format!("Audit{}", std::process::id());
+    fs::create_dir(&scratch).map_err(|e| format!("{scratch}: {e}"))?;
+    let result = proof_controls(&Path::new(&scratch).join("Control.lean"));
+    fs::remove_dir_all(&scratch).map_err(|e| format!("{scratch}: {e}"))?;
+    result?;
+
+    check(model, &messages, REQUIRED)?;
+    check(channels, &channel_messages, CHANNEL_CLAIMS)?;
+    let total = messages.len() + channel_messages.len();
+    println!(
+        "Audited {total} Lean theorems. Rejected extra and shadowed axioms, missing and fake reports."
+    );
+    Ok(())
+}
+
+fn main() -> std::process::ExitCode {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    let result = match args.as_slice() {
+        [] => audit(),
+        [flag, path] if flag == "--check-config" => check_configs(Some(Path::new(path))),
+        _ => Err("usage: check_axioms [--check-config STAGED_CONFIG]".into()),
+    };
+    if let Err(error) = result {
+        eprintln!("{error}");
+        return std::process::ExitCode::FAILURE;
+    }
+    std::process::ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audit_repository_policies_and_mutations() {
+        check_configs(None).unwrap();
+        check_configs(Some(Path::new("extraction/comparator.json"))).unwrap();
+    }
+
+    #[test]
+    fn reject_duplicate_keys_even_inside_unrelated_arrays() {
+        let raw = r#"{"permitted_axioms":["Quot.sound","propext","Classical.choice"],
+                     "extra":[{"k":"a\":b\u003a"}]}"#;
+        check_config("test", raw).unwrap();
+        let repeated = raw.replace(r#""k":"#, r#""\u006b":0,"k":"#);
+        require_rejection(
+            check_config("test", &repeated),
+            "test: duplicate Comparator key",
+        )
+        .unwrap();
+        assert!(check_config("test", &raw.replace("\"propext\"", "false")).is_err());
+    }
+
+    #[test]
+    fn preserve_positions_and_declaration_counts() {
+        check_inventory().unwrap();
+        let code = "theorem x' : True := trivial\n/-α-/  #print axioms A.x'\n«theorem fake»";
+        let commands = inventory(code, &["A.x'"]).unwrap();
+        assert_eq!(commands[&(2, 7)], "A.x'");
+        assert!(inventory(&format!("{code}\ntheorem x' : True := trivial"), &["A.x'"]).is_err());
+        assert!(code_only("/- /- -/").is_err());
+    }
+
+    #[test]
+    fn require_complete_reports() {
+        assert_eq!(
+            report("'A.x'' depends on axioms: [Quot.sound, propext]\n"),
+            Some(("A.x'", Some("Quot.sound, propext")))
+        );
+        assert_eq!(
+            report("'A.x' does not depend on any axioms"),
+            Some(("A.x", None))
+        );
+        assert!(report("'A.x' depends on axioms: []").is_none());
+        assert!(report("'A.x' depends on axioms: [propext] extra").is_none());
+    }
+
+    #[test]
+    fn bind_reports_to_source_severity_command_and_claim() {
+        let source = Path::new(CHANNELS);
+        let text = read(source).unwrap();
+        let messages: Vec<_> = CHANNEL_CLAIMS.iter().map(|name| {
+            let command = format!("#print axioms {}", short(name));
+            let line = text.lines().position(|s| s == command).unwrap() + 1;
+            json!({"fileName":CHANNELS, "severity":"information", "pos":{"line":line,"column":0},
+                "data":format!("'{name}' does not depend on any axioms\n")})
+        }).collect();
+        let verify = |messages: &[Value]| check(source, messages, CHANNEL_CLAIMS);
+        verify(&messages).unwrap();
+        assert!(verify(&messages[1..]).is_err());
+        let mut duplicate = messages.clone();
+        duplicate.push(messages[0].clone());
+        assert!(verify(&duplicate).is_err());
+        for (field, value) in [
+            ("fileName", json!(MODEL)),
+            ("severity", json!("warning")),
+            ("pos", messages[1]["pos"].clone()),
+            (
+                "data",
+                json!("'PaperChannels.rms_mean_gap' depends on axioms: [Audit.propext]"),
+            ),
+            (
+                "data",
+                json!("'PaperChannels.rms_mean_gap' depends on axioms: []"),
+            ),
+            ("data", json!("'Audit.other' does not depend on any axioms")),
+        ] {
+            let mut altered = messages.clone();
+            altered[0][field] = value;
+            assert!(verify(&altered).is_err(), "{field}");
+        }
+        verify(&messages).unwrap();
+    }
+}
