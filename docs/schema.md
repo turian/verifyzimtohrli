@@ -90,6 +90,7 @@ On a staged build worker we run the [independent Rust producer](../src/bin/wire_
 It constructs the JSON directly without importing the verification codec.
 
 ```sh
+(
 set -eu
 out=$(mktemp -d)
 trap 'rm -f "$out/transpose.json" "$out/hash.json" "$out/duplicate.json" && rmdir "$out"' EXIT
@@ -99,6 +100,7 @@ do
   cargo run --locked --offline --bin wire_example -- -fault "$fault" > "$out/$fault.json"
   sha256sum "$out/$fault.json"
 done
+)
 ```
 
 The [offline integration test](../tests/schema.rs) compares the complete

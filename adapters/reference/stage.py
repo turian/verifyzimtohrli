@@ -5,6 +5,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -200,6 +201,16 @@ if __name__ == "__main__":
         root, build=False, fixtures=cases, odaq=odaq, manifest_sha256=args.manifest_sha256
     )
     with (root / "observe.log").open("wb") as log:
+        if args.replay:
+            verified = subprocess.run(
+                [sys.executable, "-I", "-B", HERE / "dispatch.py", "--check", root],
+                stdout=log,
+                stderr=log,
+                check=False,
+            )
+            if verified.returncode:
+                detail = diagnostic(root / "observe.log")
+                raise SystemExit(f"Retained build check failed ({detail}), see private observe.log")
         result = subprocess.run(
             command,
             stdout=subprocess.PIPE,

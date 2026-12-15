@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import struct
 import sys
 from pathlib import Path
@@ -34,7 +35,9 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def load(path, expected_sha256=None):
+def load_hashed(path, expected_sha256=None):
+    """Return the digest of the same bytes that supplied the decoded object."""
+
     def unique(pairs):
         data = dict(pairs)
         if len(data) != len(pairs):
@@ -42,11 +45,14 @@ def load(path, expected_sha256=None):
         return data
 
     raw = path.read_bytes()
+    sha256 = hashlib.sha256(raw).hexdigest()
     if expected_sha256 is not None:
-        require(
-            hashlib.sha256(raw).hexdigest() == expected_sha256, "synthetic-v1 inventory SHA-256"
-        )
-    return json.loads(raw, object_pairs_hook=unique)
+        require(sha256 == expected_sha256, "synthetic-v1 inventory SHA-256")
+    return json.loads(raw, object_pairs_hook=unique), sha256
+
+
+def load(path, expected_sha256=None):
+    return load_hashed(path, expected_sha256)[0]
 
 
 def require(condition, label):
@@ -62,8 +68,47 @@ def exact(actual, expected, label):
     require(encode(actual) == encode(expected), label)
 
 
+def input_channels(case, fixture):
+    """Validate the layout as well as the planar bytes before splitting channels."""
+    name = case["id"]
+    channels, n = case["shape"]
+    roles = ("reference", "estimate")
+    exact(
+        {k: v for k, v in fixture.items() if k not in roles},
+        {"recipe": "synthetic-v1/" + name, "sample_rate": 48000, "units": "normalized"},
+        name + " input metadata",
+    )
+    pair = [{"id": name, "channel": i, "samples": n} for i in range(channels)]
+    for role in roles:
+        array = fixture[role]
+        key = role + "_sha256"
+        exact(
+            {k: v for k, v in array.items() if k != "words"},
+            {
+                "shape": case["shape"],
+                "valid": case["shape"],
+                "axes": ["channel", "sample"],
+                "origin": [0, 0],
+                "dtype": "f32",
+                "sha256": case[key],
+            },
+            f"{name} {role} layout or digest",
+        )
+        words = array["words"]
+        require(
+            isinstance(words, list)
+            and len(words) == channels * n
+            and all(isinstance(w, str) and re.fullmatch("[0-9a-f]{8}", w) for w in words),
+            f"{name} {role} words",
+        )
+        raw = b"".join(struct.pack("<I", int(word, 16)) for word in words)
+        require(hashlib.sha256(raw).hexdigest() == case[key], f"{name} {role} bytes")
+        for i, row in enumerate(pair):
+            row[key] = hashlib.sha256(raw[4 * n * i : 4 * n * (i + 1)]).hexdigest()
+    return pair
+
+
 def inputs(directory):
-    """Derive channel digests from full planar hashes, including right channels."""
     inventory = load(INVENTORY, INVENTORY_SHA256)
     require(len(inventory) == len({c["id"] for c in inventory}) == 129, "synthetic-v1 pair count")
     require(
@@ -72,24 +117,7 @@ def inputs(directory):
     )
     rows = []
     for case in inventory:
-        name = case["id"]
-        channels, n = case["shape"]
-        fixture = load(directory / (name + ".json"))
-        require(fixture["recipe"] == "synthetic-v1/" + name, name + " recipe")
-        pair = [{"id": name, "channel": i, "samples": n} for i in range(channels)]
-        for role in ("reference", "estimate"):
-            array = fixture[role]
-            raw = b"".join(struct.pack("<I", int(word, 16)) for word in array["words"])
-            key = role + "_sha256"
-            require(
-                len(raw) == 4 * n * channels
-                and array["shape"] == case["shape"]
-                and hashlib.sha256(raw).hexdigest() == case[key] == array["sha256"],
-                f"{name} {role} bytes",
-            )
-            for i, row in enumerate(pair):
-                row[key] = hashlib.sha256(raw[4 * n * i : 4 * n * (i + 1)]).hexdigest()
-        rows.extend(pair)
+        rows.extend(input_channels(case, load(directory / (case["id"] + ".json"))))
     require(len(rows) == 154, "synthetic-v1 channel count")
     return rows
 
@@ -97,7 +125,8 @@ def inputs(directory):
 def metadata(stage):
     smoke = load(stage / "smoke.json")
     built = load(stage / "built.json")
-    exact(built["inputs"], load(HERE / "pins.json"), "build inputs")
+    pins, pins_sha256 = load_hashed(HERE / "pins.json")
+    exact(built["inputs"], pins, "build inputs")
     exact(built["native"], digest(stage / "native"), "native binary")
     exact(built["google_dispatch"], "Highway static SSE2", "Google dispatch")
     exact(built["challenge_dispatch"], "UNMEASURED", "challenge dispatch")
@@ -139,7 +168,7 @@ def metadata(stage):
         exact(smoke["profiles"][profile]["numpy"], "2.5.5", profile + " numpy")
         exact(smoke["profiles"][profile]["exit_status"], 0, profile + " exit")
         del smoke["profiles"][profile]["rows"]
-    return smoke
+    return smoke, pins_sha256
 
 
 def word(value, location):
@@ -171,15 +200,14 @@ def score_digest(profile, rows):
     return hashlib.sha256(json.dumps(payload, separators=(",", ":")).encode("ascii")).hexdigest()
 
 
-def baseline_scope(report, runner):
+def baseline_scope(report, runner, pins_sha256):
     # metadata() already checks the ABI, compiler, dispatch, libraries and sample format.
     return (
         runner.get("GITHUB_ACTIONS") == "true"
         and runner.get("RUNNER_OS") == "Linux"
         and runner.get("RUNNER_ARCH") == "X64"
         and report["os"].startswith("Linux-")
-        and digest(HERE / "pins.json") == BASELINE_PINS
-        and SCORE_VERSION == "synthetic-scores-v1"
+        and pins_sha256 == BASELINE_PINS
     )
 
 
@@ -235,10 +263,13 @@ def main(stage, directory):
     first, second = stage / "first.json", stage / "fixtures.json"
     (stage / "repeat.json").unlink(missing_ok=True)
     require(not first.samefile(second), "same receipt file")
-    baseline = load(first)
-    result = compare(baseline, load(second), metadata(stage), inputs(directory))
+    baseline, first_sha256 = load_hashed(first)
+    replay, second_sha256 = load_hashed(second)
+    expected, pins_sha256 = metadata(stage)
+    result = compare(baseline, replay, expected, inputs(directory))
     check_coverage(result["profiles"])
-    result["receipt_sha256"] = [digest(first), digest(second)]
+    result["receipt_sha256"] = [first_sha256, second_sha256]
+    result["pins_sha256"] = pins_sha256
     result["inventory_sha256"] = INVENTORY_SHA256
     result["baseline_revision"] = BASELINE_REVISION
     if result["first_difference"] is None:
@@ -246,7 +277,7 @@ def main(stage, directory):
         scores = {p: score_digest(p, baseline["profiles"][p]["rows"]) for p in PROFILES}
         for profile, stats in result["profiles"].items():
             stats["score_sha256"] = scores[profile]
-        result["cross_run"] = cross_run(scores, baseline_scope(baseline, os.environ))
+        result["cross_run"] = cross_run(scores, baseline_scope(baseline, os.environ, pins_sha256))
     else:
         result["cross_run"] = {"status": "SKIPPED", "reason": "fresh processes differed"}
     status = result["cross_run"]["status"]

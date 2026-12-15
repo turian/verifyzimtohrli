@@ -8,6 +8,11 @@ import sys
 from pathlib import Path
 
 SOURCE = Path("cpp/zimt/zimtohrli.cc")
+HERE = Path(__file__).resolve().parent
+# The build mounts the checkout's inventory read-only. Never obtain it from the stage.
+PROVENANCE = (
+    Path("/source.json") if HERE == Path("/adapter") else HERE.parents[1] / "provenance/source.json"
+)
 
 
 def digest(path):
@@ -45,7 +50,7 @@ def compare(extension, probe):
         raise ValueError("expected the pinned SSE2 target")
 
 
-def check_sealed(stage):
+def check_sealed(stage, *, provenance=PROVENANCE):
     """Bind both dispatch observations to the files sealed for scoring."""
     built = json.loads((stage / "built.json").read_text())
     receipt = json.loads((stage / "dispatch.json").read_text())
@@ -78,6 +83,10 @@ def check_sealed(stage):
     for path in (source / SOURCE, obj.with_suffix(".ii"), obj):
         if digest(path) != hashes.get(path.name):
             raise ValueError(f"{path.name}: retained file differs from dispatch digest")
+
+    upstream = json.loads(provenance.read_text())["google"]["files"][SOURCE.as_posix()]
+    if hashes[SOURCE.name] != upstream:
+        raise ValueError(f"google_latest: {SOURCE.name} differs from upstream pin")
 
     for name, sha in expected.items():
         # Change one hex digit while preserving the digest format and the files.

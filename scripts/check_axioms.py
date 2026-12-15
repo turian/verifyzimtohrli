@@ -1,5 +1,6 @@
 """Check the complete Lean 4.25.2 axiom report for the alignment model."""
 
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -19,19 +20,62 @@ REQUIRED = {
     )
 }
 REPORT = re.compile(
-    r"'([^']+)' (?:does not depend on any axioms|depends on axioms: \[([^\]]+)\])"
+    r"'([\w.']+)' (?:does not depend on any axioms|depends on axioms: \[([^\]]+)\])"
 )
+NONCODE = re.compile(r'/-|--[^\n]*|"(?:\\.|[^"\\])*"|«[^»]*»', re.DOTALL)
+BLOCK = re.compile(r"/-|-/")
+PRINT = re.compile(r"\s*(#print)\s+axioms\s+([\w.']+)\s*")
 
 
-def check(lines, required):
+def code_only(text):
+    """Mask nested comments, strings and quoted identifiers without moving tokens."""
+    chars = list(text)
+    end = 0
+    while token := NONCODE.search(text, end):
+        end = token.end()
+        if token[0] == "/-":
+            depth = 1
+            while depth:
+                marker = BLOCK.search(text, end)
+                if marker is None:
+                    raise ValueError("unterminated Lean comment")
+                depth += 1 if marker[0] == "/-" else -1
+                end = marker.end()
+        chars[token.start():end] = re.sub(r"[^\n]", " ", text[token.start():end])
+    return "".join(chars)
+
+
+def inventory(text, required):
+    code = code_only(text)
+    # Look for the keyword wherever the declaration modifiers place it.
+    # Keep primes and multiplicity, including a repeated short name.
+    declared = re.findall(r"(?<![\w'])theorem(?![\w'])\s*([\w.']*)", code)
+    if sorted(declared) != sorted(name.rsplit(".", 1)[-1] for name in required):
+        raise ValueError("review changed alignment theorem inventory")
+    return {
+        (number, command.start(1)): command[2]
+        for number, row in enumerate(code.split("\n"), 1)
+        if (command := PRINT.fullmatch(row))
+    }
+
+
+def check(source, messages, required):
+    commands = inventory(source.read_text(), required)
     seen = set()
-    for line in lines:
-        match = REPORT.fullmatch(line)
+    for message in messages:
+        if (message["severity"] != "information"
+                or Path(message["fileName"]).resolve() != source.resolve()):
+            raise ValueError("unexpected Lean diagnostic source or severity")
+        match = REPORT.fullmatch(message["data"].rstrip("\n"))
         if not match:
-            raise ValueError(f"unrecognized Lean report: {line!r}")
+            raise ValueError(f"unrecognized Lean report: {message['data']!r}")
         name, dependencies = match.groups()
         if name in seen or name not in required:
             raise ValueError(f"duplicate or unexpected theorem: {name}")
+        pos = message["pos"]
+        target = commands.pop((pos["line"], pos["column"]), None)
+        if target not in (name, name.rsplit(".", 1)[-1]):
+            raise ValueError(f"{name}: report outside its #print axioms command")
         seen.add(name)
         if dependencies:
             forbidden = set(dependencies.split(", ")) - ALLOWED
@@ -39,22 +83,24 @@ def check(lines, required):
                 raise ValueError(f"{name}: forbidden axioms {sorted(forbidden)}")
     if seen != required:
         raise ValueError(f"missing Lean reports: {sorted(required - seen)}")
+    if commands:
+        raise ValueError(f"unmatched Lean commands: {sorted(commands)}")
 
 
 def lean(source):
     result = subprocess.run(
-        ["lake", "env", "lean", "-DwarningAsError=true", str(source)],
+        ["lake", "env", "lean", "--json", "-DwarningAsError=true", str(source)],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
     )
     if result.returncode:
         print(result.stdout, end="")
         result.check_returncode()
-    return [line for line in result.stdout.splitlines() if line.strip()]
+    return [json.loads(line) for line in result.stdout.split("\n") if line.strip()]
 
 
-def require_rejection(lines, required, reason):
+def require_rejection(source, messages, required, reason):
     try:
-        check(lines, required)
+        check(source, messages, required)
     except ValueError as error:
         if str(error) != reason:
             raise
@@ -63,23 +109,30 @@ def require_rejection(lines, required, reason):
 
 
 def main():
-    # A new named theorem in the model must also receive an audit entry.
-    declared = re.findall(r"^theorem\s+(\w+)", MODEL.read_text(), re.MULTILINE)
-    if {f"VerifyZimtohrli.{name}" for name in declared} != REQUIRED:
-        raise ValueError("review changed alignment theorem inventory")
+    # Exercise the source scanner separately from elaboration. None of the
+    # theorem names in comments or strings should contribute to this list.
+    inventory("""
+  @[simp] theorem attributed' : True := trivial
+private theorem hidden : True := trivial
+  protected theorem visible : True := trivial
+/- /- theorem nested -/ theorem outer -/
+-- theorem commented
+#eval "theorem quoted"
+""", {"Audit.attributed'", "Audit.hidden", "Audit.visible"})
 
-    lines = lean(MODEL)
-    print(*lines, sep="\n")
-    check(lines, REQUIRED)
+    messages = lean(MODEL)
+    check(MODEL, messages, REQUIRED)
+    for message in messages:
+        print(message["data"])
     missing = "VerifyZimtohrli.from_origin"
-    incomplete = [line for line in lines if not line.startswith(f"'{missing}' ")]
-    require_rejection(incomplete, REQUIRED, f"missing Lean reports: {[missing]}")
+    incomplete = [m for m in messages if not m["data"].startswith(f"'{missing}' ")]
+    require_rejection(MODEL, incomplete, REQUIRED, f"missing Lean reports: {[missing]}")
 
     # Import the actual built proof and add one assumption in an isolated
     # module. A compiler failure or missing report does not count as rejection.
     with tempfile.TemporaryDirectory(dir=".", prefix="Audit") as scratch:
         control = Path(scratch) / "Control.lean"
-        control.write_text("""import VerifyZimtohrli
+        probe = """import VerifyZimtohrli
 open VerifyZimtohrli
 namespace Audit
 axiom extra : True
@@ -87,12 +140,20 @@ theorem probe : True ∧ (∀ d r e, Preferred d r e (choose d r e)) :=
   ⟨extra, choose_spec⟩
 #print axioms probe
 end Audit
-""")
+"""
+        control.write_text(probe)
         require_rejection(
-            lean(control), {"Audit.probe"}, "Audit.probe: forbidden axioms ['Audit.extra']"
+            control, lean(control), {"Audit.probe"}, "Audit.probe: forbidden axioms ['Audit.extra']"
         )
-    check(lines, REQUIRED)
-    print(f"Audited {len(lines)} Lean theorems. Rejected extra axiom and missing report.")
+        # A line of plausible prose from #eval has the right name but wrong origin.
+        fake = '''#eval IO.println "'Audit.probe' does not depend on any axioms"'''
+        control.write_text(probe.replace("#print axioms probe", fake))
+        require_rejection(
+            control, lean(control), {"Audit.probe"},
+            "Audit.probe: report outside its #print axioms command",
+        )
+    check(MODEL, messages, REQUIRED)
+    print(f"Audited {len(messages)} Lean theorems. Rejected extra axiom, missing and fake reports.")
 
 
 if __name__ == "__main__":
