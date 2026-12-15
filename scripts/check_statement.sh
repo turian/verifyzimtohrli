@@ -12,6 +12,7 @@ source_file=VerifyZimtohrli.lean
 cp lean-toolchain lakefile.toml lake-manifest.json comparator.json Challenge.lean "$work/"
 cp PaperChannels.lean "$source_file" "$work/"
 cd "$work"
+python3 -IB "$repo/scripts/check_axioms.py" --check-config comparator.json
 
 replay() {
     lake check
