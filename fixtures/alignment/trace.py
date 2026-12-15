@@ -427,6 +427,7 @@ def check_near_tie():
     restored = probe("--near-tie")
     if restored.stdout != baseline.stdout or restored.stderr != baseline.stderr:
         raise ValueError("V09: restoring binary64 comparisons changed the result or trace")
+    Path("/stage/near-tie.jsonl").write_bytes(baseline.stderr)
     print(first, "(binary32 comparison, unchanged similarity, restored)")
 
 

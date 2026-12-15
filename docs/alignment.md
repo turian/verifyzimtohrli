@@ -199,6 +199,27 @@ and trace byte for byte. This control uses supplied features and a
 chosen NSIM window. It makes no claim about waveform reachability or
 the installed scorer.
 
+## Does the checked wheel preserve this choice?
+
+After restoration we retain the validated observer trace privately as
+`near-tie.jsonl`. The [isolated CPU replay](../scripts/run_controls.sh)
+uses the [wheel verifier](../scripts/verify_wheel.py) to run the
+[challenge](../scripts/challenge_walk.py). We put the samples in band zero
+and pad each frame with 127 zeros. We require the complete rolling path
+and the diagnostic path to agree with the native route and compare all
+nine binary64 prefix costs exactly, including the borders.
+
+We then round A through binary16. Only $2^{-56}$ changes, to zero.
+We require only the prefix at (2,1) to change, falling to the value at
+(1,2). The final pair must switch to (2,1). We repeat the original check
+afterward. This tests supplied features independently of waveform scoring.
+
+For a separate CUDA run we can pass `--device cuda` with the same trace.
+The [pinned implementation](https://github.com/turian/torchzimtohrli/blob/ab993d7fcab82636fcd91c2506a2b3d87a6e8cda/src/torchzimtohrli/_alignment.py#L208-L236)
+requires 128 bands for fused dispatch. We require one fused call per walk
+and replay its input grid with auditing enabled. CPU success gives no
+CUDA evidence.
+
 ## Which other substitutions can we detect?
 
 We enumerate 689 binary interior grids with each dimension from one
