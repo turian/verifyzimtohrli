@@ -128,6 +128,17 @@ print(json.dumps(report))
     );
     fs::write(root.join("candidate"), duplicate_key).unwrap();
     reject_file(&repeat, "candidate format");
+    for pointer in ["/environment", "/rows/153", "/comparison"] {
+        let mut extra = cpu.clone();
+        extra.pointer_mut(pointer).unwrap()["private_field"] = json!("private/value");
+        reject(&repeat, &extra, "candidate format");
+    }
+    let mut extra = cpu.clone();
+    extra["comparison"]["channel_differences"] = json!([{
+        "id":"first-1", "channel":0, "native_word":"00000000",
+        "candidate_word":"80000000", "absolute_error":0.0, "private_field":"private/value"
+    }]);
+    reject(&repeat, &extra, "candidate format");
     let mut stale = repeat.clone();
     stale["receipt_sha256"][1] = json!("private/path");
     reject(&stale, &cpu, "native repeatability receipt");
@@ -165,10 +176,10 @@ print(json.dumps(report))
 #[test]
 fn installed_check_reads_regular_python_files_without_importing_them() {
     let root = Scratch::new();
-    let check = |reason: &str| {
+    let check = |dir: &std::path::Path, reason: &str| {
         let out = Command::new(env!("CARGO_BIN_EXE_controls"))
             .arg("check-installed")
-            .arg(&root.0)
+            .arg(dir)
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(2));
@@ -176,11 +187,69 @@ fn installed_check_reads_regular_python_files_without_importing_them() {
         assert_eq!(out.stderr, format!("BLOCKED {reason}\n").as_bytes());
     };
     fs::write(root.0.join("unexpected.py"), b"raise RuntimeError").unwrap();
-    check("installed module hashes");
+    check(&root.0, "installed module hashes");
+    for file in [
+        "metric.pyc",
+        "metric.abi3.so",
+        "metric.cpython-313-x86_64-linux-gnu.so",
+    ] {
+        fs::write(root.0.join(file), b"private").unwrap();
+        check(&root.0, "installed module files");
+        fs::remove_file(root.0.join(file)).unwrap();
+    }
+    for directory in ["__pycache__", "metric", "metric.py"] {
+        fs::create_dir(root.0.join(directory)).unwrap();
+        check(&root.0, "installed module files");
+        fs::remove_dir(root.0.join(directory)).unwrap();
+    }
     #[cfg(unix)]
     {
+        let links = Scratch::new();
+        let linked = links.0.join("torchzimtohrli");
+        std::os::unix::fs::symlink(&root.0, &linked).unwrap();
+        check(&linked, "installed module files");
+        check(&linked.join(""), "installed module files");
         std::os::unix::fs::symlink("unexpected.py", root.0.join("metric.py")).unwrap();
-        check("installed module files");
+        check(&root.0, "installed module files");
+        fs::remove_file(root.0.join("metric.py")).unwrap();
+    }
+    check(&root.0, "installed module hashes");
+}
+
+#[test]
+#[ignore = "requires the pinned CPU installation"]
+fn challenge_installed_import_and_restore() {
+    let source = "candidate/.venv/lib/python3.13/site-packages/torchzimtohrli";
+    let scratch = Scratch::new();
+    for entry in fs::read_dir(source).unwrap() {
+        let entry = entry.unwrap();
+        assert!(entry.file_type().unwrap().is_file());
+        fs::copy(entry.path(), scratch.0.join(entry.file_name())).unwrap();
+    }
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_controls"))
+            .arg("check-installed")
+            .arg(&scratch.0)
+            .output()
+            .unwrap()
+    };
+    let clean = run();
+    assert!(clean.status.success());
+    assert!(!clean.stdout.is_empty());
+    for name in ["metric.abi3.so", "metric.pyc"] {
+        let file = scratch.0.join(name);
+        fs::write(&file, b"private").unwrap();
+        let changed = run();
+        assert_eq!(changed.status.code(), Some(2));
+        assert!(changed.stdout.is_empty());
+        assert_eq!(
+            changed.stderr.as_slice(),
+            b"BLOCKED installed module files\n"
+        );
+        fs::remove_file(file).unwrap();
+        let restored = run();
+        assert!(restored.status.success());
+        assert_eq!(restored.stdout, clean.stdout);
     }
 }
 

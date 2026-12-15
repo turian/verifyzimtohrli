@@ -18,6 +18,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import stage
 
 
+# Metadata-only stand-ins for the two published archive members. Exercise
+# the same file and digest checks as the full study with independent pins.
+NOTICES = {
+    "_detailed_license.csv": b"test.wav;;;;;generated\n",
+    "_license_disclaimer.txt": b"generated control\n",
+}
+NOTICE_PINS = {name: stage.digest(data) for name, data in NOTICES.items()}
+
+
 class Study(unittest.TestCase):
     def test_pool_people_keep_anchors_and_distinct_trials(self):
         def trial(name, vote):
@@ -44,6 +53,7 @@ class Study(unittest.TestCase):
         ):
             stage.planar(buf.getvalue())
 
+    @patch.object(stage, "NOTICES", NOTICE_PINS)
     def test_receipt_requires_both_independent_pins_and_the_current_build(self):
         banner = (b"ffmpeg version example\nconfiguration: --example\n"
                   b"libavcodec  60.1 / 60.1\nlibavformat 60.2 / 60.2\n"
@@ -59,8 +69,27 @@ class Study(unittest.TestCase):
             pin = stage.digest(manifest.read_bytes())
             receipt.write_bytes(stage.receipt(build, pin))
             original = receipt.read_bytes()
+            for name, data in NOTICES.items():
+                (root / name).write_bytes(data)
             self.assertEqual(json.loads(original)["version"], "odaq-receipt-v1")
             stage.verify_receipt(root, build, decoder_pin, pin)
+
+            for name, data in NOTICES.items():
+                path = root / name
+                path.unlink()
+                with self.assertRaisesRegex(ValueError, "missing or changed ODAQ notice"):
+                    stage.verify_receipt(root, build, decoder_pin, pin)
+                copy = root / "copy"
+                copy.write_bytes(data)
+                path.symlink_to(copy)
+                with self.assertRaisesRegex(ValueError, "missing or changed ODAQ notice"):
+                    stage.verify_receipt(root, build, decoder_pin, pin)
+                path.unlink()
+                path.write_bytes(data + b" ")
+                with self.assertRaisesRegex(ValueError, "missing or changed ODAQ notice"):
+                    stage.verify_receipt(root, build, decoder_pin, pin)
+                path.write_bytes(data)
+                stage.verify_receipt(root, build, decoder_pin, pin)
 
             for changed in (
                 stage.build_record("b" * 64, banner),
@@ -108,6 +137,7 @@ class Study(unittest.TestCase):
             self.assertEqual("Hosted ODAQ controls cannot skip" in result.stderr, status == 1)
 
     @unittest.skipUnless(shutil.which("ffmpeg"), "two-pass control needs FFmpeg")
+    @patch.object(stage, "NOTICES", NOTICE_PINS)
     def test_two_pass_control_preserves_the_shared_manifest(self):
         wav = io.BytesIO()
         with wave.open(wav, "wb") as stream:
@@ -129,8 +159,8 @@ class Study(unittest.TestCase):
             )
             expected = struct.pack("<f", 0) * 512 + struct.pack("<f", -1 / 32768) * 512
             self.assertNotEqual(stage.planar(direct), expected)
-            archive.writestr("ODAQ/_detailed_license.csv", "test.wav;;;;;generated\n")
-            archive.writestr("ODAQ/_license_disclaimer.txt", "generated control\n")
+            for name, data in NOTICES.items():
+                archive.writestr("ODAQ/" + name, data)
             for name in ("reference.wav", "copy.wav"):
                 archive.writestr(stage.ROOT + "trial_test/" + name, wav.getvalue())
             archive.writestr(stage.ROOT + "trial_test/float.wav", floating)

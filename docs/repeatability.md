@@ -91,14 +91,33 @@ smallest nonzero residual. We compare the high parts first, then the
 residuals, keeping the first maximum. For example, 1 and $1+2^{-149}$
 both round to 1. The second gap has a positive residual.
 
-The `binary32-gaps/1` summary uses zero-based input rows. We count a
-zero sign change in `changed` and `first_difference` alone. Missing
-differences and locations of zero maxima are `null`. Exit 0 means the
-measurement completed. Empty, malformed or nonfinite input exits 2
-without a partial summary. We test these [controls](../tests/repeatability.rs)
-with `cargo test --locked --offline --test repeatability`. We retain input
-provenance and alignment separately. The diagnostic sets no tolerance
-and leaves the existing repeatability decisions unchanged.
+We report both `rounded_max_abs_at`, the first maximum using the
+binary64 subtraction in the native and CPU repeat reports, and
+`max_abs_at`, the first maximum using the exact gaps. For the public
+pair above they agree. For `3f800000 00000001` followed by
+`00000000 3f800000`, both rounded gaps are 1. The exact first gap is
+$1-2^{-149}$, so only the second row attains the exact maximum.
+This can change our choice of witness. Both comparisons still detect
+unequal input words. We leave the repeatability gates unchanged.
+
+The `binary32-gaps/1` summary uses zero-based input rows. We retain the
+first unequal pair in input order in `first_words`, even if a later
+difference dominates both maxima. A sign change between zeros counts in
+`changed` and can set `first_difference` and `first_words`. Its absolute
+and ULP gaps are zero. We write a zero rounding residual as positive
+zero, regardless of the input signs. Missing differences and locations
+of zero maxima are `null`. We keep the output private for private inputs.
+
+Exit 0 means the measurement completed. Empty, malformed or nonfinite
+input exits 2 without a partial summary. We run the
+[command controls](../tests/repeatability.rs) and the
+[arithmetic check](../src/bin/repeatability.rs) with
+`cargo test --locked --offline --bin repeatability --test repeatability`.
+We check 144 pairs of signed boundary values, three published examples
+and 4,096 deterministic finite pairs. We express both operands and both
+reported terms over the common denominator $2^{149}$ and check the
+difference of their numerators by integer carries. We retain input
+provenance and alignment separately. The diagnostic sets no tolerance.
 
 ## Can a change repeat exactly?
 

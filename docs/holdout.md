@@ -14,6 +14,13 @@ or count a clean recording alone. We use the [version 2 inventory](confirmation.
 to check the provider mapping, both original files, both PCM files and
 the corresponding permission records.
 
+We also compare each verified PCM pair against the hash-pinned
+[synthetic inventory](synthetic.md). A match in either order fails
+staging, including in development. Renaming a case, changing its
+container or swapping the two roles cannot make it a real benchmark
+pair. Matching just one waveform does not establish a pair match.
+The check detects exact bytes only and cannot certify provenance.
+
 We assign one stable source ID per original recording. We group associated
 speakers, artists and excerpts before splitting and review possible development
 and upstream tuning overlap. We keep at least one group sealed from tuning and

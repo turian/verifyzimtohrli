@@ -1,3 +1,5 @@
+mod support;
+
 use verifyzimtohrli::gradient::{
     Branch, DirectionalScore, Error, Observation, PROTOCOL_ID, RecordedScore, RecordedSweep, STEPS,
     Scale, UpdateStage, Verdict, conditioning, descent, owned_vjp, probe, replay_descent,
@@ -352,10 +354,10 @@ fn replay_binds_both_perturbations_and_recomputes_the_directional_verdict() {
 #[test]
 fn file_replay_checks_bytes_and_recomputes_the_verdict() {
     use serde_json::{Value, json};
-    use std::{env, fs, process};
+    use std::{fs, process};
 
-    let dir = env::temp_dir().join(format!("gradient-replay-{}", process::id()));
-    fs::create_dir(&dir).unwrap();
+    let scratch = support::Scratch::new();
+    let dir = &scratch.0;
     let encode = |samples: [f32; 3]| {
         samples
             .into_iter()
@@ -368,7 +370,7 @@ fn file_replay_checks_bytes_and_recomputes_the_verdict() {
     let check = |record: &Value, code: i32, verdict: &str| {
         fs::write(dir.join("sweep"), serde_json::to_vec(record).unwrap()).unwrap();
         let result = process::Command::new(env!("CARGO_BIN_EXE_gradient"))
-            .current_dir(&dir)
+            .current_dir(dir)
             .args(["r", "x", "d", "file_canary", "sweep"])
             .output()
             .unwrap();
@@ -388,10 +390,26 @@ fn file_replay_checks_bytes_and_recomputes_the_verdict() {
     let report = check(&good, 0, "AGREEMENT");
     assert_eq!(report["steps"][3]["projection"], 1.0);
 
-    let mut bad = good.clone();
-    bad["private_field_canary"] = json!("AGREEMENT");
-    let blocked = check(&bad, 2, "BLOCKED");
-    assert!(!blocked.to_string().contains("private_field_canary"));
+    // A decoder must not accept a supplied verdict anywhere in the final perturbation.
+    for pointer in [
+        "",
+        "/rows/8",
+        "/rows/8/observation",
+        "/rows/8/observation/branch",
+    ] {
+        let mut bad = good.clone();
+        bad.pointer_mut(pointer).unwrap()["private_field_canary"] = json!("AGREEMENT");
+        let blocked = check(&bad, 2, "BLOCKED");
+        assert!(
+            blocked["detail"]
+                .as_str()
+                .unwrap()
+                .starts_with("invalid sweep at line ")
+        );
+        assert!(!blocked.to_string().contains("private_field_canary"));
+        assert!(!blocked.to_string().contains("AGREEMENT"));
+    }
+    assert_eq!(check(&good, 0, "AGREEMENT"), report);
     let mut bad = good.clone();
     bad["rows"][0]["offset_bits"] = json!(0x80000000_u32);
     assert_eq!(check(&bad, 2, "BLOCKED")["detail"], "SweepInventory");
@@ -421,5 +439,4 @@ fn file_replay_checks_bytes_and_recomputes_the_verdict() {
     check(&good, 2, "BLOCKED");
     fs::write(dir.join("file_canary"), encode(G)).unwrap();
     assert_eq!(check(&good, 0, "AGREEMENT"), report);
-    fs::remove_dir_all(dir).unwrap();
 }
