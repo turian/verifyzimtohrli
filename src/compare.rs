@@ -47,6 +47,8 @@ pub struct Difference {
     pub case: String,
     pub field: String,
     pub index: Vec<usize>,
+    pub axes: Vec<String>,
+    pub coordinate: Vec<i64>,
     pub expected_word: String,
     pub actual_word: String,
     pub expected: f64,
@@ -321,6 +323,14 @@ fn compare_array(
         report.first = Some(Difference {
             case: case.id.clone(),
             field: name.into(),
+            axes: expected.axes.clone(),
+            // Array validation bounds each axis and its last logical coordinate.
+            coordinate: expected
+                .origin
+                .iter()
+                .zip(&index)
+                .map(|(&start, &offset)| start + offset as i64)
+                .collect(),
             index,
             expected_word: expected.words[i].clone(),
             actual_word: actual.words[i].clone(),

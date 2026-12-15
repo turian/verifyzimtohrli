@@ -67,6 +67,51 @@ fn one_binary64_step_can_break_an_axial_tie() {
 }
 
 #[test]
+fn narrowing_one_increment_changes_a_move_before_the_paths_rejoin() {
+    // At (2,1), K + half rounds to K by ties-to-even. K + increment
+    // rounds up, but narrowing the local cost to binary32 loses that bit.
+    let half = (K.next_up() - K) / 2.;
+    let increment = half.next_up();
+    let narrowed = f64::from(increment as f32);
+    assert_eq!(K.to_bits() & 1, 0);
+    assert_eq!(narrowed, half);
+    let run = |x| from_costs(4, 4, &[1., 0., 4., x, 2., 4., 4., 4., 0.]).unwrap();
+    let original = run(increment);
+    let altered = run(narrowed);
+    let restored = run(increment);
+
+    // The center costs 3K. The two detours both return there and
+    // terminate with the same length, last cell and final comparison.
+    let center = 3. * K;
+    let outer = 5. * K;
+    let via_estimate = [outer, center, K + 4.];
+    let via_reference = [outer, K + 4., center];
+    for (trace, r, pivot, next) in [
+        (&original, K.next_up(), (1, 2), via_estimate),
+        (&altered, K, (2, 1), via_reference),
+        (&restored, K.next_up(), (1, 2), via_estimate),
+    ] {
+        let path = [(0, 0), (1, 1), pivot, (2, 2), (3, 3)];
+        let costs = [
+            [K, f64::MAX, f64::MAX],
+            [center, r, K],
+            next,
+            [center, outer, outer],
+        ];
+        let margins = [f64::MAX, r - K, outer - center, outer - center];
+        assert_eq!(trace.path, path);
+        assert_eq!(trace.walk.len(), costs.len());
+        for (n, decision) in trace.walk.iter().enumerate() {
+            assert_eq!(decision.at, path[n]);
+            assert_eq!(decision.costs, costs[n]);
+            assert_eq!(decision.margin, margins[n]);
+            assert_eq!(decision.selected, path[n + 1]);
+        }
+    }
+    assert_eq!(restored.prefix, original.prefix);
+}
+
+#[test]
 fn each_non_strict_comparison_changes_a_distinct_pairwise_tie() {
     let select = |[rd, er, ed]: [bool; 3]| step(1, 1, 2, 2, rd, er, ed);
     for (ranks, bit, expected, altered) in [
