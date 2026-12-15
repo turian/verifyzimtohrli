@@ -55,6 +55,11 @@ on hosted workers. We leave deployment disabled.
 
 ## Checking dependencies
 
+We use uv 0.13.10 in CI and for the maintenance commands. For historical
+producer checkouts we select the [patched installer](../.github/producer-uv.toml)
+through `UV_CONFIG_FILE`. The checked-out files and their lock hashes remain
+unchanged. We still require locked resolution.
+
 We run `make check-deps` in CI to check weekly Dependabot coverage, the
 14-day cooldown for routine proposals and consistent GitHub Action pins.
 We review security updates separately.

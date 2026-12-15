@@ -22,6 +22,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
+      UV_CONFIG_FILE: ${{ github.workspace }}/.github/producer-uv.toml
       UV_PYTHON: 3.13.18
       PRODUCER: 0ed04d951085d0f38f6e164b141d6e3a575ec831
       LOCK: 1c62ca4502f25f3abd8d5dddcf7d78ff280a15a34584fe9cdf1704aa12f2301b
@@ -38,8 +39,8 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
-          version: "0.13.8"
-          checksum: 5acfd9177cfecf0bf87578f059728215ccc884388988f55f7a65041b57387d91
+          version: "0.13.10"
+          checksum: bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c
           enable-cache: false
       - name: Build the verifier and stage the pinned producer
         run: |
@@ -60,7 +61,7 @@ jobs:
             --wheel dist/*.tar.gz --out-dir dist
           python_path="$(uv run --locked --offline python -Ic 'import sys; print(sys._base_executable)')"
           sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups \
-            --no-new-privs env -i HOME="$HOME" PATH="$PATH" UV_PYTHON="$python_path" \
+            --no-new-privs env -i HOME="$HOME" PATH="$PATH" UV_CONFIG_FILE="$UV_CONFIG_FILE" UV_PYTHON="$python_path" \
             UV_CACHE_DIR="$(uv cache dir)" UV_OFFLINE=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 \
             uv run --locked --offline --no-sync python -I tools/check_dist.py > "$RUNNER_TEMP/producer.json"
       - name: Verify copies against the originals, substitute the source archive, then restore
