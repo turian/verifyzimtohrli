@@ -68,13 +68,26 @@ Its two proof holes serve only to state the questions. The solution imports
 neither challenge file. We check both theorem types and the definitions
 they use with [Comparator](../extraction/comparator.json).
 
-In the disposable backend we make the refinement the default target.
-The [driver](../extraction/compare_step.sh) runs `lake check` and
-`lake comparator --paranoid` in Bubblewrap. We require [six verdicts](../scripts/check_kernels.py),
-including nanoda. We then add $a=b$ to the interior hypotheses. This
-restricts the result to square grids. The same proof must pass `lake check`,
-but Comparator must reject `VerifyZimtohrli.Extracted.step_interior`
-for a statement mismatch. We restore and replay both checks.
+We use [Lean’s sandboxed Comparator](https://github.com/leanprover/lean4/blob/v4.36.0/src/lake/Lake/CLI/Check.lean#L515-L539)
+to export both theorem roots and their dependencies from the challenge
+and the solution. We keep the three-axiom policy for every comparison.
+The [driver](../extraction/compare_step.sh) requires [six kernel verdicts](../scripts/check_kernels.py),
+including nanoda, on the original and restored solution.
+
+We also tried [checking the whole imported environment](https://github.com/turian/verifyzimtohrli/actions/runs/49520210050/job/152457400886).
+That failed. Even with only the refinement as a default target,
+`lake check` saw extra axioms in unrelated Aeneas declarations,
+including `sorryAx` in `Aeneas.Data.ListN.Test.E3`. We cannot certify
+the whole backend. The independent [model check](../scripts/check_statement.sh)
+continues to run `lake check` on its complete default targets.
+
+We then add $a=b$ to the interior hypotheses. This restricts the result
+to square grids. We require the proof to pass the default kernel against
+a separately restricted challenge before the unchanged challenge rejects
+`VerifyZimtohrli.Extracted.step_interior` by name. Comparator checks
+statement equality before kernel replay, so rejection alone would leave
+the validity of the weaker proof untested. We finally restore and replay
+the original statements and proof.
 
 The workflow records hashes and elapsed time. Run `make verify-extraction`
 to read the separate receipt on changes to the extraction files, pins,

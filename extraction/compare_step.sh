@@ -13,8 +13,8 @@ cp "$work/restored/WalkStep.lean" .
 echo '575b7ae27817c850e6d06e90f83eac94fa1fc1d5da599b7955e9829465946d30  WalkStep.lean' | sha256sum -c -
 sha256sum StepRules.lean StepChallenge.lean VerifyZimtohrli.lean comparator.json lake-manifest.json
 
-# Retain the pinned dependencies and their built artifacts. Check just the
-# refinement as a default target. The challenge is built only by Comparator.
+# Register the modules for sandboxed builds. Comparator exports the two
+# theorem roots and their dependencies, including the regenerated step.
 if [[ -f lakefile.lean ]]; then
     sed -i 's/@\[default_target\]//g' lakefile.lean
     cat >> lakefile.lean <<'LEAN'
@@ -23,12 +23,13 @@ lean_lib VerifyZimtohrli
 lean_lib WalkStep
 lean_lib StepRules
 lean_lib StepChallenge
+lean_lib StepSquare
 @[default_target] lean_lib StepRefinement
 LEAN
 else
     sed -i '/^defaultTargets[[:space:]]*=/d' lakefile.toml
     sed -i '1i defaultTargets = ["StepRefinement"]' lakefile.toml
-    for name in VerifyZimtohrli WalkStep StepRules StepChallenge StepRefinement; do
+    for name in VerifyZimtohrli WalkStep StepRules StepChallenge StepSquare StepRefinement; do
         printf '\n[[lean_lib]]\nname = "%s"\n' "$name" >> lakefile.toml
     done
 fi
@@ -36,17 +37,25 @@ fi
 replay() {
     cp "$here/StepRefinement.lean" .
     sha256sum StepRefinement.lean
-    lake check
     lake comparator --paranoid 2>&1 | tee "$work/$1.log"
     python3 -IB "$here/../scripts/check_kernels.py" "$work/$1.log"
 }
 
 time replay baseline
 # Restrict the interior result to square grids. The same proof still works.
-sed 's/^theorem step_interior (c : Grid) (i j a b : U32)$/& (_square : a.val = b.val)/' \
-    "$here/StepRefinement.lean" > StepRefinement.lean
-grep -Fq '(_square : a.val = b.val)' StepRefinement.lean
-lake check
+restrict_to_squares() {
+    sed 's/^theorem step_interior (c : Grid) (i j a b : U32)$/& (_square : a.val = b.val)/' "$1" > "$2"
+    grep -Fq '(_square : a.val = b.val)' "$2"
+}
+restrict_to_squares "$here/StepRefinement.lean" StepRefinement.lean
+restrict_to_squares "$here/StepChallenge.lean" StepSquare.lean
+# A statement mismatch precedes kernel replay. First check the weakened
+# proof against its own independent statement and the same axiom policy.
+jq '.challenge_module = "StepSquare"' comparator.json > square.json
+lake comparator --config=square.json 2>&1 | tee "$work/square.log"
+grep -Fxq 'Lean default kernel accepts the solution' "$work/square.log"
+grep -Fxq 'Your solution is okay!' "$work/square.log"
+cmp comparator.json "$here/comparator.json"
 status=0
 lake comparator > "$work/weaker.log" 2>&1 || status=$?
 cat "$work/weaker.log"
