@@ -32,6 +32,16 @@ once and reject a group spanning development and confirmation. A single
 confirmation. We still need review to identify related recordings with
 different IDs and bytes.
 
+We also check each reviewed asset’s `archive_sha256` against three
+[documented archive hashes](../src/holdout.rs). We keep the
+[ODAQ v1 audio archive](odaq.md#inputs-and-permissions),
+[SASSEC archive](https://github.com/turian/verifyzimtohrli/issues/6#issuecomment-7725892925)
+and [PACC-T pilot archive](https://github.com/turian/verifyzimtohrli/issues/6#issuecomment-7725182981)
+in development even if a grant says `clear`. A match on either side
+excludes its connected group from confirmation. We distinguish prior
+evaluation from evidence of tuning. These pins cover only those archive
+versions. Repackaged material and related speakers still need review.
+
 We apply the 192-pair and 32-recording minima across the full inventory.
 We count changed pairs once in reference-first order and report identities
 separately. We report the clear development subset in
@@ -39,6 +49,21 @@ separately. We report the clear development subset in
 `held_sources` and `held_pairs` describe the sealed subset. We require
 at least one held group with a changed pair. A development group can be
 clear of known upstream overlap and still be used for tuning.
+
+## How far short are the published studies?
+
+We report missing sources, changed pairs and held groups separately.
+The [count checks](../tests/holdout.rs) use published totals only.
+
+* [ODAQ v1 with BSU](https://github.com/turian/verifyzimtohrli/issues/6#issuecomment-7728879522)
+  has 210 trial rows and 194 distinct ordered PCM pairs. Even if all
+  194 pairs were changed, its 22 references leave a shortfall of ten.
+* [SASSEC](https://github.com/turian/verifyzimtohrli/issues/6#issuecomment-7725892925)
+  has 182 distinct pairs including 14 identities. Its 14 references and
+  168 changes leave shortfalls of 18 references and 24 changed pairs.
+
+Neither study supplies a sealed group. Meeting all three numerical
+minima would still leave the file, permission and coverage checks.
 
 ## What remains unmeasured?
 
