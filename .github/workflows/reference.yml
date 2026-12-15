@@ -97,9 +97,12 @@ jobs:
         if: inputs.full_odaq || inputs.torch_controls
         working-directory: candidate
         env:
-          UV_CONFIG_FILE: ${{ github.workspace }}/.github/producer-uv.toml
           UV_PYTHON: 3.13.18
-        run: uv sync --locked --no-editable
+        # Keep the pinned scorer's 14-day cutoff and CPU wheel source.
+        # The historical producer override hides these lockfile inputs.
+        run: |
+          uv lock --check
+          uv sync --locked --no-editable
       - name: Replay scalar and permuted CPU controls in three isolated processes
         if: inputs.torch_controls
         run: bash scripts/run_controls.sh
