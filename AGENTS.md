@@ -1,0 +1,45 @@
+# verifyzimtohrli agent notes
+
+- For what the project is and where it stands, read [README.md](README.md) and
+  [docs/omnibus.md](docs/omnibus.md). Read the omnibus first, then the open issues.
+- The global agent notes (turian/dotfiles `dot_claude/AGENTS.md`) apply too. This file adds only
+  this repo's rules.
+
+## Read before the relevant task
+
+| Task | Where to start |
+| --- | --- |
+| Interpret the publication | [V02 · Independent specification](https://github.com/turian/verifyzimtohrli/issues/3) |
+| Compare reference builds | [V01 · Source audit](https://github.com/turian/verifyzimtohrli/issues/13) and [V05 · Profile ledger](https://github.com/turian/verifyzimtohrli/issues/15) |
+| Capture or assess results | [V06 · Trace schemas](https://github.com/turian/verifyzimtohrli/issues/4), [V10 · Numerical budgets](https://github.com/turian/verifyzimtohrli/issues/17) and [V13 · Comparison runner](https://github.com/turian/verifyzimtohrli/issues/19) |
+| Review a theorem or derivative | [V16 · Alignment model](https://github.com/turian/verifyzimtohrli/issues/10) and [V18 · Derivative checks](https://github.com/turian/verifyzimtohrli/issues/8) |
+| Qualify an artifact | [V04 · Permissions](https://github.com/turian/verifyzimtohrli/issues/14) and [V20 · Exact wheel](https://github.com/turian/verifyzimtohrli/issues/9) |
+
+## Development and review
+
+- **DO: Name the authority for each claim.** Freeze the publication reading before comparing
+  it with source observations. Keep the reference revision, input hashes and configuration
+  with each result. Generate expected values independently of the candidate.
+- **DO: Check that the comparison can fail.** Preserve the first differing operands and a
+  small witness. For example, a changed path can be observable even when distances agree.
+  Report missing observations explicitly.
+- **DO: Read the theorem statement first.** Identify the model, assumptions and link to
+  executable code. A path theorem applies to that model. Numerical agreement and local
+  derivative checks establish no claim about listener preferences or training effectiveness.
+
+## Where things run
+
+- **DO: Keep the verification core in Rust and Lean.** Pin Rust and Lean toolchains and
+  extraction revisions. Use Rust for executable checks and Lean for scoped statements.
+  Keep implementation adapters separate from independent expectations.
+- **DO: Keep local checks small.** Use GitHub-hosted Actions for CI and approved build boxes
+  for heavy work. Check [the Makefile](Makefile) for available entry points.
+
+## Writing and review
+
+- **DO: Write Markdown in the scientific “we”.** Explain the question, evidence and limitations
+  in reading order. Describe disagreements through their technical consequences. Keep review
+  names and chronological work logs out of the narrative.
+- **DO: Review the exact commit.** Follow the [Loom judge process](https://github.com/2AMLogic/loom/blob/3d42b09cd181756addc2e977a4b07f13d00c49ca/defaults/.agents/skills/loom-judge/SKILL.md)
+  with a separate, named Claude Opus subagent. Check the diff, executed checks and unresolved
+  threads. Recheck the head before merging.

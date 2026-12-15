@@ -10,6 +10,12 @@ and [0.9.0 milestone](https://github.com/turian/verifyzimtohrli/milestone/1)
 define planned checks. We have no qualified implementation or published
 verification results yet.
 
+## How we plan to check implementations
+
+We’ll use Rust for executable comparisons and Lean for precise statements
+about selected discrete algorithms. Adapters will connect those checks to
+Google’s implementation and the PyTorch wheel.
+
 ## Three sources, three questions
 
 | Source | What we can learn |
@@ -50,3 +56,8 @@ will bind the tested artifact to frozen independent observations. The suite
 will accept portable results from other implementations as well.
 
 [Research guide](docs/omnibus.md) · [All issues](https://github.com/turian/verifyzimtohrli/issues) · [PyTorch roadmap](https://github.com/turian/torchzimtohrli/issues/1)
+
+## License
+
+Our original code uses [Apache-2.0](LICENSE). Vendored verification code retains
+its own license. See [third-party notices](THIRD_PARTY_NOTICES.md).
