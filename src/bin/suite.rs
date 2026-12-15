@@ -1,5 +1,8 @@
 //! Report hosted checks for this checkout. Keep this file buildable with rustc alone.
+use std::io::Write;
 use std::process::{Command, ExitCode, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 const HELP: &str = "make test    Wait for the offline Rust and Lean checks on GitHub.
 make verify  Wait for those checks and the two native reference smoke tests.
@@ -46,6 +49,28 @@ fn wait(workflow: &str) -> Option<(i32, String)> {
         output.status.code()?,
         String::from_utf8(output.stdout).ok()?,
     ))
+}
+
+// Bakery owns CI polling. Dropping the sender stops the timer without a final sleep.
+fn with_heartbeat<T>(
+    interval: Duration,
+    work: impl FnOnce() -> T,
+    mut tick: impl FnMut(Duration) + Send,
+) -> T {
+    let start = Instant::now();
+    tick(start.elapsed());
+    std::thread::scope(|scope| {
+        let (done, timer) = mpsc::channel::<()>();
+        // A failed timer spawn must still let the wait run.
+        let _ = std::thread::Builder::new().spawn_scoped(scope, move || {
+            while let Err(mpsc::RecvTimeoutError::Timeout) = timer.recv_timeout(interval) {
+                tick(start.elapsed());
+            }
+        });
+        let result = work();
+        drop(done);
+        result
+    })
 }
 
 fn receipt_id<'a>(line: &'a str, code: i32, head: &str) -> Option<&'a str> {
@@ -213,7 +238,16 @@ fn main() -> ExitCode {
             BLOCKED.into()
         }
         Some(target @ ("test" | "verify")) => {
-            report(target, clean_head, wait, details, |line| println!("{line}")).into()
+            let total = if target == "test" { 1 } else { 2 };
+            let follow = |workflow: &str| {
+                let done = if workflow == "ci" { 0 } else { 1 };
+                with_heartbeat(Duration::from_secs(30), || wait(workflow), |elapsed| {
+                    let _ = writeln!(std::io::stderr(),
+                        "{done}/{total} workflows complete | waiting for {} | elapsed {}s | ETA unavailable",
+                        required(workflow).0, elapsed.as_secs());
+                })
+            };
+            report(target, clean_head, follow, details, |line| println!("{line}")).into()
         }
         _ => {
             eprintln!("{HELP}");
@@ -245,6 +279,23 @@ mod tests {
             view.push_str(&format!("step\t{step}\tcompleted\tsuccess\n"));
         }
         Some(view)
+    }
+
+    #[test]
+    fn heartbeat_repeats_during_one_wait() {
+        let (send, receive) = mpsc::channel();
+        let mut ticks = 0;
+        let elapsed = with_heartbeat(
+            Duration::from_millis(1),
+            || receive.recv_timeout(Duration::from_secs(2)).unwrap(),
+            |elapsed| {
+                ticks += 1;
+                if ticks == 3 {
+                    send.send(elapsed).unwrap();
+                }
+            },
+        );
+        assert!(!elapsed.is_zero());
     }
 
     #[test]

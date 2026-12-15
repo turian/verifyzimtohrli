@@ -22,8 +22,10 @@ on unseen sources](docs/holdout.md) until after 0.9.0.
 We use the [129 synthetic pairs](docs/synthetic.md) only as diagnostic
 controls. They contribute zero benchmark pairs. An
 [isolated adapter](adapters/reference/README.md) stages two native builds
-and checks the inputs and loaded libraries. Use `make help` for the hosted
-checks. [The research guide](docs/omnibus.md) links the evidence and open work.
+and checks the inputs and loaded libraries. Use `make help` to list hosted
+checks and `make verify` to [follow progress](docs/release.md#follow-progress).
+`suite: PASS 0` leaves wheel qualification open.
+[The research guide](docs/omnibus.md) links the evidence and open work.
 
 ## What we have tested
 
