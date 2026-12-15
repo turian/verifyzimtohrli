@@ -104,9 +104,16 @@ unchanged.
 an L2 option. On supplied distances 3 and 4 it gives 5. The [Google study
 protocol](odaq.md#what-we-measure) uses RMS, giving $\sqrt{12.5}$. An
 arithmetic mean gives 3.5. We check the raw channels in both orders and
-the RMS returned by the study reader. On any collection of stereo pairs,
-L2 and RMS differ by the same positive factor, so a rank correlation alone
-cannot tell them apart.
+the RMS returned by the study reader. In exact arithmetic, stereo L2 is
+$\sqrt{2}$ times RMS. This common positive factor preserves all ranks and
+ties, so a rank correlation alone cannot tell the reductions apart.
+
+Rounding can change a near-tie. We supply $(1,6\cdot 2^{-28})$ and
+$(1,7\cdot 2^{-28})$ as channel distances. In binary64 the rounded sums of
+squares are $1+2\cdot 2^{-52}$ and $1+3\cdot 2^{-52}$. Their square roots
+round to the same L2 value. Dividing each sum by two before taking its
+square root gives adjacent RMS values. This arithmetic control does not
+assert that real recordings produce either pair.
 
 In [Lean](../PaperChannels.lean) we use integers on a common scale.
 Four times the difference between squared RMS and squared mean is the
@@ -117,11 +124,25 @@ They establish no link to compiled Rust, waveform reachability or a
 default command-line mode.
 
 **E1–E2.** For scores $[1,1,2]$ against $[1,2,3]$, the first two ranks
-tie. Substituting average ranks in the paper’s equation 2 gives $7/8$.
-The correlation of the average ranks gives $\sqrt{3}/2$. We check both
-the centered ranks and the study reader’s second result. With strictly
-increasing inputs both calculations give 1. The paper leaves tie handling
-unspecified.
+tie. Substituting average ranks in the [paper’s equation 2](https://arxiv.org/pdf/2509.26133v1#page=3)
+gives $7/8$. The paper leaves tie handling unspecified. The study reader’s
+signed Spearman correlation is $\rho=\sqrt{3}/2$. We independently double
+the midranks to get $[3,3,6]$ and $[2,4,6]$. Across the three unordered
+pairs the products of differences sum to 18 and the squared differences
+sum to 18 and 24. Thus $\rho^2=18^2/(18\cdot24)=3/4$ exactly.
+
+We retain the exact binary64 assertion for the reader’s operation order,
+$(3/2)/\sqrt{3}$. It gives 0.8660254037844387. Evaluating $\sqrt{3}/2$
+gives 0.8660254037844386. A separate check accepts either adjacent value
+bracketing the positive root and rejects $7/8$. This check applies only to
+the supplied triple.
+
+For $[1,2,3]$ against $[1,4,9]$ the ranks agree and Spearman is 1. The
+unequal gaps give squared Pearson correlation $24^2/(6\cdot98)=48/49$.
+Swapping the last two observations in the second series lowers Spearman
+to $1/2$. We use the [study protocol](odaq.md#what-we-measure) for ranking
+and track command-line defaults and raw entry-point measurements in the
+[profile comparison](https://github.com/turian/verifyzimtohrli/issues/15).
 
 On a staged worker we run `cargo test --locked --offline --bin odaq`
 and `python3 -I -B scripts/check_axioms.py` after `lake build`. The

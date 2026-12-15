@@ -25,6 +25,32 @@ void PrintPath(const Path& path) {
   std::cout << "]";
 }
 
+void PrintPeakPairs() {
+  // Each side is one frame with two bands. Recreate both arrays before
+  // every call, since the public Google helper scales them in place.
+  constexpr float pairs[][4] = {
+      {1, 12, 2, 1}, {2, 1, 1, 12}, {5, 1, 1, 5}, {10, 1, 0, 0},
+      {0, 0, 10, 1}, {0, 0, 0, 0}, {10, 1, 5, 1}, {100, 1, 1, 1}};
+  std::cout << std::setprecision(std::numeric_limits<double>::max_digits10) << "[";
+  const char* sep = "";
+  for (const auto& [a0, a1, b0, b1] : pairs) {
+    Spectrogram a(1, 2, std::vector<float>{a0, a1});
+    Spectrogram b(1, 2, std::vector<float>{b0, b1});
+    auto snapshot = [&]() {
+      std::cout << "[" << a.max() << "," << b.max() << "," << a[0][0] << ","
+                << a[0][1] << "," << b[0][0] << "," << b[0][1] << "]";
+    };
+    std::cout << sep << "[";
+    snapshot();
+    Zimtohrli::RescaleToMatchEnergy(a, b);
+    std::cout << ",";
+    snapshot();
+    std::cout << "]";
+    sep = ",";
+  }
+  std::cout << "]";
+}
+
 bool CheckAxialTie(const Spectrogram& a, const Spectrogram& b, const char* order) {
   const Path expected{{0, 0}, {1, 1}, {2, 1}};
   const auto actual = DTW(a, b);
@@ -67,6 +93,10 @@ int main(int argc, char** argv) {
     if (!std::isfinite(similarity)) return 1;
     std::cout << std::setprecision(std::numeric_limits<float>::max_digits10)
               << similarity << "\n";
+    return 0;
+  }
+  if (argc == 2 && std::string_view(argv[1]) == "--peaks") {
+    PrintPeakPairs();
     return 0;
   }
   if (argc != 1) return 2;
@@ -158,5 +188,7 @@ int main(int argc, char** argv) {
       break;
     }
   }
-  std::cout << R"(,"waveform_attempts":)" << attempts << "}\n";
+  std::cout << R"(,"waveform_attempts":)" << attempts << R"(,"peak_pairs":)";
+  PrintPeakPairs();
+  std::cout << "}\n";
 }

@@ -310,6 +310,37 @@ mod tests {
     }
 
     #[test]
+    fn stereo_rounding_can_change_a_tie_before_ranking() {
+        let (manifest, mut scores) = control();
+        let unit = 1.0 / f64::from(1_u32 << 28);
+        let pairs = [[1., 6. * unit], [1., 7. * unit], [1., 1.]];
+        for (row, pair) in scores.rows.iter_mut().rev().zip(pairs) {
+            row.distances = pair;
+        }
+        let rows = validated(&manifest, &"a".repeat(64), &scores).unwrap();
+        let rms = [rows[0].rms, rows[1].rms, rows[2].rms];
+        let l2 = pairs.map(|[a, b]| (a * a + b * b).sqrt());
+        assert_eq!(l2[0], l2[1]);
+        assert_eq!(rms[0].next_up(), rms[1]);
+        assert_eq!(centered_ranks(&l2), [-0.5, -0.5, 1.]);
+        assert_eq!(centered_ranks(&rms), [-1., 0., 1.]);
+    }
+
+    // For these triples, use integer pairwise differences independently of
+    // the reader's centered floating-point ranks. The common factor n cancels.
+    fn positive_correlation_squared(x: [i64; 3], y: [i64; 3]) -> (i64, i64) {
+        let (mut xx, mut xy, mut yy) = (0, 0, 0);
+        for (i, j) in [(0, 1), (0, 2), (1, 2)] {
+            let (dx, dy) = (x[i] - x[j], y[i] - y[j]);
+            xx += dx * dx;
+            xy += dx * dy;
+            yy += dy * dy;
+        }
+        assert!(xy > 0);
+        (xy * xy, xx * yy)
+    }
+
+    #[test]
     fn e1_e2_ties_distinguish_midrank_correlation_from_equation_two() {
         let x = [1., 1., 2.];
         let y = [1., 2., 3.];
@@ -318,11 +349,31 @@ mod tests {
         // The average ranks differ by (1/2, -1/2, 0). The shortcut gives 7/8.
         let shortcut = 1.0 - 6.0 * 0.5 / (3.0 * (9.0 - 1.0));
         assert_eq!(shortcut, 7.0 / 8.0);
-        // The centered dot product is 3/2, with squared norms 3/2 and 2.
+        // Twice the independently assigned midranks give rho² = 3/4 exactly.
+        let (num, den) = positive_correlation_squared([3, 3, 6], [2, 4, 6]);
+        assert_eq!(4 * num, 3 * den);
+
+        // Keep the exact reader operation order as a separate regression.
         let observed = spearman(&x, &y).unwrap();
         assert_eq!(observed, 1.5 / 3.0_f64.sqrt());
         assert_ne!(observed, shortcut);
-        assert_eq!(spearman(&[1., 2., 3.], &[1., 4., 9.]).unwrap(), 1.0);
+        // The two adjacent binary64 values bracketing the positive root
+        // include both operation orders and exclude the no-ties shortcut.
+        let lower = 3.0_f64.sqrt() / 2.0;
+        let upper = lower.next_up();
+        assert!(lower * lower < 0.75 && upper * upper > 0.75);
+        assert!((lower..=upper).contains(&observed));
+        assert!(!(lower..=upper).contains(&shortcut));
+    }
+
+    #[test]
+    fn e1_e2_unequal_gaps_preserve_ranks_but_change_pearson() {
+        let (num, den) = positive_correlation_squared([1, 2, 3], [1, 4, 9]);
+        assert_eq!(49 * num, 48 * den);
+        let x = [1., 2., 3.];
+        assert_eq!(spearman(&x, &[1., 4., 9.]).unwrap(), 1.0);
+        // Swapping the last two observations gives squared rank gaps 0, 1, 1.
+        assert_eq!(spearman(&x, &[1., 9., 4.]).unwrap(), 0.5);
     }
 
     #[test]

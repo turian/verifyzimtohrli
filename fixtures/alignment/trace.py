@@ -7,6 +7,7 @@ import os
 import struct
 import subprocess
 import sys
+from decimal import Decimal
 from pathlib import Path
 
 PIN = "83ece07c8702ca7a0fe9f645a46a4d86953a107d91812eb52183a277299a698d"
@@ -32,6 +33,16 @@ void V09Trace(const char* tag, Values... values) {
   ((std::cerr << ',' << values), ...);
   std::cerr << "]\n";
 }""")
+    after("const double max_b = spectrogram_b.max();", """
+  const bool peak_pair = spectrogram_a.num_steps == 1 && spectrogram_a.num_dims == 2;
+  if (peak_pair) V09Trace("peaks", max_a, max_b);""")
+    after("if (max_a != max_b && max_a > 0.0 && max_b > 0.0) {", """
+    if (peak_pair && std::getenv("V05_FIXED_A") != nullptr) {
+      spectrogram_b.rescale((0.18 * max_b + 0.82 * max_a) / max_b);
+      return;
+    }""")
+    after("void Spectrogram::rescale(float f) {", """
+  if (num_steps == 1 && num_dims == 2) V09Trace("gain", f);""")
     # Only the separate zero-tie replay enables this change. The observers
     # record the actual native choice after all three comparisons.
     strict = "if (cost < min_cost) {"
@@ -260,6 +271,9 @@ def validate(rows, *, zero_only=False, floor_only=False):
     shortened = nsim([2, 2], 1)
     restored = nsim([2, 2], 2)
     check_windows(baseline, shortened, restored)
+    for tag, *values in peak_predictions()[1]:
+        if take(tag, len(values)) != values:
+            raise ValueError(f"V05: unexpected {tag} at row {pos - 1}")
     if pos != len(rows):
         raise ValueError("V09: trailing observations")
     return supplied, first, second
@@ -267,7 +281,7 @@ def validate(rows, *, zero_only=False, floor_only=False):
 
 def probe(case, *, binary="/tmp/observed", mutation=None):
     env = os.environ.copy()
-    for flag in ("V09_LAST_TIE", "V09_NO_FLOOR"):
+    for flag in ("V09_LAST_TIE", "V09_NO_FLOOR", "V05_FIXED_A"):
         env.pop(flag, None)
     if mutation:
         env[mutation] = "1"
@@ -317,6 +331,70 @@ def check_zero_tie():
 
 def binary32(value):
     return struct.unpack("<f", struct.pack("<f", value))[0]
+
+
+def peak_predictions(*, fixed_a=False):
+    # Use independent decimal powers, then round the gain and each product
+    # separately to binary32. The second column exposes changes below the peak.
+    inputs = (
+        (1, 12, 2, 1), (2, 1, 1, 12), (5, 1, 1, 5), (10, 1, 0, 0),
+        (0, 0, 10, 1), (0, 0, 0, 0), (10, 1, 5, 1), (100, 1, 1, 1),
+    )
+
+    def gain(own, other):
+        exponent = 0.5828284197882053 if own > other else 0.6310239126768997
+        return binary32(float((Decimal(other) / own) ** Decimal(binary32(exponent))))
+
+    pairs, events = [], []
+    for a0, a1, b0, b1 in inputs:
+        a, b = max(a0, a1), max(b0, b1)
+        events.append(["peaks", a, b])
+        ga = gb = 1
+        if a != b and min(a, b) > 0:
+            if fixed_a:
+                gb = binary32((18 * b + 82 * a) / (100 * b))
+                events.append(["gain", gb])
+            else:
+                ga, gb = gain(a, b), gain(b, a)
+                events.extend((["gain", gb], ["gain", ga]))
+        before = [a, b, a0, a1, b0, b1]
+        after = list(map(binary32, (a * ga, b * gb, a0 * ga, a1 * ga, b0 * gb, b1 * gb)))
+        pairs.append([before, after])
+    return pairs, events
+
+
+def peak_mismatch(pairs, events, *, fixed_a=False):
+    expected, trace = peak_predictions(fixed_a=fixed_a)
+    for field, want, got in (("event", trace, events), ("pair", expected, pairs)):
+        for i, (target, value) in enumerate(zip(want, got, strict=True)):
+            if target != value:
+                return field, i, target, value
+
+
+def check_peaks():
+    def capture(result):
+        return json.loads(result.stdout), [json.loads(line) for line in result.stderr.splitlines()]
+
+    baseline = pristine_control("--peaks")
+    pairs, events = capture(baseline)
+    if mismatch := peak_mismatch(pairs, events):
+        raise ValueError(f"V05: native peak mismatch {mismatch}")
+    # Fixed A and a multiplicative correction to B close 82% of the linear gap.
+    mutant = probe("--peaks", mutation="V05_FIXED_A")
+    changed, altered = capture(mutant)
+    if mismatch := peak_mismatch(changed, altered, fixed_a=True):
+        raise ValueError(f"V05: unexpected fixed-A control {mismatch}")
+    # The native code rescales B first. With peaks (12,2), B overtakes A
+    # under the two powers but remains below it under this linear reading.
+    a, b = pairs[0][1][:2]
+    fixed_a, fixed_b = changed[0][1][:2]
+    first = peak_mismatch(changed, altered)
+    if first != ("event", 1, events[1], altered[1]) or a >= b or fixed_a <= fixed_b:
+        raise ValueError("V05: missed first gain or peak-order reversal")
+    restored = probe("--peaks")
+    if restored.stdout != baseline.stdout or restored.stderr != baseline.stderr:
+        raise ValueError("V05: restoring peak scaling changed the result or trace")
+    print("V05: first B gain (Google, fixed A)", events[1][1], altered[1][1], "restored")
 
 
 def check_floor(rows, similarity, *, skip=False):
@@ -403,5 +481,6 @@ if __name__ == "__main__":
         check(Path(sys.argv[2]))
         check_zero_tie()
         check_structure_floor()
+        check_peaks()
     else:
         instrument(Path(sys.argv[1]), Path(sys.argv[2]))

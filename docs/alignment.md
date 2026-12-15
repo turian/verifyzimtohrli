@@ -6,6 +6,46 @@ as the behavioral specification for this probe. The [Rust model](../src/alignmen
 predicts its decisions on small supplied inputs. The [C++ probe](../fixtures/alignment/native.cc)
 calls the pinned implementation separately.
 
+## Which peaks enter alignment?
+
+We use the [frozen level predictions](publication/predictions.md#level-adjustment-alignment-and-similarity)
+and the [12 and 2 example](publication/walkthrough.md#can-we-turn-the-columns-into-a-score).
+We chose these cases after reading the implementation. The paper describes
+bringing maxima 82% closer and leaves the coordinates and the allocation
+of that adjustment open. We test one linear reading against the
+[pinned Google helper](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L636-L657).
+
+For positive unequal peaks $H>L$, we predict gains $(L/H)^{0.58282842}$
+for the higher input and $(H/L)^{0.63102391}$ for the lower one. We
+round the source exponents to binary32, evaluate the powers independently
+in decimal arithmetic, then round each gain and each product to binary32.
+These are predictions for supplied one-frame, two-band spectrograms.
+
+| Initial A, B maxima | Predicted Google maxima after scaling | Distinction |
+| --- | --- | --- |
+| 12, 2 and the swapped pair | 4.223307, 6.195295 and the swapped outputs | The order reverses. The gap is about 1.972. Closing 82% of a linear gap leaves 1.8. |
+| 5, 5 with different peak bands | 5, 5 | Neither array changes. |
+| 10, 0 and the swapped pair | 10, 0 and the swapped outputs | The positive-peak guard excludes both orders. |
+| 0, 0 | 0, 0 | We expect no ratio or scaling call. |
+| 10, 5 | 6.676536, 7.743319 | The second B bin moves from 1 to about 1.548664. |
+| 100, 1 | 6.828781, 18.283012 | Holding A fixed would already disagree on A. |
+
+We capture both maxima before mutation and the actual arguments to
+`Spectrogram::rescale` in call order, B then A. We require no calls on
+the guarded cases. The pristine wrapper records each pair of snapshots
+in `alignment.peak_pairs` of the private native report. Each snapshot
+lists the two maxima, both A bins and both B bins, in that order.
+We require identical pristine and instrumented output.
+
+We rerun `--peaks` with `V05_FIXED_A=1` in the instrumented process.
+We preserve the guard and hold A fixed. We multiply B by
+$(0.18b + 0.82a)/b$ for initial peaks $a,b$. The first difference must
+be the first B gain, about 5.1 in place of 3.097648. For the supplied
+B column (5, 1) we require (9.1, 1.82) to binary32 precision.
+An additive shift to the same peak would give (9.1, 5.1). We restore
+the two powers and require byte-identical output and trace. We infer
+neither waveform reachability nor behavior of the historical wheel.
+
 ## A three-frame witness
 
 We supply one band per frame. In [the fixture](../fixtures/alignment/supplied.json),
@@ -169,8 +209,8 @@ when the origin is already on an edge.
 The [reference build](../adapters/reference/build.sh) links the probe once
 against pristine objects and once against a [separately instrumented copy](../fixtures/alignment/trace.py).
 We pin the source hash, compare both probe outputs byte for byte, and
-check the ordered observations. For the supplied one-band spectrograms
-we record these JSON array fields in each private trace.
+check the ordered observations. We record these JSON array fields in
+each private trace. Only the peak probe uses two bands.
 
 | Tag | Fields after the tag |
 | --- | --- |
@@ -182,13 +222,15 @@ we record these JSON array fields in each private trace.
 | window | path index, i, j, step and band limits, A and B samples, means, variances, covariance |
 | terms | path index, intensity divisor and term, structure divisor, ratio, clamped ratio and term |
 | sum | path index, running binary64 sum |
+| peaks | initial A and B maxima |
+| gain | actual binary32 multiplier, one row per scaling call |
 
 We reconstruct incoming totals and nonlinear divisors from their native
 operands in the observer. The wrapper records the final similarities
 and raw distance. We alter one recorded winning coordinate, require the
 trace check to reject it, then check the original again. This control
 tests trace integrity. The separate executable controls cover tie
-priority and the structure floor on supplied frames. We still need the other
+priority, the structure floor and peak scaling on supplied frames. We still need the other
 [stage mutations](https://github.com/turian/verifyzimtohrli/issues/20)
 and a frozen [numerical policy](https://github.com/turian/verifyzimtohrli/issues/17)
 before qualifying implementations.
