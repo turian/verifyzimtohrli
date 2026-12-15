@@ -10,7 +10,7 @@ cd candidate
 test "$(git rev-parse HEAD)" = "$PRODUCER"
 echo "$LOCK  uv.lock" | sha256sum --check -
 mkdir "$RUNNER_TEMP/reviewed"
-git archive "$PRODUCER" src/torchzimtohrli | tar -x -C "$RUNNER_TEMP/reviewed"
+git archive "$PRODUCER" src/torchzimtohrli LICENSE THIRD_PARTY_NOTICES.md | tar -x -C "$RUNNER_TEMP/reviewed"
 chmod -R a-w "$RUNNER_TEMP/reviewed"
 uv python install "$UV_PYTHON"
 uv lock --check
@@ -58,6 +58,14 @@ jq -es --arg manifest "$manifest" --arg commit "$PRODUCER" --arg lock "$LOCK" \
   . == [{schema:"candidate-identity-v1", identity:"MATCH", qualification:"UNMEASURED",
          manifest_sha256:$manifest, commit:$commit, uv_lock_sha256:$lock,
          source_modules_checked:11, sdist_sha256:$source, wheel_sha256:$wheel}]' "$RUNNER_TEMP/match.json"
+# Compare the actual notice bytes with the reviewed source, independently of the builder.
+for file in LICENSE THIRD_PARTY_NOTICES.md; do
+  expected="$RUNNER_TEMP/reviewed/$file"
+  tar -xzOf "$stage/$source_file" "torchzimtohrli-0.9.0/$file" | cmp -s - "$expected"
+  unzip -p "$stage/$wheel" "torchzimtohrli-0.9.0.dist-info/licenses/$file" | cmp -s - "$expected"
+  jq -e --arg file "$file" --arg sha "$(digest "$expected")" \
+    'all(.artifacts[]; .metadata.licenses_sha256[$file] == $sha)' "$stage/manifest.json"
+done
 # Both archives can agree with each other and still omit required evidence.
 jq -S 'del(.artifacts[].module_sha256["_cuda_fused.py"])' \
   "$original/manifest.json" > "$stage/manifest.json"
