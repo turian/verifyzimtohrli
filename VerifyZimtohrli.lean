@@ -2,8 +2,9 @@ import Std
 
 /-!
 We model one interior decision on three finite natural-number costs.
-The candidates arrive in the order of the pinned DTW loop (zimtohrli.cc,
-lines 600–619, revision bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94).
+We use the DTW function in zimtohrli.cc, lines 567–618 at revision
+bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94. Lines 605–614 give the
+candidate order and strict comparison that determine our choice.
 We assume the diagonal cost is admissible. We omit floating-point
 sentinels, edge checks and the prefix recurrence. These statements apply
 only to this model. We have no extraction or implementation proof.

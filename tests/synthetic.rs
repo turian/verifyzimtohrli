@@ -1,5 +1,8 @@
+mod support;
+
 use std::fs;
 use std::process::Command;
+use support::Scratch;
 use verifyzimtohrli::schema::Fixture;
 use verifyzimtohrli::synthetic::{cuts, generate, validate};
 
@@ -51,7 +54,8 @@ fn chunks_end_once_and_empty_waveforms_never_count() {
 
 #[test]
 fn export_preserves_words_and_refuses_an_existing_directory() {
-    let dir = std::env::temp_dir().join(format!("verifyzimtohrli-{}", std::process::id()));
+    let scratch = Scratch::new();
+    let dir = scratch.0.join("export");
     let export = || {
         Command::new(env!("CARGO_BIN_EXE_synthetic"))
             .arg("export")
@@ -67,5 +71,5 @@ fn export_preserves_words_and_refuses_an_existing_directory() {
     assert_eq!(case.estimate.words[31], "bf400000");
     assert_eq!(case.recipe, "synthetic-v1/final-32");
     assert!(!export().status.success());
-    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 129);
 }

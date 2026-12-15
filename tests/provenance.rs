@@ -1,6 +1,12 @@
 //! Check the inventories against their independent records. The holdout and
 //! synthetic tests already check notice files and waveforms against those lists.
+mod support;
+
+use std::collections::BTreeSet;
+use std::ffi::OsString;
+use std::fs;
 use std::path::Path;
+use support::Scratch;
 use verifyzimtohrli::holdout::read_pinned;
 
 const REVIEW: &str = include_str!("../docs/publication/review.md");
@@ -25,11 +31,35 @@ fn check_publication(manifest: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn check_entries(dir: &Path, manifest: &str) -> Result<(), String> {
+    let mut expected: BTreeSet<OsString> = ["SHA256SUMS", "review.md", "walkthrough.md"]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+    for line in manifest.lines() {
+        let (_, name) = line.split_once("  ").ok_or("invalid SHA256SUMS row")?;
+        if !expected.insert(name.into()) {
+            return Err(format!("duplicate publication entry: {name}"));
+        }
+    }
+    for entry in fs::read_dir(dir).unwrap() {
+        let entry = entry.unwrap();
+        if !entry.file_type().unwrap().is_file() || !expected.remove(&entry.file_name()) {
+            return Err(format!("unexpected publication entry: {:?}", entry.file_name()));
+        }
+    }
+    if !expected.is_empty() {
+        return Err(format!("missing publication entries: {expected:?}"));
+    }
+    Ok(())
+}
+
 #[test]
 fn publication_freeze_matches_the_independent_reading() {
     let dir = Path::new("docs/publication");
     let bytes = read_pinned(&dir.join("SHA256SUMS"), recorded(REVIEW, "](SHA256SUMS)")).unwrap();
     let manifest = std::str::from_utf8(&bytes).unwrap();
+    check_entries(dir, manifest).unwrap();
     check_publication(manifest).unwrap();
     read_pinned(&dir.join("walkthrough.md"), recorded(REVIEW, "](walkthrough.md)")).unwrap();
 
@@ -48,4 +78,24 @@ fn notice_and_fixture_inventories_match_their_reviewed_pins() {
     ] {
         read_pinned(Path::new(path), recorded(record, path)).unwrap();
     }
+}
+
+#[test]
+fn publication_inventory_rejects_an_unlisted_file_and_a_missing_file() {
+    let scratch = Scratch::new();
+    let dir = &scratch.0;
+    let manifest = include_str!("../docs/publication/SHA256SUMS");
+    for entry in fs::read_dir("docs/publication").unwrap() {
+        fs::write(dir.join(entry.unwrap().file_name()), b"").unwrap();
+    }
+    check_entries(dir, manifest).unwrap();
+    let extra = dir.join("unlisted.md");
+    fs::write(&extra, b"").unwrap();
+    let error = check_entries(dir, manifest).unwrap_err();
+    assert!(error.contains("unexpected") && error.contains("unlisted.md"), "{error}");
+    fs::remove_file(extra).unwrap();
+    check_entries(dir, manifest).unwrap();
+    fs::remove_file(dir.join("specification.md")).unwrap();
+    let error = check_entries(dir, manifest).unwrap_err();
+    assert!(error.contains("missing") && error.contains("specification.md"), "{error}");
 }
