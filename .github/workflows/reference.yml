@@ -62,11 +62,13 @@ jobs:
             done
           done
       - name: Check offline ODAQ parsing controls
-        run: python3 -I adapters/odaq/test_stage.py
+        run: python3 -I -B adapters/odaq/test_stage.py
       - name: Build pinned references and replay offline
         run: python3 -I adapters/reference/stage.py "$RUNNER_TEMP/zimt"
       - name: Replay the independent synthetic corpus
         run: |
+          set -o pipefail
+          bash -n scripts/run_controls.sh
           cargo fetch --locked
           cargo run --locked --offline --bin resonator | python3 -I -B scripts/resonator.py \
             "$RUNNER_TEMP/zimt/source/cpp/zimt/zimtohrli.h" --check
@@ -74,7 +76,7 @@ jobs:
           python3 -I adapters/reference/stage.py "$RUNNER_TEMP/zimt" --replay --fixtures "$RUNNER_TEMP/inputs"
       - name: Check exact repeatability in fresh native processes
         run: |
-          python3 -I adapters/reference/test_repeat.py
+          python3 -I -B adapters/reference/test_repeat.py
           mv "$RUNNER_TEMP/zimt/fixtures.json" "$RUNNER_TEMP/zimt/first.json"
           python3 -I adapters/reference/stage.py "$RUNNER_TEMP/zimt" --replay --fixtures "$RUNNER_TEMP/inputs"
           python3 -I adapters/reference/repeat.py "$RUNNER_TEMP/zimt" "$RUNNER_TEMP/inputs"
@@ -93,20 +95,15 @@ jobs:
           UV_CONFIG_FILE: ${{ github.workspace }}/.github/producer-uv.toml
           UV_PYTHON: 3.13.18
         run: uv sync --locked --no-editable
-      - name: Compare all ordered control channels against the native rows
+      - name: Replay all ordered CPU controls in two isolated processes
         if: inputs.torch_controls
-        run: |
-          umask 077
-          cd "$RUNNER_TEMP"
-          sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups \
-            --no-new-privs env -i HOME="$HOME" PATH="$PATH" OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 \
-            "$GITHUB_WORKSPACE/candidate/.venv/bin/python" -I "$GITHUB_WORKSPACE/candidate/tools/replay_controls.py" \
-            "$GITHUB_WORKSPACE/fixtures/synthetic/v1.json" inputs candidate-controls.json --native zimt/fixtures.json
-      - name: Recompute the regression differences and first witness in Rust
+        run: bash scripts/run_controls.sh
+      - name: Recompute both CPU score digests and regression differences in Rust
         if: inputs.torch_controls
         run: |
           cargo run --locked --offline --bin controls -- "$RUNNER_TEMP/zimt/fixtures.json" \
-            "$RUNNER_TEMP/zimt/repeat.json" "$RUNNER_TEMP/candidate-controls.json"
+            "$RUNNER_TEMP/zimt/repeat.json" "$RUNNER_TEMP/candidate-controls-first.json" \
+            "$RUNNER_TEMP/candidate-controls-second.json"
       - name: Stage both original archives on this worker only
         if: inputs.full_odaq
         run: |
@@ -156,8 +153,11 @@ jobs:
           cargo run --locked --offline --bin odaq -- compare \
             "$RUNNER_TEMP/odaq/manifest.json" "$pin" "$RUNNER_TEMP/zimt/odaq.json" \
             "$RUNNER_TEMP/torch.json" "$RUNNER_TEMP/odaq-worst.json"
+      - name: Compare isolated CPU resonator controls with the native trace
+        if: inputs.torch_controls && !inputs.full_odaq
+        run: bash scripts/run_controls.sh resonator
       - name: Compare CPU resonator operands with the independent native trace
-        if: inputs.full_odaq || inputs.torch_controls
+        if: inputs.full_odaq
         run: |
           umask 077
           sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups \
