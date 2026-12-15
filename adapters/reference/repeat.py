@@ -187,8 +187,8 @@ def check_coverage(profiles):
     exact(actual, COVERAGE, "synthetic-v1 scored/unsupported counts")
 
 
-def score_digest(profile, rows):
-    """Hash a validated profile in inventory order, independently of the execution host."""
+def score_payload(profile, rows):
+    """Keep the exact ordered inputs to the profile digest in the private receipt."""
     observations = []
     for row in rows:
         key = [row["id"], row["channel"]]
@@ -196,7 +196,11 @@ def score_digest(profile, rows):
             observations.append([*key, "unsupported", row["unsupported"]])
         else:
             observations.append([*key, "scored", struct.pack(">f", row["distance"]).hex()])
-    payload = [SCORE_VERSION, INVENTORY_SHA256, profile, observations]
+    return [SCORE_VERSION, INVENTORY_SHA256, profile, observations]
+
+
+def score_digest(profile, rows):
+    payload = score_payload(profile, rows)
     return hashlib.sha256(json.dumps(payload, separators=(",", ":")).encode("ascii")).hexdigest()
 
 
@@ -220,7 +224,12 @@ def cross_run(observed, supported, expected=BASELINE_SCORES):
 
 
 def compare(first, second, expected, rows):
-    summary = {"schema": "native-repeat-v1", "profiles": {}, "first_difference": None}
+    summary = {
+        "schema": "native-repeat-v1",
+        "profiles": {},
+        "first_difference": None,
+        "channel_scores": {},
+    }
     for run, report in enumerate((first, second), 1):
         headers = {
             **report,
@@ -235,7 +244,8 @@ def compare(first, second, expected, rows):
         require(all(len(run) == len(rows) for run in runs), profile + " channel count")
         stats = {"scored": 0, "unsupported": 0, "changed": 0, "max_abs": 0, "max_ulp": 0}
         summary["profiles"][profile] = stats
-        for target, a, b in zip(rows, *runs, strict=True):
+        changes = []
+        for index, (target, a, b) in enumerate(zip(rows, *runs, strict=True)):
             label = f"{profile} {target['id']} channel {target['channel']}"
             if profile == "challenge_era" and target["samples"] <= 3948:
                 for row in (a, b):
@@ -250,12 +260,20 @@ def compare(first, second, expected, rows):
                 stats["changed"] += 1
                 if summary["first_difference"] is None:
                     summary["first_difference"] = [label, f"{x:08x}", f"{y:08x}"]
-                for key, delta in (
-                    ("max_abs", abs(a["distance"] - b["distance"])),
-                    ("max_ulp", abs(rank(x) - rank(y))),
-                ):
+                absolute = abs(a["distance"] - b["distance"])
+                ulp = abs(rank(x) - rank(y))
+                changes.append(
+                    {"row": index, "second_word": f"{y:08x}", "abs": absolute, "ulp": ulp}
+                )
+                for key, delta in (("max_abs", absolute), ("max_ulp", ulp)):
                     if delta > stats[key]:
                         stats[key], stats[key + "_at"] = delta, label
+        # Index the complete inventory, including unsupported rows. Applying
+        # just these substitutions to the first payload reconstructs the second.
+        summary["channel_scores"][profile] = {
+            "first": score_payload(profile, runs[0]),
+            "changes": changes,
+        }
     return summary
 
 
@@ -287,7 +305,15 @@ def main(stage, directory):
         "UNSUPPORTED": "UNSUPPORTED",
         "SKIPPED": "FAIL",
     }[status]
-    (stage / "repeat.json").write_text(json.dumps(result, indent=2) + "\n")
+    return write_result(stage, result)
+
+
+def write_result(stage, result):
+    # Keep all words private, even on a worker with a permissive umask.
+    raw = (json.dumps(result, indent=2, allow_nan=False) + "\n").encode("ascii")
+    fd = os.open(stage / "repeat.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as output:
+        output.write(raw)
     print("repeat.json SHA-256", digest(stage / "repeat.json"))
     for profile, stats in result["profiles"].items():
         print(
@@ -298,7 +324,8 @@ def main(stage, directory):
             print(SCORE_VERSION, profile, "SHA-256", stats["score_sha256"])
     if result["first_difference"]:
         print("First changed channel", result["first_difference"][0])
-    print("Native baseline comparison", status, *result["cross_run"].get("changed_profiles", []))
+    cross = result["cross_run"]
+    print("Native baseline comparison", cross["status"], *cross.get("changed_profiles", []))
     return {"PASS": 0, "FAIL": 1, "BLOCKED": 2, "UNSUPPORTED": 2}[result["result"]]
 
 

@@ -72,8 +72,7 @@ We inspect a trusted, immutable extraction on Linux. Each independently
 reviewed list pins the destination (`suite`, `wheel` or `sdist`), relative paths,
 kinds and exact file hashes. We accept `license`, `notice`, `code`, `docs` and
 `metadata`, plus `synthetic` for the suite. We require a license and notices.
-We reject extra, missing, changed or nonregular entries. Archive safety and
-duplicate archive members must be checked before extraction. The check cannot
+We reject extra, missing, changed or nonregular entries. The check cannot
 evaluate a misleading classification or a self-supplied list.
 
 [The controls](../tests/holdout.rs) add a restricted file, remove it, and
@@ -82,3 +81,29 @@ own reviewed inventory. The maintainers review the actual file list, credits,
 changes, rights and receipt redactions against the proposed destination.
 The repository owner must separately authorize any public visibility or
 external distribution. We keep unresolved entries excluded.
+
+## Check an archive before installation
+
+A duplicate member can overwrite an earlier copy during extraction. After
+[checking candidate identity](candidate.md), we run the [archive reader](../scripts/check_permissions.py)
+once per pinned wheel and sdist on a private Linux worker. We use a separate
+reviewed list for each destination in the format above. We give wheel paths
+from the ZIP root and sdist paths relative to `torchzimtohrli-0.9.0/`.
+We use the archive digest from the freeze and the inventory digest from
+the rights review.
+
+```sh
+cargo build --locked --offline --bin holdout
+python3 -I -B scripts/check_permissions.py target/debug/holdout \
+  "$ARCHIVE" "$ARCHIVE_SHA256" "$INVENTORY" "$INVENTORY_SHA256"
+cargo test --locked --offline --test permissions
+```
+
+We check both pins before reading members. We reject duplicate paths,
+links and unlisted files, copying only listed regular files into a fresh
+private directory. The Rust `bundle` check verifies their hashes, kinds,
+destination and completeness. We discard the directory after the check.
+The [controls](../tests/permissions.rs) repin altered test archives so a
+changed notice or an extra file must fail inside the inventory check.
+We restore the original bytes after each fault. These small archives use
+suite notices as test data. Release inventories still require review.
