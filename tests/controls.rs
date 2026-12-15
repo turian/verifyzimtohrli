@@ -116,9 +116,16 @@ print(json.dumps(report))
         fs::hard_link(root.join("first"), root.join("candidate")).unwrap();
         reject_file(&repeat, "expected two candidate receipts");
         fs::remove_file(root.join("candidate")).unwrap();
-        std::os::unix::fs::symlink("first", root.join("candidate")).unwrap();
-        reject_file(&repeat, "expected regular candidate receipts");
-        fs::remove_file(root.join("candidate")).unwrap();
+        fs::write(root.join("candidate"), cpu.to_string()).unwrap();
+        for name in ["first", "candidate"] {
+            let path = root.join(name);
+            let real = root.join("real");
+            fs::rename(&path, &real).unwrap();
+            std::os::unix::fs::symlink("real", &path).unwrap();
+            reject_file(&repeat, "expected regular candidate receipts");
+            fs::remove_file(&path).unwrap();
+            fs::rename(&real, &path).unwrap();
+        }
     }
     // A last-value-wins decoder would recover the pinned map here.
     let duplicate_key = cpu.to_string().replacen(
@@ -133,12 +140,35 @@ print(json.dumps(report))
         extra.pointer_mut(pointer).unwrap()["private_field"] = json!("private/value");
         reject(&repeat, &extra, "candidate format");
     }
-    let mut extra = cpu.clone();
-    extra["comparison"]["channel_differences"] = json!([{
+    // The same difference must reach the later native digest check on either
+    // side of the format mutation. Never relax that check for dummy scores.
+    let mut nested = cpu.clone();
+    nested["comparison"]["channel_differences"] = json!([{
         "id":"first-1", "channel":0, "native_word":"00000000",
-        "candidate_word":"80000000", "absolute_error":0.0, "private_field":"private/value"
+        "candidate_word":"80000000", "absolute_error":0.0
     }]);
+    reject(&repeat, &nested, "native score digest");
+    let mut extra = nested.clone();
+    extra["comparison"]["channel_differences"][0]["private_field"] = json!("private/value");
     reject(&repeat, &extra, "candidate format");
+    reject(&repeat, &nested, "native score digest");
+
+    // A line-ending conversion preserves the JSON values but changes the
+    // inventory identity. Neither receipt may substitute its new digest.
+    let crlf = std::str::from_utf8(inventory)
+        .unwrap()
+        .replace('\n', "\r\n");
+    assert_eq!(
+        serde_json::from_str::<Value>(&crlf).unwrap(),
+        serde_json::from_slice::<Value>(inventory).unwrap()
+    );
+    let mut converted = cpu.clone();
+    converted["inventory_sha256"] = json!(sha(crlf.as_bytes()));
+    let mut stale = repeat.clone();
+    stale["inventory_sha256"] = converted["inventory_sha256"].clone();
+    reject(&stale, &cpu, "native repeatability receipt");
+    reject(&repeat, &converted, "candidate profile or coverage");
+    reject(&repeat, &cpu, "native score digest");
     let mut stale = repeat.clone();
     stale["receipt_sha256"][1] = json!("private/path");
     reject(&stale, &cpu, "native repeatability receipt");
@@ -257,16 +287,17 @@ fn challenge_installed_import_and_restore() {
 // to stand in for the pinned native score on the CLI.
 #[test]
 #[ignore = "requires the staged native and installed CPU replays"]
-fn challenge_second_replay_and_restore() {
+fn challenge_each_replay_and_restore() {
     use std::path::{Path, PathBuf};
     let root = PathBuf::from(std::env::var_os("RUNNER_TEMP").unwrap());
+    let first = root.join("candidate-controls-first.json");
     let second = root.join("candidate-controls-second.json");
-    let run = |path: &Path, expected: i32| -> Value {
+    let run = |left: &Path, right: &Path, expected: i32| -> Value {
         let out = Command::new(env!("CARGO_BIN_EXE_controls"))
             .arg(root.join("zimt/fixtures.json"))
             .arg(root.join("zimt/repeat.json"))
-            .arg(root.join("candidate-controls-first.json"))
-            .arg(path)
+            .arg(left)
+            .arg(right)
             .output()
             .unwrap();
         assert_eq!(
@@ -277,41 +308,49 @@ fn challenge_second_replay_and_restore() {
         );
         serde_json::from_slice(&out.stdout).unwrap()
     };
-    let clean = run(&second, 0);
+    let clean = run(&first, &second, 0);
     let scratch = Scratch::new();
-    let altered = scratch.0.join("second.json");
-    let original = fs::read(&second).unwrap();
-    let mut replay: Value = serde_json::from_slice(&original).unwrap();
-    let old = (replay["rows"][0]["distance"].as_f64().unwrap() as f32).to_bits();
-    let new = old ^ 1;
-    replay["rows"][0]["distance"] = json!(f64::from(f32::from_bits(new)));
-    fs::write(&altered, replay.to_string()).unwrap();
-    let changed = run(&altered, 1);
-    assert_eq!(changed["candidate_report"], "MATCH");
-    let repeat = &changed["candidate_repeat"];
-    assert_eq!(repeat["candidate_report"], "MISMATCH");
-    assert_eq!(repeat["different_channels"], 1);
-    assert_eq!(repeat["max_ulp"], 1);
-    assert_eq!(
-        repeat["first_difference"],
-        json!({
-            "id":"first-1", "channel":0,
-            "first_word":format!("{old:08x}"), "second_word":format!("{new:08x}"),
-        })
-    );
-    fs::write(&altered, &original).unwrap();
-    assert_eq!(run(&altered, 0), clean);
+    let altered = scratch.0.join("altered.json");
+    for change_first in [false, true] {
+        let (left, right, source, first_report, second_report) = if change_first {
+            (&altered, &second, &first, "MISMATCH", "MATCH")
+        } else {
+            (&first, &altered, &second, "MATCH", "MISMATCH")
+        };
+        let original = fs::read(source).unwrap();
+        let mut replay: Value = serde_json::from_slice(&original).unwrap();
+        let old = (replay["rows"][0]["distance"].as_f64().unwrap() as f32).to_bits();
+        let new = old ^ 1;
+        replay["rows"][0]["distance"] = json!(f64::from(f32::from_bits(new)));
+        fs::write(&altered, replay.to_string()).unwrap();
+        let changed = run(left, right, 1);
+        assert_eq!(changed["candidate_report"], first_report);
+        let repeat = &changed["candidate_repeat"];
+        assert_eq!(repeat["candidate_report"], second_report);
+        assert_eq!(repeat["different_channels"], 1);
+        assert_eq!(repeat["max_ulp"], 1);
+        let (a, b) = if change_first { (new, old) } else { (old, new) };
+        assert_eq!(
+            repeat["first_difference"],
+            json!({
+                "id":"first-1", "channel":0,
+                "first_word":format!("{a:08x}"), "second_word":format!("{b:08x}"),
+            })
+        );
+        fs::write(&altered, &original).unwrap();
+        assert_eq!(run(left, right, 0), clean);
 
-    // Change only the report. The independently recounted rows must still match.
-    let mut replay: Value = serde_json::from_slice(&original).unwrap();
-    let flag = &mut replay["comparison"]["exact_digest_match"];
-    *flag = json!(!flag.as_bool().unwrap());
-    fs::write(&altered, replay.to_string()).unwrap();
-    let stale = run(&altered, 1);
-    assert_eq!(stale["candidate_report"], "MATCH");
-    assert_eq!(stale["candidate_repeat"]["candidate_report"], "MISMATCH");
-    assert_eq!(stale["candidate_repeat"]["different_channels"], 0);
-    assert!(stale["candidate_repeat"]["first_difference"].is_null());
-    fs::write(&altered, original).unwrap();
-    assert_eq!(run(&altered, 0), clean);
+        // Change only the report. The independently recounted rows must still match.
+        let mut replay: Value = serde_json::from_slice(&original).unwrap();
+        let flag = &mut replay["comparison"]["exact_digest_match"];
+        *flag = json!(!flag.as_bool().unwrap());
+        fs::write(&altered, replay.to_string()).unwrap();
+        let stale = run(left, right, 1);
+        assert_eq!(stale["candidate_report"], first_report);
+        assert_eq!(stale["candidate_repeat"]["candidate_report"], second_report);
+        assert_eq!(stale["candidate_repeat"]["different_channels"], 0);
+        assert!(stale["candidate_repeat"]["first_difference"].is_null());
+        fs::write(&altered, original).unwrap();
+        assert_eq!(run(left, right, 0), clean);
+    }
 }

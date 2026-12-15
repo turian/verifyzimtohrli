@@ -1,6 +1,11 @@
 """Small receipt controls. The hosted job separately reruns both native processes."""
 
+import contextlib
 import copy
+import hashlib
+import io
+import json
+import os
 import sys
 import tempfile
 import unittest
@@ -51,6 +56,49 @@ class RepeatTest(unittest.TestCase):
         self.assertEqual((stats["changed"], stats["max_abs"], stats["max_ulp"]), (2, 2**-23, 2))
         self.assertEqual(stats["max_abs_at"], "google_latest long channel 1")
         rows[1]["distance"] = rows[2]["distance"] = 0.5
+        self.assertEqual(self.check(), good)
+
+    def test_private_channel_replay_after_unsupported_and_signed_zero(self):
+        name = "challenge_era"
+        for report in (self.first, self.second):
+            report["profiles"][name]["rows"][2]["distance"] = 0.0
+        good = self.check()
+        changed = self.second["profiles"][name]["rows"]
+        changed[1]["distance"] += 2**-24
+        changed[2]["distance"] = -0.0
+        result = self.check()
+        result.update(result="FAIL", cross_run={"status": "SKIPPED"})
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()) as log:
+            path = Path(tmp) / "repeat.json"
+            self.assertEqual(repeat.write_result(path.parent, result), 1)
+            if os.name == "posix":
+                self.assertEqual(path.stat().st_mode & 0o077, 0)
+            self.assertEqual(
+                log.getvalue().splitlines(),
+                [
+                    "repeat.json SHA-256 " + repeat.digest(path),
+                    "challenge_era 2 scored, 1 unsupported, 2 different",
+                    "google_latest 3 scored, 0 unsupported, 0 different",
+                    "First changed channel challenge_era long channel 0",
+                    "Native baseline comparison SKIPPED",
+                ],
+            )
+            saved = repeat.load(path)["channel_scores"]
+        self.assertEqual(saved["google_latest"]["changes"], [])
+        self.assertEqual(
+            saved[name]["changes"],
+            [
+                {"row": 1, "second_word": "3f000001", "abs": 2**-24, "ulp": 1},
+                {"row": 2, "second_word": "80000000", "abs": 0.0, "ulp": 0},
+            ],
+        )
+        replay = saved[name]["first"]
+        self.assertEqual(replay[3][0], ["short", 0, "unsupported", "cannot ensure eight frames"])
+        for change in saved[name]["changes"]:
+            replay[3][change["row"]][3] = change["second_word"]
+        encoded = json.dumps(replay, separators=(",", ":")).encode("ascii")
+        self.assertEqual(hashlib.sha256(encoded).hexdigest(), repeat.score_digest(name, changed))
+        self.second = copy.deepcopy(self.first)
         self.assertEqual(self.check(), good)
 
     def test_common_corruption(self):
@@ -142,6 +190,9 @@ class RepeatTest(unittest.TestCase):
         self.assertEqual(good["status"], "MATCH")
         for profile, digest in expected.items():
             rows = self.first["profiles"][profile]["rows"]
+            retained = self.check()["channel_scores"][profile]["first"]
+            encoded = json.dumps(retained, separators=(",", ":")).encode("ascii")
+            self.assertEqual(hashlib.sha256(encoded).hexdigest(), digest)
             self.assertEqual(repeat.score_digest(profile, rows), digest)
             self.assertNotEqual(repeat.score_digest(profile, rows[::-1]), digest)
             for report in (self.first, self.second):

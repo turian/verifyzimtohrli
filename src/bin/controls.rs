@@ -540,19 +540,21 @@ mod tests {
             }])
         );
         let mut false_report = json!(actual);
-        for (field, wrong) in [
-            ("channel_differences", json!([])),
-            ("exact_digest_match", json!(true)),
-            ("candidate_score_sha256", json!(pin)),
+        for (pointer, wrong) in [
+            // Flipping a zero sign preserves the claimed absolute error.
+            ("/channel_differences/0/candidate_word", json!("80000000")),
+            ("/channel_differences", json!([])),
+            ("/exact_digest_match", json!(true)),
+            ("/candidate_score_sha256", json!(pin)),
         ] {
-            let right = false_report[field].take();
-            false_report[field] = wrong;
+            let right = std::mem::replace(false_report.pointer_mut(pointer).unwrap(), wrong);
             let claim = serde_json::from_value(false_report.clone()).unwrap();
             let (summary, valid) = report(&actual, &claim, &[], &[]);
             assert!(!valid);
             assert_eq!(summary["candidate_report"], "MISMATCH");
             assert_eq!(summary["first_difference"]["id"], "final-1");
-            false_report[field] = right;
+            assert_eq!(summary["first_difference"]["candidate_word"], "00000000");
+            *false_report.pointer_mut(pointer).unwrap() = right;
         }
         let claim = serde_json::from_value(false_report).unwrap();
         let (summary, valid) = report(&actual, &claim, &[], &[]);
