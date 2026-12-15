@@ -25,10 +25,15 @@ For the [32-tap window](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2
 we take $u_n=\sum_{j=0}^{31} h_j w_{n+j}$ with $|w_k|\le 1$ and
 zero extension. The real dot product satisfies
 $|u_n|\le U=\sum_j |h_j|=8857943235/2^{36}$.
-We obtain the numerator by reading the `reso_kernel` words as in the
-[header-pinned probe](../fixtures/filter/trace.py), scaling their absolute
-values by $2^{36}$ and summing the 32 integers. This bound allows arbitrary
-windows individually. Overlapping windows constrain which sequences we
+In [Rust](../src/bin/resonator.rs) we scale each of the 32 stored binary32
+magnitudes by $2^{36}$, check integrality and sum the integers. We use the
+first word of that same array for the leading impulse. The [regression
+test](../tests/resonator.rs) checks the first word, the fraction and the
+SHA-256 digest of the ordered little-endian taps. We swap the last two
+taps, require the same first word and bound but a different digest, then
+restore the original order and repeat the check.
+
+This bound allows arbitrary windows individually. Overlapping windows constrain which sequences we
 can realize. We have not bounded the rounded SIMD reduction.
 [The caller](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L479-L496)
 adds the direct FIR result to the returned $x_{n+1}$ outside the feedback
@@ -102,11 +107,19 @@ coefficient choices only.
 
 ## How we reproduce the predictions
 
-On a build worker with the locked dependencies staged we run
+We use the header from the [staged Google source](../adapters/reference/README.md#reproduce-on-a-linux-x86-64-build-worker).
+The [independent calculation](../scripts/resonator.py) checks its digest
+against the [source manifest](../provenance/source.json), reads the two
+coefficients and the complete resonator FIR, then sums the tap magnitudes
+as exact fractions. We can generate all six predictions with the Python
+standard library alone. On a build worker with locked crates staged we can
+also compare them with the Rust report.
 
 ```sh
-cargo test --locked --offline --test resonator
-cargo run --locked --offline --bin resonator
+header="$RUNNER_TEMP/zimt/source/cpp/zimt/zimtohrli.h"
+python3 -I -B scripts/resonator.py "$header"
+cargo test --locked --offline --bin resonator --test resonator
+cargo run --locked --offline --bin resonator | python3 -I -B scripts/resonator.py "$header" --check
 ```
 
 We use 565 samples for `leading` and 1024 for each direct-input control.
@@ -117,10 +130,13 @@ The level is a dyadic value close to the single-window ceiling. We make
 no waveform realizability claim for these direct inputs.
 
 We hash little-endian binary32 inputs and interleaved post-update $(x,y)$
-words separately. We generated the test digests independently by rounding
-each product and addition with Python `struct.pack("<f", value)` and
-unpacking before the next operation. We report the first numerical
-difference after rounding the scalar prediction to binary32, and the
-largest absolute differences from the binary64 predictor with their first
-zero-based indices. These are model predictions. The [native observations](https://github.com/turian/verifyzimtohrli/issues/16)
-require separately paired pristine and instrumented runs.
+words separately. In Python we round each product and addition with
+`struct.pack("<f", value)` and unpack before the next operation. We report
+the first numerical difference after rounding the scalar prediction to
+binary32. For each coordinate we also find the first zero-based index
+attaining its maximum absolute difference from the binary64 predictor.
+
+Both calculations predict states from the header and the six input recipes.
+Neither reads a captured trajectory. We keep [native operands](filter.md)
+from paired pristine and instrumented runs separate, including for the
+leading impulse shared by the two studies.

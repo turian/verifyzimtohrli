@@ -4,9 +4,64 @@ use sha2::{Digest, Sha256};
 
 const A: f32 = f32::from_bits(0x3f78_5e2d);
 const B: f32 = f32::from_bits(0xbcb4_fca2);
-const FIRST_TAP: f32 = f32::from_bits(0xbbf9_d8ad);
+// Binary32 encoding of reso_kernel in Google's pinned zimtohrli.h.
+// Copyright 2025 The Zimtohrli Authors. Apache-2.0. See scripts/resonator.py.
+const FIR: [u32; 32] = [
+    0xbbf9_d8ad,
+    0x3b80_22f1,
+    0x3a2f_3c05,
+    0x3bea_7ca2,
+    0xbb37_0d54,
+    0x390f_83a9,
+    0xbbd7_9f2c,
+    0xbbd7_6cf2,
+    0x3b63_ac1a,
+    0x3b46_5611,
+    0xbb40_88c7,
+    0x3b61_3cce,
+    0x3b09_12c5,
+    0xbac9_ff79,
+    0x3b59_448e,
+    0x3acb_069b,
+    0xbc4f_f1a6,
+    0xb991_f6de,
+    0xba88_adf4,
+    0xbc0f_ffb8,
+    0xbbd9_243b,
+    0xba51_d460,
+    0xbbef_339c,
+    0x3b71_4845,
+    0xb9a5_717d,
+    0x3a82_1b97,
+    0xbaa9_0b9e,
+    0x3ab4_831a,
+    0x3be5_c5ed,
+    0xbad8_1d1b,
+    0xbbee_5282,
+    0x3c33_a352,
+];
 const LEVEL: f32 = 0.125;
 const D: i128 = 1 << 29;
+
+fn input_bound(taps: [u32; 32]) -> Value {
+    const SCALE: u64 = 1 << 36;
+    let mut numerator = 0_u64;
+    let mut hash = Sha256::new();
+    for word in taps {
+        hash.update(word.to_le_bytes());
+        // A power-of-two shift is exact for these binary32 values in binary64.
+        let scaled = f64::from(f32::from_bits(word)).abs() * SCALE as f64;
+        assert!(scaled.is_finite() && scaled == scaled.trunc() && scaled <= SCALE as f64);
+        numerator += scaled as u64;
+    }
+    json!({
+        "taps": taps.len(),
+        "first_tap_word": format!("{:08x}", taps[0]),
+        "taps_sha256": format!("{:x}", hash.finalize()),
+        "bound_numerator": numerator,
+        "bound_denominator": SCALE,
+    })
+}
 
 // D * Q(x,y) for integer coordinates. All operands below are fixed dyadics.
 // On the three test vectors the largest intermediate is below 2^96.
@@ -97,7 +152,7 @@ fn main() {
         std::process::exit(2);
     }
     let mut leading = [0.0; 565];
-    leading[0] = FIRST_TAP;
+    leading[0] = f32::from_bits(FIR[0]);
     let mut decay = [0.0; 1024];
     decay[..128].fill(LEVEL);
     let mut alternating = [LEVEL; 1024];
@@ -111,6 +166,7 @@ fn main() {
         "format": "resonator-study/1",
         "authority": "predicted",
         "source_revision": "bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94",
+        "fir": input_bound(FIR),
         "pinned": certificate(A),
         "unstable": certificate(unstable),
         "cases": [
@@ -123,4 +179,17 @@ fn main() {
         ],
     });
     println!("{}", serde_json::to_string_pretty(&report).unwrap());
+}
+
+#[test]
+fn swapped_tail_preserves_bound_but_changes_kernel_digest() {
+    let original = input_bound(FIR);
+    let mut taps = FIR;
+    taps.swap(30, 31);
+    let altered = input_bound(taps);
+    assert_eq!(original["first_tap_word"], altered["first_tap_word"]);
+    assert_eq!(original["bound_numerator"], altered["bound_numerator"]);
+    assert_ne!(original["taps_sha256"], altered["taps_sha256"]);
+    taps.swap(30, 31);
+    assert_eq!(original, input_bound(taps));
 }
