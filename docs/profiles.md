@@ -41,8 +41,7 @@ We separate emitted count $E=\lceil n/564\rceil$ from
 [allocated count](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.h#L518-L523)
 $A=\lceil f(f(f(n) f(48000/564))/48000)\rceil$, with $f$ rounding to
 nearest binary32. The [copy step](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L620-L634)
-uses $A$. These are arithmetic probes. The two long cases require only
-scalar calculations to predict their counts.
+uses $A$. We can predict the counts from the lengths alone.
 
 | Samples | G allocated / emitted | First distinction to capture |
 | ---: | ---: | --- |
@@ -52,6 +51,25 @@ scalar calculations to predict their counts.
 | 384,000 | 681 / 681 | [Update counts](source-audit.md#distinguishing-the-builds) differ by 597 before comparison. |
 | 16,777,309 | 29,747 / 29,748 | Last emitted row omitted by G. |
 | 25,233,924 | 44,742 / 44,741 | Last allocated row zero-filled by G. |
+
+### Does streaming give the same frames?
+
+Google [promises bitwise equality](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.h#L241-L260)
+between batch analysis and streaming with the same block size. The two
+long predictions above would violate this promise in opposite directions.
+This claim is independent of any interpretation of the paper.
+
+On a manual [Native references](../.github/workflows/reference.yml) run
+we exercise [both public APIs](../fixtures/alignment/native.cc) after the
+CPU timings. We supply binary32 zeros with a unit impulse at every index
+divisible by 128. We stream up to 4,096 samples per call with an empty
+update before and after the data, then flush once. We require identical
+bytes for every common row. At 0, 1, 564, 565 and 816,000 samples we
+also require identical shapes. The two longer cases are outside Torch’s
+17-second input limit. We check for a dropped row with a finite nonzero
+value in the first and an extra row of 128 positive zeros in the second.
+A pass on these cases reproduces the predicted discrepancy. We make
+no inference about the effect on a listening score.
 
 ## Peak and path probes
 

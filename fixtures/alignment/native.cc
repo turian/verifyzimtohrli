@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -76,12 +77,55 @@ bool CheckAxialTie(const Spectrogram& a, const Spectrogram& b, const char* order
   return false;
 }
 
+// Compare both public analyzers before any distance calculation. The last
+// two cases in --framing pin exceptions to the upstream equivalence claim.
+bool CheckFrames(size_t n, size_t expected_batch) {
+  const Zimtohrli model;
+  std::vector<float> samples(n);
+  for (size_t i = 0; i < n; i += 128) samples[i] = 1.0f;
+  const auto batch = model.Analyze(samples);
+
+  zimtohrli::ChunkedAnalyzer stream(model.samples_per_perceptual_block);
+  std::vector<float> frames;
+  stream.Process({samples.data(), 0}, frames);
+  for (size_t i = 0; i < n; i += 4096) {
+    stream.Process({samples.data() + i, std::min<size_t>(4096, n - i)}, frames);
+  }
+  stream.Process({samples.data(), 0}, frames);
+  stream.Flush(frames);
+
+  const size_t expected_stream = (n + 563) / 564;
+  std::cout << "Google framing samples=" << n << " batch=" << batch.num_steps
+            << " stream=" << stream.num_steps() << "\n";
+  if (batch.num_steps != expected_batch || batch.num_dims != 128 ||
+      stream.num_steps() != expected_stream || frames.size() != 128 * expected_stream)
+    return false;
+  const size_t common = std::min(batch.size(), frames.size());
+  if (common && std::memcmp(batch.values.get(), frames.data(), common * sizeof(float))) {
+    std::cerr << "common frame bytes differ\n";
+    return false;
+  }
+  if (batch.size() > common) {
+    const float zeros[128] = {};
+    if (std::memcmp(batch.values.get() + common, zeros, sizeof(zeros))) return false;
+  }
+  if (frames.size() > common &&
+      std::none_of(frames.begin() + common, frames.end(),
+                   [](float x) { return std::isfinite(x) && x != 0; })) return false;
+  return true;
+}
+
 int main(int argc, char** argv) {
   const Zimtohrli model;
   const Path diagonal{{0, 0}, {1, 1}, {2, 2}};
   const Path expected{{0, 0}, {1, 1}, {1, 2}};
   Spectrogram a(3, 1, std::vector<float>{0, 0, 8});
   Spectrogram b(3, 1, std::vector<float>{0, 0, 0});
+  if (argc == 2 && std::string_view(argv[1]) == "--framing") {
+    return CheckFrames(0, 0) && CheckFrames(1, 1) && CheckFrames(564, 1) &&
+           CheckFrames(565, 2) && CheckFrames(816000, 1447) &&
+           CheckFrames(16777309, 29747) && CheckFrames(25233924, 44742) ? 0 : 1;
+  }
   if (argc == 2 && std::string_view(argv[1]) == "--zero-tie") {
     const auto route = DTW(b, b);
     const float similarity = NSIM(b, b, route, 8, 5);
