@@ -3,7 +3,8 @@
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Number, Value, json};
-use std::{collections::HashSet, env, fs, path::Path, process::ExitCode};
+use sha2::{Digest, Sha256};
+use std::{collections::HashSet, env, fs, io::Write, path::Path, process::ExitCode};
 use verifyzimtohrli::holdout::read_pinned;
 
 const CHALLENGE: &str = "zimtohrli_challenge_era";
@@ -45,8 +46,7 @@ struct Measurement {
     reason: Option<String>,
 }
 
-fn lines<T: DeserializeOwned + Serialize>(bytes: &[u8]) -> Check<Vec<T>> {
-    let bad = "invalid worker JSONL";
+fn lines<T: DeserializeOwned + Serialize>(bytes: &[u8], bad: &'static str) -> Check<Vec<T>> {
     std::str::from_utf8(bytes)
         .map_err(|_| bad)?
         .lines()
@@ -171,11 +171,18 @@ struct Comparison {
     channel_distances: Differences,
     distance: Differences,
     channel_rms: Differences,
+    #[serde(skip)]
+    first_unequal: Option<Value>,
 }
 
 impl Comparison {
-    fn add(&mut self, native: &[f64], candidate: &[f64]) -> Check<()> {
-        for (&a, &b) in native.iter().zip(candidate) {
+    fn add(&mut self, pair_index: usize, native: &[f64], candidate: &[f64]) -> Check<()> {
+        for (channel, (&a, &b)) in native.iter().zip(candidate).enumerate() {
+            if self.first_unequal.is_none() && a.to_bits() != b.to_bits() {
+                self.first_unequal = Some(json!({
+                    "pair_index":pair_index, "channel":channel, "native":a, "torch":b
+                }));
+            }
             self.channel_distances.add(a, b)?;
         }
         let n = native.len() as f64;
@@ -188,19 +195,27 @@ impl Comparison {
 
 fn run() -> Check<Value> {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    let [pin, native_pairs, native_scores, torch_pairs, torch_scores] = args.as_slice() else {
+    let [pin, native_pairs, native_scores, torch_pairs, torch_scores, private @ ..] = args.as_slice()
+    else {
         return Err(
-            "usage: application PAIRS_SHA256 NATIVE_PAIRS NATIVE_SCORES TORCH_PAIRS TORCH_SCORES",
+            "usage: application PAIRS_SHA256 NATIVE_PAIRS NATIVE_SCORES TORCH_PAIRS TORCH_SCORES [PRIVATE_SUMMARY]",
         );
     };
+    if private.len() > 1 {
+        return Err("unexpected arguments");
+    }
     let bad = "staged manifest identity";
     let pin = pin.to_str().ok_or(bad)?;
     let frozen = read_pinned(Path::new(native_pairs), pin).map_err(|_| bad)?;
     read_pinned(Path::new(torch_pairs), pin).map_err(|_| bad)?;
-    let pairs: Vec<Pair> = lines(&frozen)?;
-    let scores = |path| lines::<Row>(&fs::read(path).map_err(|_| "unreadable scores")?);
-    let native = scores(native_scores)?;
-    let torch = scores(torch_scores)?;
+    let pairs: Vec<Pair> = lines(&frozen, "invalid manifest JSONL")?;
+    let scores = |path: &std::ffi::OsStr| -> Check<(Vec<Row>, String)> {
+        let bytes = fs::read(path).map_err(|_| "unreadable scores")?;
+        let rows = lines::<Row>(&bytes, "invalid score JSONL")?;
+        Ok((rows, format!("{:x}", Sha256::digest(&bytes))))
+    };
+    let (native, native_hash) = scores(native_scores)?;
+    let (torch, torch_hash) = scores(torch_scores)?;
     let n = pairs.len();
     if n == 0 || native.len() != 2 * n || torch.len() != n {
         return Err("worker pair coverage");
@@ -236,18 +251,35 @@ fn run() -> Check<Value> {
         if exclusion.is_none() {
             scored += 1;
             total += c;
-            challenge.add(&a, &candidate)?;
-            google.add(&b, &candidate)?;
+            challenge.add(i, &a, &candidate)?;
+            google.add(i, &b, &candidate)?;
         }
     }
     if scored == 0 {
         return Err("no scored pairs");
     }
-    Ok(json!({
+    let summary = json!({
         "candidate":TORCH, "pairs":n, "scored_pairs":scored,
         "ineligible_pairs":n - scored, "scored_channels":total,
         (CHALLENGE):challenge, (GOOGLE):google, "qualification":"UNMEASURED",
-    }))
+    });
+    if let [path] = private {
+        let receipt = json!({
+            "summary":summary, "manifest_sha256":pin,
+            "native_scores_sha256":native_hash, "torch_scores_sha256":torch_hash,
+            "first_unequal":{(CHALLENGE):challenge.first_unequal, (GOOGLE):google.first_unequal}
+        });
+        let mut options = fs::File::options();
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        options
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .and_then(|mut file| writeln!(file, "{receipt}"))
+            .map_err(|_| "cannot write private summary")?;
+    }
+    Ok(summary)
 }
 
 fn main() -> ExitCode {
