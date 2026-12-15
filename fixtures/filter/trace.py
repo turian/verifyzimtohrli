@@ -123,6 +123,10 @@ def tap_kernels(header):
         if (tap_word(token), via_binary64(token)) != (direct, indirect):
             raise ValueError("V07: failed FIR rounding control")
 
+    expected = {
+        "reso_fir": "d195a8464bb8e0ed2d4a6a69ad4506ca869ddda0ce6479cabf6b95d81cd21f4d",
+        "linear_fir": "4fcbf95db61ea7e0d053e86e0844e97546eee0ab7b516480122e1d6c91f7bed6",
+    }
     kernels, report = {}, {}
     for field, name in (("reso_fir", "reso_kernel"), ("linear_fir", "linear_kernel")):
         block = (
@@ -135,6 +139,8 @@ def tap_kernels(header):
         indirect = struct.pack("<32I", *map(via_binary64, tokens))
         if direct != indirect:
             raise ValueError(f"V07: operand {field}: unexpected double rounding")
+        if digest(direct) != expected[field]:
+            raise ValueError(f"V07: operand {field}: changed coefficient digest")
         kernels[field] = direct
         report[field] = {
             "count": len(tokens),
@@ -466,6 +472,13 @@ def check(target):
     import pyohrli
 
     header = Path("cpp/zimt/zimtohrli.h").read_bytes()
+    try:
+        tap_kernels(header + b" ")
+    except ValueError as error:
+        if str(error) != "V07: changed Google header":
+            raise
+    else:
+        raise ValueError("V07: accepted a changed Google header")
     taps, tap_report = tap_kernels(header)
     kernels = [np.frombuffer(raw, dtype="<f4") for raw in taps.values()]
     table = header.decode().split("kFreq[130] = {", 1)[1].split("};", 1)[0]

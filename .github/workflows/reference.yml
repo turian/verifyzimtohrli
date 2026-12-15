@@ -68,6 +68,7 @@ jobs:
       - name: Check the CPU evidence and time the upstream two-second workload
         run: |
           python3 -I -B scripts/test_profile_cpu.py
+          python3 -I -B fixtures/filter/trace.py --taps "$RUNNER_TEMP/zimt/source/cpp/zimt/zimtohrli.h"
           bash scripts/profile_reference.sh "$RUNNER_TEMP/zimt"
       - name: Replay the independent synthetic corpus
         run: |
