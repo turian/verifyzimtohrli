@@ -102,7 +102,8 @@ def check(source, messages, required):
 
 def lean(source):
     result = subprocess.run(
-        ["lake", "env", "lean", "--json", "-DwarningAsError=true", str(source)],
+        ["lake", "env", "lean", "--json", "-DwarningAsError=true",
+         "-Dpp.fullNames=true", str(source)],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
     )
     if result.returncode:
@@ -156,6 +157,9 @@ private theorem hidden : True := trivial
 
 
 def main():
+    config = json.loads(Path("comparator.json").read_text())
+    if sorted(config["permitted_axioms"]) != sorted(ALLOWED):
+        raise ValueError("Comparator and printed audit must use the same three axioms")
     check_inventory()
     messages = lean(MODEL)
     check(MODEL, messages, REQUIRED)
@@ -184,6 +188,18 @@ end Audit
         require_rejection(
             control, lean(control), {"Audit.probe"}, "Audit.probe: forbidden axioms ['Audit.extra']"
         )
+        # Inside the namespace, the local name collides with a standard
+        # axiom. Require the real Lean diagnostic to retain its qualifier.
+        control.write_text("""import Std
+namespace Audit
+axiom propext : True
+theorem probe : True := Audit.propext
+#print axioms probe
+end Audit
+""")
+        require_rejection(
+            control, lean(control), {"Audit.probe"}, "Audit.probe: forbidden axioms ['Audit.propext']"
+        )
         # A line of plausible prose from #eval has the right name but wrong origin.
         fake = '''#eval IO.println "'Audit.probe' does not depend on any axioms"'''
         control.write_text(probe.replace("#print axioms Audit.probe", fake))
@@ -193,7 +209,8 @@ end Audit
         )
     check(MODEL, messages, REQUIRED)
     check(CHANNELS, channel_messages, CHANNEL_CLAIMS)
-    print(f"Audited {len(messages) + len(channel_messages)} Lean theorems. Rejected extra axiom, missing and fake reports.")
+    print(f"Audited {len(messages) + len(channel_messages)} Lean theorems. "
+          "Rejected extra and shadowed axioms, missing and fake reports.")
 
 
 if __name__ == "__main__":

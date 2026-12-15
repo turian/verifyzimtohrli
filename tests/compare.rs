@@ -1,3 +1,5 @@
+mod support;
+
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::process::Command;
@@ -345,4 +347,163 @@ fn extra_channel_path_step_has_no_reference_operand_or_margin() {
     assert_eq!(route.actual, Some([2, 3]));
     assert_eq!(route.expected_margin, None);
     assert_eq!(route.actual_margin, None); // The old three-step vector cannot describe step 3.
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Fault {
+    Clean,
+    Late,
+    Reset,
+    Inclusive,
+    Floor,
+    Axial,
+    ShiftMargin,
+}
+
+// Recompute every observation from the sample words. The hand-derived fixture
+// supplies the wire layout, never an intermediate or result of the computation.
+fn staged(fault: Fault) -> Bundle {
+    use verifyzimtohrli::alignment::{align, nsim};
+    use verifyzimtohrli::schema::Dtype;
+    let mut b: Bundle =
+        serde_json::from_slice(include_bytes!("../fixtures/comparison/staged.json")).unwrap();
+    b.execution = format!("Rust running sum and one-band scalar probe {fault:?}");
+    let case = &mut b.cases[0];
+    assert_eq!(case.fixture.reference, case.fixture.estimate);
+    let samples = case.fixture.reference.values().unwrap();
+    let mut state = samples[0];
+    let (mut before, mut after, mut positive, mut frames) = (vec![], vec![], vec![], vec![]);
+    for (i, sample) in samples.iter().enumerate().skip(1) {
+        if fault == Fault::Reset && i == 3 {
+            state = 0.;
+        }
+        before.push(state);
+        state += sample;
+        after.push(state);
+        let pass = if fault == Fault::Inclusive {
+            state >= 0.
+        } else {
+            state > 0.
+        };
+        positive.push(if pass { 1. } else { 0. });
+        let floor = if fault == Fault::Floor { 0.5 } else { 0. };
+        frames.push(vec![if pass { state as f32 } else { floor }]);
+    }
+
+    let mut trace = align(&frames, &frames).unwrap();
+    let [d, r, e] = trace.walk[2].costs;
+    if fault == Fault::Axial && r <= d && r <= e {
+        let (i, j) = trace.walk[2].at;
+        trace.path[3] = (i + 1, j);
+    }
+    let mut margins = vec![0.];
+    margins.extend(trace.walk.iter().map(|step| step.margin));
+    if fault == Fault::ShiftMargin {
+        margins.swap(2, 3);
+    }
+    let score = nsim(&frames, &frames, &trace.path).unwrap();
+    assert_eq!(score.distance, 0., "{fault:?}");
+    let mut clock: Vec<_> = (1..samples.len()).map(|n| n as f64).collect();
+    if fault == Fault::Late {
+        *clock.last_mut().unwrap() += 1.;
+    }
+    let observations = [
+        clock,
+        before,
+        after,
+        positive,
+        frames.iter().map(|f| f64::from(f[0])).collect(),
+        trace.walk.iter().flat_map(|step| step.costs).collect(),
+        trace
+            .path
+            .iter()
+            .flat_map(|&(i, j)| [i as f64, j as f64])
+            .collect(),
+        margins,
+        score.cells.iter().map(|c| f64::from(c.mean[0])).collect(),
+        vec![score.distance.into()],
+        vec![score.distance.into()],
+    ];
+    assert_eq!(case.trace.len() + case.result.len(), observations.len());
+    for (field, values) in case
+        .trace
+        .iter_mut()
+        .chain(&mut case.result)
+        .zip(observations)
+    {
+        let a = field.data.as_mut().unwrap();
+        a.words = values
+            .into_iter()
+            .map(|v| match a.dtype {
+                Dtype::U32 => format!("{:08x}", v as u32),
+                Dtype::F32 => format!("{:08x}", (v as f32).to_bits()),
+                Dtype::F64 => format!("{:016x}", v.to_bits()),
+                Dtype::I32 => unreachable!(),
+            })
+            .collect();
+        a.rehash().unwrap();
+    }
+    b
+}
+
+#[test]
+fn staged_cli_stops_at_the_first_changed_operand_with_equal_outputs() {
+    use Fault::*;
+    use serde_json::json;
+    let scratch = support::Scratch::new();
+    let submission = scratch.0.join("submission.json");
+    let pin = include_str!("../fixtures/comparison/staged.sha256").trim();
+    let run = |fault| {
+        std::fs::write(&submission, serde_json::to_vec(&staged(fault)).unwrap()).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_compare"))
+            .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/comparison"))
+            .args([pin, "staged.json", "staged-policy.json"])
+            .arg(&submission)
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(i32::from(fault != Clean)),
+            "{output:?}"
+        );
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let baseline = run(Clean);
+    assert_eq!(baseline["verdict"], "PASS");
+    assert_eq!(baseline["compared_words"], 57);
+    for (fault, field, index, coordinate, count, x, y) in [
+        (Late, "frame_sample", json!([3]), json!([3]), 14, 4., 5.),
+        (Reset, "sum.before", json!([2]), json!([3]), 17, 1., 0.),
+        (Inclusive, "positive", json!([0]), json!([1]), 23, 0., 1.),
+        (Floor, "feature", json!([0, 0]), json!([0, 0]), 27, 0., 0.5),
+        (Axial, "path", json!([3, 1]), json!([3, 1]), 47, 3., 2.),
+        (
+            ShiftMargin,
+            "path_margin",
+            json!([2]),
+            json!([2]),
+            50,
+            1.,
+            0.,
+        ),
+    ] {
+        let report = run(fault);
+        assert_eq!(report["verdict"], "FAIL");
+        assert_eq!(report["compared_words"], count, "{report}");
+        let first = &report["first"];
+        assert_eq!(first["field"], field);
+        assert_eq!(first["index"], index);
+        assert_eq!(first["coordinate"], coordinate);
+        assert_eq!(first["expected"], x);
+        assert_eq!(first["actual"], y);
+        assert_eq!(first["allowed_error"], 0.);
+        if fault == Reset {
+            assert_eq!(first["axes"], json!(["sample"]));
+        }
+        if fault == Axial {
+            assert_eq!(first["path_margin"], 0.);
+            assert_eq!(report["path_difference"]["actual_margin"], 0.);
+        }
+        assert_eq!(run(Clean), baseline);
+    }
 }

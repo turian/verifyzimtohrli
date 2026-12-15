@@ -52,6 +52,18 @@ fn detects_state_and_scale_detach_then_accepts_restored_gradient() {
 }
 
 #[test]
+fn projection_uses_each_rounded_displacement() {
+    // At 1/2 the positive half-ulp rounds back to 1/2. The negative step is exact.
+    let d = [1.0, 0.0, 2.0_f32.powi(-14)];
+    let result = probe(&X, &d, &G, true, analytic).unwrap();
+    let h = 2.0_f64.powi(-11);
+    assert_eq!(
+        result.differences[3].projected_changes,
+        [-h - 2.0_f64.powi(-24), h]
+    );
+}
+
+#[test]
 fn checks_both_sides_even_if_the_forward_values_match_the_control() {
     for sign in [-1.0, 1.0] {
         for fault in 0..6 {
@@ -406,6 +418,7 @@ fn file_replay_checks_bytes_and_recomputes_the_verdict() {
                 .unwrap()
                 .starts_with("invalid sweep at line ")
         );
+        assert!(blocked.get("steps").is_none());
         assert!(!blocked.to_string().contains("private_field_canary"));
         assert!(!blocked.to_string().contains("AGREEMENT"));
     }
@@ -417,6 +430,73 @@ fn file_replay_checks_bytes_and_recomputes_the_verdict() {
     bad["rows"][8]["observation"]["margin"] = json!(0.0);
     let unstable = check(&bad, 2, "BRANCH_UNSTABLE");
     assert_eq!(unstable["steps"][3]["strict_margins"][1], false);
+    assert_eq!(unstable["steps"][3]["plus"]["changed_entries"], 0);
+    assert_eq!(unstable["steps"][3]["plus"]["first_change"], Value::Null);
+
+    // Keep every distance fixed. Count steps as pairs, including an unmatched tail.
+    let mut turns = good.clone();
+    let minus = &mut turns["rows"][1]["observation"]["branch"];
+    minus["path"] = json!([[0, 0], [1, 0], [1, 1], [2, 2]]);
+    minus["nonlinear"] = json!([1, 0, 1]);
+    let plus = &mut turns["rows"][2]["observation"]["branch"];
+    plus["maxima"][1] = json!(1);
+    plus["scale"] = json!("unscaled");
+    turns["rows"][3]["observation"]["branch"]["nonlinear"] = json!([1, 0]);
+    turns["rows"][5]["observation"]["branch"]["frames"][0] = json!(4);
+    turns["rows"][6]["observation"]["branch"]["bands"] = json!(2);
+    turns["rows"][7]["observation"]["branch"]["scale"] = json!("unscaled");
+    let changed = check(&turns, 2, "BRANCH_UNSTABLE");
+    let step = &changed["steps"][0];
+    assert_eq!(step["minus"]["changed_entries"], 5);
+    assert_eq!(
+        step["minus"]["first_change"],
+        json!({
+            "field":"path", "index":1, "original":[1, 1], "perturbed":[1, 0]
+        })
+    );
+    assert_eq!(step["plus"]["changed_entries"], 2);
+    assert_eq!(
+        step["plus"]["first_change"],
+        json!({
+            "field":"maxima", "index":1, "original":2, "perturbed":1
+        })
+    );
+    assert_eq!(
+        changed["steps"][1]["minus"]["first_change"],
+        json!({
+            "field":"nonlinear", "index":1, "original":null, "perturbed":0
+        })
+    );
+    assert_eq!(changed["steps"][1]["plus"], report["steps"][1]["plus"]);
+    for (i, sign, field, from, to) in [
+        (2_usize, "minus", "frames", json!(3), json!(4)),
+        (2, "plus", "bands", json!(1), json!(2)),
+        (
+            3,
+            "minus",
+            "scale",
+            json!("estimate_larger"),
+            json!("unscaled"),
+        ),
+    ] {
+        let side = &changed["steps"][i][sign];
+        assert_eq!(side["changed_entries"], 1);
+        assert_eq!(
+            side["first_change"],
+            json!({
+                "field":field, "index":0, "original":from, "perturbed":to
+            })
+        );
+    }
+    // D(x ± h) - D(x) = ±h + h²/2, with h = 1/256.
+    for (side, sign) in [("minus", -1.0_f64), ("plus", 1.0)] {
+        let delta = sign / 256.0 + 1.0 / 131072.0;
+        assert_eq!(step[side]["distance_delta"], delta);
+        assert_eq!(step[side]["absolute_delta"], delta.abs());
+        assert_eq!(step[side]["projected_delta"], sign / 256.0);
+        assert_eq!(step[side]["residual"], 1.0 / 131072.0);
+    }
+    assert_eq!(check(&good, 0, "AGREEMENT"), report);
     let mut flat = good.clone();
     for row in flat["rows"].as_array_mut().unwrap() {
         row["observation"]["distance_bits"] = json!(0x3f000000_u32);

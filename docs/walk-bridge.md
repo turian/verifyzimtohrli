@@ -38,6 +38,24 @@ axis only the origin is ordinary. A $1 \times 1$ grid has no border cells.
 We compare the path fields exactly and report the first differing field,
 starting at zero for the length. Empty, truncated, duplicate or extra rows fail.
 
+## Can the wrong grid produce the right path?
+
+For all sixteen 3×3 masks we predict every rank independently of the
+Rust prefix matrix. Write the four row-major bits as $w,x,y,z$ and
+the diagonal discount as $k$, with $0<k<1$. The first interior cost is
+$kw$. The two axial successors add $x$ and $y$ to that cost. The last
+diagonal adds $kz$, since going through either axial predecessor adds
+at least $z$. To rank these cells we can therefore encode increments
+$0,k,1$ by integers $0,1,2$ and put the border above every sum.
+This argument uses the binary inputs and the single interior square.
+It gives no bound for rounding on a larger grid.
+
+Mask 9 has local costs $(1,0,0,1)$, the same as the [supplied one-band
+frames in both argument orders](alignment.md#which-axis-advances-on-a-tie).
+At (1,1) the three costs are $(2k,k,k)$ and the exported ranks are
+$(4,1,1)$. Mask 8 gives ranks $(4,0,0)$ and the same path. Both rank
+vectors pass the rank-count and border checks.
+
 ## Distinguishing controls
 
 We alter one row at a time in a private temporary copy of the Rust
@@ -49,20 +67,28 @@ rows with the original rows.
 - On the 1×2 grid we lower the border rank from one to zero. The
   altered ranks `[0, 0]` still satisfy the rank-count rule. The
   sentinel check must reject cell (0,1).
+- We relabel the mask 8 row as mask 9. The first differing rank is
+  at row-major index 4, where we expect one and receive zero.
+- On mask 9 we run the [Lean `changedTie` selector](../VerifyZimtohrli.lean)
+  on the predicted ranks. Its non-strict comparison moves to (1,2)
+  instead of (2,1). With the length unchanged, the first differing
+  field is the final row at index 1.
 - On the 4×4 grid with mask 320, all three successors at (1,1) tie.
   Advancing the reference before the diagonal changes (2,2) to (2,1).
   Both routes end at (3,2) after three moves. Only field 8 changes.
 - On the 1×2 grid, forcing the trailing step to (0,1) changes field 0
   from one cell to two. We include the altered endpoint in the control.
 
-We count each path control only after rejection at the expected field
-and successful replay of the restored copy. We separately remove and
-duplicate each completed path control in memory and require the counter
-to reject all four changes. We report `tie=1, stop=1` alongside the
-689 grid comparisons. The border check contributes no path control.
+We require the mask 9 controls exactly once. We count the 4×4 tie and
+1×2 stop only after rejection at the expected field and successful replay
+of the restored copy. We separately remove and duplicate each of these
+two completed controls in memory and require the counter to reject all
+four changes. We report `tie=1, stop=1` alongside the 689 comparisons.
 
-We trust the Rust rank conversion and the file exchange. We have no
-proof of the complete Rust loop or the prefix recurrence. We have
+We trust the file exchange and, outside the 3×3 cases, the Rust conversion
+from costs to ranks. We check [one extracted Rust decision](extraction.md)
+separately, given the three strict comparisons. We have no proof of
+the complete Rust loop or the prefix recurrence. We have
 not established waveform reachability for these controls. The
 [separate native probes](alignment.md) test supplied frames. This replay
 makes no claim about Google C++, Torch, CUDA or global path optimality.

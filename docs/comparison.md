@@ -33,6 +33,30 @@ column is 0. We rerun the baseline after the change in the
 reachability through a native analyzer and any effect on modified NSIM
 remain unmeasured.
 
+## Which stage changed when the distance stayed zero?
+
+In the [staged control](../fixtures/comparison/staged.json) we initialize
+a running sum from sample 0 of $(1,-1,1,-1,0)$ on both sides. We emit one
+frame per remaining sample. Our sums before the updates are $(1,0,1,0)$.
+After the updates they are $(0,1,0,0)$. We pass strictly positive sums
+through and replace the rest with zero. This analytical front end gives
+us exact operands for the [one-band Rust model](alignment.md).
+
+We expect a diagonal walk. The gap to the runner-up is the finite border
+sentinel on the first move, 1 on the second and 0 on the last. The final
+tie permits a distinguishing control. Advancing only the reference
+changes the last pair from (3,3) to (3,2). Both final features are zero.
+We expect identical NSIM means $(0,1/4,1/4,1/4)$ and zero mono distance.
+
+We run `cargo test --locked --offline --test compare staged_cli` on a
+staged worker. The [test](../tests/compare.rs) recomputes all observations,
+changes one operation and restores it. We check a late frame timestamp,
+a reset before sample 3, a non-strict branch, a raised floor, an axial
+tie winner and a swap of the last two margins. We require the first
+specific mismatch under the [exact policy](../fixtures/comparison/staged-policy.json)
+and zero final distance each time. This exercises the portable comparison.
+Native and installed front-end mutations require separate evidence.
+
 ## What we check
 
 We validate both complete files before numerical comparison. We require
@@ -47,8 +71,11 @@ ordered trace and finally the results. The trusted bundle author records
 operations in execution order, including all required state transitions,
 branch decisions, costs, path, local statistics, channel distances and
 reductions for the scope of that comparison. We do not count padding as
-observations. The first numerical difference carries zero-based array
-indices, both raw words, decoded values and the allowed error. For a path
+observations. The first numerical difference carries both raw words,
+decoded values and the allowed error. We report the storage offset on
+each axis in `index` and add the origin to obtain `coordinate` in the
+named `axes`. For example, the first reset changes `sum.before` at index
+2, which denotes sample 3. For a path
 we also report the reference `path_margin` if supplied as a vector with
 one entry per step. We index a decision by its destination step, including
 an origin placeholder at index zero. Missing margins are null.

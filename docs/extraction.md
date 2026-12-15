@@ -57,6 +57,43 @@ for the altered function and a failure inside the unchanged interior
 proof. Restoration must reproduce the generated Lean bytes and pass both
 proofs. We inspect the source, intermediate and generated hashes and
 allow only `propext`, `Classical.choice` and `Quot.sound` in the reported
-axioms. We rely on the Rust frontend, Charon, Aeneas and Lean’s kernel.
-A missing or incomplete run leaves the [correspondence question](https://github.com/turian/verifyzimtohrli/issues/69)
-open.
+axioms.
+
+## Would a weaker statement pass?
+
+After restoring the Rust source, we check the generated function against
+a pinned SHA-256 digest. The [challenge](../extraction/StepChallenge.lean)
+imports that function and [frozen rank definitions](../extraction/StepRules.lean).
+Its two proof holes serve only to state the questions. The solution imports
+neither challenge file. We check both theorem types and the definitions
+they use with [Comparator](../extraction/comparator.json).
+
+We use [Lean’s sandboxed Comparator](https://github.com/leanprover/lean4/blob/v4.36.0/src/lake/Lake/CLI/Check.lean#L515-L539)
+to export both theorem roots and their dependencies from the challenge
+and the solution. We keep the three-axiom policy for every comparison.
+The [driver](../extraction/compare_step.sh) requires [six kernel verdicts](../scripts/check_kernels.py),
+including nanoda, on the original and restored solution.
+
+We also tried [checking the whole imported environment](https://github.com/turian/verifyzimtohrli/actions/runs/49520210050/job/152457400886).
+That failed. Even with only the refinement as a default target,
+`lake check` saw extra axioms in unrelated Aeneas declarations,
+including `sorryAx` in `Aeneas.Data.ListN.Test.E3`. We cannot certify
+the whole backend. The independent [model check](../scripts/check_statement.sh)
+continues to run `lake check` on its complete default targets.
+
+We then add $a=b$ to the interior hypotheses. This restricts the result
+to square grids. We require the proof to pass the default kernel against
+a separately restricted challenge before the unchanged challenge rejects
+`VerifyZimtohrli.Extracted.step_interior` by name. Comparator checks
+statement equality before kernel replay, so rejection alone would leave
+the validity of the weaker proof untested. We finally restore and replay
+the original statements and proof.
+
+The workflow records hashes and elapsed time. Run `make verify-extraction`
+to read the separate receipt on changes to the extraction files, pins,
+Rust step or caller, Lean model, audit scripts or sandbox setup. A missing
+receipt leaves [the check](https://github.com/turian/verifyzimtohrli/issues/85)
+unmeasured. Replay covers the exported proof dependencies. We still trust
+the compiler, Charon and Aeneas translation, exporter and sandbox. We
+reuse the built Aeneas library and downloaded Mathlib cache and do not
+rebuild every imported module from source.

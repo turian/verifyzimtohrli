@@ -1,8 +1,9 @@
 //! Replay one preselected, nonstationary mono direction from exact sample bytes.
-use serde_json::json;
+use serde::Serialize;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{env, fs, path::Path, process::ExitCode};
-use verifyzimtohrli::gradient::{RecordedSweep, Verdict, replay_probe};
+use verifyzimtohrli::gradient::{Observation, RecordedSweep, Verdict, replay_probe};
 
 fn read(path: &Path, role: &str) -> Result<Vec<u8>, String> {
     fs::read(path).map_err(|e| format!("{role}: {:?}", e.kind()))
@@ -15,6 +16,45 @@ fn samples(path: &Path, role: &str) -> Result<Vec<f32>, String> {
         return Err(format!("{role}: expected whole binary32 samples"));
     }
     Ok(words.iter().copied().map(f32::from_le_bytes).collect())
+}
+
+#[derive(Default)]
+struct Changes {
+    count: usize,
+    first: Option<Value>,
+}
+
+impl Changes {
+    fn compare<T: Eq + Serialize>(&mut self, field: &str, a: &[T], b: &[T]) {
+        for index in 0..a.len().max(b.len()) {
+            let (original, perturbed) = (a.get(index), b.get(index));
+            if original != perturbed {
+                self.count += 1;
+                self.first.get_or_insert_with(|| {
+                    json!({
+                        "field": field, "index": index, "original": original, "perturbed": perturbed
+                    })
+                });
+            }
+        }
+    }
+}
+
+fn side(original: &Observation, perturbed: &Observation, projected_delta: f64) -> Value {
+    let (a, b) = (&original.branch, &perturbed.branch);
+    let mut changes = Changes::default();
+    changes.compare("frames", &a.frames, &b.frames);
+    changes.compare("bands", &[a.bands], &[b.bands]);
+    changes.compare("maxima", &a.maxima, &b.maxima);
+    changes.compare("scale", &[a.scale], &[b.scale]);
+    changes.compare("path", &a.path, &b.path);
+    changes.compare("nonlinear", &a.nonlinear, &b.nonlinear);
+    let delta = f64::from(perturbed.distance) - f64::from(original.distance);
+    json!({
+        "changed_entries": changes.count, "first_change": changes.first,
+        "distance_delta": delta, "absolute_delta": delta.abs(),
+        "projected_delta": projected_delta, "residual": delta - projected_delta,
+    })
 }
 
 fn run() -> Result<ExitCode, String> {
@@ -46,6 +86,8 @@ fn run() -> Result<ExitCode, String> {
                 "branch_matches": [d.minus.branch == probe.original.branch, d.plus.branch == probe.original.branch],
                 "slope": d.slope, "projection": d.projection, "budget": d.budget,
                 "one_sided_gap": d.one_sided_gap,
+                "minus": side(&probe.original, &d.minus, d.projected_changes[0]),
+                "plus": side(&probe.original, &d.plus, d.projected_changes[1]),
             })
         })
         .collect();

@@ -309,6 +309,26 @@ fn count_decoded_pairs_and_allow_a_shared_estimate_in_one_split() {
 }
 
 #[test]
+fn a_reference_reused_as_an_estimate_cannot_cross_the_seal() {
+    let dir = Scratch::new();
+    let (mut plan, mut grants) = controls(&dir.0);
+    let baseline = check(&dir.0, &plan, &grants).unwrap();
+    // The original files and group IDs remain distinct. Only one PCM
+    // payload crosses between the held recording (0) and development (1).
+    for (reference, estimate) in [(0usize, 1usize), (1, 0)] {
+        let shared = plan["recordings"][reference]["reference_sha256"].clone();
+        let original = plan["recordings"][estimate]["pairs"][1]["estimate_sha256"].clone();
+        plan["recordings"][estimate]["pairs"][1]["estimate_sha256"] = shared.clone();
+        grants[estimate]["variants"][1]["estimate"]["staged_sha256"] = shared;
+        let error = check(&dir.0, &plan, &grants).unwrap_err();
+        assert!(error.contains("audio crosses splits"), "{error}");
+        plan["recordings"][estimate]["pairs"][1]["estimate_sha256"] = original.clone();
+        grants[estimate]["variants"][1]["estimate"]["staged_sha256"] = original;
+        assert_eq!(check(&dir.0, &plan, &grants).unwrap(), baseline);
+    }
+}
+
+#[test]
 fn an_unselected_grant_can_link_exposure_and_splits() {
     let dir = Scratch::new();
     let (plan, mut grants) = controls(&dir.0);
@@ -445,14 +465,23 @@ fn variant_ids_are_global_even_for_unselected_grants() {
 }
 
 #[test]
-fn relabelling_or_reversing_a_frozen_control_cannot_add_a_real_pair() {
+fn synthetic_overlap_requires_both_waveforms_in_either_order() {
     let dir = Scratch::new();
     let (mut plan, mut grants) = controls(&dir.0);
     let baseline = check(&dir.0, &plan, &grants).unwrap();
     // Independent binary32 encoding of the two nonzero words in dc-1.
     let x = stage(&dir.0, &[1.0 / 262144.0]);
     let y = stage(&dir.0, &[1.0 / 1048576.0]);
-    for (a, b) in [(&x, &y), (&y, &x)] {
+    // This active word occurs on neither side of the frozen inventory.
+    let other = stage(&dir.0, &[0.125]);
+    for (a, b, complete) in [
+        (&x, &y, true),
+        (&y, &x, true),
+        (&x, &other, false),
+        (&other, &y, false),
+        (&y, &other, false),
+        (&other, &x, false),
+    ] {
         let mut grant = grants[1].clone();
         grant["source"] = json!("additional");
         grant["samples_per_channel"] = json!(1);
@@ -470,8 +499,18 @@ fn relabelling_or_reversing_a_frozen_control_cannot_add_a_real_pair() {
         row["pairs"][0]["estimate_sha256"] = json!(b);
         grants.as_array_mut().unwrap().push(grant);
         plan["recordings"].as_array_mut().unwrap().push(row);
-        let error = check(&dir.0, &plan, &grants).unwrap_err();
-        assert_eq!(error, "synthetic-v1 pair in real inventory: relabeled");
+        let result = check(&dir.0, &plan, &grants);
+        if complete {
+            assert_eq!(
+                result.unwrap_err(),
+                "synthetic-v1 pair in real inventory: relabeled"
+            );
+        } else {
+            let accepted = result.unwrap();
+            assert_eq!((accepted.sources, accepted.pairs), (33, 193));
+            assert_eq!(accepted.clear_development_pairs, 188);
+            assert_eq!(accepted.held_pairs, baseline.held_pairs);
+        }
         grants.as_array_mut().unwrap().pop();
         plan["recordings"].as_array_mut().unwrap().pop();
         assert_eq!(check(&dir.0, &plan, &grants).unwrap(), baseline);

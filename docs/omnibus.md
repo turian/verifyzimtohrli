@@ -60,6 +60,8 @@ on hosted workers. We leave deployment disabled.
 
 ## Independent statement check
 
+We [review one proof from the statement to the executable control](proof-review.md).
+
 We pin [Rust](../rust-toolchain.toml) for executable checks and
 [Lean](../lean-toolchain) for the model. The workflow verifies the Linux
 archive by SHA-256. We use the same stable releases in both audio verifiers.
@@ -116,10 +118,10 @@ against the [CFF 1.2.0 schema](https://github.com/citation-file-format/citation-
 Until we set `date-released` in the citation file, the entry describes a
 development snapshot. Include a top-level `doi` only for that release.
 
-[Back to the project](../README.md)
-
 ## Does the installed scorer preserve the alignment tie?
 
 We [replay an observed wrong move](installed-tie.md) that leaves the
 distance unchanged. We check the observed path against the Rust model
 and compare the original and restored reports.
+
+[Back to the project](../README.md)

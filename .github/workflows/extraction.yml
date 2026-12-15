@@ -5,6 +5,8 @@ on:
   pull_request:
     paths: &inputs
       - .github/workflows/extraction.yml
+      - .github/stage-bubblewrap.sh
+      - scripts/check_kernels.py
       - extraction.toml
       - lean-toolchain
       - extraction/**
@@ -60,6 +62,9 @@ jobs:
                   raise SystemExit(f"Invalid {key} pin")
               print(f"{key}={value}")
           PY
+
+      - name: Stage the sandbox for the independent statement check
+        run: bash .github/stage-bubblewrap.sh
 
       - name: Stage the paired Charon and Aeneas binaries
         run: |

@@ -1,33 +1,132 @@
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 import unittest
 from unittest.mock import patch
 
 import release
 
 
-class ReleaseTest(unittest.TestCase):
-    def test_suite_ci_is_not_wheel_qualification(self):
-        with patch("release.hosted_gate", return_value=("PASS", "receipt")), patch("builtins.print"):
-            self.assertEqual(release.check("a" * 40, 11, True), "PASS")
-            self.assertEqual(release.check("a" * 40, 11, False), "BLOCKED")
+REF = "a" * 40
 
-    def test_exact_run_and_executed_steps(self):
+
+def receipt(gate, run_id, ref=REF):
+    def success(name):
+        return dict(name=name, status="completed", conclusion="success")
+
+    job = dict(**success(gate[2]), steps=[success(step) for step in gate[3]])
+    return [{"databaseId": run_id}], dict(
+        databaseId=run_id, headSha=ref, event="push", headBranch="main", workflowName=gate[1],
+        status="completed", conclusion="success", attempt=1, jobs=[job],
+        url=f"https://github.com/{release.REPO}/actions/runs/{run_id}")
+
+
+class ReleaseTest(unittest.TestCase):
+    def cli(self, responses, *args):
+        output = StringIO()
+        with patch("release.gh", side_effect=responses), redirect_stdout(output), redirect_stderr(output):
+            code = release.main(["--ref", REF, *args])
+        return code, output.getvalue().splitlines()[-1]
+
+    def test_status_codes_and_first_unfinished_stage(self):
+        core, native = (receipt(gate, i) for i, gate in enumerate(release.GATES, 11))
+        for args, expected, scope in [
+            (["--suite-only"], 0, "suite-ci PASS 0"),
+            ([], 2, "exact-wheel BLOCKED 2"),
+        ]:
+            code, line = self.cli([*core, *native], "--run", "11", *args)
+            self.assertEqual(code, expected)
+            self.assertTrue(line.startswith(scope + " "))
+            self.assertIn("wheel=UNMEASURED", line)
+        for replies, expected, verdict, stage in [
+            ([core[0]], 2, "BLOCKED", "ci.yml"),  # native ID pinned as the core
+            ([*core, native[0], dict(native[1], conclusion="failure")], 1, "FAIL", "reference.yml"),
+            ([core[0], dict(core[1], status="queued")], 3, "PENDING", "ci.yml"),
+            ([[], {"object": {"sha": REF}}], 3, "PENDING", "ci.yml"),
+            ([[], {"object": {"sha": "b" * 40}}], 2, "BLOCKED", "ci.yml"),
+        ]:
+            args = ["--run", "12"] if len(replies) == 1 else []
+            code, line = self.cli(replies, *args)
+            self.assertEqual(code, expected)
+            self.assertEqual(line, f"suite-ci {verdict} {expected} ref={REF} stage={stage} wheel=UNMEASURED")
+
+    def test_run_job_and_step_mutations(self):
         gate = release.GATES[0]
-        sha = "a" * 40
-        steps = [{"name": s, "conclusion": "success"} for s in gate[3]]
-        run = dict(headSha=sha, event="push", headBranch="main", workflowName="ci",
-                   status="completed", conclusion="success", url="https://example.org/run",
-                   attempt=1, jobs=[dict(name=gate[2], conclusion="success", steps=steps)])
+        rows, run = receipt(gate, 11)
+        job, = run["jobs"]
+        steps = job["steps"]
 
         def verdict(**changes):
-            with patch("release.gh", side_effect=[[{"databaseId": 11}], {**run, **changes}]):
-                return release.hosted_gate(sha, gate, 11)[0]
+            with patch("release.gh", side_effect=[rows, {**run, **changes}]):
+                return release.hosted_gate(REF, gate, 11)[0]
 
+        for changes in (
+            dict(headSha="b" * 40), dict(event="pull_request"), dict(headBranch="other"),
+            dict(workflowName="Native references"), dict(databaseId=12), dict(attempt=0),
+            dict(url=run["url"] + "2"), dict(conclusion="cancelled"), dict(status="unknown"),
+            dict(jobs=[]), dict(jobs=[job, job]), dict(jobs=[dict(job, conclusion="cancelled")]),
+            dict(jobs=[dict(job, steps=[*steps, steps[0]])]),
+            dict(jobs=[dict(job, steps=[steps[0], dict(steps[1], conclusion="skipped")])]),
+        ):
+            with self.subTest(changes=changes):
+                self.assertEqual(verdict(**changes), "BLOCKED")
+        for conclusion in ("failure", "timed_out"):
+            self.assertEqual(verdict(jobs=[dict(job, conclusion=conclusion)]), "FAIL")
         self.assertEqual(verdict(), "PASS")
-        self.assertEqual(verdict(headSha="b" * 40), "BLOCKED")
-        self.assertEqual(verdict(status="queued"), "PENDING")
-        self.assertEqual(verdict(conclusion="failure"), "FAIL")
-        self.assertEqual(verdict(jobs=[]), "BLOCKED")
-        steps[0]["conclusion"] = "skipped"
-        self.assertEqual(verdict(), "BLOCKED")
-        with patch("release.gh", return_value=[{"databaseId": 11}]):
-            self.assertEqual(release.hosted_gate(sha, gate, 12)[0], "BLOCKED")
+
+    def test_receipt_readers_track_the_hosted_names(self):
+        rust = (release.ROOT / "src/bin/suite.rs").read_text()
+        names = ", ".join(f'"{gate[1]}"' for gate in release.GATES)
+        self.assertIn(f"for workflow in [{names}]", rust)
+        self.assertIn(f'-workflow "{release.EXTRACTION[1]}"', (release.ROOT / "Makefile").read_text())
+        self.assertIn('["PASS", "FAIL", "BLOCKED", "PENDING"]', rust)
+        for workflow, name, job, steps in (*release.GATES, release.EXTRACTION):
+            lines = (release.ROOT / ".github/workflows" / workflow).read_text().splitlines()
+            self.assertIn("name: " + name, lines)
+            self.assertIn("    name: " + job, lines)
+            for step in steps:
+                self.assertIn("      - name: " + step, lines)
+
+    def test_release_tag_and_prior_extraction(self):
+        source = "b" * 40
+        workflow = (release.ROOT / ".github/workflows/extraction.yml").read_text()
+        paths = release.extraction_inputs(workflow)
+        self.assertIn("extraction", paths)
+        self.assertIn("src/alignment_step.rs", paths)
+        package = 'name = "verifyzimtohrli"\nversion = "0.9.0"'
+        files = {
+            "Cargo.toml": "[package]\n" + package,
+            "Cargo.lock": "[[package]]\n" + package,
+            "CITATION.cff": "date-released: 2026-12-15",
+            ".github/workflows/extraction.yml": workflow,
+        }
+        outputs = {"rev-parse": REF, "status": "", "log": source, "diff": ""}
+
+        def read(command, *args):
+            if command == "show":
+                return files[args[0].removeprefix(REF + ":")]
+            if command == "log":
+                self.assertEqual(args, ("--first-parent", "-1", "--format=%H", REF, "--", *paths))
+            if command == "diff":
+                self.assertEqual(args, ("--name-only", source, REF, "--", *paths))
+            return outputs[command]
+
+        responses = [*receipt(release.GATES[0], 11), *receipt(release.GATES[1], 12)]
+        tag = ["--tag", "v0.9.0", "--suite-only"]
+        with patch("release.git", side_effect=read):
+            for key, value in [
+                ("rev-parse", source), ("status", " M Cargo.lock"), ("diff", "src/alignment.rs"),
+                ("Cargo.toml", files["Cargo.toml"].replace("0.9.0", "0.9.0-dev.0")),
+                ("Cargo.lock", files["Cargo.lock"].replace("0.9.0", "0.8.0")),
+                ("CITATION.cff", ""), ("CITATION.cff", "date-released: 2026-02-30"),
+                (".github/workflows/extraction.yml", workflow.replace("extraction/**", "extraction/*")),
+            ]:
+                with self.subTest(key=key), patch.dict(files if key in files else outputs, {key: value}):
+                    self.assertEqual(self.cli([], *tag)[0], 2)
+            for actual, expected in [(REF, 2), (source, 0)]:
+                code, line = self.cli([*responses, *receipt(release.EXTRACTION, 13, actual)], *tag)
+                self.assertEqual(code, expected)
+                self.assertIn("suite-tag", line)
+
+
+if __name__ == "__main__":
+    unittest.main()

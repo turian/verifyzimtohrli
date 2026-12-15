@@ -106,7 +106,7 @@ scores. We run these with
 `cargo test --locked --offline --bin controls --test controls`.
 
 The launcher additionally runs `cargo test --locked --offline --test controls -- --ignored`
-after both fresh replays. On a scratch copy of the installation we add
+after all three fresh replays. On a scratch copy of the installation we add
 `metric.abi3.so` and `metric.pyc` separately. We require a blocked host
 check each time and the same successful digest after removing each file.
 

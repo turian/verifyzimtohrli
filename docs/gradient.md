@@ -98,10 +98,21 @@ divided by the larger of one and their absolute magnitudes. We retain
 individual margins and operand locations in the source trace.
 
 Any changed decision or zero margin marks the sweep unstable. The probe
-retains both branch fingerprints at each step. In the report we must include
-the first changed index and both operands, count changed entries including
-unmatched suffixes, and report *h*, sign, distance difference and projected
-residual. We keep silence, ties, repeated or identical material, path
+retains both branch fingerprints at each step. For each *h* we compare
+`minus` and `plus` separately with the original. We count differing entries
+in `frames`, `bands`, `maxima`, `scale`, `path` and `nonlinear` in that order.
+We count each path pair once and include each unmatched suffix entry.
+We report `changed_entries` and the `first_change` field, zero-based index
+(zero for a scalar) and both operands. A missing operand is null. A zero
+margin alone gives zero changes and a null first change.
+
+We report `distance_delta` = D(*x±*) − D(*x*) and its magnitude
+`absolute_delta`. We calculate `projected_delta` = ∑ᵢ *gᵢ* (*x±ᵢ* − *xᵢ*)
+in binary64 from each rounded displacement. We subtract this prediction
+from the observed change to obtain `residual`. We retain these diagnostics
+even when the branch changes. Only stable sweeps can establish agreement.
+
+We keep silence, ties, repeated or identical material, path
 switches and undefined derivatives in separate diagnostic rows. A nonfinite
 gradient, including one caused by invalid arithmetic on an inactive branch,
 fails a required finite case. An unstable required case blocks confirmation

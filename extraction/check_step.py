@@ -57,7 +57,10 @@ def lean(source, out, *, claims=None, reject=False):
     code = AUDIT["code_only"](source.read_text())
     if re.search(r"\b(?:axiom|admit|sorry|sorryAx|native_decide)\b", code):
         raise ValueError(f"placeholder or extra assumption in {source.name}")
-    command = ["lean", "--json", "-DwarningAsError=true", f"--root={source.parent}"]
+    command = [
+        "lean", "--json", "-DwarningAsError=true", "-Dpp.fullNames=true",
+        f"--root={source.parent}",
+    ]
     if claims is None:
         command += ["-o", str(out / source.with_suffix(".olean").name)]
     env = dict(os.environ, LEAN_PATH=f"{out}:{os.environ['LEAN_PATH']}")

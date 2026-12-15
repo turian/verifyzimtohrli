@@ -20,11 +20,15 @@ Record the [freeze](https://github.com/turian/torchzimtohrli/issues/25), suite S
 
 ## Decide
 
-PASS 0, FAIL 1, BLOCKED 2, PENDING 3. Resume unresolved qualification on V20. [Read-only replay](https://github.com/turian/verifyzimtohrli/actions/runs/49514288389) uses `--ref a2cd2fc66553ef3de61e45d7542570fc0ccef97f --run 49514288389`. This passes suite CI alone and blocks on the missing installed-wheel evidence.
+We read the first unfinished stage in the same order as `make verify`. A failed job gives FAIL 1. An absent run for the current main tip without a pin gives PENDING 3, as does a queued or running job. Missing older evidence, a wrong pin or a cancelled run gives BLOCKED 2. Suite PASS 0 leaves wheel behavior unmeasured.
+
+[Read-only replay](https://github.com/turian/verifyzimtohrli/actions/runs/49514288389) uses `--ref a2cd2fc66553ef3de61e45d7542570fc0ccef97f --run 49514288389`. This passes suite CI alone and blocks on the missing installed-wheel evidence.
 
 ## Publish and verify
 
 ```sh
-test "$(git rev-parse HEAD)" = "$REF" && make cite && python3 scripts/release.py --ref "$REF" --suite-only
+make cite && python3 scripts/release.py --ref "$REF" --tag "$TAG" --suite-only
 ```
-After review, tag the tested suite commit and run the command above from a fresh checkout of the tag. Record the tag, a permitted offline pass and a deliberate failure. Keep restricted inputs private. [Permissions](permissions.md)
+After review we replay the tested tag from a clean checkout with full history. We match the stable version in Cargo and its lockfile, require a dated CFF and check the hosted citation refresh. We trace the extraction workflow’s input paths back to their last first-parent change and require its successful main run with identical inputs.
+
+We record the tag, a permitted offline pass and a deliberate failure. The [development archive check](candidate.md#check-a-development-build) provides no released-wheel evidence. We keep restricted inputs private. [Permissions](permissions.md)
