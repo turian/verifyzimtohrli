@@ -41,6 +41,46 @@ include near-zero cases, just-inside and just-outside controls and evidence
 that a wrong discrete decision still fails. If either justification is
 missing, we stop before scoring.
 
+## Which channel bounds would preserve the ranks? (proposal)
+
+Before candidate scoring we would constrain each device's $(a,r)$ from
+two directions. For each pinned Google development score $x$ we would
+retain the largest absolute departure $d$ from $x$ across the declared
+reference repeats and single-factor changes, with the responsible run
+and channel. Covering those observations requires $a+r|x| \ge d$.
+Lossless words give the returned values exactly. To assess rounding of
+a finite interior binary32 result we would bracket it by the midpoints
+to its two neighbours under round-to-nearest. This bounds only the last
+rounding step. Neither zero observed spread nor the word spacing bounds
+accumulated error. We would leave unsupported configurations unmeasured.
+
+For the upper constraint we would sort all 210 [ODAQ](odaq.md) rows by
+Google's binary64 stereo RMS, keeping repeated audio from distinct trials
+as separate rows. For each channel let $b=a+r|x|$. The reverse triangle
+inequality bounds the real RMS change by $E_i=\mathrm{RMS}(b_L,b_R)$.
+Thus in exact arithmetic adjacent distinct scores need a gap greater
+than $E_i+E_j$ for this certificate. With a uniform absolute bound the
+critical radius is half the smallest positive gap. At that radius two
+mono-equivalent stereo scores $(u,u)$ and $(v,v)$ with $0<u<v$ can
+meet at their midpoint. Just below it they stay ordered.
+
+For fixed $x$ the [rounded comparison](../src/compare.rs) is monotone
+on each side of $x$. We would use binary search over finite words on
+each side to find the acceptance endpoints, including subtraction rounding.
+We would fold the smallest and largest attainable magnitudes per channel
+through the same monotone binary64 RMS operations to obtain $[L_i,U_i]$.
+For adjacent distinct score groups we require the lower group's maximum
+$U_i$ to be strictly below the next group's minimum $L_i$. Within each
+tie we also need proof of equal outputs, for example a shared score or
+identical singleton intervals. Together these preserve average ranks and
+hence signed Spearman correlation for fixed nonconstant rankings.
+
+We would retain the least separation, its trial keys and endpoints, and
+any unresolved ties privately with the reference digest. Overlap leaves
+rank stability unproved. If no bounds cover the independent measurements
+and certify the ranks, we would report the conflict before replay. This
+analysis remains **UNMEASURED** and gives no allowance for path changes.
+
 ## When the pin becomes authoritative
 
 Before testing the retained wheel, we record the reviewed
