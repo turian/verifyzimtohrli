@@ -24,13 +24,11 @@ def choose (diagonal reference estimate : Nat) : Move :=
 
 theorem diagonal_priority (d r e : Nat) (hr : d ≤ r) (he : d ≤ e) :
     choose d r e = .diagonal := by
-  unfold choose
-  rw [if_neg (Nat.not_lt.mpr hr), if_neg (Nat.not_lt.mpr he)]
+  simp [choose, Nat.not_lt.mpr hr, Nat.not_lt.mpr he]
 
 theorem axial_priority (d r : Nat) (hr : r < d) :
     choose d r r = .reference := by
-  unfold choose
-  rw [if_pos hr, if_neg (Nat.lt_irrefl r)]
+  simp [choose, hr]
 
 -- The relation specifies the minimum and breaks ties by the candidate's
 -- position. It does not call the executable selector.
@@ -158,7 +156,7 @@ theorem runWalk_route (c : Grid) (a b fuel : Nat) :
   | succ fuel ih =>
     intro i j hi hj h
     by_cases edge : i = a ∨ j = b
-    · simp only [runWalk, if_pos edge]
+    · simp [runWalk, edge]
       exact ⟨i, j, .stop hi hj edge⟩
     · let m := choose (c (i + 1) (j + 1)) (c (i + 1) j) (c i (j + 1))
       let p := advance i j m
@@ -166,7 +164,7 @@ theorem runWalk_route (c : Grid) (a b fuel : Nat) :
         ⟨by omega, by omega, m, choose_spec _ _ _, rfl⟩
       obtain ⟨hk, hl, progress⟩ := step_bounds s
       obtain ⟨x, y, tail⟩ := ih p.1 p.2 hk hl (by omega)
-      simp only [runWalk, if_neg edge]
+      simp [runWalk, edge]
       exact ⟨x, y, .more s tail⟩
 
 theorem runWalk_spec (c : Grid) (a b : Nat) :
