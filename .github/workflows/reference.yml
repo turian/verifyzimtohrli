@@ -84,7 +84,7 @@ jobs:
           bash -n scripts/reference_ssse3.sh
           bash -n scripts/stage_candidate.sh
           bash -n scripts/replay_candidate.sh
-          python3 -I -m py_compile scripts/verify_wheel.py scripts/challenge_walk.py
+          python3 -I -m py_compile scripts/verify_wheel.py scripts/challenge_walk.py scripts/odaq_device.py scripts/test_odaq_device.py
           cargo fetch --locked
           cargo run --locked --offline --bin resonator | python3 -I -B scripts/resonator.py \
             "$RUNNER_TEMP/zimt/source/cpp/zimt/zimtohrli.h" --check --stage "$RUNNER_TEMP/zimt"
@@ -183,14 +183,15 @@ jobs:
         run: |
           pin=$(cat "$RUNNER_TEMP/manifest.sha256")
           umask 077
+          wheel=$(jq -er .wheel_sha256 "$RUNNER_TEMP/match.json")
           # Score the verified input under the runner user, without network access.
           # Neither successful output nor an unexpected traceback goes to the job log.
           sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups \
             --no-new-privs env -i HOME="$HOME" PATH="$PATH" OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 \
-            VIRTUAL_ENV="$RUNNER_TEMP/candidate-wheel" ZIMT_WHEEL_SHA256="$(jq -er .wheel_sha256 "$RUNNER_TEMP/match.json")" \
+            VIRTUAL_ENV="$RUNNER_TEMP/candidate-wheel" ZIMT_WHEEL_SHA256="$wheel" ZIMT_ODAQ_DEVICE=cpu \
             "$RUNNER_TEMP/candidate-wheel/bin/python" -IB "$RUNNER_TEMP/candidate-wheel/verify-wheel.py" \
             candidate/benchmarks/odaq.py \
-            "$RUNNER_TEMP/odaq" "$pin" "$RUNNER_TEMP/torch.json" \
+            "$RUNNER_TEMP/odaq" "$pin" "$RUNNER_TEMP/torch.pending" \
             > "$RUNNER_TEMP/torch-stdout" 2> "$RUNNER_TEMP/torch-stderr" || {
               echo "Private Torch replay failed"
               exit 1
@@ -199,12 +200,16 @@ jobs:
             echo "Private Torch replay was not silent"
             exit 1
           fi
+          receipt="$RUNNER_TEMP/torch.pending.installed.json"
+          proof=$(sha256sum "$receipt" | cut -d' ' -f1)
+          ln "$RUNNER_TEMP/torch.pending" "$RUNNER_TEMP/torch.json"
           cargo run --locked --offline --bin odaq -- "$RUNNER_TEMP/odaq/manifest.json" "$pin" \
             "$RUNNER_TEMP/torch.json" > "$RUNNER_TEMP/torch-summary.json"
           candidate/.venv/bin/python -I adapters/odaq/crosscheck.py "$RUNNER_TEMP"
           cargo run --locked --offline --bin odaq -- compare \
             "$RUNNER_TEMP/odaq/manifest.json" "$pin" "$RUNNER_TEMP/zimt/odaq.json" \
-            "$RUNNER_TEMP/torch.json" "$RUNNER_TEMP/odaq-worst.json"
+            "$RUNNER_TEMP/torch.json" "$RUNNER_TEMP/odaq-worst.json" \
+            --installed "$receipt" "$proof" "$wheel" cpu
       - name: Compare isolated CPU resonator controls with the native trace
         if: inputs.full_odaq || inputs.torch_controls
         run: bash scripts/run_controls.sh resonator

@@ -71,6 +71,11 @@ if [[ ${1:-} == resonator ]]; then
     exit 0
 fi
 
+# Exercise the ODAQ observer with synthetic stereo data, never study rows.
+"${sandbox[@]}" --mount "type=bind,src=$PWD/candidate/benchmarks/odaq.py,dst=/odaq.py,readonly" \
+    "$image" "$venv/bin/python" -IB "$venv/test_odaq_device.py"
+echo "Installed ODAQ device controls passed"
+
 # Keep candidate output private and require completion of all three walks.
 "${sandbox[@]}" \
     --mount "type=bind,src=$PWD/scripts/challenge_walk.py,dst=/challenge_walk.py,readonly" \

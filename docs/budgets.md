@@ -128,8 +128,9 @@ cargo run --locked --offline --bin odaq -- compare "$MANIFEST" "$MANIFEST_SHA256
 We check all 420 channel residuals against the channel rule. If the policy
 also specifies `distance`, we check all 210 stereo RMS residuals against
 that rule. A difference equal to its allowance passes. We reject a changed
-policy or an exceeded allowance. We still need independent evidence of
-which device and wheel produced the rows. Omitting the final three arguments
+policy or an exceeded allowance. For the installed run we add the
+[device and wheel receipt](odaq.md#compare-the-installed-implementations)
+before the policy arguments. Omitting the final three arguments
 runs the diagnostic comparison without a budget.
 
 We use a fresh path in a private directory for each comparison. We retain
