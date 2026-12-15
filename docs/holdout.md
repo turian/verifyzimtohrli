@@ -61,6 +61,27 @@ separately. We report the clear development subset in
 at least one held group with a changed pair. A development group can be
 clear of known upstream overlap and still be used for tuning.
 
+### Why is a development group outside the clear subset?
+
+We report three counts for each reason in the private staging result.
+`groups` counts connected groups, `sources` counts their selected active
+references, and `pairs` counts their distinct changed pairs. We omit
+identities. An unselected grant can supply a reason without adding any
+references or pairs.
+
+| Field | Evidence anywhere in the connected group |
+| --- | --- |
+| `documented_archive` | Either side belongs to a pinned development archive. |
+| `known_tuning_overlap` | A reviewed grant declares `known` overlap. |
+| `unknown_tuning_overlap` | A reviewed grant declares `unknown` overlap. |
+
+We count a group once per reason. The reasons can overlap. For example,
+in the [linked-grant control](../tests/holdout.rs), two references with
+seven changes each appear under all three reasons. They contribute 14
+changed pairs to the inventory. To count all changed development pairs
+outside the clear subset, we subtract `held_pairs` and
+`clear_development_pairs` from `pairs`.
+
 ## How far short are the published studies?
 
 We report missing sources, changed pairs and held groups separately.

@@ -54,18 +54,23 @@ void V09Trace(const char* tag, Values... values) {
     }""")
     after("void Spectrogram::rescale(float f) {", """
   if (num_steps == 1 && num_dims == 2) V09Trace("gain", f);""")
-    # Only the separate zero-tie replay enables this change. The observers
-    # record the actual native choice after all three comparisons.
+    # Mutate only the comparator in separate replays. The finite binary64
+    # border exceeds the binary32 range, so never cast it to float.
     strict = "if (cost < min_cost) {"
     if code.count(strict) != 1:
         raise ValueError("V09: expected a single strict successor comparison")
-    code = code.replace(strict, "if (last_tie ? cost <= min_cost : cost < min_cost) {")
+    code = code.replace(strict, """const bool compare32 = narrow &&
+          cost <= std::numeric_limits<float>::max() &&
+          min_cost <= std::numeric_limits<float>::max();
+      if (compare32 ? static_cast<float>(cost) < static_cast<float>(min_cost)
+                    : (last_tie ? cost <= min_cost : cost < min_cost)) {""")
     after("namespace zimtohrli {", "extern bool v09_axial, v09_zip_a;")
     after("  auto step_a = [&](size_t step) {", "    if (v09_zip_a) return step;")
     after("CostMatrix cost_matrix(spec_a.num_steps, spec_b.num_steps);", """
   const bool tiny = (spec_a.num_dims == 1 || v09_axial) &&
                     spec_a.num_steps <= 3 && spec_b.num_steps <= 3;
   const bool last_tie = tiny && std::getenv("V09_LAST_TIE") != nullptr;
+  const bool narrow = tiny && std::getenv("V09_NARROW") != nullptr;
   if (tiny && spec_a.num_steps == 3 && spec_b.num_steps == 3) {
     V09Trace("border", cost_matrix.get(0,0), cost_matrix.get(0,1),
              cost_matrix.get(0,2), cost_matrix.get(1,0), cost_matrix.get(2,0));
@@ -295,7 +300,7 @@ def validate(rows, *, zero_only=False, floor_only=False):
 
 def probe(case, *, binary="/tmp/observed", mutation=None, value="1"):
     env = os.environ.copy()
-    for flag in ("V09_LAST_TIE", "V09_NO_FLOOR", "V05_FIXED_A", "V05_ZERO_GAIN"):
+    for flag in ("V09_LAST_TIE", "V09_NARROW", "V09_NO_FLOOR", "V05_FIXED_A", "V05_ZERO_GAIN"):
         env.pop(flag, None)
     if mutation:
         env[mutation] = value
@@ -345,6 +350,84 @@ def check_zero_tie():
 
 def binary32(value):
     return struct.unpack("<f", struct.pack("<f", value))[0]
+
+
+def check_near_tie():
+    baseline = pristine_control("--near-tie")
+    rows = [json.loads(line) for line in baseline.stderr.splitlines()]
+    if len(rows) != 16 or len(rows[3]) != 10 or len(rows[11]) != 8:
+        raise ValueError("V09: incomplete near-tie trace")
+
+    # Only (2,1) has a non-integral local cost. Predict its contribution
+    # to the stored prefix independently of the native pow implementation.
+    x = 2.0**-56
+    m, d = sys.float_info.max, 0.90394786214451761
+    p = Decimal(binary32(0.32264042946823823))
+    q = float(Decimal(x * x) ** p)
+    r = d + q
+    local = rows[3][5]
+    if binary32(local) != binary32(q) or d + local != r:
+        raise ValueError(f"V09: wrong near-tie powered delta at (2,1): {local}")
+    if not d < r < 2 * d or binary32(d) != binary32(r):
+        raise ValueError("V09: expected distinct axial costs that round to the same binary32")
+
+    # The mismatched middle pair contributes the only non-unit intensity.
+    c1, c3 = binary32(26.426389124321354), binary32(1.9522719384622791)
+    intensity = rows[11][3]
+    if not 0 < intensity < 1:
+        raise ValueError("V09: expected reduced intensity for the middle pair")
+    expected = [
+        ["border", 0, m, m, m, m],
+        ["cost", 1, 1, 1, 0, 1, d, m, m, d],
+        ["cost", 1, 2, 1, 1, 0, m, m, d, d],
+        ["cost", 2, 1, x, 0, local, m, r, m, r],
+        ["cost", 2, 2, x, 1, 1, 2 * d, d + 1, r + 1, 2 * d],
+        ["walk", 0, 0, d, m, m, 1, 1, m],
+        ["walk", 1, 1, 2 * d, r, d, 1, 2, r - d],
+        ["window", 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0],
+        ["terms", 0, c1, 1, c3, 1, 1, 1],
+        ["sum", 0, 1],
+        ["window", 1, 1, 1, 1, 1, 1, 0, 1, 0, 0, 0, 0],
+        ["terms", 1, c1 + 1, intensity, c3, 1, 1, 1],
+        ["sum", 1, 1 + intensity],
+        ["window", 2, 1, 2, 1, 1, 1, 1, 1, 1, 0, 0, 0],
+        ["terms", 2, c1 + 2, 1, c3, 1, 1, 1],
+        ["sum", 2, 2 + intensity],
+    ]
+
+    def require_trace(observed):
+        for i, (want, got) in enumerate(zip(expected, observed, strict=True)):
+            if want != got:
+                if i == 6 and want[:6] == got[:6] and want[8:] == got[8:]:
+                    raise WalkMismatch(i, 2, want[6:8], got[6:8])
+                raise ValueError(f"V09: wrong near-tie {want[0]} at row {i}: {want} != {got}")
+
+    require_trace(rows)
+    result = {"path": [[0, 0], [1, 1], [1, 2]], "similarity": binary32((2 + intensity) / 3)}
+    if result["similarity"] >= 1 or json.loads(baseline.stdout) != result:
+        raise ValueError("V09: wrong near-tie path or similarity")
+    mutant = probe("--near-tie", mutation="V09_NARROW")
+    altered = [json.loads(line) for line in mutant.stderr.splitlines()]
+    try:
+        require_trace(altered)
+    except WalkMismatch as error:
+        first = str(error)
+    else:
+        raise ValueError("V09: narrowed comparison escaped detection")
+
+    # The new final A sample disappears in the binary32 prefix 1 + x.
+    # Its mean is zero and the centered square survives in the variance.
+    expected[6][6:8] = [2, 1]
+    expected[13] = ["window", 2, 2, 1, 1, 1, x, 0, 0, 0, x * x, 0, 0]
+    expected[14][2] = c1
+    require_trace(altered)
+    result["path"][2] = [2, 1]
+    if json.loads(mutant.stdout) != result:
+        raise ValueError("V09: expected changed near-tie path with unchanged similarity")
+    restored = probe("--near-tie")
+    if restored.stdout != baseline.stdout or restored.stderr != baseline.stderr:
+        raise ValueError("V09: restoring binary64 comparisons changed the result or trace")
+    print(first, "(binary32 comparison, unchanged similarity, restored)")
 
 
 def fixed_gain64(a, b, order):
@@ -607,6 +690,7 @@ if __name__ == "__main__":
     if sys.argv[1] == "--check":
         check(Path(sys.argv[2]))
         check_zero_tie()
+        check_near_tie()
         check_axial()
         check_structure_floor()
         check_peaks()

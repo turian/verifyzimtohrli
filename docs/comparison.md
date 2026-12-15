@@ -46,15 +46,19 @@ We expect a diagonal walk. The gap to the runner-up is the finite border
 sentinel on the first move, 1 on the second and 0 on the last. The final
 tie permits a distinguishing control. Advancing only the reference
 changes the last pair from (3,3) to (3,2). Both final features are zero.
-We expect identical NSIM means $(0,1/4,1/4,1/4)$ and zero mono distance.
+We check the NSIM means independently by accumulating each side's
+visited features and dividing every prefix sum by four, including
+the first partial window. Both sides give $(0,1/4,1/4,1/4)$ and we
+expect zero mono distance.
 
 We run `cargo test --locked --offline --test compare staged_cli` on a
 staged worker. The [test](../tests/compare.rs) recomputes all observations,
 changes one operation and restores it. We check a late frame timestamp,
-a reset before sample 3, a non-strict branch, a raised floor, an axial
-tie winner and a swap of the last two margins. We require the first
-specific mismatch under the [exact policy](../fixtures/comparison/staged-policy.json)
-and zero final distance each time. This exercises the portable comparison.
+a reset before sample 3, a non-strict branch, a raised floor, a stale
+successor cost, an axial tie winner and a swap of the last two margins.
+Under the [exact policy](../fixtures/comparison/staged-policy.json)
+we require the predicted first mismatch and zero final distance each time.
+This exercises the portable comparison.
 Native and installed front-end mutations require separate evidence.
 
 ## What we check
@@ -74,10 +78,20 @@ reductions for the scope of that comparison. We do not count padding as
 observations. The first numerical difference carries both raw words,
 decoded values and the allowed error. We report the storage offset on
 each axis in `index` and add the origin to obtain `coordinate` in the
-named `axes`. For example, the first reset changes `sum.before` at index
-2, which denotes sample 3. For a path
-we also report the reference `path_margin` if supplied as a vector with
-one entry per step. We index a decision by its destination step, including
+named `axes`. For example, the reset changes `sum.before` at index 2,
+which denotes sample 3.
+
+We print both the storage index and the named coordinates on standard
+error. The stale reference-only cost changes from 0 to 1 at
+`index [2, 1]`. The successor array starts at step 1, so we report
+`coordinate [step=3, candidate=1]`. In a separate copy of the control
+we give the feature array origin $(-4,7)$. Changing its value at
+`index [2, 0]` gives `coordinate [frame=-2, band=7]`. We restore the
+original words and require the baseline report again. For private
+observations we keep both output streams private.
+
+For a path we also report the reference `path_margin` if supplied as a
+vector with one entry per step. We index a decision by its destination step, including
 an origin placeholder at index zero. Missing margins are null.
 
 For a changed path we include `path_difference` with the case, field, both

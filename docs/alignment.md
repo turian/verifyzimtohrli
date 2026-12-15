@@ -168,6 +168,37 @@ and require byte-identical output and trace. We keep the first
 disagreement in the private build log and exclude the altered run from
 the reference trace. A crash or a missing observation fails the control.
 
+## Can rounding turn a unique winner into a tie?
+
+We supply one-band frames $A=(0,1,x)$ and $B=(0,0,1)$ with $x=2^{-56}$.
+The [frame cost](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L104-L141)
+subtracts in binary32, so $x-1$ rounds to $-1$. Against zero the same
+sample contributes $q=(2^{-112})^p$, where $p$ is the binary32 value of
+0.32264042946823823. We evaluate this power independently in decimal
+arithmetic, check its binary32 rounding and require the predicted
+binary64 prefix after addition. From (1,1) the three costs in visit
+order are $2d$, $d+q$ and $d$. We require a positive winning margin in
+the instrumented trace and a final pair of (1,2) in both builds.
+
+In a separate `--near-tie` run we set `V09_NARROW=1` to compare
+successor costs in binary32 when both operands are within its range.
+We keep the matrix in binary64. The axial costs now compare equal.
+We require the first difference at path index 2, where (2,1) wins by
+priority. The stored costs and the margin computed from them must stay
+unchanged.
+
+We pass each route to NSIM with a one-step, one-band window. Its last
+sample pair changes from $(1,1)$ to $(x,0)$. The
+[binary32 prefix](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.h#L387-L481)
+rounds $1+x$ to one, so the new mean of A is zero and its variance is
+$x^2$. We check those operands and the changed intensity divisor. Both
+last terms still equal one. With the observed middle intensity $I$,
+we require $0<I<1$ and the same binary32 similarity $(2+I)/3$ on both
+paths. Restoring binary64 comparisons must reproduce the original output
+and trace byte for byte. This control uses supplied features and a
+chosen NSIM window. It makes no claim about waveform reachability or
+the installed scorer.
+
 ## Which other substitutions can we detect?
 
 We enumerate 689 binary interior grids with each dimension from one
@@ -283,7 +314,8 @@ operands in the observer. The wrapper records the final similarities
 and raw distance. We alter one recorded winning coordinate, require the
 trace check to reject it, then check the original again. This control
 tests trace integrity. The separate executable controls cover tie
-priority, the structure floor and peak scaling on supplied frames. We still need the other
+priority, comparison precision, the structure floor and peak scaling on
+supplied frames. We still need the other
 [stage mutations](https://github.com/turian/verifyzimtohrli/issues/20)
 and a frozen [numerical policy](https://github.com/turian/verifyzimtohrli/issues/17)
 before qualifying implementations.

@@ -229,6 +229,30 @@ impl Plan {
     }
 }
 
+#[derive(Default)]
+struct Exposure {
+    archive: bool,
+    known: bool,
+    unknown: bool,
+}
+
+/// Active development material linked to one reason for excluding a group.
+/// A group can have several reasons, so these counts need not be disjoint.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct DevelopmentCounts {
+    pub groups: usize,
+    pub sources: usize,
+    pub pairs: usize,
+}
+
+impl DevelopmentCounts {
+    fn record(&mut self, first_in_group: bool, changed: usize) {
+        self.groups += usize::from(first_in_group);
+        self.sources += 1;
+        self.pairs += changed;
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Counts {
     pub sources: usize,
@@ -236,6 +260,9 @@ pub struct Counts {
     pub pairs: usize,
     pub clear_development_sources: usize,
     pub clear_development_pairs: usize,
+    pub documented_archive: DevelopmentCounts,
+    pub known_tuning_overlap: DevelopmentCounts,
+    pub unknown_tuning_overlap: DevelopmentCounts,
     pub held_groups: usize,
     pub held_sources: usize,
     pub held_pairs: usize,
@@ -358,7 +385,7 @@ pub fn check_stage(root: &Path, plan: &[u8], grants: &[u8]) -> Result<Counts, St
     }
     let grants: Vec<Grant> = serde_json::from_slice(grants).map_err(|e| format!("grants: {e}"))?;
     let mut approved = HashMap::new();
-    let mut exposed_groups = HashMap::new();
+    let mut exposed_groups = HashMap::<usize, Exposure>::new();
     let mut variant_ids = HashSet::new();
     for (g, group) in grants.iter().zip(lineages(&grants)) {
         if !g.reference.reviewed()
@@ -391,11 +418,12 @@ pub fn check_stage(root: &Path, plan: &[u8], grants: &[u8]) -> Result<Counts, St
         if g.assets()
             .any(|a| EXPOSED_ARCHIVES.contains(&a.archive_sha256.as_str()))
         {
-            exposed_groups.insert(group, "documented development archive");
-        } else if g.tuning_overlap != "clear" {
-            exposed_groups
-                .entry(group)
-                .or_insert("uncleared tuning overlap");
+            exposed_groups.entry(group).or_default().archive = true;
+        }
+        if g.tuning_overlap != "clear" {
+            let exposure = exposed_groups.entry(group).or_default();
+            exposure.known |= g.tuning_overlap == "known";
+            exposure.unknown |= g.tuning_overlap == "unknown";
         }
     }
 
@@ -412,6 +440,9 @@ pub fn check_stage(root: &Path, plan: &[u8], grants: &[u8]) -> Result<Counts, St
     let mut held_pairs = 0;
     let mut clear_development_sources = 0;
     let mut clear_development_pairs = 0;
+    let mut documented_archive = DevelopmentCounts::default();
+    let mut known_tuning_overlap = DevelopmentCounts::default();
+    let mut unknown_tuning_overlap = DevelopmentCounts::default();
     let mut mono = false;
     let mut stereo = false;
     let mut coverage = HashSet::new();
@@ -447,8 +478,13 @@ pub fn check_stage(root: &Path, plan: &[u8], grants: &[u8]) -> Result<Counts, St
         }
         let exposure = exposed_groups.get(&group);
         if r.split == "holdout"
-            && let Some(reason) = exposure
+            && let Some(reasons) = exposure
         {
+            let reason = if reasons.archive {
+                "documented development archive"
+            } else {
+                "uncleared tuning overlap"
+            };
             return Err(format!("{reason}: {}", g.source));
         }
         if mappings.insert(&g.mapping_sha256) {
@@ -520,7 +556,7 @@ pub fn check_stage(root: &Path, plan: &[u8], grants: &[u8]) -> Result<Counts, St
         // An identity-only group cannot supply a source, a missing stratum or a holdout.
         if changed > 0 {
             active_sources += 1;
-            active_groups.insert(group);
+            let first_in_group = active_groups.insert(group);
             coverage.extend([r.material.as_str(), r.density.as_str(), r.envelope.as_str()]);
             mono |= g.channels == 1;
             stereo |= asymmetric;
@@ -528,7 +564,17 @@ pub fn check_stage(root: &Path, plan: &[u8], grants: &[u8]) -> Result<Counts, St
                 held.insert(group);
                 held_sources += 1;
                 held_pairs += changed;
-            } else if exposure.is_none() {
+            } else if let Some(reasons) = exposure {
+                if reasons.archive {
+                    documented_archive.record(first_in_group, changed);
+                }
+                if reasons.known {
+                    known_tuning_overlap.record(first_in_group, changed);
+                }
+                if reasons.unknown {
+                    unknown_tuning_overlap.record(first_in_group, changed);
+                }
+            } else {
                 clear_development_sources += 1;
                 clear_development_pairs += changed;
             }
@@ -540,6 +586,9 @@ pub fn check_stage(root: &Path, plan: &[u8], grants: &[u8]) -> Result<Counts, St
         pairs: pairs.len() - identities,
         clear_development_sources,
         clear_development_pairs,
+        documented_archive,
+        known_tuning_overlap,
+        unknown_tuning_overlap,
         held_groups: held.len(),
         held_sources,
         held_pairs,

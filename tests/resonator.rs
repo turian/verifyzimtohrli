@@ -110,7 +110,8 @@ fn separate_rounding_needs_headroom_in_the_real_invariant() {
             r#"
 from fractions import Fraction as F
 import runpy
-bound = runpy.run_path("scripts/resonator.py")["rounding_envelope"]
+r = runpy.run_path("scripts/resonator.py")
+bound = r["rounding_envelope"]
 a, b = F(520865184, 1 << 29), F(-11861154, 1 << 29)
 limit = F(8857943235, 1 << 36)
 # Independently expand the three rounding levels on each product.
@@ -129,6 +130,24 @@ except ValueError as error:
 else:
     raise AssertionError("accepted an enclosure with no rounding allowance")
 assert bound(a, b, limit) == expected
+
+# Expand (1 + eps)^32 - 1 as a sum over the rounding levels.
+fir = r["fir_roundoff"]
+error = limit*eps*sum(c**i for i in range(32)) + 63*tiny*c**31
+assert fir(limit) == error
+# Perturbing the input affects both state additions and the exact forcing.
+propagated = expected + (error + eps*error + F(3, 20)*eps*c*error) / F(3, 200)
+assert bound(a, b, limit, input_error=error) == propagated < F(1, 5000)
+# Reserve less than one FIR error. Only the same-input argument still fits.
+edge = 9*F(3, 200) - eta - F(3, 20)*zeta - error/2
+assert bound(a, b, edge) > 0
+try:
+    bound(a, b, edge, input_error=fir(edge))
+except ValueError as exc:
+    assert str(exc) == "rounding exceeds resonator enclosure"
+else:
+    raise AssertionError("forgot the filter's contribution to the rounded input")
+assert bound(a, b, limit, input_error=error) == propagated
 "#,
         ])
         .status()
