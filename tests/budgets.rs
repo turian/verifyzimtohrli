@@ -53,16 +53,23 @@ fn a_replacement_policy_and_registration_cannot_supply_their_own_pin() {
     let cpu = decision(write(dir, "cpu.json", &policy));
     policy["id"] = json!("analytical-grid-cuda-v1");
     let cuda = decision(write(dir, "cuda.json", &policy));
+    let pairs: Vec<_> = (0..210).map(|i| json!({
+        "id": format!("private-marker{}/file{}.wav", i / 7, i % 7),
+        "reference_sha256": "a".repeat(64), "estimate_sha256": format!("{i:064x}"),
+        "channels": 2, "samples_per_channel": 48_000, "ratings": 42, "mos": i % 100,
+    })).collect();
+    let mut manifest = json!({"version": "odaq-v1-bsu", "sample_rate": 48_000, "pairs": pairs});
     let registration = json!({
         "schema": "forward-budgets-v1", "profile": "google_latest",
         "pins_sha256": hash(include_bytes!("../adapters/reference/pins.json")),
-        "plan_sha256": write(dir, "plan.json", &json!("opaque plan")),
+        "manifest_sha256": write(dir, "manifest.json", &manifest),
         "grants_sha256": write(dir, "grants.json", &json!("opaque grants")),
         "variability_sha256": write(dir, "variability", &json!("opaque receipt")),
         "cpu_vs_google": cpu, "cuda_vs_google": cuda,
     });
     let pin = write(dir, "registration.json", &registration);
     let baseline = run(dir, &pin, None);
+    assert_eq!(baseline["manifest_sha256"], registration["manifest_sha256"]);
     assert_eq!(baseline["cuda_policy_sha256"], cuda["policy_sha256"]);
     assert_eq!(baseline["cpu_policy_sha256"], cpu["policy_sha256"]);
 
@@ -103,8 +110,23 @@ fn a_replacement_policy_and_registration_cannot_supply_their_own_pin() {
     }
     write(dir, "cuda.json", &policy);
     write(dir, "registration.json", &registration);
-    write(dir, "plan.json", &json!("changed plan"));
-    run(dir, &pin, Some("missing or changed registration input"));
-    write(dir, "plan.json", &json!("opaque plan"));
+    for file in ["grants.json", "variability"] {
+        let evidence = fs::read(dir.join(file)).unwrap();
+        fs::remove_file(dir.join(file)).unwrap();
+        run(dir, &pin, Some("missing or changed registration input"));
+        fs::write(dir.join(file), evidence).unwrap();
+    }
+
+    let original = manifest["pairs"][0]["id"].clone();
+    manifest["pairs"][0]["id"] = manifest["pairs"][1]["id"].clone();
+    let mut duplicate = registration.clone();
+    duplicate["manifest_sha256"] = json!(write(dir, "manifest.json", &manifest));
+    run(dir, &pin, Some("missing or changed ODAQ manifest"));
+    let duplicate_pin = write(dir, "registration.json", &duplicate);
+    run(dir, &duplicate_pin, Some("invalid ODAQ manifest"));
+
+    manifest["pairs"][0]["id"] = original;
+    write(dir, "manifest.json", &manifest);
+    write(dir, "registration.json", &registration);
     assert_eq!(run(dir, &pin, None), baseline);
 }

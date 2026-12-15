@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{env, path::Path, process::ExitCode};
-use verifyzimtohrli::{compare::Budget, holdout::read_pinned};
+use verifyzimtohrli::{compare::Budget, holdout::read_pinned, odaq::validate_manifest};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -13,7 +13,7 @@ struct Registration {
     schema: String,
     profile: String,
     pins_sha256: String,
-    plan_sha256: String,
+    manifest_sha256: String,
     grants_sha256: String,
     variability_sha256: String,
     cpu_vs_google: Decision,
@@ -86,8 +86,11 @@ fn check(dir: &Path, pin: &str) -> Result<Value, &'static str> {
     {
         return Err("wrong schema, Google profile or reference build");
     }
+    let bytes = read_pinned(&dir.join("manifest.json"), &r.manifest_sha256)
+        .map_err(|_| "missing or changed ODAQ manifest")?;
+    let manifest = serde_json::from_slice(&bytes).map_err(|_| "invalid ODAQ manifest")?;
+    validate_manifest(&manifest).map_err(|_| "invalid ODAQ manifest")?;
     for (name, hash) in [
-        ("plan.json", &r.plan_sha256),
         ("grants.json", &r.grants_sha256),
         ("variability", &r.variability_sha256),
     ] {
@@ -104,6 +107,7 @@ fn check(dir: &Path, pin: &str) -> Result<Value, &'static str> {
     }
     Ok(json!({
         "registration": "MATCH", "qualification": "UNMEASURED", "registration_sha256": pin,
+        "manifest_sha256": r.manifest_sha256,
         "cpu_policy_sha256": r.cpu_vs_google.policy_sha256,
         "cuda_policy_sha256": r.cuda_vs_google.policy_sha256,
     }))
