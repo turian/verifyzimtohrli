@@ -5,7 +5,7 @@ set -euo pipefail
 set -o noclobber
 umask 077
 case ${1:-} in
-    ""|resonator|batch-order) ;;
+    resonator|batch-order) ;;
     *) echo "BLOCKED unknown CPU replay mode" >&2; exit 2 ;;
 esac
 cd "${GITHUB_WORKSPACE:?}"
@@ -112,7 +112,7 @@ for run in first second batched; do
     receipt=scalar
     if [[ $run == batched ]]; then
         flag=--native-batches
-        receipt=${1:-legacy}
+        receipt=batch-order
     fi
     # Check the actual mounts before each replay. Opening for append must
     # fail even for files the runner owns. Creating a scratch file must work.
@@ -145,11 +145,9 @@ for run in first second batched; do
         }
 done
 
-if [[ ${1:-} == batch-order ]]; then
-    batched="$RUNNER_TEMP/candidate-controls-batched.json"
-    cargo run --quiet --locked --offline --bin controls -- check-batches \
-        "$batched" "$batched.batch-order.json"
-fi
+batched="$RUNNER_TEMP/candidate-controls-batched.json"
+cargo run --quiet --locked --offline --bin controls -- check-batches \
+    "$batched" "$batched.batch-order.json"
 
 # Exercise the production CLI on both scalar files before the normal recount.
 ZIMT_CONTROL_MODULES="$modules" cargo test --locked --offline --test controls -- --ignored
