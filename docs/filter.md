@@ -54,7 +54,7 @@ in memory and require the header check to fail before reading the constants.
 We then check the original bytes and both rounding routes.
 
 The [Rust study](../src/bin/resonator.rs) uses transcribed resonator words.
-Its [tap-swap test](../src/bin/resonator.rs#L185-L195) preserves the magnitude
+Its [tap-swap test](../src/bin/resonator.rs#L184-L195) preserves the magnitude
 sum while changing the digest. We derive both arrays independently of Rust.
 In the hosted trace we reverse the first 32 FIR outputs of the unit impulse
 at 31 and compare their bytes with the direct conversion. The private
@@ -64,7 +64,8 @@ For a distinguishing control we add $10^{-24}$ to the midpoint $1+2^{-24}$.
 Rounding directly gives `3f800001`. Binary64 loses the increment and the
 tie then rounds to `3f800000`. We also check the opposite tie direction
 with a negative literal and a carry across the boundary at one. Our direct
-converter covers normal magnitudes below two. This check gives no result
+converter covers normal magnitudes below two. Both tap parsers reject
+zero of either sign. This check gives no result
 for subnormals, other coefficient tables or multi-term SIMD reductions.
 
 ### Does the sign of zero matter?
@@ -130,9 +131,20 @@ the last sample's pending contribution into the partial frame. We read the
 [noise slopes and multipliers](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L687-L725)
 from the pinned source. We add each band's noise floor, evaluate `logf`
 and multiply by the band's coefficient. Every resulting word must match
-the pristine output. For the delayed impulse we discard the carry in
-one replay. The first frame must still match and the second must differ.
-Restoring the carry must reproduce both frames.
+the pristine output.
+
+We also observe the native energy entering `LoudnessDb` for each frame
+and the [pending buffer just before the swap](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L501-L514)
+after sample 563. We require the independent replay from the supplied
+drive to match all three 128-band vectors bit for bit. This comparison
+can reveal a difference that the logarithm and rounding would hide.
+
+For the delayed impulse we clear the pending buffer immediately before
+the swap in the instrumented executable. We make the same change in a
+separate replay. The first changed carry word must be in band zero.
+The drive, phasors and first frame must remain unchanged. Both the tail
+energy and loudness must differ from baseline and match the altered
+replay. We restore the carry and require the original trace and frames.
 
 ### Can a resonator reset escape the frame comparison?
 
@@ -169,13 +181,15 @@ records the first differing field and band, both words and the frame hash.
 
 We record the three changed constructor words and their predictions in
 `phasors.constant_controls`. Each case stores `observed_frames` from the
-pristine analyzer and `derived_energy` from the replay, both as two rows
-of 128 binary32 words in band order. We retain the first differing step,
-band and words in `carry_control`.
+pristine analyzer, `observed_energy` from the instrumented analyzer and
+`derived_energy` from the replay. Each array contains two rows of 128
+binary32 words in band order. The second energy row includes the final
+flush. `observed_carry` contains 128 words for the first block's pending
+energy. We retain the first differing loudness words in `carry_control`
+and the carry and energy differences in `native_carry_control`.
 
-The logarithm and rounding can hide an energy difference. We infer the
-intermediate accumulators and energy partitions from the replay. Direct
-native observations of those states, per-update phasors, later boundaries,
-pair scaling and the opaque challenge extension remain unavailable here. [V07](https://github.com/turian/verifyzimtohrli/issues/5)
+We infer the complex accumulator states between emissions. Per-update
+phasors, later boundaries, pair scaling and the opaque challenge
+extension remain outside this probe. [V07](https://github.com/turian/verifyzimtohrli/issues/5)
 and [V08](https://github.com/turian/verifyzimtohrli/issues/16) track the
 remaining inputs and observations.

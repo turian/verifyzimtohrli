@@ -76,6 +76,15 @@ fn header_reader_distinguishes_double_rounding_and_compares_exact_fractions() {
             r#"
 import runpy
 r = runpy.run_path("scripts/resonator.py")
+trace = runpy.run_path("fixtures/filter/trace.py")
+for convert in (r["direct_tap"], trace["tap_word"]):
+    for zero in ("0.0", "-0.0"):
+        try:
+            convert(zero)
+        except ValueError:
+            continue
+        raise AssertionError("accepted a zero FIR coefficient")
+assert r["word"](r["direct_tap"]("-1.0")) == "bf800000"
 # Just above the midpoint between 0.5 and the next higher binary32 value.
 token = "0.5000000298023223876953125000001"
 assert r["word"](r["direct_tap"](token)) == "3f000001"
@@ -84,6 +93,42 @@ def evidence(n, d):
     return r["fir_evidence"]({"bound_numerator":n, "bound_denominator":d})
 assert evidence(3, 4) == evidence(6, 8)
 assert evidence(3, 4) != evidence(7, 8)
+"#,
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[test]
+fn separate_rounding_needs_headroom_in_the_real_invariant() {
+    let status = Command::new("python3")
+        .args([
+            "-I",
+            "-B",
+            "-c",
+            r#"
+from fractions import Fraction as F
+import runpy
+bound = runpy.run_path("scripts/resonator.py")["rounding_envelope"]
+a, b = F(520865184, 1 << 29), F(-11861154, 1 << 29)
+limit = F(8857943235, 1 << 36)
+# Independently expand the three rounding levels on each product.
+eps, tiny = F(1, 1 << 24), F(1, 1 << 150)
+c = 1 + eps
+p = 10*a - 61*b
+eta = p*(c**3 - 1) + eps*limit + tiny*(2*c**2 + c + 1)
+zeta = eps*(61 + p + limit + eta) + tiny
+expected = (eta + F(3, 20)*zeta) / F(3, 200)
+assert bound(a, b, limit) == expected < F(1, 5000)
+# This forcing bound uses all the headroom in the real radius-nine check.
+try:
+    bound(a, b, 9*F(3, 200))
+except ValueError as error:
+    assert str(error) == "rounding exceeds resonator enclosure"
+else:
+    raise AssertionError("accepted an enclosure with no rounding allowance")
+assert bound(a, b, limit) == expected
 "#,
         ])
         .status()

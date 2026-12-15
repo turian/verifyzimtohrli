@@ -13,7 +13,7 @@ const PINS: &str = "7f12c0fd3b9bf14eaaae0ff978efc3b729d3a170fb9456ca1970e4314c42
 // https://github.com/turian/verifyzimtohrli/issues/18#issuecomment-7727507983
 const GOOGLE: &str = "570a4b78aec9c0845194a13c75705f237cf953e69531d3c2b7e9f1d15e0974be";
 // Compact sorted module_sha256 map for the pinned Torch revision. See docs/controls.md.
-const MODULES: &str = "ebc4accdd0ba5a1f7bd4fef1a78da277f12cbe8e5875de0c6037063172bdf69f";
+const MODULES: &str = "632cbec7b32d9796376b18c7206a53f6e6a89192fa21288293a914688e77e291";
 const PROFILE: &str = "google_latest";
 const VERSION: &str = "synthetic-scores-v1";
 type Check<T> = Result<T, &'static str>;
@@ -334,6 +334,44 @@ fn read_candidate(path: &Path) -> Check<(Candidate, Vec<u8>)> {
     Ok((cpu, data))
 }
 
+// The isolated probe may report numeric summaries. Keep its private witness
+// and all other child output out of public logs.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Energy {
+    frames: usize,
+    frames_different: usize,
+    frames_max_abs: f64,
+    carry: usize,
+    carry_different: usize,
+    carry_max_abs: f64,
+}
+
+fn energy_report(raw: &str) -> Check<Value> {
+    let mut records = raw
+        .lines()
+        .filter_map(|line| line.strip_prefix("CPU_FRAME_ENERGY "));
+    let line = records.next().ok_or("missing energy observation")?;
+    let record: Energy = serde_json::from_str(line).map_err(|_| "energy format")?;
+    if records.next().is_some() || (record.frames, record.carry) != (1280, 640) {
+        return Err("energy coverage");
+    }
+    for (total, different, maximum) in [
+        (record.frames, record.frames_different, record.frames_max_abs),
+        (record.carry, record.carry_different, record.carry_max_abs),
+    ] {
+        // Signed zero can change the word while leaving the absolute gap zero.
+        if different > total
+            || !maximum.is_finite()
+            || !(0.0..=f64::from(f32::MAX)).contains(&maximum)
+            || (different == 0 && maximum != 0.0)
+        {
+            return Err("energy summary");
+        }
+    }
+    Ok(json!({"status":"MEASURED","qualification":"UNMEASURED","energy":record}))
+}
+
 fn run() -> Check<(Value, bool)> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     if let [mode, dir] = args.as_slice()
@@ -341,6 +379,12 @@ fn run() -> Check<(Value, bool)> {
     {
         check_installed(Path::new(dir))?;
         return Ok((json!({"installed_modules_sha256": MODULES}), true));
+    }
+    if let [mode, path] = args.as_slice()
+        && mode == "check-energy"
+    {
+        let raw = fs::read_to_string(path).map_err(|_| "unreadable energy observation")?;
+        return Ok((energy_report(&raw)?, true));
     }
     let [native, repeat, first, second] = args.as_slice() else {
         return Err("usage: controls NATIVE REPEAT CANDIDATE_FIRST CANDIDATE_SECOND");
@@ -481,6 +525,32 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn energy_coverage_and_redaction() {
+        let data = json!({
+            "frames":1280, "frames_different":2, "frames_max_abs":0.5,
+            "carry":640, "carry_different":1, "carry_max_abs":0.0,
+        });
+        let line = format!("private detail\nCPU_FRAME_ENERGY {data}\n");
+        let report = energy_report(&line).unwrap();
+        assert_eq!(report["energy"], data);
+        assert!(!report.to_string().contains("private"));
+        assert!(energy_report("").is_err());
+        assert!(energy_report(&line.repeat(2)).is_err());
+        for (field, fault) in [
+            ("frames", json!(1279)),
+            ("carry_different", json!(641)),
+            ("frames_different", json!(0)),
+            ("carry_max_abs", json!(-1)),
+            ("extra", json!("private")),
+        ] {
+            let mut wrong = data.clone();
+            wrong[field] = fault;
+            assert!(energy_report(&format!("CPU_FRAME_ENERGY {wrong}")).is_err());
+            assert_eq!(energy_report(&line).unwrap(), report);
+        }
+    }
 
     #[test]
     fn signed_zero_vector_recounts_changes_and_rejects_wrong_claims() {

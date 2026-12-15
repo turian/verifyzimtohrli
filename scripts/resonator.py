@@ -25,13 +25,43 @@ def word(value):
 def direct_tap(token):
     """Round a normal FIR literal to 24 significant bits before using float."""
     value = Fraction(token)
+    if not Fraction(1, 1 << 126) <= abs(value) < 2:
+        raise ValueError("expected a normal tap with magnitude below two")
     exponent = value.numerator.bit_length() - value.denominator.bit_length()
     if abs(value) < Fraction(2) ** exponent:
         exponent -= 1
-    if not -126 <= exponent < 0:
-        raise ValueError("expected a normal tap with magnitude below one")
     step = Fraction(2) ** (exponent - 23)
     return float(round(value / step) * step)  # Fraction rounds ties to even.
+
+
+def rounding_envelope(a, b, limit):
+    """Bound the Q-norm error for separate binary32 operations, starting at zero."""
+    a, b, limit = map(Fraction, (a, b, limit))
+    radius, x, y = 9, 10, 61
+    decay, gain = Fraction(197, 200), Fraction(3, 20)
+    det = -a * b - (1 + b - a) ** 2 / 4
+    if not (
+        0 < a <= decay**2 and 0 < -b <= gain**2 and det > 0
+        and x**2 * det >= -b * radius**2 and y**2 * det >= a * radius**2
+        and limit >= 0
+    ):
+        raise ValueError("invalid resonator norm enclosure")
+
+    def rounding(magnitude):
+        if not 0 <= magnitude < 1 << 127:
+            raise ValueError("binary32 range not established")
+        return magnitude / (1 << 24) + Fraction(1, 1 << 150)
+
+    # Two products, their sum, addition of u, then addition of the computed x.
+    products = a * x - b * y
+    eta = rounding(a * x) + rounding(-b * y)
+    eta += rounding(products + eta)
+    eta += rounding(products + eta + limit)
+    zeta = rounding(y + products + limit + eta)
+    local = eta + gain * zeta
+    if decay * radius + limit + local > radius:
+        raise ValueError("rounding exceeds resonator enclosure")
+    return local / (1 - decay)
 
 
 def trajectory(name, a, b, inputs, capture=None):
@@ -91,6 +121,8 @@ def predictions(header, leading=None):
             raise ValueError(f"binary64 intermediate changes tap {i}")
     raw = struct.pack("<32f", *taps)
     bound = sum(Fraction(abs(tap)) for tap in taps)
+    if rounding_envelope(a, b, bound) >= Fraction(1, 5000):
+        raise ValueError("resonator error bound not established")
     impulse = [0.125] + [0.0] * 1023
     return {
         "authority": "predicted",
