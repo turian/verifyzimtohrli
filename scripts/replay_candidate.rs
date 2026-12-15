@@ -80,12 +80,15 @@ fn rejection(result: Output, log: &Path, expected: &str) -> Result<()> {
 }
 
 fn check_launcher(work: &Path, modules: &Path, reviewed: &Path, pin: &str) -> Result<()> {
+    // The workflow pins this checkout separately from the wheel producer.
+    // Stage only the observers so neither checkout needs to be on sys.path.
+    let observers = Path::new("observers/tools/verification");
     for (src, dst) in [
         ("verify_wheel.py", "verify-wheel.py"),
         ("odaq_device.py", "odaq_device.py"),
         ("test_odaq_device.py", "test_odaq_device.py"),
     ] {
-        fs::copy(Path::new("scripts").join(src), work.join(dst))?;
+        fs::copy(observers.join(src), work.join(dst))?;
     }
     let probe = || {
         offline(work.join("bin/python"), work)

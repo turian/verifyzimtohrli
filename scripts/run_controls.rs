@@ -1,4 +1,6 @@
-//! Hosted CPU controls. Only the host opens receipts in RUNNER_TEMP.
+//! Hosted CPU controls and optional CUDA walk. Only the host opens receipts in RUNNER_TEMP.
+
+mod walk_observation;
 
 use std::env;
 use std::fs::{self, File, OpenOptions};
@@ -157,8 +159,9 @@ fn main() -> io::Result<()> {
             _ => blocked("unknown CPU replay mode"),
         };
     }
-    if mode != "resonator" && mode != "batch-order" {
-        blocked("unknown CPU replay mode");
+    let cuda = mode == "walk-cuda";
+    if mode != "resonator" && mode != "batch-order" && !cuda {
+        blocked("unknown replay mode");
     }
     env::set_current_dir(directory("GITHUB_WORKSPACE")?)?;
     let root = env::current_dir()?;
@@ -198,8 +201,11 @@ fn main() -> io::Result<()> {
 
     let sandbox = |mounts: &[(PathBuf, &str)]| {
         let mut docker = Command::new("docker");
+        docker.arg("run");
+        if cuda {
+            docker.args(["--gpus", "device=0"]);
+        }
         docker.args([
-            "run",
             "--rm",
             "--pull=never",
             "--network=none",
@@ -262,27 +268,46 @@ fn main() -> io::Result<()> {
         return Ok(());
     }
 
-    checked(
-        sandbox(&[(root.join("candidate/benchmarks/odaq.py"), "/odaq.py")])
-            .arg(venv.join("bin/python"))
-            .arg("-IB")
-            .arg(venv.join("test_odaq_device.py")),
-    )?;
-    println!("Installed ODAQ device controls passed");
+    let (device, log) = if cuda {
+        ("cuda", "near-tie-cuda.stderr")
+    } else {
+        checked(
+            sandbox(&[(root.join("candidate/benchmarks/odaq.py"), "/odaq.py")])
+                .arg(venv.join("bin/python"))
+                .arg("-IB")
+                .arg(venv.join("test_odaq_device.py")),
+        )?;
+        println!("Installed ODAQ device controls passed");
+        ("cpu", "near-tie.stderr")
+    };
+    let native = fs::read_to_string(stage.join("near-tie.jsonl"))?;
+    walk_observation::validate_native(&native).unwrap_or_else(|reason| blocked(&reason));
+    let inputs = temp.join(format!("near-tie-{device}.json"));
+    serde_json::to_writer(private(&inputs)?, &walk_observation::inputs())?;
     let tie = sandbox(&[
-        (root.join("scripts/challenge_walk.py"), "/challenge_walk.py"),
-        (stage.join("near-tie.jsonl"), "/near-tie.jsonl"),
+        (
+            root.join("observers/tools/verification/observe_walk.py"),
+            "/observe_walk.py",
+        ),
+        (inputs, "/inputs.json"),
     ])
     .arg(venv.join("bin/python"))
     .args(["-I", "-B"])
     .arg(venv.join("verify-wheel.py"))
-    .args(["/challenge_walk.py", "/near-tie.jsonl", "--device", "cpu"])
-    .stderr(private(&temp.join("near-tie.stderr"))?)
+    .args(["/observe_walk.py", "/inputs.json", "--device", device])
+    .stderr(private(&temp.join(log))?)
     .output()?;
-    if !tie.status.success() || tie.stdout != b"near-tie passed\n" {
-        blocked("isolated CPU near-tie challenge");
+    if !tie.status.success() {
+        blocked("isolated near-tie observation");
     }
-    println!("CPU near-tie path, prefixes, tie control and restoration passed");
+    walk_observation::check(&tie.stdout, device).unwrap_or_else(|reason| blocked(&reason));
+    println!(
+        "{} near-tie path, prefixes, tie control and restoration passed",
+        device.to_ascii_uppercase()
+    );
+    if cuda {
+        return Ok(());
+    }
     let Some((family, model)) = cpu_fields(&fs::read_to_string("/proc/cpuinfo")?) else {
         blocked("CPU family or model");
     };

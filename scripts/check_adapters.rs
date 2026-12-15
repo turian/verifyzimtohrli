@@ -1,4 +1,7 @@
 //! Hosted checks for the Python adapters and installed CPU wheel.
+#[path = "../adapters/odaq/crosscheck.rs"]
+mod crosscheck;
+
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::env;
@@ -141,10 +144,10 @@ fn torch(root: &Path) -> Result {
             .arg(&score)
             .stdout(private(&root.join("torch-summary.json"))?),
     )?;
-    checked(
-        Command::new("candidate/.venv/bin/python")
-            .args(["-I", "adapters/odaq/crosscheck.py"])
-            .arg(root),
+    crosscheck::check(
+        root,
+        Path::new("candidate/.venv/bin/python"),
+        Path::new("observers/tools/verification/observe_ranks.py"),
     )?;
     checked(
         Command::new("target/debug/odaq")

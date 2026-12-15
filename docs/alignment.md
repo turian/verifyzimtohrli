@@ -203,8 +203,9 @@ the installed scorer.
 
 After restoration we retain the validated observer trace privately as
 `near-tie.jsonl`. The [isolated CPU replay](../scripts/run_controls.rs)
-uses the [wheel verifier](../scripts/verify_wheel.py) to run the
-[challenge](../scripts/challenge_walk.py). We put the samples in band zero
+uses the [pinned observer](https://github.com/turian/torchzimtohrli/tree/cb88cb09ea83e860e2965bc28b923a1b89082898/tools/verification)
+to measure the installed wheel. We generate the inputs and check the
+[paths and costs](../scripts/walk_observation.rs) in Rust. We put the samples in band zero
 and pad each frame with 127 zeros. We require the complete rolling path
 and the diagnostic path to agree with the native route and compare all
 nine binary64 prefix costs exactly, including the borders.
