@@ -1,9 +1,14 @@
-# Real-audio staging and separation
+# Independent confirmation after 0.9.0
 
-We have an offline inventory check for [V12](https://github.com/turian/verifyzimtohrli/issues/6).
-We use [ODAQ v1 plus BSU](odaq.md) for the published listening comparison.
-We still need a separate, independently staged confirmation set. The tiny
-files in [the controls](../tests/holdout.rs) contribute zero real pairs.
+For [0.9.0 qualification](release.md) we use the [full ODAQ v1 study with
+BSU ratings](odaq.md). We preserve repeated trials in the ODAQ manifest.
+We require no sealed group for that comparison.
+
+For [follow-up research](https://github.com/turian/verifyzimtohrli/issues/6)
+we ask whether the result extends to unseen sources. We use the offline
+[`real-v2` checker](confirmation.md) for this separate inventory. All
+minima and exclusions below apply only to that study. The tiny files in
+[the controls](../tests/holdout.rs) contribute zero real pairs.
 
 Even a silent waveform in an unselected grant may have the same bytes as
 silence in an unrelated recording. When our audit links groups through
@@ -11,8 +16,8 @@ that shared payload, we conservatively exclude both from confirmation.
 
 ## Freeze before candidate inspection
 
-We require at least 192 distinct licensed pairs from at least 32 recordings,
-with a sealed group for confirmation. We take both waveforms and the
+We require at least 192 distinct licensed PCM pairs with a changed estimate
+from at least 32 reference recordings, with a sealed group for confirmation. We take both waveforms and the
 condition labels from the provider. We never generate an impaired signal
 or count a clean recording alone. We use the [version 2 inventory](confirmation.md)
 to check the provider mapping, both original files, both PCM files and

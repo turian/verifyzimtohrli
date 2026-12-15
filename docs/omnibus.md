@@ -18,7 +18,7 @@ behavior and unresolved ambiguities in the [V05 · profile ledger](https://githu
 | What ran and what can we share? | [V03 · Pristine builds](https://github.com/turian/verifyzimtohrli/issues/2) and [V04 · Distribution permissions](https://github.com/turian/verifyzimtohrli/issues/14) |
 | How do we represent measurements? | [V06 · Portable schemas](https://github.com/turian/verifyzimtohrli/issues/4) and [V10 · Numerical budgets](https://github.com/turian/verifyzimtohrli/issues/17) |
 | Where do two executions first differ? | [V07 · Filter states](https://github.com/turian/verifyzimtohrli/issues/5), [V08 · Resonator and mapping](https://github.com/turian/verifyzimtohrli/issues/16) and [V09 · Paths and similarity](https://github.com/turian/verifyzimtohrli/issues/7) |
-| Which inputs distinguish the alternatives? | [V11 · Synthetic cases](https://github.com/turian/verifyzimtohrli/issues/18) and [V12 · Real-audio holdout](https://github.com/turian/verifyzimtohrli/issues/6) |
+| Which inputs distinguish the alternatives? | [V11 · Synthetic cases](https://github.com/turian/verifyzimtohrli/issues/18) and [V12 · Full ODAQ replay with BSU ratings](https://github.com/turian/verifyzimtohrli/issues/6) |
 | Would the comparison catch a wrong implementation? | [V13 · Independent checker](https://github.com/turian/verifyzimtohrli/issues/19) and [V14 · Mutation controls](https://github.com/turian/verifyzimtohrli/issues/20) |
 | Do the integrated results preserve channel semantics? | [V15 · Application replay](https://github.com/turian/verifyzimtohrli/issues/21) |
 | Which local derivatives did we check? | [V18 · Gradient protocol](https://github.com/turian/verifyzimtohrli/issues/8) |
@@ -56,7 +56,7 @@ on hosted workers. We leave deployment disabled.
 | Version and authority | [Source audit](source-audit.md), [profile ledger](profiles.md) and [permissions](permissions.md) |
 | Native observations | [Compiled target](dispatch.md), [FIR and drive trace](filter.md) and [repeatability](repeatability.md) |
 | First disagreement | [Portable records](schema.md), [alignment witnesses](alignment.md) and [comparison CLI](comparison.md) |
-| Coverage | [Synthetic inputs](synthetic.md), [ODAQ listening trials](odaq.md), [paired differences](odaq-comparison.md), [confirmation inventory](holdout.md) and [gradient protocol](gradient.md) |
+| Coverage | [Synthetic inputs](synthetic.md), [ODAQ listening trials](odaq.md), [paired differences](odaq-comparison.md), [post-release confirmation inventory](holdout.md) and [gradient protocol](gradient.md) |
 
 ## Independent statement check
 

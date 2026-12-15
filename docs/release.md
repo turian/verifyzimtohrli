@@ -4,21 +4,79 @@
 
 We release verifier source by Git tag. The [producer](https://github.com/turian/torchzimtohrli/issues/12) owns package registry publication. [V20](https://github.com/turian/verifyzimtohrli/issues/9) qualifies exact wheel bytes.
 
+For 0.9.0 we use [Google’s full ODAQ benchmark](https://github.com/turian/verifyzimtohrli/issues/6)
+as our real-audio comparison. We defer other datasets and the
+[192-pair, 32-reference holdout](holdout.md) until after release. ODAQ has
+already been evaluated upstream. We make no claim about unseen sources.
+
 ## Prepare
 
 ```sh
 REF=$(git rev-parse HEAD) && python3 scripts/release.py --ref "$REF" --suite-only  # clean merged checkout
 ```
 
+We freeze the suite revision, reference builds, [ODAQ manifest and decoder
+receipt](odaq.md#verify-the-decoder-receipt), required cases and independent
+[CPU and CUDA budgets](https://github.com/turian/verifyzimtohrli/issues/17)
+before testing the candidate. We justify tolerances independently of the
+[development residuals](odaq-comparison.md). The full study includes
+noncommercial material. If any source terms preclude the intended use,
+we report BLOCKED. Neither the 119-row license screen nor eight-second
+timing excerpts can replace the full study.
+
 ## Qualify the exact artifacts
+
+We retrieve the [retained manifest, sdist and wheel](candidate.md) into a
+private stage on an approved worker and check the independently reviewed
+[freeze](https://github.com/turian/torchzimtohrli/issues/25). A rebuild
+creates a different candidate.
 
 ```sh
 cargo run --locked --offline --bin candidate -- "$STAGE" "$MANIFEST_SHA256" "$SOURCE_COMMIT" "$UV_LOCK_SHA256" "$SDIST_SHA256" "$WHEEL_SHA256"
-python3 scripts/release.py --ref "$REF"    # optional --run pins the main ci.yml run
 ```
-Record the [freeze](https://github.com/turian/torchzimtohrli/issues/25), suite SHA, wheel hash, licensed inventory, [budgets](https://github.com/turian/verifyzimtohrli/issues/17) and run IDs on V20. For timing, reserve approved CCX53 and A100-SXM4 40 GB workers, save environment and run IDs, then release them. [Dedicated profiles](https://github.com/turian/torch2fmodel/issues/244)
+
+After an identity match we install that wheel outside both checkouts in
+clean CPU and CUDA environments. We verify the imported modules against
+the archive and bind every result to the same wheel digest.
+
+1. We follow the [ODAQ protocol](odaq.md#what-we-measure) on both devices.
+   We pool original and BSU votes per trial and filename. BSU adds ratings
+   only. We retain anchors and repeated trials, omit hidden references and
+   require all 210 full-length rows (194 distinct ordered PCM pairs from
+   22 references).
+2. We preserve and compare all 420 raw channel distances per device against
+   pinned Google before taking stereo RMS. We report signed and absolute
+   Spearman against pooled means separately for Google, Torch CPU and Torch
+   CUDA. We report per-channel residuals, maxima and worst cases even when
+   correlations agree.
+3. We run at least 64 [diagnostic controls](controls.md) separately, with
+   zero contribution to benchmark counts. We check intermediate operands,
+   branches and paths, retain the first divergence and replay a deliberate
+   failure and restoration offline. We report challenge compatibility separately.
+4. We check that gradient requests preserve the graph on short windows and
+   require [actual audio-factors replay](https://github.com/turian/verifyzimtohrli/issues/21)
+   on the same wheel. We defer accelerated backward and the broader
+   [derivative study](gradient.md).
+
+We record the freeze pins, suite and reference revisions, inventory and
+policy digests, environments, run IDs and first outstanding step on
+[V20](https://github.com/turian/verifyzimtohrli/issues/9). We keep restricted
+inputs, predictions, replay witnesses and private worker details out of
+public artifacts.
+
+For timing, reserve approved CCX53 and A100-SXM4 40 GB workers, save environment and run IDs, then release them. [Dedicated profiles](https://github.com/turian/torch2fmodel/issues/244)
 
 ## Decide
+
+```sh
+python3 scripts/release.py --ref "$REF"    # optional --run pins the main ci.yml run
+```
+
+The current command stops at V20 with BLOCKED after suite success because
+it lacks a reader for installed-wheel evidence. For qualification we
+require complete evidence for both devices. A missing shard or a
+different wheel blocks qualification. Suite success alone authorizes
+neither a tag nor package publication.
 
 We check core CI and then native references. In `make verify` we use
 `gh run view` to inspect each successful `bakery ci-wait` run for the clean
