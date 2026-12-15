@@ -36,7 +36,12 @@ frozen results without changing the package release criteria.
 We use `make help` for the front door. We use the [pinned Rust toolchain](../rust-toolchain.toml)
 to compile just the [receipt reader](../src/bin/suite.rs) in a temporary
 directory. Local checks need `rustc`, Git, `bakery ci-wait` and GitHub read
-access. On a pushed revision, `make test` waits for the Rust and Lean checks. `make verify` also waits for the
+access. When we use rustup from this checkout, its proxy selects the pinned
+compiler unless an explicit override takes precedence. We check
+`rustup show active-toolchain` and `rustc --version --verbose`. With an
+independently staged compiler we check the actual `rustc` on the Make
+process’s path against the [toolchain file](../rust-toolchain.toml).
+On a pushed revision, `make test` waits for the Rust and Lean checks. `make verify` also waits for the
 [native replay](../adapters/reference/README.md). We run expensive checks
 on hosted workers. We leave deployment disabled.
 
@@ -46,6 +51,6 @@ on hosted workers. We leave deployment disabled.
 | Version and authority | [Source audit](source-audit.md), [profile ledger](profiles.md) and [permissions](permissions.md) |
 | Native observations | [Compiled target](dispatch.md), [FIR and drive trace](filter.md) and [repeatability](repeatability.md) |
 | First disagreement | [Portable records](schema.md), [alignment witnesses](alignment.md) and [comparison CLI](comparison.md) |
-| Coverage | [Synthetic inputs](synthetic.md), [ODAQ listening trials](odaq.md), [confirmation inventory](holdout.md) and [gradient protocol](gradient.md) |
+| Coverage | [Synthetic inputs](synthetic.md), [ODAQ listening trials](odaq.md), [paired differences](odaq-comparison.md), [confirmation inventory](holdout.md) and [gradient protocol](gradient.md) |
 
 [Back to the project](../README.md)

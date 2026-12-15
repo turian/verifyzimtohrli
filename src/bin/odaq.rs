@@ -89,7 +89,13 @@ fn trial_id(id: &str) -> Option<&str> {
     (valid(trial) && valid(stem) && !stem.eq_ignore_ascii_case("reference")).then_some(trial)
 }
 
-fn evaluate(manifest: Manifest, pin: &str, scores: Scores) -> Result<Value, String> {
+struct Observation {
+    channels: [f64; 2],
+    rms: f64,
+}
+
+// Both modes join by trial/file ID and return scores in pinned manifest order.
+fn validated(manifest: &Manifest, pin: &str, scores: &Scores) -> Result<Vec<Observation>, String> {
     if manifest.version != VERSION || manifest.sample_rate != 48_000 || scores.version != VERSION
         || scores.manifest_sha256 != pin || !matches!(scores.profile.as_str(), "torch" | "google")
     {
@@ -99,18 +105,18 @@ fn evaluate(manifest: Manifest, pin: &str, scores: Scores) -> Result<Value, Stri
         return Err("expected 210 manifest pairs and 210 score rows".into());
     }
     let mut by_id = HashMap::new();
-    for row in scores.rows {
+    for row in &scores.rows {
         let [a, b] = row.distances;
         // Match Goohrli.NormalizedAudioDistance's binary64 accumulation and final square root.
         let rms = ((a * a + b * b) / 2.0).sqrt();
-        if !rms.is_finite() || by_id.insert(row.id.clone(), rms).is_some() {
+        let observation = Observation { channels: row.distances, rms };
+        if !rms.is_finite() || by_id.insert(row.id.clone(), observation).is_some() {
             return Err(format!("{}: nonfinite RMS or duplicate score", row.id));
         }
     }
 
     let mut trials = HashMap::new();
     let mut distances = Vec::new();
-    let mut means = Vec::new();
     for pair in &manifest.pairs {
         let id = &pair.id;
         let trial = trial_id(id).ok_or_else(|| format!("invalid trial/file ID {id}"))?;
@@ -127,21 +133,97 @@ fn evaluate(manifest: Manifest, pin: &str, scores: Scores) -> Result<Value, Stri
         }
         *count += 1;
         distances.push(by_id.remove(id).ok_or_else(|| format!("{id}: missing score or duplicate pair"))?);
-        means.push(pair.mos);
     }
     if trials.len() != TRIALS || trials.values().any(|(n, _, _)| *n != PER_TRIAL) {
         return Err("expected 30 trials with 7 non-reference files each".into());
     }
+    Ok(distances)
+}
+
+fn evaluate(manifest: Manifest, pin: &str, scores: Scores) -> Result<Value, String> {
+    let observations = validated(&manifest, pin, &scores)?;
+    let distances: Vec<_> = observations.iter().map(|row| row.rms).collect();
+    let means: Vec<_> = manifest.pairs.iter().map(|pair| pair.mos).collect();
     let rho = spearman(&distances, &means)?;
     Ok(json!({
         "version": VERSION, "manifest_sha256": pin, "profile": scores.profile,
-        "trials": trials.len(), "pairs": distances.len(),
+        "trials": TRIALS, "pairs": distances.len(),
         "spearman_signed": rho, "spearman_abs": rho.abs()
     }))
 }
 
+fn compare(
+    manifest: &Manifest,
+    pin: &str,
+    google: Scores,
+    torch: Scores,
+) -> Result<(Value, Value), String> {
+    if google.profile != "google" || torch.profile != "torch" {
+        return Err("expected Google followed by Torch".into());
+    }
+    // Never forward untrusted field values or private trial IDs to the log.
+    let google = validated(manifest, pin, &google).map_err(|_| "invalid Google study or scores")?;
+    let torch = validated(manifest, pin, &torch).map_err(|_| "invalid Torch study or scores")?;
+    let (mut different_channels, mut different_rms) = (0usize, 0usize);
+    let (mut max_abs_channel, mut max_abs_rms) = (0.0, 0.0);
+    let (mut channel, mut rms) = (Value::Null, Value::Null);
+    for ((pair, a), b) in manifest.pairs.iter().zip(google).zip(torch) {
+        for index in 0..2 {
+            let diff = (a.channels[index] - b.channels[index]).abs();
+            different_channels += usize::from(diff != 0.0);
+            if diff > max_abs_channel {
+                max_abs_channel = diff;
+                channel = json!({"id": pair.id, "index": index});
+            }
+        }
+        let diff = (a.rms - b.rms).abs();
+        different_rms += usize::from(diff != 0.0);
+        if diff > max_abs_rms {
+            max_abs_rms = diff;
+            rms = json!({"id": pair.id});
+        }
+    }
+    let summary = json!({
+        "pairs": manifest.pairs.len(), "channels": manifest.pairs.len() * 2,
+        "different_channels": different_channels, "different_rms": different_rms,
+        "max_abs_channel": max_abs_channel, "max_abs_rms": max_abs_rms,
+    });
+    Ok((
+        summary,
+        json!({"manifest_sha256": pin, "channel": channel, "rms": rms}),
+    ))
+}
+
+fn write_private(path: &str, locator: &Value) -> Result<(), String> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options
+        .open(path)
+        .map_err(|_| "cannot create private locator")?;
+    serde_json::to_writer(file, locator).map_err(|_| "cannot write private locator".into())
+}
+
 fn run() -> Result<Value, String> {
     let args: Vec<_> = env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "compare") {
+        let [_, path, pin, google, torch, private] = args.as_slice() else {
+            return Err("usage: odaq compare MANIFEST SHA256 GOOGLE TORCH PRIVATE_LOCATOR".into());
+        };
+        let raw = read_pinned(Path::new(path), pin).map_err(|_| "cannot verify manifest")?;
+        let manifest = serde_json::from_slice(&raw).map_err(|_| "invalid manifest")?;
+        let load = |file: &str| {
+            let bytes = fs::read(file).map_err(|_| "cannot read predictions")?;
+            serde_json::from_slice(&bytes).map_err(|_| "invalid prediction data")
+        };
+        let (summary, locator) = compare(&manifest, pin, load(google)?, load(torch)?)?;
+        write_private(private, &locator)?;
+        return Ok(summary);
+    }
     let [path, pin, scores] = args.as_slice() else {
         return Err("usage: odaq STAGE/manifest.json MANIFEST_SHA256 SCORES.json".into());
     };

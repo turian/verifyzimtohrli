@@ -17,9 +17,12 @@ Changes require a new version and fresh confirmation.
 
 We return the executable's `PROTOCOL_ID` with each sweep and bounded
 update. We check it against this document in the [offline tests](../tests/gradient.rs).
-The [Torch development probe](https://github.com/turian/torchzimtohrli/blob/c0352c77d8df137a0b6bd2b1a1403cd4f7ede963/tools/probe_gradients.py)
+The [earlier Torch development probe](https://github.com/turian/torchzimtohrli/blob/c0352c77d8df137a0b6bd2b1a1403cd4f7ede963/tools/probe_gradients.py)
 labels its own output `gain-development-v1`. It shares our four step sizes
 but omits the one-sided check below. We keep those results separate.
+The [current Torch probe](https://github.com/turian/torchzimtohrli/blob/1a8fea14f19a85c6bef137db1ee5ea6ba0b10334/tools/probe_gradients.py)
+now reports `directional-f32-v3` and performs the one-sided check. A shared
+identifier alone cannot demonstrate waveform or gradient agreement.
 
 ## What we compare
 

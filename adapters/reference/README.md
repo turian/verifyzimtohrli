@@ -27,13 +27,22 @@ detects accidental substitution, and provides no signature for untrusted stages.
 
 ```sh
 python3 -I adapters/reference/stage.py "$RUNNER_TEMP/zimt"
-python3 -I adapters/reference/stage.py "$RUNNER_TEMP/zimt" --replay
-
 cargo fetch --locked
 cargo run --locked --offline --bin synthetic -- export "$RUNNER_TEMP/inputs"
 python3 -I adapters/reference/stage.py "$RUNNER_TEMP/zimt" --replay \
   --fixtures "$RUNNER_TEMP/inputs"
+python3 -I adapters/reference/test_repeat.py
+mv "$RUNNER_TEMP/zimt/fixtures.json" "$RUNNER_TEMP/zimt/first.json"
+python3 -I adapters/reference/stage.py "$RUNNER_TEMP/zimt" --replay \
+  --fixtures "$RUNNER_TEMP/inputs"
+python3 -I adapters/reference/repeat.py "$RUNNER_TEMP/zimt" "$RUNNER_TEMP/inputs"
 ```
+
+The first command builds and runs the smoke checks. We then replay the
+same exported inputs in two separate processes and check the
+[repeatability records](../../docs/repeatability.md) in CI order. For a
+standalone smoke replay on an existing stage, we use
+`python3 -I adapters/reference/stage.py "$RUNNER_TEMP/zimt" --replay`.
 
 We write `smoke.json` for identity, gain, delay, a final sample after eight
 full 564-sample blocks and asymmetric stereo. We check rejection of a bad
@@ -59,7 +68,6 @@ and substitutions in the sealed build. Hosted workers discard the reports
 and private diagnostics after the job. An authorized worker can retain the
 directory privately under the [permissions inventory](../../docs/permissions.md).
 These observations do not freeze numerical tolerances or qualify a candidate.
-
 
 ## Which Python versions do we exercise?
 

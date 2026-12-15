@@ -31,6 +31,14 @@ and review the transcription of each pairing. We cannot establish the truth
 of a grant, the decoding history or a provider-specific table interpretation
 from hashes alone.
 
+We use HTTPS for the mapping and both source locators. We check the
+scheme and authority offline, allowing ASCII host labels or a bracketed
+IPv6 address and an optional nonzero port. We reject embedded user
+credentials, whitespace, controls and backslashes. We do not contact
+the provider or infer availability from this syntax check. If an older
+record cites HTTP, we need a reviewed HTTPS locator and a new grant pin.
+Switching the scheme alone cannot establish the identity of an asset.
+
 ## Select the observations
 
 The plan object has `version` equal to `real-v2`, `sample_rate` equal to
@@ -52,7 +60,10 @@ the pairing evidence at `<mapping_sha256>.mapping` and the headerless
 little-endian binary32 samples at `<staged_sha256>.f32le` in a single
 immutable directory. Both signals use channel-major `[channel, sample]`
 order, finite normalized values in [−1, 1] and their declared shape. We
-reject completely silent substitutions.
+reject completely silent substitutions. We hash the originals and provider
+mapping incrementally with a 64 KiB buffer, including any shorter final
+block. We still read each staged PCM array into memory to check samples
+and channel asymmetry. The replay needs no network access.
 
 ```sh
 holdout stage "$STAGED_DIR" plan.json "$PLAN_SHA256" grants.json "$GRANTS_SHA256"
@@ -92,7 +103,22 @@ controls. We use the remaining 192 changed pairs to check the minimum.
 | Two different A recordings in one split share a reviewed B file | Changed estimates | 192 | 191 | 191 | Retain all 192 distinct changed pairs |
 | We move one of the two recordings across the split boundary | Changed estimates | 192 | 191 | 191 | Reject leakage |
 
-A shared B supplies one estimate waveform. Each separately documented
-pairing with a different A contributes a distinct comparison. We do not
-infer statistical independence from the number of comparisons. We keep
-the [listening trial counts](odaq.md) separate from this inventory.
+Before counting a shared B, we check that the provider identifies **both**
+relationships. We record a variant ID, condition and mapping locator under
+each A and verify each grant against the selected B. A matching B digest
+alone cannot authorize a new pairing. In the [shared-file control](../tests/holdout.rs)
+we first change the plan alone and require rejection. We then supply the
+second mapping and keep the related references in one group.
+
+| Counter in that control | Count | Unit |
+| --- | ---: | --- |
+| `ordered_pairs.decoded` | 224 | Distinct ordered PCM pairs including 32 identities |
+| `pairs` | 192 | Changed ordered PCM pairs |
+| `changed_estimates.decoded` | 191 | Distinct B waveforms among changed pairs |
+| `sources` | 32 | Active reference recordings |
+| `active_groups` | 31 | Declared source groups with changed observations |
+| `held_groups` | 1 | Active groups reserved for confirmation |
+
+We count groups from the reviewed relationships between recordings.
+These counts describe coverage. They cannot establish statistical independence.
+We keep the [listening trial counts](odaq.md) separate from this inventory.

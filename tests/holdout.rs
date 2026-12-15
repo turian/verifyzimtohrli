@@ -90,7 +90,8 @@ fn check_counts_grants_and_leakage() {
     assert_eq!(
         check(&dir.0, &plan, &grants).unwrap(),
         Counts {
-            sources: 32, pairs: 192, held_groups: 1, held_pairs: 5, identities: 32, conditions: 3,
+            sources: 32, active_groups: 32, pairs: 192, held_groups: 1,
+            held_pairs: 5, identities: 32, conditions: 3,
             references: Multiplicity { rows: 32, originals: 32, decoded: 32 },
             ordered_pairs: Multiplicity { rows: 224, originals: 224, decoded: 224 },
             changed_estimates: Multiplicity { rows: 192, originals: 192, decoded: 192 },
@@ -198,21 +199,28 @@ fn count_decoded_pairs_and_allow_a_shared_estimate_in_one_split() {
     assert!(error.contains("duplicate pair"), "{error}");
     assert!(error.contains("rows: 224, originals: 224, decoded: 223"), "{error}");
 
-    // The provider explicitly pairs this same B file with two different A recordings.
-    grants[3]["variants"][1]["estimate"] = b.clone();
+    // Reusing B requires a reviewed provider mapping for the second A too.
     let row = &mut plan["recordings"][3]["pairs"][1];
     row["original_sha256"] = b["original_sha256"].clone();
     row["estimate_sha256"] = b["staged_sha256"].clone();
+    let error = check(&dir.0, &plan, &grants).unwrap_err();
+    assert!(error.contains("unreviewed provider pair"), "{error}");
+    grants[3]["variants"][1]["estimate"] = b.clone();
+    grants[3]["group"] = grants[1]["group"].clone();
     let shared = check(&dir.0, &plan, &grants).unwrap();
     assert_eq!(shared.changed_estimates, Multiplicity { rows: 192, originals: 191, decoded: 191 });
     assert_eq!(shared.ordered_pairs, baseline.ordered_pairs);
-    assert_eq!((shared.sources, shared.pairs), (32, 192));
+    assert_eq!((shared.sources, shared.active_groups, shared.pairs), (32, 31, 192));
 
-    // The same sharing across the holdout boundary must still fail.
+    // Even with unrelated group IDs, sharing across the holdout boundary must fail.
+    grants[3]["group"] = json!("group-3");
     plan["recordings"][3]["split"] = json!("holdout");
     let error = check(&dir.0, &plan, &grants).unwrap_err();
     assert!(error.contains("audio crosses splits"), "{error}");
     assert!(error.contains("rows: 192, originals: 191, decoded: 191"), "{error}");
+    plan["recordings"][3]["split"] = json!("development");
+    grants[3]["group"] = grants[1]["group"].clone();
+    assert_eq!(check(&dir.0, &plan, &grants).unwrap(), shared);
 }
 
 #[test]
@@ -297,6 +305,59 @@ fn require_provider_evidence_and_both_originals() {
     bad["recordings"][0]["pairs"][1]["recipe"] = json!("manufacture B");
     assert!(check(&dir.0, &bad, &grants).unwrap_err().contains("unknown field"));
     assert_eq!(check(&dir.0, &plan, &grants).unwrap().pairs, 192);
+}
+
+#[test]
+fn require_https_for_mapping_and_both_assets_without_network_access() {
+    let dir = Scratch::new();
+    let (plan, mut grants) = controls(&dir.0);
+    grants[0]["mapping_url"] = json!("https://example.invalid:8443/pairs?release=2#row");
+    grants[0]["reference"]["source_url"] = json!("https://[2001:db8::1]/a");
+    let baseline = check(&dir.0, &plan, &grants).unwrap();
+    for field in [
+        "/0/mapping_url",
+        "/0/reference/source_url",
+        "/0/variants/1/estimate/source_url",
+    ] {
+        let original = grants.pointer(field).unwrap().clone();
+        for invalid in [
+            "http://example.invalid/file",
+            "file:///local/file",
+            "https:///path",
+            "https://?no-host",
+            "https://user@example.invalid/",
+            "https://example.invalid:65536/",
+            "https://example.invalid/with space",
+        ] {
+            *grants.pointer_mut(field).unwrap() = json!(invalid);
+            let error = check(&dir.0, &plan, &grants).unwrap_err();
+            assert!(error.contains("invalid or duplicate grant"), "{field}: {error}");
+        }
+        *grants.pointer_mut(field).unwrap() = original;
+        assert_eq!(check(&dir.0, &plan, &grants).unwrap(), baseline);
+    }
+}
+
+#[test]
+fn stream_supplied_bytes_through_the_partial_final_block() {
+    let dir = Scratch::new();
+    let (mut plan, mut grants) = controls(&dir.0);
+    let mut bytes = vec![0x5a; 2 * 65536 + 17];
+    let pin = sha(&bytes);
+    let path = dir.0.join(format!("{pin}.original"));
+    plan["recordings"][0]["pairs"][1]["original_sha256"] = json!(pin);
+    grants[0]["variants"][1]["estimate"]["original_sha256"] = json!(pin);
+    fs::write(&path, &bytes).unwrap();
+    let baseline = check(&dir.0, &plan, &grants).unwrap();
+    for offset in [0, 65536, bytes.len() - 1] {
+        bytes[offset] ^= 1;
+        fs::write(&path, &bytes).unwrap();
+        let error = check(&dir.0, &plan, &grants).unwrap_err();
+        assert!(error.contains("SHA-256 mismatch"), "{offset}: {error}");
+        bytes[offset] ^= 1;
+    }
+    fs::write(&path, bytes).unwrap();
+    assert_eq!(check(&dir.0, &plan, &grants).unwrap(), baseline);
 }
 
 #[test]
