@@ -1,0 +1,264 @@
+//! Offline recount of one staged worker call. See docs/application.md.
+#![forbid(unsafe_code)]
+
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Number, Value, json};
+use std::{collections::HashSet, env, fs, path::Path, process::ExitCode};
+use verifyzimtohrli::holdout::read_pinned;
+
+const CHALLENGE: &str = "zimtohrli_challenge_era";
+const GOOGLE: &str = "zimtohrli_google_latest";
+const TORCH: &str = "torchzimtohrli_0_9_0_bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94";
+type Check<T> = Result<T, &'static str>;
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Pair {
+    pair_key: String,
+    item_key: Option<String>,
+    role: Option<String>,
+    reference_path: String,
+    reference_sha256: String,
+    output_path: String,
+    output_sha256: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Row {
+    pair_key: String,
+    metric_name: String,
+    outputs: Outputs,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Outputs {
+    channel_distances: Vec<Measurement>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Measurement {
+    value: Option<Number>,
+    status: String,
+    reason: Option<String>,
+}
+
+fn lines<T: DeserializeOwned + Serialize>(bytes: &[u8]) -> Check<Vec<T>> {
+    let bad = "invalid worker JSONL";
+    std::str::from_utf8(bytes)
+        .map_err(|_| bad)?
+        .lines()
+        .map(|line| {
+            // Typed parsing rejects duplicate keys. Require named fields even
+            // for nulls, which serde could otherwise read as absent options.
+            let row: T = serde_json::from_str(line).map_err(|_| bad)?;
+            if serde_json::from_str::<Value>(line).map_err(|_| bad)?
+                != serde_json::to_value(&row).map_err(|_| bad)?
+            {
+                return Err(bad);
+            }
+            Ok(row)
+        })
+        .collect()
+}
+
+// The application's SciPy float32 writer emits RIFF with fmt, fact and
+// data in this order. Check that specific encoding on the hashed snapshot.
+fn staged(path: &str, pin: &str) -> Check<(usize, usize, bool)> {
+    let wav = read_pinned(Path::new(path), pin).map_err(|_| "staged WAV identity")?;
+    let bad = "unsupported staged WAV";
+    if wav.len() <= 58 {
+        return Err(bad);
+    }
+    let u16_at = |i: usize| u16::from_le_bytes([wav[i], wav[i + 1]]) as usize;
+    let u32_at = |i: usize| u32::from_le_bytes([wav[i], wav[i + 1], wav[i + 2], wav[i + 3]]) as usize;
+    let channels = u16_at(22);
+    let frames = u32_at(46);
+    let data = &wav[58..];
+    if &wav[..4] != b"RIFF"
+        || u32_at(4) != wav.len() - 8
+        || &wav[8..16] != b"WAVEfmt "
+        || u32_at(16) != 18
+        || u16_at(20) != 3
+        || !matches!(channels, 1 | 2)
+        || u32_at(24) != 48_000
+        || u32_at(28) != 48_000 * channels * 4
+        || u16_at(32) != channels * 4
+        || u16_at(34) != 32
+        || u16_at(36) != 0
+        || &wav[38..42] != b"fact"
+        || u32_at(42) != 4
+        || &wav[50..54] != b"data"
+        || u32_at(54) != data.len()
+        || !data.len().is_multiple_of(4 * channels)
+        || frames != data.len() / (4 * channels)
+    {
+        return Err(bad);
+    }
+    let mut outside = false;
+    for word in data.chunks_exact(4) {
+        let x = f32::from_le_bytes(word.try_into().unwrap());
+        if !x.is_finite() {
+            return Err(bad);
+        }
+        outside |= x.abs() > 1.0;
+    }
+    Ok((channels, frames, outside))
+}
+
+fn channels(
+    row: &Row,
+    key: &str,
+    metric: &str,
+    count: usize,
+    exclusion: Option<&str>,
+) -> Check<Vec<f64>> {
+    if row.pair_key != key || row.metric_name != metric {
+        return Err("worker key, order or profile");
+    }
+    let values = &row.outputs.channel_distances;
+    if values.len() != count {
+        return Err("worker channel count");
+    }
+    let mut scores = Vec::new();
+    for channel in values {
+        if let Some(reason) = exclusion {
+            if channel.status != "ineligible"
+                || channel.value.is_some()
+                || channel.reason.as_deref() != Some(reason)
+            {
+                return Err("worker eligibility");
+            }
+        } else {
+            if channel.status != "scored" || channel.reason.is_some() {
+                return Err("missing worker measurement");
+            }
+            scores.push(
+                channel
+                    .value
+                    .as_ref()
+                    .and_then(Number::as_f64)
+                    .filter(|x| x.is_finite())
+                    .ok_or("invalid worker distance")?,
+            );
+        }
+    }
+    Ok(scores)
+}
+
+#[derive(Default, Serialize)]
+struct Differences {
+    different: usize,
+    max_abs: f64,
+}
+
+impl Differences {
+    fn add(&mut self, a: f64, b: f64) -> Check<()> {
+        let error = (a - b).abs();
+        if !error.is_finite() {
+            return Err("nonfinite comparison");
+        }
+        self.different += usize::from(a.to_bits() != b.to_bits());
+        self.max_abs = self.max_abs.max(error);
+        Ok(())
+    }
+}
+
+#[derive(Default, Serialize)]
+struct Comparison {
+    channel_distances: Differences,
+    distance: Differences,
+    channel_rms: Differences,
+}
+
+impl Comparison {
+    fn add(&mut self, native: &[f64], candidate: &[f64]) -> Check<()> {
+        for (&a, &b) in native.iter().zip(candidate) {
+            self.channel_distances.add(a, b)?;
+        }
+        let n = native.len() as f64;
+        let mean = |x: &[f64]| x.iter().sum::<f64>() / n;
+        let rms = |x: &[f64]| (x.iter().map(|v| v * v).sum::<f64>() / n).sqrt();
+        self.distance.add(mean(native), mean(candidate))?;
+        self.channel_rms.add(rms(native), rms(candidate))
+    }
+}
+
+fn run() -> Check<Value> {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    let [pin, native_pairs, native_scores, torch_pairs, torch_scores] = args.as_slice() else {
+        return Err(
+            "usage: application PAIRS_SHA256 NATIVE_PAIRS NATIVE_SCORES TORCH_PAIRS TORCH_SCORES",
+        );
+    };
+    let bad = "staged manifest identity";
+    let pin = pin.to_str().ok_or(bad)?;
+    let frozen = read_pinned(Path::new(native_pairs), pin).map_err(|_| bad)?;
+    read_pinned(Path::new(torch_pairs), pin).map_err(|_| bad)?;
+    let pairs: Vec<Pair> = lines(&frozen)?;
+    let scores = |path| lines::<Row>(&fs::read(path).map_err(|_| "unreadable scores")?);
+    let native = scores(native_scores)?;
+    let torch = scores(torch_scores)?;
+    let n = pairs.len();
+    if n == 0 || native.len() != 2 * n || torch.len() != n {
+        return Err("worker pair coverage");
+    }
+    let mut seen = HashSet::new();
+    let (mut challenge, mut google) = (Comparison::default(), Comparison::default());
+    let (mut scored, mut total) = (0usize, 0usize);
+    for (i, pair) in pairs.iter().enumerate() {
+        let key = &pair.pair_key;
+        if key.is_empty()
+            || !seen.insert(key)
+            || pair.item_key.as_deref() == Some("")
+            || pair.role.as_deref() == Some("")
+        {
+            return Err("invalid or duplicate staged pair");
+        }
+        let (c, t, reference) = staged(&pair.reference_path, &pair.reference_sha256)?;
+        let (d, u, estimate) = staged(&pair.output_path, &pair.output_sha256)?;
+        if (c, t) != (d, u) {
+            return Err("staged shape mismatch");
+        }
+        let exclusion = if reference {
+            Some("reference_samples_outside_unit_range")
+        } else if estimate {
+            Some("estimate_samples_outside_unit_range")
+        } else {
+            None
+        };
+        // The native worker concatenates two complete ordered profile blocks.
+        let a = channels(&native[i], key, CHALLENGE, c, exclusion)?;
+        let b = channels(&native[n + i], key, GOOGLE, c, exclusion)?;
+        let candidate = channels(&torch[i], key, TORCH, c, exclusion)?;
+        if exclusion.is_none() {
+            scored += 1;
+            total += c;
+            challenge.add(&a, &candidate)?;
+            google.add(&b, &candidate)?;
+        }
+    }
+    if scored == 0 {
+        return Err("no scored pairs");
+    }
+    Ok(json!({
+        "candidate":TORCH, "pairs":n, "scored_pairs":scored,
+        "ineligible_pairs":n - scored, "scored_channels":total,
+        (CHALLENGE):challenge, (GOOGLE):google, "qualification":"UNMEASURED",
+    }))
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(summary) => {
+            println!("{summary}");
+            ExitCode::SUCCESS
+        }
+        Err(reason) => {
+            eprintln!("BLOCKED {reason}");
+            ExitCode::from(2)
+        }
+    }
+}
