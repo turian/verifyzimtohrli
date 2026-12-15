@@ -115,17 +115,26 @@ We reject the duplicate even with a matching digest, then restore the baseline.
 ## Apply a reviewed device policy
 
 We match the registration to the study manifest, including 22 distinct
-reference digests and 194 ordered PCM pairs. We copy the corresponding
-policy digest from the successful preflight. On the private worker we run
+reference digests and 194 ordered PCM pairs. We supply the reviewed registration
+digest and select `cpu` or `cuda` as `DEVICE`. The reader checks the entire
+registration again and selects the policy by device. We require the same
+device in the Torch predictions. On the private worker we run
 
 ```sh
 cargo run --locked --offline --bin odaq -- compare "$MANIFEST" "$MANIFEST_SHA256" \
-  "$GOOGLE" "$TORCH" "$PRIVATE_LOCATOR" "$POLICY" "$POLICY_SHA256"
+  "$GOOGLE" "$TORCH" "$PRIVATE_LOCATOR" "$DIR" "$REGISTRATION_SHA256" "$DEVICE"
 ```
 
 We check all 420 channel residuals against the channel rule. If the policy
 also specifies `distance`, we check all 210 stereo RMS residuals against
 that rule. A difference equal to its allowance passes. We reject a changed
 policy or an exceeded allowance. We still need independent evidence of
-which device and wheel produced the rows. Omitting the final two arguments
+which device and wheel produced the rows. Omitting the final three arguments
 runs the diagnostic comparison without a budget.
+
+We use a fresh path in a private directory for each comparison. We retain
+the registration and policy digests and the first violation for each rule
+in manifest order, including the values, limit and channel index when
+applicable. The public failure reports counts. The RMS here is specific
+to ODAQ. We check the [application arithmetic mean](application.md)
+separately.
