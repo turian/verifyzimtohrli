@@ -130,6 +130,18 @@ def unpack(np, raw):
     return raw[init_end:start] + raw[end:], np.vstack((init.T, boundary))
 
 
+def libm_f32(np, function, values):
+    # Match the pinned C++ float overloads. Calling the binary64 variants
+    # and converting to float can change the last bit.
+    libm = ctypes.CDLL("libm.so.6" if sys.platform == "linux" else None)
+    fn = getattr(libm, function)
+    fn.argtypes = [ctypes.c_float]
+    fn.restype = ctypes.c_float
+    return np.array([fn(float(x)) for x in values.flat], dtype="<f4").reshape(
+        values.shape
+    )
+
+
 def phasor_expectations(np, frequencies):
     # The constructor rounds the power once, after evaluating it in binary64.
     centers = frequencies[1:-1]
@@ -138,15 +150,9 @@ def phasor_expectations(np, frequencies):
         [math.pow(0.9996073584827937, float(w) * 0.73227703638356523) for w in widths],
         dtype="<f4",
     )
-    # Match the pinned C++ float overloads. A binary64 trig call followed
-    # by conversion to float need not give the same last bit as cosf/sinf.
-    libm = ctypes.CDLL("libm.so.6" if sys.platform == "linux" else None)
-    for fn in (libm.cosf, libm.sinf):
-        fn.argtypes = [ctypes.c_float]
-        fn.restype = ctypes.c_float
     angles = centers * np.float32(math.tau / 48000)
-    c = np.array([libm.cosf(float(a)) for a in angles], dtype="<f4")
-    s = np.array([-libm.sinf(float(a)) for a in angles], dtype="<f4")
+    c = libm_f32(np, "cosf", angles)
+    s = -libm_f32(np, "sinf", angles)
 
     # Replay the SSE2 path with a separate binary32 rounding at each operation.
     d = np.float32(1) - decay
@@ -234,6 +240,7 @@ def validate(np, name, signal, raw, kernels):
         ),
         ("y_after", ny, y + nx),
         ("drive", drive, nx + v),
+        ("weight", weight, overlap_weights(np)),
     ]:
         bad = np.flatnonzero(measured != expected)
         if bad.size:
@@ -244,6 +251,82 @@ def validate(np, name, signal, raw, kernels):
     if not ((0 < weight) & (weight < 1)).all() or weight[564] != weight[0]:
         raise ValueError(f"{name}: overlap clock did not restart at 564")
     return rows
+
+
+def overlap_weights(np):
+    # The final sample starts a new block at index zero.
+    position = np.arange(BLOCK + 1, dtype="<f4") % BLOCK + np.float32(0.5)
+    exponent = np.float32(8.0246040186567118) * (
+        (np.float32(2) / np.float32(BLOCK)) * position - np.float32(1)
+    )
+    return np.float32(1) / (np.float32(1) + libm_f32(np, "expf", exponent))
+
+
+def loudness_parameters(np, source):
+    if digest(source) != SOURCE:
+        raise ValueError("V07: changed loudness source")
+    text = source.decode()
+
+    def table(name, count):
+        raw = text.split(f"{name}[{count}] = {{", 1)[1].split("};", 1)[0]
+        values = np.fromstring(raw.rstrip().rstrip(","), sep=",", dtype="<f4")
+        if values.size != count:
+            raise ValueError(f"V07: incomplete {name} table")
+        return values
+
+    slope = table("kBaseNoiseSlope", 32)
+    noise = np.empty(BANDS, dtype="<f4")
+    noise[0] = float(text.split("kBaseNoise = ", 1)[1].split(";", 1)[0])
+    for i in range(1, BANDS):
+        noise[i] = noise[i - 1] + slope[(i - 1) // 4]
+    return noise, table("kMul", BANDS)
+
+
+def replay_energy(np, drive, weights, phasors, *, drop_carry=False):
+    # One full block and a one-sample tail. Keep the three complex states
+    # separate so the new drive cannot affect this sample's squared magnitude.
+    first, second, third = np.zeros((3, 2, BANDS), dtype="<f4")
+    energy = np.zeros((3, BANDS), dtype="<f4")
+    decay = phasors["decay"]
+    c, s = phasors["step_re"], phasors["step_im"]
+    re, im = phasors["initial_re"], phasors["initial_im"]
+    for i, (sample, weight) in enumerate(zip(drive, weights, strict=True)):
+        first = first * decay
+        second = second * decay + first
+        third = third * decay + second
+        first[0] += sample * re
+        first[1] += sample * im
+        squared = third[0] * third[0] + third[1] * third[1]
+        step = i // BLOCK
+        energy[step] += weight * squared
+        energy[step + 1] += (np.float32(1) - weight) * squared
+        if i + 1 == BLOCK:
+            re, im = phasors["after_re"], phasors["after_im"]
+            if drop_carry:
+                energy[1].fill(0)
+        else:
+            re, im = c * re - s * im, c * im + s * re
+    energy[1] += energy[2]  # Flush merges pending energy into the partial frame.
+    return energy[:2]
+
+
+def frame_error(np, frames, energy, parameters):
+    noise, multiplier = parameters
+    predicted = libm_f32(np, "logf", energy + noise) * multiplier
+    bad = np.argwhere(frames.view("<u4") != predicted.view("<u4"))
+    if bad.size:
+        step, band = map(int, bad[0])
+        return {
+            "step": step,
+            "band": band,
+            "observed": f"{frames.view('<u4')[step, band]:08x}",
+            "predicted": f"{predicted.view('<u4')[step, band]:08x}",
+        }
+    return None
+
+
+def words(values):
+    return [[f"{word:08x}" for word in row] for row in values.view("<u4")]
 
 
 def require_frames(name, actual, expected):
@@ -300,6 +383,7 @@ def check(target):
     if frequencies.shape != (BANDS + 2,):
         raise ValueError("V07: incomplete frequency table")
     prediction = phasor_expectations(np, frequencies)
+    parameters = loudness_parameters(np, Path("cpp/zimt/zimtohrli.cc").read_bytes())
     kernels = []
     for field in ("reso_kernel", "linear_kernel"):
         block = (
@@ -308,6 +392,7 @@ def check(target):
         kernels.append(np.asarray(re.findall(r"(-?\d+\.\d+)f", block), dtype="<f4"))
     model = pyohrli.Pyohrli()
     cases = []
+    carry_control = None
     control = phasors = renorm_control = constant_controls = None
     for name, index, gain in [
         ("silence", 0, 0),
@@ -340,6 +425,15 @@ def check(target):
             phasors = state
         elif state.tobytes() != phasors.tobytes():
             raise ValueError(f"{name}: input changed the autonomous phasors")
+        inputs = (
+            np,
+            rows[:, FIELDS.index("drive")],
+            rows[:, FIELDS.index("weight")],
+            prediction,
+        )
+        energy = replay_energy(*inputs)
+        if error := frame_error(np, frames, energy, parameters):
+            raise ValueError(f"V07: operand frames: {name} replay mismatch: {error}")
         split, split_raw = run("observed", samples, split=True)
         if (
             split != expected
@@ -348,6 +442,27 @@ def check(target):
         ):
             raise ValueError(f"{name}: split changed frames or transitions")
         if name == "delayed":
+            swapped = rows.copy()
+            swapped[[281, 282], FIELDS.index("weight")] = swapped[
+                [282, 281], FIELDS.index("weight")
+            ]
+            try:
+                validate(np, name, signal, swapped.tobytes(), kernels)
+            except ValueError as error:
+                if not str(error).startswith("delayed weight[281]:"):
+                    raise
+            else:
+                raise ValueError("V07: operand weight: swapped midpoint weights passed")
+            validate(np, name, signal, drive, kernels)
+            dropped = replay_energy(*inputs, drop_carry=True)
+            error = frame_error(np, frames, dropped, parameters)
+            if not error or error["step"] != 1:
+                raise ValueError(
+                    "V07: operand frames: missing carry was not isolated to the tail"
+                )
+            carry_control = {"case": name, "fault": "drop_carry", **error}
+            if frame_error(np, frames, replay_energy(*inputs), parameters):
+                raise ValueError("V07: operand frames: failed to restore carry")
             altered, altered_raw = run("observed", samples, fault="V07_DROP_LINEAR")
             altered_drive, _ = unpack(np, altered_raw)
             if altered == expected or len(altered) != len(expected):
@@ -399,6 +514,8 @@ def check(target):
                 "impulse": [index, gain],
                 "input_sha256": digest(samples),
                 "frames_sha256": digest(expected),
+                "observed_frames": words(frames),
+                "derived_energy": words(energy),
                 "rows": [
                     [i, *[f"{word:08x}" for word in row[1:]]]
                     for i, row in enumerate(rows.view("<u4"))
@@ -416,12 +533,11 @@ def check(target):
                 ).strip(),
                 "cxxflags": os.environ["CXXFLAGS"],
                 "control": control,
+                "carry_control": carry_control,
                 "phasors": {
                     "after_samples": BLOCK,
                     "fields": PHASOR_FIELDS,
-                    "bands": [
-                        [f"{word:08x}" for word in row] for row in phasors.T.view("<u4")
-                    ],
+                    "bands": words(phasors.T),
                     "control": renorm_control,
                     "constant_controls": constant_controls,
                 },
