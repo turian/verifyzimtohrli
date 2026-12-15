@@ -19,10 +19,10 @@ cargo run --locked --offline --bin candidate -- "$STAGE" \
 ```
 
 We hash the original manifest bytes before parsing them. We require the
-[producer’s v1 encoding](https://github.com/turian/torchzimtohrli/blob/0ed04d951085d0f38f6e164b141d6e3a575ec831/tools/check_dist.py)
+[producer’s v1 encoding](https://github.com/turian/torchzimtohrli/blob/770a19d0d45307d0fde6694e6e17ca5b12c48219/tools/check_dist.py)
 with sorted keys, two-space indentation and a final newline. We check the
-[Linux CPU build matrix](https://github.com/turian/torchzimtohrli/blob/0ed04d951085d0f38f6e164b141d6e3a575ec831/docs/packaging.md),
-the exact declared file lists and positive API, metric and WAV test counts
+[Linux CPU build matrix](https://github.com/turian/torchzimtohrli/blob/770a19d0d45307d0fde6694e6e17ca5b12c48219/docs/packaging.md),
+the exact file inventories including `_cuda_fused.py` and positive API, metric and WAV test counts
 for both formats. We require identical release metadata, module hashes and
 license hashes across formats. We then hash both archives at their fixed names.
 
@@ -45,18 +45,24 @@ We keep the files and results private.
 ## Check a development build
 
 We run the [candidate workflow](../.github/workflows/candidate.yml) when the
-reader, its tests, Cargo inputs, Rust toolchain, producer installer configuration
-or workflow changes. We can also dispatch it manually. We exercise the reader
+reader, its tests, Cargo inputs, Rust toolchain or workflow changes. We can also dispatch it manually. We exercise the reader
 against a real
-[Torch development revision](https://github.com/turian/torchzimtohrli/tree/0ed04d951085d0f38f6e164b141d6e3a575ec831).
-We pin its [dependency lock](https://github.com/turian/torchzimtohrli/blob/0ed04d951085d0f38f6e164b141d6e3a575ec831/uv.lock)
-to SHA-256 `1c62ca4502f25f3abd8d5dddcf7d78ff280a15a34584fe9cdf1704aa12f2301b`.
+[Torch development revision](https://github.com/turian/torchzimtohrli/tree/770a19d0d45307d0fde6694e6e17ca5b12c48219).
+We pin its [dependency lock](https://github.com/turian/torchzimtohrli/blob/770a19d0d45307d0fde6694e6e17ca5b12c48219/uv.lock)
+to SHA-256 `345b9f0befc642ba7237b7ecf8c64837363c9efce3d571b10ec223def58f46fa`.
 We record the Rust toolchain, build the sdist and its wheel, and check that
 both digests survive the producer’s installation tests. We require the manifest
 to identify the selected Python patch release. We compare the reader’s entire
 `MATCH` report with the five original values.
 
-We exercise two substitutions on private copies. First, the sdist under the
+We delete the CUDA module digest from both archive records and recompute
+the manifest digest. Agreement between two incomplete lists must still
+fail the independent module inventory. We restore the original and require
+the same successful report. The CPU job checks the kernel source bytes.
+Numerical [CUDA verification](https://github.com/turian/torchzimtohrli/issues/22)
+requires a separate device run.
+
+We exercise two archive substitutions on private copies. First, the sdist under the
 wheel name must fail the wheel hash check. Second, we add a ZIP comment to
 the wheel and update its digest in the manifest. The package files stay the
 same. The original manifest digest must block the change. Even if we supply

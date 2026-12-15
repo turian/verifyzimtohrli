@@ -8,10 +8,11 @@ use std::{collections::BTreeMap, env, fs, path::Path, process::ExitCode};
 
 const SDIST: &str = "torchzimtohrli-0.9.0.tar.gz";
 const WHEEL: &str = "torchzimtohrli-0.9.0-py3-none-any.whl";
-const MODULES: [&str; 10] = [
+const MODULES: [&str; 11] = [
     "__init__.py",
     "_alignment.py",
     "_api.py",
+    "_cuda_fused.py",
     "_filterbank.py",
     "_inputs.py",
     "_nsim.py",
