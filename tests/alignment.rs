@@ -123,6 +123,23 @@ fn discount_and_power_are_distinguishable() {
 }
 
 #[test]
+fn fusing_the_diagonal_cost_breaks_a_path_tie() {
+    // A 3x3 grid is the smallest with a choice after the forced first move.
+    // The product rounds to five ulps above k. Adding k then rounds the
+    // halfway sum to even, while a fused operation rounds one step higher.
+    let k = 0.90394786214451761_f64;
+    let eps = f64::EPSILON;
+    let local = 1.0 + 3.0 * eps;
+    let trace = from_costs(3, 3, &[1.0, 2.0, k + 2.0 * eps, local]).unwrap();
+    let tied = 2.0 * k + 2.0 * eps;
+    assert_eq!(trace.walk[1].costs, [tied, tied, k + 2.0]);
+    assert_eq!(trace.path, DIAGONAL);
+
+    // With the fused diagonal, A alone is strictly cheapest.
+    assert_eq!(k.mul_add(local, k), tied.next_up());
+}
+
+#[test]
 fn same_final_scalar_can_hide_an_altered_route() {
     let zeros = vec![vec![0.0]; 3];
     let baseline = align(&zeros, &zeros).unwrap();
