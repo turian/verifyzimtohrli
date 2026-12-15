@@ -6,5 +6,6 @@ pub mod alignment_step;
 pub mod compare;
 pub mod gradient;
 pub mod holdout;
+pub mod odaq;
 pub mod schema;
 pub mod synthetic;

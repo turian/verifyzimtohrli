@@ -5,27 +5,7 @@ use serde_json::{Value, json};
 use std::{collections::HashMap, env, fs, path::Path, process::ExitCode};
 use verifyzimtohrli::holdout::read_pinned;
 
-const VERSION: &str = "odaq-v1-bsu";
-const TRIALS: usize = 30;
-const PER_TRIAL: usize = 7;
-
-#[derive(Deserialize)]
-struct Manifest {
-    version: String,
-    sample_rate: u32,
-    pairs: Vec<Pair>,
-}
-
-#[derive(Deserialize)]
-struct Pair {
-    id: String,
-    reference_sha256: String,
-    estimate_sha256: String,
-    channels: u32,
-    samples_per_channel: u64,
-    mos: f64,
-    ratings: u32,
-}
+use verifyzimtohrli::odaq::{Manifest, TRIALS, VERSION, validate_manifest};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -75,20 +55,6 @@ fn spearman(distances: &[f64], mos: &[f64]) -> Result<f64, String> {
     Ok(xy / (xx * yy).sqrt())
 }
 
-fn digest(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-}
-
-fn trial_id(id: &str) -> Option<&str> {
-    let (trial, file) = id.split_once('/')?;
-    let stem = file.strip_suffix(".wav")?;
-    let valid = |s: &str| {
-        !s.is_empty() && !s.starts_with('.')
-            && s.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-    };
-    (valid(trial) && valid(stem) && !stem.eq_ignore_ascii_case("reference")).then_some(trial)
-}
-
 struct Observation {
     channels: [f64; 2],
     rms: f64,
@@ -96,13 +62,14 @@ struct Observation {
 
 // Both modes join by trial/file ID and return scores in pinned manifest order.
 fn validated(manifest: &Manifest, pin: &str, scores: &Scores) -> Result<Vec<Observation>, String> {
-    if manifest.version != VERSION || manifest.sample_rate != 48_000 || scores.version != VERSION
+    validate_manifest(manifest)?;
+    if scores.version != VERSION
         || scores.manifest_sha256 != pin || !matches!(scores.profile.as_str(), "torch" | "google")
     {
-        return Err("wrong study, sample rate, manifest pin or scoring profile".into());
+        return Err("wrong study, manifest pin or scoring profile".into());
     }
-    if manifest.pairs.len() != TRIALS * PER_TRIAL || scores.rows.len() != manifest.pairs.len() {
-        return Err("expected 210 manifest pairs and 210 score rows".into());
+    if scores.rows.len() != manifest.pairs.len() {
+        return Err("expected 210 score rows".into());
     }
     let mut by_id = HashMap::new();
     for row in &scores.rows {
@@ -115,29 +82,9 @@ fn validated(manifest: &Manifest, pin: &str, scores: &Scores) -> Result<Vec<Obse
         }
     }
 
-    let mut trials = HashMap::new();
-    let mut distances = Vec::new();
-    for pair in &manifest.pairs {
-        let id = &pair.id;
-        let trial = trial_id(id).ok_or_else(|| format!("invalid trial/file ID {id}"))?;
-        if pair.channels != 2 || pair.samples_per_channel == 0 || pair.ratings != 42
-            || !(0.0..=100.0).contains(&pair.mos)
-            || !digest(&pair.reference_sha256) || !digest(&pair.estimate_sha256)
-        {
-            return Err(format!("{id}: invalid stereo metadata, digest or ratings"));
-        }
-        let (count, reference, samples) = trials.entry(trial)
-            .or_insert((0usize, &pair.reference_sha256, pair.samples_per_channel));
-        if *reference != &pair.reference_sha256 || *samples != pair.samples_per_channel {
-            return Err(format!("{id}: inconsistent trial reference or length"));
-        }
-        *count += 1;
-        distances.push(by_id.remove(id).ok_or_else(|| format!("{id}: missing score or duplicate pair"))?);
-    }
-    if trials.len() != TRIALS || trials.values().any(|(n, _, _)| *n != PER_TRIAL) {
-        return Err("expected 30 trials with 7 non-reference files each".into());
-    }
-    Ok(distances)
+    manifest.pairs.iter().map(|pair| {
+        by_id.remove(&pair.id).ok_or_else(|| format!("{}: missing score", pair.id))
+    }).collect()
 }
 
 fn evaluate(manifest: Manifest, pin: &str, scores: Scores) -> Result<Value, String> {
@@ -252,6 +199,7 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use verifyzimtohrli::odaq::Pair;
 
     #[test]
     fn ranks_ties_on_both_axes_and_rejects_zero_variance() {
