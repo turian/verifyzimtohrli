@@ -44,12 +44,13 @@ jobs:
           echo 'ed16af623947494a72e284b6eb8ff225f2da22b38b5d5069c2fd4b4ba3384e41  /usr/bin/ffmpeg' | sha256sum -c -
           test "$(readlink -f "$(command -v ffmpeg)")" = /usr/bin/ffmpeg
           ffmpeg -version
-      - name: Check the software citation
+      - name: Check the software citation and update policy
         run: |
           curl -fsSL --retry 2 -o "$RUNNER_TEMP/cff.json" \
             https://raw.githubusercontent.com/citation-file-format/citation-file-format/396f738fb025b1d8acdb02a56ffc923f95dc8999/schema.json
           uv run --no-build --with fastjsonschema==2.22.3 --script scripts/citation.py --check --schema "$RUNNER_TEMP/cff.json"
-          uv run --offline --script scripts/citation.py --bibtex | grep -F "/tree/$(git rev-parse HEAD)"
+          UV_OFFLINE=1 make cite | grep -F "/tree/$(git rev-parse HEAD)"
+          UV_OFFLINE=1 make check-deps
       - name: Check portable Python adapters on CPython 3.11 through 3.15
         run: |
           for version in 3.11.18 3.12.16 3.13.18 3.14.10 3.15.2; do
