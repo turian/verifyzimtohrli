@@ -1,0 +1,101 @@
+{
+  "version": 1,
+  "profile": "supplied-grid",
+  "source_revision": "zero-grid-v1",
+  "policy_id": "analytical-grid-v1",
+  "policy_sha256": "6502bb35f835cfe62974991137867ef689a3abb96ed5363dcc23f98b539031c9",
+  "execution": "Analytical, row-first on ties",
+  "redistribution": "private",
+  "cases": [
+    {
+      "id": "tie-3x3",
+      "fixture": {
+        "recipe": "Three zeros on both sides. Supplied 3x3 zero costs. Score is the mean visited cost.",
+        "sample_rate": 48000,
+        "units": "normalized",
+        "reference": {
+          "dtype": "f32",
+          "axes": ["channel", "sample"],
+          "origin": [0, 0],
+          "shape": [1, 3],
+          "valid": [1, 3],
+          "words": ["00000000", "00000000", "00000000"],
+          "sha256": "15ec7bf0b50732b49f8228e07d24365338f9e3ab994b00af08e5a3bffe55fd8b"
+        },
+        "estimate": {
+          "dtype": "f32",
+          "axes": ["channel", "sample"],
+          "origin": [0, 0],
+          "shape": [1, 3],
+          "valid": [1, 3],
+          "words": ["00000000", "00000000", "00000000"],
+          "sha256": "15ec7bf0b50732b49f8228e07d24365338f9e3ab994b00af08e5a3bffe55fd8b"
+        }
+      },
+      "trace": [
+        {
+          "name": "cost",
+          "authority": "derived",
+          "required": true,
+          "reason": null,
+          "data": {
+            "dtype": "f32",
+            "axes": ["row", "column"],
+            "origin": [0, 0],
+            "shape": [3, 3],
+            "valid": [3, 3],
+            "words": ["00000000", "00000000", "00000000", "00000000", "00000000", "00000000", "00000000", "00000000", "00000000"],
+            "sha256": "6db65fd59fd356f6729140571b5bcd6bb3b83492a16e1bf0a3884442fc3c8a0e"
+          }
+        },
+        {
+          "name": "path",
+          "authority": "derived",
+          "required": true,
+          "reason": null,
+          "data": {
+            "dtype": "u32",
+            "axes": ["step", "coordinate"],
+            "origin": [0, 0],
+            "shape": [3, 2],
+            "valid": [3, 2],
+            "words": ["00000000", "00000000", "00000001", "00000000", "00000002", "00000000"],
+            "sha256": "ab25350e3e65efebe24584461683ecda68725576e825e550038b90e7b1479946"
+          }
+        },
+        {
+          "name": "path_margin",
+          "authority": "derived",
+          "required": true,
+          "reason": null,
+          "data": {
+            "dtype": "f32",
+            "axes": ["step"],
+            "origin": [0],
+            "shape": [3],
+            "valid": [3],
+            "words": ["00000000", "00000000", "00000000"],
+            "sha256": "15ec7bf0b50732b49f8228e07d24365338f9e3ab994b00af08e5a3bffe55fd8b"
+          }
+        }
+      ],
+      "result": [
+        {
+          "name": "distance",
+          "authority": "derived",
+          "required": true,
+          "reason": null,
+          "data": {
+            "dtype": "f64",
+            "axes": [],
+            "origin": [],
+            "shape": [],
+            "valid": [],
+            "words": ["0000000000000000"],
+            "sha256": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc"
+          }
+        }
+      ]
+    }
+  ]
+}

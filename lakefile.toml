@@ -1,0 +1,5 @@
+name = "verifyzimtohrli"
+defaultTargets = ["VerifyZimtohrli"]
+
+[[lean_lib]]
+name = "VerifyZimtohrli"

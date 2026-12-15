@@ -1,0 +1,109 @@
+# Synthetic waveform pairs
+
+We pin 129 ordered input pairs in [the v1 inventory](../fixtures/synthetic/v1.json).
+We use 104 mono and 25 stereo pairs spanning 22 families. We prepared the SHA-256
+values with a separate encoder using a full sine table, a closed-form phase and
+little-endian binary32 packing. The [Rust generator](../src/synthetic.rs) uses
+a quarter table and a phase accumulator. We compare both hashes of every pair
+and reject duplicate bytes, reordered or missing cases and changes to the shape
+or recipe. The inventory SHA-256 is
+`bfb6fba02f9cb89e24056236aeb1bb56ff3b5e3b26c291d0da29339f16042bee`.
+
+**Reference scores remain UNMEASURED.** These are development inputs.
+Before confirmation, we need the [profile decision](https://github.com/turian/verifyzimtohrli/issues/15),
+observations from the [two isolated builds](https://github.com/turian/verifyzimtohrli/issues/2)
+and evidence that at least 64 distinct pairs are scored. We must preserve any
+rejections separately and freeze the observed conformance set before candidate
+measurement. No implementation under test supplies expected values.
+
+## Reproduction
+
+On a build worker with the locked dependencies staged, we run
+
+```sh
+cargo run --locked --offline --bin synthetic -- check
+cargo run --locked --offline --bin synthetic -- export staged-v1
+cargo test --locked --offline --test synthetic
+```
+
+Export creates a new directory containing one [fixture](../src/schema.rs)
+per file named `<id>.json`. We read files in inventory order and require every
+ID, even if a previous export stopped early. Each ID joins its family and
+sample count with a hyphen. The recipe is `synthetic-v1/<id>`. Each input
+contains normalized 48 kHz samples with axes `[channel, sample]`, both
+zero-based. We hash the full contiguous channels in order as little-endian
+binary32, with no header or padding. We report counts by **ordered pair of
+waveform hashes**, independent of the IDs. We version incompatible changes
+to the inputs separately.
+
+We can replay any pair in chunks by ending consecutive slices at the following
+exclusive offsets strictly below the length, then at the length itself. We
+flush once at the end. The interior offsets are 1, 7, 31, 32, 63, 557, 563,
+564, 565, 901, 1127, 1129, 3967 and 4097. We chose cuts around the
+[32-sample lookahead and 564-sample clock](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L460-L530)
+and the sample-buffer compaction threshold. A zero-length validation error
+and supplied-intermediate probes are outside the 129 pairs.
+
+## Recipes and distinctions
+
+We index samples from zero. For the first four families we take lengths
+1, 31, 32, 33, 563, 564, 565, 1127, 1128 and 1129. We run `silence` at
+1, 563, 564 and 565. Impulses have zero elsewhere.
+
+| Family | Reference → estimate | Distinction |
+| --- | --- | --- |
+| `first` | +0.75 at 0 → silence | Initial state and leading edge |
+| `final` | Silence → −0.75 at the final sample | Polarity, lookahead padding and missing final flush |
+| `alternating` | +0.5 and −0.5 alternately → final sign flipped | Sample indexing and loss of a single terminal change |
+| `dc` | Constant 2⁻¹⁸ → constant 2⁻²⁰ | Low-level bias and floor |
+| `silence` | All zeros → all zeros | Equal maxima and finite empty-energy behavior |
+
+We take the remaining families at 3948, 4512, 5075, 5076 and 5077 samples.
+We include both neighbors of a nine-block boundary and 68 pairs longer than
+seven blocks to exercise the
+[default NSIM window](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.h#L548-L557).
+The [challenge adapter](../adapters/reference/observe.py) marks the other
+61 pairs unsupported for that profile because it cannot ensure eight frames.
+The observed path length and actual number of frames still require measurement.
+
+We use B = 564. C is a sinusoidal approximation at the nominal
+[band center](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.h#L83-L108)
+1001.04 Hz. M is at 1022.535 Hz, midway to 1044.03 Hz. For a tone with
+starting frequency f in millihertz and slope s in millihertz per sample,
+we use phase `(f i + s i(i−1)/2) mod 48000000`. We linearly interpolate
+between neighboring entries of `round(16384 sin(2πk/256))` at that phase
+in a 256-interval cycle, round the interpolated value to the nearest integer
+with half ties away from zero, and divide by 32768. We encode integer zero
+as +0. Tones have zero slope unless specified.
+
+A and D are separate generator streams seeded by `0x1a2b3c4d` and
+`0x8192a3b4`. For each sample, starting with the seed, we update an unsigned
+32-bit word sequentially using `x ^= x << 13`, `x ^= x >> 17`, `x ^= x << 5`.
+We discard overflow after each operation and emit `((x >> 16) − 32768) / 65536`.
+
+| Family | Reference → estimate | Distinction |
+| --- | --- | --- |
+| `center` | C → C | Identity at the temporal window limits |
+| `between` | C → M | Band placement and leakage |
+| `sweep` | f = 125000, s = 2000 → same f, s = 1980 | Time-varying band occupancy |
+| `noise` | A → D | Broadband mismatch |
+| `gain`, `louder` | C → 0.5 C or 1.5 C | Reusing the same reference across opposite scale branches |
+| `delay` | A → A delayed by B, zero fill and truncate | Alignment and endpoint behavior |
+| `split` | +0.75 at B−1, −0.75 at B → first impulse only | Carry across a frame boundary |
+| `repeat` | First B samples of A tiled → circular right shift by three samples | Repeated alignment options |
+| `stretch` | A → A indexed at i − floor(max(0, B − abs(i − 3B))/4) | Local expansion and recovery |
+| `drop` | A → zeros on [3B,4B), A elsewhere | One missing block and recovery |
+| `tail` | C → C until 2B, then silence | Sustained activity versus decay |
+| `dual` | [C,C] → [0.5 C,0.5 C] | Duplicated mono versus a channel norm |
+| `exchange` | [C,A] → [A,C] | Incorrect channel association |
+| `channel-gain` | [C,A] → [0.5 C,0.25 A] | Cross-channel normalization |
+| `asymmetric` | [C,A] → [C,D] | Unequal channel errors and fold semantics |
+| `permuted` | [A,C] → [D,C] | Joint permutation of both stereo signals |
+
+For independent mono calls, each channel in `dual` must reproduce the
+corresponding `gain` pair. Joint channel permutation exchanges the two
+channel outputs of `asymmetric` and preserves mean and RMS. These predictions
+assume the same execution profile and reduction policy. Exchanging just the
+estimate channels has no such guarantee. We make no general assumption of
+gain invariance, sign invariance, symmetry under pair reversal or exact zero
+for identity.

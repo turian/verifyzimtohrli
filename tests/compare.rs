@@ -1,0 +1,180 @@
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::process::Command;
+use verifyzimtohrli::compare::{compare, Report, Verdict};
+use verifyzimtohrli::schema::{Authority, Bundle};
+
+const EXPECTED: &[u8] = include_bytes!("../fixtures/comparison/expected.json");
+const POLICY: &[u8] = include_bytes!("../fixtures/comparison/policy.json");
+const PIN: &str = include_str!("../fixtures/comparison/expected.sha256");
+
+fn submitted(mutate: impl FnOnce(&mut Bundle), explore: bool) -> Report {
+    let mut bundle: Bundle = serde_json::from_slice(EXPECTED).unwrap();
+    mutate(&mut bundle);
+    let bytes = serde_json::to_vec(&bundle).unwrap();
+    compare(PIN.trim(), EXPECTED, POLICY, &bytes, explore)
+}
+
+#[test]
+fn cli_detects_a_changed_path_despite_equal_scores_then_accepts_the_restored_control() {
+    for (file, exit, verdict) in [
+        ("expected.json", 0, "PASS"),
+        ("changed-path.json", 1, "FAIL"),
+        ("expected.json", 0, "PASS"),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_compare"))
+            .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/comparison"))
+            .args([PIN.trim(), "expected.json", "policy.json", file])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(exit), "{}", String::from_utf8_lossy(&out.stderr));
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report["verdict"], verdict);
+        assert!(report["replay"].as_str().unwrap().contains(file));
+        if exit == 1 {
+            let first = &report["first"];
+            assert_eq!(first["field"], "path");
+            assert_eq!(first["index"], serde_json::json!([1, 1]));
+            assert_eq!(first["expected_word"], "00000001");
+            assert_eq!(first["actual_word"], "00000000");
+            assert_eq!(first["path_margin"], 0.0);
+        }
+    }
+}
+
+#[test]
+fn both_policy_links_and_expected_bundle_are_pinned() {
+    assert_eq!(compare("bad", EXPECTED, POLICY, EXPECTED, false).verdict, Verdict::Blocked);
+    assert_eq!(compare(PIN.trim(), EXPECTED, b"{}", EXPECTED, false).verdict, Verdict::Blocked);
+    let stale = submitted(|b| b.policy_sha256 = "0".repeat(64), false);
+    assert_eq!(stale.verdict, Verdict::Fail);
+    assert!(stale.detail.contains("policy"));
+}
+
+#[test]
+fn validate_all_rows_before_comparing_any_operands() {
+    let report = submitted(|b| {
+        let case = &mut b.cases[0];
+        case.fixture.reference.words[0] = "80000000".into();
+        case.fixture.reference.rehash().unwrap();
+        case.result[0].data.as_mut().unwrap().sha256 = "0".repeat(64);
+    }, false);
+    assert_eq!(report.verdict, Verdict::Fail);
+    assert_eq!(report.compared_words, 0);
+    for change in 0..7 {
+        let report = submitted(|b| {
+            match change {
+                0 => b.cases[0].trace.swap(0, 1),
+                1 => b.cases.push(b.cases[0].clone()),
+                2 => b.cases[0].trace.clear(),
+                3 => b.cases[0].trace[0].required = false,
+                4 => b.cases[0].trace[0].data.as_mut().unwrap().axes.swap(0, 1),
+                5 => b.profile.push_str("-different"),
+                _ => b.cases[0].id.push_str("-different"),
+            }
+        }, false);
+        assert_eq!(report.verdict, Verdict::Fail, "mutation {change}");
+        assert_eq!(report.compared_words, 0);
+    }
+}
+
+#[test]
+fn missing_evidence_is_never_a_pass_and_failed_controls_always_fail() {
+    for (authority, strict, exploratory) in [
+        (Authority::Unavailable, Verdict::Blocked, Verdict::Unmeasured),
+        (Authority::Unsupported, Verdict::Blocked, Verdict::Unsupported),
+        (Authority::Skipped, Verdict::Blocked, Verdict::Skipped),
+        (Authority::Failed, Verdict::Fail, Verdict::Fail),
+    ] {
+        for (explore, verdict) in [(false, strict), (true, exploratory)] {
+            let report = submitted(|b| {
+                let field = &mut b.cases[0].trace[1];
+                field.data = None;
+                field.authority = authority.clone();
+                field.reason = Some("control".into());
+            }, explore);
+            assert_eq!(report.verdict, verdict);
+            assert_eq!(report.gaps[0].field, "path");
+            assert!(report.compared_words > 0);
+        }
+    }
+}
+
+#[test]
+fn exact_words_preserve_signed_zero_and_execution_order() {
+    let report = submitted(|b| {
+        let case = &mut b.cases[0];
+        for arr in [&mut case.fixture.estimate, &mut case.fixture.reference] {
+            arr.words[1] = "80000000".into();
+            arr.rehash().unwrap();
+        }
+    }, false);
+    let first = report.first.unwrap();
+    assert_eq!(first.field, "fixture.reference");
+    assert_eq!(first.index, [0, 1]);
+    assert_eq!(first.actual_word, "80000000");
+}
+
+#[test]
+fn compare_absolute_and_relative_boundaries_including_zero() {
+    for reference in [0.0_f64, 1.0] {
+        let mut expected: Bundle = serde_json::from_slice(EXPECTED).unwrap();
+        let set = |b: &mut Bundle, value: f64| {
+            let arr = b.cases[0].result[0].data.as_mut().unwrap();
+            arr.words[0] = format!("{:016x}", value.to_bits());
+            arr.rehash().unwrap();
+        };
+        set(&mut expected, reference);
+        let bytes = serde_json::to_vec(&expected).unwrap();
+        let pin = format!("{:x}", Sha256::digest(&bytes));
+        let boundary = reference + 1.0 / 1024.0 + reference / 512.0;
+        for (bits, verdict) in [
+            (boundary.to_bits() - 1, Verdict::Pass),
+            (boundary.to_bits(), Verdict::Pass),
+            (boundary.to_bits() + 1, Verdict::Fail),
+        ] {
+            set(&mut expected, f64::from_bits(bits));
+            let actual = serde_json::to_vec(&expected).unwrap();
+            let report = compare(&pin, &bytes, POLICY, &actual, false);
+            assert_eq!(report.verdict, verdict, "{report:?}");
+        }
+    }
+}
+
+#[test]
+fn a_matching_prediction_or_empty_reference_cannot_pass() {
+    let predicted = submitted(|b| b.cases[0].result[0].authority = Authority::Predicted, false);
+    assert_eq!(predicted.verdict, Verdict::Blocked);
+    let mut expected: Bundle = serde_json::from_slice(EXPECTED).unwrap();
+    expected.cases[0].trace.clear();
+    expected.cases[0].result.clear();
+    let bytes = serde_json::to_vec(&expected).unwrap();
+    let pin = format!("{:x}", Sha256::digest(&bytes));
+    let report = compare(&pin, &bytes, POLICY, &bytes, false);
+    assert_eq!(report.verdict, Verdict::Blocked);
+    assert!(report.detail.contains("no required observations"));
+}
+
+#[test]
+fn a_policy_cannot_relax_discrete_paths() {
+    let policy = String::from_utf8(POLICY.to_vec()).unwrap().replace("distance", "path");
+    let mut expected: Bundle = serde_json::from_slice(EXPECTED).unwrap();
+    expected.policy_sha256 = format!("{:x}", Sha256::digest(policy.as_bytes()));
+    let bytes = serde_json::to_vec(&expected).unwrap();
+    let pin = format!("{:x}", Sha256::digest(&bytes));
+    let report = compare(&pin, &bytes, policy.as_bytes(), &bytes, false);
+    assert_eq!(report.verdict, Verdict::Blocked);
+    assert!(report.detail.contains("exact integer"));
+}
+
+#[test]
+fn a_rehashed_nonfinite_word_still_fails_preflight() {
+    let report = submitted(|b| {
+        let distance = b.cases[0].result[0].data.as_mut().unwrap();
+        distance.words[0] = "7ff0000000000000".into();
+        distance.rehash().unwrap();
+    }, false);
+    assert_eq!(report.verdict, Verdict::Fail);
+    assert!(report.detail.contains("nonfinite"));
+    assert_eq!(report.compared_words, 0);
+}

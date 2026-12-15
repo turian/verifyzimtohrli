@@ -1,0 +1,84 @@
+# Which bytes can travel with a result?
+
+We publish the source repositories. We keep release builds, private measurements and restricted recordings separate. A successful
+inventory check permits no upload. For [V04](https://github.com/turian/verifyzimtohrli/issues/14)
+we distinguish the public source suite, the Torch wheel and sdist, and a
+possible public receipt or Pages site. No recording, permission record or
+published figure is approved for packaging here.
+
+## Scope of the evidence
+
+| Material and basis | Source suite and private staging | Wheel and sdist | Downloadable results and Pages |
+| --- | --- | --- | --- |
+| Our source, original tests and synthetic recipes under [Apache-2.0](../LICENSE) | Include with license and notices. Keep generated inputs reproducible. | Include only the product's own reviewed code, examples and metadata. | Consider original text, small synthetic examples and regeneration instructions after review. |
+| Translated equations and commentary on [Alakuijala et al., v1](https://arxiv.org/abs/2509.26133v1), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | We credit the authors, link the original and license, and identify the changes in [our notices](../THIRD_PARTY_NOTICES.md). | Use independent code and retain credit for any adaptation. | Keep credit, source, license and changes with each adaptation. We do not transfer the preprint's terms to a later edition. |
+| Published figures, tables and PDF | Cite the source. Exclude original graphics pending an asset-level check for separate credits. | Exclude. | Draw new figures from cleared data. Exclude unreviewed assets. |
+| Source-derived parameters and algorithm translations from [Google Zimtohrli at `bca3c9c`](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/LICENSE) | Include with original attribution, license and prominent change notices. | Same conditions for translated product files. Exclude native libraries. | Link the pinned source. Carry the same notices for adapted code. |
+| Native instrumentation | Keep patches and independent harnesses in the suite. Identify changes and preserve notices on modified source. | Exclude. | Describe observations only after checking input rights and any copied source. |
+| Google source archives, Highway, challenge wheel and runtime dependencies | Fetch by hash into an isolated worker. Exclude native binaries and toolchains from the bundle. | Exclude. Resolve product dependencies separately. | Identify pins and recipes. Exclude archives and binaries. |
+| External audio, excerpts and impaired derivatives | Stage only the individually approved sources separately under the [holdout protocol](holdout.md). | Exclude. | Exclude audio and reconstructions. Prefer synthetic substitutes. |
+| Annotations and other metadata | Record a distinct grant or omit. A recording grant cannot clear a transcript, rating or reference label. | Exclude. | Exclude until separately cleared. |
+| Traces, diagnostics, scores and receipts | Keep access at least as restrictive as the underlying inputs. Review invertible or identifying fields. | Exclude. | Consider synthetic replays and aggregated statistics after review. Exclude raw real-audio traces and private identifiers. |
+
+The [Apache redistribution terms, §4](https://www.apache.org/licenses/LICENSE-2.0)
+call for the license, applicable source notices, prominent notices on modified
+files and applicable attribution from any upstream NOTICE. We found no
+top-level NOTICE in the pinned Google source archive. We make no endorsement
+claim.
+
+## Pinned native inputs
+
+We use [the fetch manifest](../adapters/reference/pins.json) and
+[the source audit](../provenance/source.json) to separate a reproducible
+download from redistribution. On a worker with access, retrieve each named
+URL, compare its complete SHA-256 before extraction, and stop on a missing
+or changed file. If access fails we can run synthetic checks and mark the
+profile unavailable.
+
+* The [binding build](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/setup.py)
+  compiles [Highway at `7fff3c6`](https://github.com/google/highway/blob/7fff3c667fb62475cdfb2b6c441452c8223c1a67/LICENSE).
+  We use its Apache-2.0 option and preserve The Highway Project Authors'
+  notices. We have no blanket clearance for a complete native build.
+* We compared the [0.2.1.post1](https://pypi.org/project/zimtohrli/0.2.1.post1/)
+  Linux x86-64 CPython 3.13 wheel's
+  `zimtohrli-0.2.1.post1.dist-info/licenses/LICENSE` with Google's LICENSE.
+  Both files have SHA-256
+  `7f2df5e6bbe0a9d9650e1c79d1d1ce243d7f39d484c88248bca83d1235712610`.
+  We checked the wheel hash against the manifest. This leaves the compiled
+  extension's precise source lineage and complete component notices open.
+* We exclude the pinned [CPython 3.13.9 standalone distribution](https://docs.astral.sh/python-build-standalone/distributions/),
+  [setuptools 84.2.1](https://pypi.org/project/setuptools/84.2.1/),
+  [NumPy 2.5.5](https://pypi.org/project/numpy/2.5.5/) and
+  [SciPy 1.18.1](https://pypi.org/project/scipy/1.18.1/).
+  Before bundling any environment we would need the licenses and notices
+  for the exact archives and their included libraries. We likewise exclude
+  build images and compiled verification tools from the source inventory.
+* The private [audio-factors recipe](https://github.com/turian-2027/audio-factors/blob/6de41a16d526a97936abeb8dee538215abd675c3/metric_environments/zimtohrli/build_runtime.py)
+  identifies the inputs. We have no grant here to redistribute that project
+  or its staged recordings.
+
+## Test the boundary
+
+The [example inventory](../rights/notices.json) covers just two notice files.
+From the checkout root on a staged worker, we can verify a directory containing
+only copies of those two files.
+
+```sh
+holdout bundle suite "$NOTICE_DIR" rights/notices.json \
+  020a98b189c41ed3d47e88c3c26cf5e314bfe6c800f475841b2d0f440526f22b
+```
+
+We inspect a trusted, immutable extraction on Linux. Each independently
+reviewed list pins the destination (`suite`, `wheel` or `sdist`), relative paths,
+kinds and exact file hashes. We accept `license`, `notice`, `code`, `docs` and
+`metadata`, plus `synthetic` for the suite. We require a license and notices.
+We reject extra, missing, changed or nonregular entries. Archive safety and
+duplicate archive members must be checked before extraction. The check cannot
+evaluate a misleading classification or a self-supplied list.
+
+[The controls](../tests/holdout.rs) add a restricted file, remove it, and
+alter the license. A complete suite, wheel and sdist each still need their
+own reviewed inventory. The maintainers review the actual file list, credits,
+changes, rights and receipt redactions against the proposed destination.
+The repository owner must separately authorize any public visibility or
+external distribution. We keep unresolved entries excluded.

@@ -1,0 +1,233 @@
+"""Private measurements from fresh, isolated Pyohrli processes."""
+
+import hashlib
+import importlib
+import json
+import platform
+import shutil
+import subprocess
+import sys
+import sysconfig
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from stage import PINS, check
+
+STAGE = Path("/stage")
+MODULES = {"challenge_era": "zimtohrli", "google_latest": "pyohrli"}
+EXT = "_pyohrli" + sysconfig.get_config_var("EXT_SUFFIX")
+MANIFEST = STAGE / "built.json"
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def seal():
+    source = json.loads(Path("/source.json").read_text())
+    challenge = source["challenge"]["wheel"]
+    if challenge["sha256"] != PINS["downloads"]["challenge_era"]["sha256"]:
+        raise ValueError("challenge_era: provenance disagrees with wheel pin")
+    if source["google"]["archive_sha256"] != PINS["downloads"]["google"]["sha256"]:
+        raise ValueError("google_latest: provenance disagrees with source pin")
+    google = STAGE / "google_latest" / EXT
+    files = {
+        "challenge_era": challenge["files"],
+        "google_latest": {
+            EXT: digest(google.read_bytes()),
+            "pyohrli.py": source["google"]["files"]["cpp/zimt/pyohrli.py"],
+        },
+    }
+    for profile, hashes in files.items():
+        verify(profile, STAGE / profile, hashes)
+    compiler = subprocess.check_output(["g++", "--version"], text=True).splitlines()[0]
+    MANIFEST.write_text(
+        json.dumps(
+            {
+                "inputs": PINS,
+                "files": files,
+                "native": digest((STAGE / "native").read_bytes()),
+                "compiler": compiler,
+                "google_dispatch": "Highway static SSE2",
+                "challenge_dispatch": "UNMEASURED",
+            }
+        )
+    )
+
+
+def verify(profile, directory, hashes):
+    for name in (EXT, MODULES[profile] + ".py"):
+        check(directory / name, profile, hashes[name])
+
+
+def controls(files):
+    """Reject real pin failures before loading the substituted extension."""
+    rejected = {}
+    with TemporaryDirectory() as tmp:
+        directory = Path(tmp)
+        bad = directory / "corrupt.tgz"
+        bad.write_bytes(b"corrupt")
+        cases = {
+            "corrupt": (
+                "google",
+                lambda: check(bad, "google", PINS["downloads"]["google"]["sha256"]),
+            ),
+            "missing": (
+                "challenge_era",
+                lambda: verify("challenge_era", directory, files["challenge_era"]),
+            ),
+            "swapped": (
+                "google_latest",
+                lambda: verify("google_latest", directory, files["google_latest"]),
+            ),
+        }
+        for name, (pin, probe) in cases.items():
+            if name == "swapped":
+                shutil.copyfile(STAGE / "challenge_era" / EXT, directory / EXT)
+                shutil.copyfile(STAGE / "google_latest/pyohrli.py", directory / "pyohrli.py")
+            try:
+                probe()
+            except ValueError as error:
+                reason = "missing" if name == "missing" else "SHA-256"
+                if not str(error).startswith(pin + ":") or reason not in str(error):
+                    raise
+                rejected[name] = f"{pin}: {reason}"
+            else:
+                raise ValueError(f"{pin}: unexpectedly accepted {name}")
+    return rejected
+
+
+def smoke(np):
+    # Integer excitation and dyadic gains pin exact normalized binary32 samples.
+    t = np.arange(9024, dtype=np.int32)
+    left = ((t * 17 % 1024) - 512).astype("<f4") / 1024
+    right = ((t * 23 % 256) - 128).astype("<f4") / 512
+    tail = left[:4513].copy()
+    tail[-1] = 1
+    yield "identity", left[None], left[None]
+    yield "gain", left[None], left[None] / 4
+    yield "delay", left[None], np.pad(left[:-1200], (1200, 0))[None]
+    yield "short-tail", left[None, :4513], tail[None]
+    yield "asymmetric-stereo", np.stack([left, right]), np.stack([left, np.zeros_like(right)])
+
+
+def synthetic(np, directory):
+    inventory = json.loads(Path("/inventory.json").read_text())
+    if {p.name for p in directory.iterdir()} != {case["id"] + ".json" for case in inventory}:
+        raise ValueError("synthetic-v1: fixture inventory differs")
+    for case in inventory:
+        key, shape = case["id"], case["shape"]
+        data = json.loads((directory / (key + ".json")).read_text())
+        if data["sample_rate"] != 48000 or data["units"] != "normalized":
+            raise ValueError(f"{key}: incorrect rate or units")
+        signals = []
+        for side in ("reference", "estimate"):
+            array = data[side]
+            if not (
+                array["shape"] == array["valid"] == shape
+                and array["dtype"] == "f32"
+                and array["axes"] == ["channel", "sample"]
+                and array["origin"] == [0, 0]
+            ):
+                raise ValueError(f"{key}: invalid {side} layout")
+            signal = np.asarray([int(word, 16) for word in array["words"]], dtype="<u4")
+            if (
+                digest(signal.tobytes()) != array["sha256"]
+                or array["sha256"] != case[side + "_sha256"]
+            ):
+                raise ValueError(f"{key}: incorrect {side} digest")
+            signals.append(signal.view("<f4").reshape(shape))
+        yield key, *signals
+
+
+def worker(profile, fixtures):
+    directory = STAGE / profile
+    hashes = json.loads(MANIFEST.read_text())["files"][profile]
+    verify(profile, directory, hashes)
+    sys.path.insert(0, str(directory))
+    wrapper = importlib.import_module(MODULES[profile])
+    import numpy as np
+
+    loaded = {}
+    for module in (wrapper, sys.modules["_pyohrli"]):
+        path = Path(module.__file__).resolve()
+        if path.parent != directory or path.name not in hashes:
+            raise ValueError(f"{profile}: loaded unexpected file {path}")
+        loaded[str(path)] = digest(path.read_bytes())
+    metric = wrapper.Pyohrli()
+    if metric.sample_rate != 48000:
+        raise ValueError(f"{profile}: expected 48 kHz")
+    rows = []
+    for key, ref, est in synthetic(np, fixtures) if fixtures else smoke(np):
+        for channel, (a, b) in enumerate(zip(ref, est, strict=True)):
+            row = {
+                "id": key,
+                "channel": channel,
+                "samples": len(a),
+                "reference_sha256": digest(a.tobytes()),
+                "estimate_sha256": digest(b.tobytes()),
+            }
+            # The challenge sdist copies a complete eight-frame NSIM window.
+            if profile == "challenge_era" and len(a) <= 7 * 564:
+                row["unsupported"] = "cannot ensure eight frames"
+            else:
+                row["distance"] = float(metric.distance(a, b))
+            rows.append(row)
+    if not fixtures and (len(rows) != 6 or rows[-1]["distance"] == rows[-2]["distance"]):
+        raise ValueError(f"{profile}: asymmetric stereo did not distinguish channels")
+    return {"loaded": loaded, "numpy": np.__version__, "rows": rows}
+
+
+def measure(fixtures):
+    built = json.loads(MANIFEST.read_text())
+    if built["inputs"] != PINS:
+        raise ValueError("build inputs differ from pins.json")
+    check(STAGE / "native", "native", built["native"])
+    result = {
+        "schema": "native-smoke-v1",
+        "build": built,
+        "os": platform.platform(),
+        "cpu_model": next(
+            line.split(":", 1)[1].strip()
+            for line in Path("/proc/cpuinfo").read_text().splitlines()
+            if line.startswith("model name")
+        ),
+        "adapter_sha256": digest(Path(__file__).read_bytes()),
+        "python": sys.version,
+        "abi": sysconfig.get_config_var("SOABI"),
+        "dtype": "f32le",
+        "sample_rate": 48000,
+        "profiles": {},
+        "v09_sha256": digest((STAGE / "v09.jsonl").read_bytes()),
+        "negative_controls": controls(built["files"]),
+        "alignment": json.loads(subprocess.check_output([STAGE / "native"])),
+    }
+    inputs = None
+    for profile in MODULES:
+        cmd = [sys.executable, "-I", "-B", __file__, "--worker", profile, *fixtures]
+        child = subprocess.run(cmd, stdout=subprocess.PIPE, check=False)
+        if child.returncode:
+            raise RuntimeError(f"{profile}: worker exited {child.returncode}")
+        evidence = json.loads(child.stdout)
+        keys = ("id", "channel", "samples", "reference_sha256", "estimate_sha256")
+        current = [tuple(row[k] for k in keys) for row in evidence["rows"]]
+        if not current or (inputs is not None and current != inputs):
+            raise ValueError(f"{profile}: input mismatch between workers")
+        inputs = current
+        evidence["exit_status"] = child.returncode
+        result["profiles"][profile] = evidence
+    return result
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--seal"]:
+        seal()
+    elif sys.argv[1:2] == ["--worker"]:
+        print(
+            json.dumps(
+                worker(sys.argv[2], Path(sys.argv[3]) if sys.argv[3:] else None), allow_nan=False
+            )
+        )
+    else:
+        print(json.dumps(measure(sys.argv[1:]), allow_nan=False))

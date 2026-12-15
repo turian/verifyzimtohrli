@@ -1,0 +1,328 @@
+//! Independent, binary32 directional checks. See docs/gradient.md for the
+//! scope of these diagnostic thresholds and the trace producer's obligations.
+
+use std::ops::Range;
+
+pub const STEPS: [f32; 4] = [1.0 / 256.0, 1.0 / 512.0, 1.0 / 1024.0, 1.0 / 2048.0];
+const EPS: f64 = f32::EPSILON as f64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scale {
+    Unscaled,
+    ReferenceLarger,
+    EstimateLarger,
+}
+
+/// We retain the operands so a changed decision can be located, even if
+/// the two distances are identical. The terminal pair is path.last().
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Branch {
+    pub maxima: [usize; 2],
+    pub scale: Scale,
+    pub path: Vec<(usize, usize)>,
+    pub nonlinear: Vec<u8>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Observation {
+    pub distance: f32,
+    pub branch: Branch,
+    /// Minimum normalized gap to a competing decision. Zero includes ties.
+    pub margin: f64,
+}
+
+impl Observation {
+    fn checked(self) -> Result<Self, Error> {
+        self.validate()?;
+        Ok(self)
+    }
+
+    fn validate(&self) -> Result<(), Error> {
+        if !(0.0..=1.0).contains(&self.distance) {
+            return Err(Error::InvalidDistance);
+        }
+        if self.branch.path.first() != Some(&(0, 0))
+            || self.branch.nonlinear.is_empty()
+            || !self.margin.is_finite()
+            || self.margin < 0.0
+        {
+            return Err(Error::InvalidTrace);
+        }
+        Ok(())
+    }
+
+    fn stable_with(&self, other: &Self) -> bool {
+        self.margin > 0.0 && other.margin > 0.0 && self.branch == other.branch
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Error {
+    Shape,
+    MissingGradient,
+    NonfiniteGradient(usize),
+    Leakage(usize),
+    InvalidInput(usize),
+    InvalidDirection,
+    InvalidDistance,
+    InvalidTrace,
+    Stationary,
+}
+
+/// Check one VJP seeded by a single output channel. The input is a flat
+/// contiguous logical [B, C, T] vector, regardless of storage strides.
+pub fn owned_vjp(
+    gradient: Option<&[f32]>,
+    samples: usize,
+    owned: Range<usize>,
+) -> Result<&[f32], Error> {
+    let g = gradient.ok_or(Error::MissingGradient)?;
+    if g.len() != samples || owned.is_empty() || owned.end > samples {
+        return Err(Error::Shape);
+    }
+    for (i, &v) in g.iter().enumerate() {
+        if !v.is_finite() {
+            return Err(Error::NonfiniteGradient(i));
+        }
+        if !owned.contains(&i) && v != 0.0 {
+            return Err(Error::Leakage(i));
+        }
+    }
+    Ok(&g[owned])
+}
+
+/// Rademacher direction from the high bit of each SplitMix64 word.
+pub fn seeded_direction(len: usize, mut seed: u64) -> Vec<f32> {
+    (0..len)
+        .map(|_| {
+            seed = seed.wrapping_add(0x9e3779b97f4a7c15);
+            let mut z = seed;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+            if (z ^ (z >> 31)) >> 63 == 0 {
+                -1.0
+            } else {
+                1.0
+            }
+        })
+        .collect()
+}
+
+#[derive(Debug)]
+pub struct Difference {
+    pub h: f32,
+    pub minus: Observation,
+    pub plus: Observation,
+    pub slope: f64,
+    pub projection: f64,
+    pub budget: f64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Agreement,
+    BranchUnstable,
+    Unresolved,
+    Mismatch,
+}
+
+#[derive(Debug)]
+pub struct Probe {
+    pub original: Observation,
+    pub differences: Vec<Difference>,
+    pub verdict: Verdict,
+}
+
+fn valid_input(x: &[f32]) -> Result<(), Error> {
+    if let Some(i) = x.iter().position(|v| !(-1.0..=1.0).contains(v)) {
+        return Err(Error::InvalidInput(i));
+    }
+    Ok(())
+}
+
+/// Evaluate an estimate channel in its original context. The caller freezes
+/// the reference, all other estimates and a unit-infinity-norm direction.
+/// The gradient must come from that same unperturbed public forward call.
+pub fn probe(
+    x: &[f32],
+    direction: &[f32],
+    gradient: &[f32],
+    require_signal: bool,
+    mut evaluate: impl FnMut(&[f32]) -> Result<Observation, Error>,
+) -> Result<Probe, Error> {
+    valid_input(x)?;
+    let g = owned_vjp(Some(gradient), x.len(), 0..x.len())?;
+    if x.len() != direction.len()
+        || direction.iter().any(|v| !(-1.0..=1.0).contains(v))
+        || !direction.iter().any(|v| v.abs() == 1.0)
+    {
+        return Err(Error::InvalidDirection);
+    }
+    let original = evaluate(x)?.checked()?;
+    let mut differences = Vec::with_capacity(STEPS.len());
+    for h in STEPS {
+        let offset = |step: f32| -> Vec<f32> {
+            x.iter()
+                .zip(direction)
+                .map(|(&v, &d)| v + step * d)
+                .collect()
+        };
+        let a = offset(-h);
+        let b = offset(h);
+        valid_input(&a)?;
+        valid_input(&b)?;
+        let minus = evaluate(&a)?.checked()?;
+        let plus = evaluate(&b)?.checked()?;
+        let span = 2.0 * f64::from(h);
+        let slope = (f64::from(plus.distance) - f64::from(minus.distance)) / span;
+        // Project onto the chord actually representable in binary32.
+        let projection = g
+            .iter()
+            .zip(a.iter().zip(&b))
+            .map(|(&v, (&l, &r))| f64::from(v) * (f64::from(r) - f64::from(l)))
+            .sum::<f64>()
+            / span;
+        differences.push(Difference {
+            h,
+            minus,
+            plus,
+            slope,
+            projection,
+            budget: 2.0 * EPS / f64::from(h) + 0.005 * slope.abs(),
+        });
+    }
+    let fine = &differences[STEPS.len() - 2..];
+    let verdict = if differences
+        .iter()
+        .any(|d| !original.stable_with(&d.minus) || !original.stable_with(&d.plus))
+    {
+        Verdict::BranchUnstable
+    } else if (fine[0].slope - fine[1].slope).abs() > fine[0].budget + fine[1].budget
+        || (require_signal && fine.iter().any(|d| d.slope.abs() <= 4.0 * d.budget))
+    {
+        Verdict::Unresolved
+    } else if fine.iter().any(|d| (d.projection - d.slope).abs() > d.budget) {
+        Verdict::Mismatch
+    } else {
+        Verdict::Agreement
+    };
+    Ok(Probe {
+        original,
+        differences,
+        verdict,
+    })
+}
+
+#[derive(Debug)]
+pub struct Update {
+    pub original: Observation,
+    pub control: Observation,
+    pub updated: Observation,
+    pub estimate: Vec<f32>,
+    pub peak_step: f32,
+}
+
+impl Update {
+    pub fn decreased(&self) -> bool {
+        self.peak_step > 0.0
+            && self.original.stable_with(&self.control)
+            && self.original.stable_with(&self.updated)
+            && self.original.distance.to_bits() == self.control.distance.to_bits()
+            && f64::from(self.original.distance) - f64::from(self.updated.distance) > 8.0 * EPS
+    }
+}
+
+/// One projected step and a fresh no-update replay. No line search.
+pub fn descent(
+    x: &[f32],
+    gradient: &[f32],
+    mut evaluate: impl FnMut(&[f32]) -> Result<Observation, Error>,
+) -> Result<Update, Error> {
+    valid_input(x)?;
+    let g = owned_vjp(Some(gradient), x.len(), 0..x.len())?;
+    let peak = g.iter().map(|v| v.abs()).fold(0.0, f32::max);
+    if peak == 0.0 {
+        return Err(Error::Stationary);
+    }
+    let estimate: Vec<_> = x
+        .iter()
+        .zip(g)
+        .map(|(&v, &grad)| (v - (grad / peak) / 512.0).clamp(-1.0, 1.0))
+        .collect();
+    Ok(Update {
+        original: evaluate(x)?.checked()?,
+        control: evaluate(x)?.checked()?,
+        updated: evaluate(&estimate)?.checked()?,
+        peak_step: x
+            .iter()
+            .zip(&estimate)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f32::max),
+        estimate,
+    })
+}
+
+#[derive(Debug)]
+pub struct Conditioning {
+    pub samples: usize,
+    pub zeros: usize,
+    pub nonfinite: usize,
+    /// (L2, infinity). Undefined if any component is nonfinite.
+    pub norms: Option<(f64, f64)>,
+}
+
+pub fn conditioning(g: &[f32]) -> Result<Conditioning, Error> {
+    if g.is_empty() {
+        return Err(Error::Shape);
+    }
+    let nonfinite = g.iter().filter(|v| !v.is_finite()).count();
+    let norms = (nonfinite == 0).then(|| {
+        let sum = g.iter().map(|&v| f64::from(v).powi(2)).sum::<f64>();
+        let peak = g.iter().map(|&v| f64::from(v).abs()).fold(0.0, f64::max);
+        (sum.sqrt(), peak)
+    });
+    Ok(Conditioning {
+        samples: g.len(),
+        zeros: g.iter().filter(|&&v| v == 0.0).count(),
+        nonfinite,
+        norms,
+    })
+}
+
+#[derive(Debug)]
+pub struct Residual {
+    pub l2: f64,
+    pub peak: f64,
+    pub first_worst: usize,
+}
+
+/// Compare two already paired cases. A changed branch has no stable residual.
+pub fn residual(
+    a: (&Observation, &[f32]),
+    b: (&Observation, &[f32]),
+) -> Result<Option<Residual>, Error> {
+    a.0.validate()?;
+    b.0.validate()?;
+    let n = a.1.len();
+    let left = owned_vjp(Some(a.1), n, 0..n)?;
+    let right = owned_vjp(Some(b.1), n, 0..n)?;
+    if !a.0.stable_with(b.0) {
+        return Ok(None);
+    }
+    let mut sum = 0.0;
+    let mut peak = 0.0;
+    let mut first_worst = 0;
+    for (i, (&x, &y)) in left.iter().zip(right).enumerate() {
+        let error = (f64::from(x) - f64::from(y)).abs();
+        if error > peak {
+            peak = error;
+            first_worst = i;
+        }
+        sum += error * error;
+    }
+    Ok(Some(Residual {
+        l2: sum.sqrt(),
+        peak,
+        first_worst,
+    }))
+}

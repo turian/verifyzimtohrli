@@ -1,0 +1,50 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  core:
+    name: Offline Rust tests and Lean model
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Stage the pinned toolchains and locked crates
+        run: |
+          rustc --version --verbose
+          rustup show active-toolchain
+          cargo fetch --locked
+          version=$(sed -n 's/^leanprover\/lean4:v//p' lean-toolchain)
+          archive="lean-$version-linux.tar.zst"
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 2 -o "$archive" \
+            "https://github.com/leanprover/lean4/releases/download/v$version/$archive"
+          echo "41d5f900daa5167c08bd6185e6d69af83943ed3583a2dec44f2bfe7441b56cdb  $archive" | sha256sum -c -
+          tar --zstd -xf "$archive"
+          echo "$RUNNER_TEMP/lean-$version-linux/bin" >> "$GITHUB_PATH"
+      - name: Run the checked-in fixtures without dependency downloads
+        env:
+          CARGO_NET_OFFLINE: "true"
+          GOPROXY: "off"
+          GOTOOLCHAIN: local
+        run: |
+          go test ./cmd/suite
+          cargo test --workspace --locked --offline
+          cargo run --locked --offline --bin synthetic -- check
+          lean --version
+          lake build
+          lake env lean -DwarningAsError=true VerifyZimtohrli.lean
+          git diff --exit-code -- Cargo.lock lake-manifest.json

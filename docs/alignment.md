@@ -1,0 +1,108 @@
+# When a traceback changes the comparison
+
+We ask which frame pairs reach the similarity calculation. We use the
+[Google DTW loop](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L546-L618)
+as the behavioral specification for this probe. The [Rust model](../src/alignment.rs)
+predicts its decisions on small supplied inputs. The [C++ probe](../fixtures/alignment/native.cc)
+calls the pinned implementation separately.
+
+## A three-frame witness
+
+We supply one band per frame. In [the fixture](../fixtures/alignment/supplied.json),
+A has values 0, 0, 8 and B has values 0, 0, 0. B's maximum is zero so
+[the scaling branch](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L636-L669)
+leaves both arrays unchanged. We have no evidence that an analyzer can emit
+these particular arrays.
+
+We index from zero, with A along rows and B along columns. We subtract
+binary32 values, promote each difference to binary64, sum its square across
+bands and raise that sum to the [binary32 exponent](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L103-L139)
+$p=\mathrm{float32}(0.32264042946823823)$. We call $64^p$ the mismatch
+cost $q$. With $d=0.90394786214451761$ and $M$ the maximum finite binary64
+value, we predict this prefix matrix.
+
+| A \\ B | 0 | 1 | 2 |
+| --- | --- | --- | --- |
+| 0 | 0 | M | M |
+| 1 | M | 0 | 0 |
+| 2 | M | q | dq |
+
+The recurrence adds the entire local cost for a one-axis step, or $d$
+times that cost for a diagonal step. The walk then compares **stored**
+successor costs. From (1,1) the candidates are $dq$, $q$ and 0 in that order.
+We therefore predict (0,0), (1,1), (1,2) and a stop at the B edge. All
+three matched pairs contain zero on both sides.
+
+A reverse traceback from (2,2) instead chooses (1,1) and then (0,0).
+We keep both arrays fixed and vary only the path. The final A window now
+has mean 8/3, and its intensity term falls below one. The scalar model
+predicts distance zero on the forward path and about 0.032 on the reverse
+path. This distinction tests the traversal. We make no optimality claim
+about the forward path.
+
+## Which other substitutions can we detect?
+
+We enumerate 689 binary interior grids with each dimension from one
+through four, smallest shape first, numbering row-major cells from the
+least significant bit. These are abstract costs. We check every step
+and the first-edge stop independently of the code that selects a successor.
+The [tests](../tests/alignment.rs) include these distinguishing cases.
+
+| Change | First difference |
+| --- | --- |
+| Complete a trailing edge | On 1×2 the correct path contains only (0,0). Appending (0,1) violates termination. |
+| Change tie priority | On the 3×3 zero grid all three choices at (1,1) cost zero. Diagonal wins. Selecting (2,1) instead preserves the scalar on zero frames. |
+| Swap the two axial candidates | For A = (0,1,0), B = (0,0,1), both axial costs tie below diagonal at (1,1). A advances first. |
+| Backtrack on a square | The first disagreement is the 3×3 grid with only the last interior cost set to one. Forward ends at (2,1), reverse at (2,2). |
+| Remove the diagonal discount | Interior costs (0, 0.95, 0.95, 1) switch the last choice from diagonal to A-only. |
+| Change the window denominator | A leading 4 in a 2×2 window gives initial mean 1. Dividing by the observed count gives 4. |
+
+We apply the [modified NSIM](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L229-L392)
+to the ordered path. We cap the time and band windows at 8 and 5 and
+at the available dimensions. Each trailing window keeps this fixed area
+as its divisor even at the leading edges. Each sample is centered on
+its own local mean before we take the windowed moments. The scalar model
+sums the windows directly. Native prefix subtraction, SIMD reduction,
+contraction and powers can round differently.
+
+## Replay and limits
+
+On a staged build worker we run `cargo run --locked --offline --bin witness`
+for the predicted matrix, costs, choices, margins, samples, moments and
+similarities. We use `cargo test --locked --offline --test alignment` for
+the enumeration and controls. We restrict each probe grid to 4,096 cells,
+supplied costs to [0, 10¹⁰⁰] and aligned NSIM samples to [0, 10¹⁵].
+The scalar probe rejects empty grids. The native wrapper checks both
+empty-input orders at the public distance guard before entering DTW.
+
+The [reference build](../adapters/reference/build.sh) links the probe once
+against pristine objects and once against a [separately instrumented copy](../fixtures/alignment/trace.py).
+We pin the source hash, compare both probe outputs byte for byte, and
+check the ordered observations. For the 3×1 supplied spectrograms we
+record these JSON array fields in each private trace.
+
+| Tag | Fields after the tag |
+| --- | --- |
+| border | origin, remaining first row, remaining first column |
+| cost | i, j, A, B, powered delta, diagonal and two axial incoming totals, prefix minimum |
+| walk | i, j, diagonal and two axial successor costs, selected i, selected j, runner-up gap |
+| window | path index, i, j, step and band limits, A and B samples, means, variances, covariance |
+| terms | path index, intensity divisor and term, structure divisor, ratio, clamped ratio and term |
+| sum | path index, running binary64 sum |
+
+We reconstruct incoming totals and nonlinear divisors from their native
+operands in the observer. The wrapper records the final similarities
+and raw distance. We alter one recorded winning coordinate, require the
+trace check to reject it, then check the original again. This control
+tests trace integrity. We still need [executable mutations](https://github.com/turian/verifyzimtohrli/issues/20)
+and a frozen [numerical policy](https://github.com/turian/verifyzimtohrli/issues/17)
+before qualifying implementations.
+
+To seek a separate waveform witness we compare a unit impulse against
+silence in 1,500 binary32 samples at 48 kHz. We try indices 0, 31, 563,
+564, 1128, 1200, 1300 and 1499 in order, stopping at the first
+non-diagonal path. With three frames on both axes and nonnegative local
+costs, a diagonal predecessor is always cheapest or tied at (2,2).
+When no waveform field appears, the bounded search found no difference.
+We require an actual [reference run](https://github.com/turian/verifyzimtohrli/issues/2)
+to claim a native observation or waveform witness.

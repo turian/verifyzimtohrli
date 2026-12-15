@@ -1,0 +1,181 @@
+use verifyzimtohrli::alignment::{Alignment, Position, align, from_costs, nsim, valid_path};
+
+const DIAGONAL: [Position; 3] = [(0, 0), (1, 1), (2, 2)];
+const AXIAL_A: [Position; 3] = [(0, 0), (1, 1), (2, 1)];
+const AXIAL_B: [Position; 3] = [(0, 0), (1, 1), (1, 2)];
+
+#[test]
+fn guards_borders_and_terminal_rule() {
+    for (r, c) in [(0, 0), (0, 1), (1, 0), (usize::MAX, 3)] {
+        assert!(from_costs(r, c, &[]).is_err());
+    }
+    for cost in [-1.0, f64::INFINITY, f64::NAN, f64::MAX] {
+        assert!(from_costs(2, 2, &[cost]).is_err());
+    }
+    assert!(from_costs(2, 2, &[]).is_err());
+    assert!(align(&[vec![1.0]], &[vec![0.0, 1.0]]).is_err());
+    assert!(align(&[vec![f32::NAN]], &[vec![0.0]]).is_err());
+    for (r, c) in [(1, 1), (1, 5), (5, 1)] {
+        let trace = from_costs(r, c, &[]).unwrap();
+        assert!(trace.walk.is_empty());
+        assert_eq!(trace.path, [(0, 0)]);
+    }
+    let trace = from_costs(2, 3, &[0.0, 1.0]).unwrap();
+    assert_eq!(trace.prefix[0], [0.0, f64::MAX, f64::MAX]);
+    assert_eq!(trace.prefix[1], [f64::MAX, 0.0, 1.0]);
+    assert_eq!(trace.path, [(0, 0), (1, 1)]);
+    assert!(!valid_path(1, 2, &[(0, 0), (0, 1)])); // forced trailing edge
+    assert!(!valid_path(2, 3, &[(0, 0), (1, 1), (1, 2)]));
+    assert!(!valid_path(3, 3, &[(0, 0), (1, 1), (1, 1), (1, 2)]));
+    assert!(!valid_path(3, 3, &[(0, 0), (2, 1)]));
+    assert!(!valid_path(3, 3, &[(0, 0), (1, 1)]));
+}
+
+// This alternative follows weighted predecessor choices from the bottom right.
+// Both axes must have length >= 2 for that corner to be reachable.
+fn reverse(trace: &Alignment) -> Vec<Position> {
+    let cols = trace.prefix[0].len();
+    let (mut i, mut j) = (trace.prefix.len() - 1, cols - 1);
+    let mut path = vec![(i, j)];
+    while (i, j) != (0, 0) {
+        let [both, a, b] = trace.cells[(i - 1) * (cols - 1) + j - 1].incoming;
+        if both <= a && both <= b {
+            i -= 1;
+            j -= 1;
+        } else if a <= b {
+            i -= 1;
+        } else {
+            j -= 1;
+        }
+        path.push((i, j));
+    }
+    path.reverse();
+    path
+}
+
+#[test]
+fn enumerate_binary_interiors_and_check_every_step() {
+    let mut count = 0;
+    let mut first_square_reversal = None;
+    let mut first_finite_tie = None;
+    for rows in 1..=4 {
+        for cols in 1..=4 {
+            let n = (rows - 1) * (cols - 1);
+            for bits in 0..(1_usize << n) {
+                let interior: Vec<_> = (0..n).map(|bit| ((bits >> bit) & 1) as f64).collect();
+                let trace = from_costs(rows, cols, &interior).unwrap();
+                assert!(valid_path(rows, cols, &trace.path));
+                assert_eq!(trace.walk.len() + 1, trace.path.len());
+                for (i, decision) in trace.walk.iter().enumerate() {
+                    let (a, b) = trace.path[i];
+                    let [d, x, y] = decision.costs;
+                    let expected = if d <= x && d <= y {
+                        (a + 1, b + 1)
+                    } else if x <= y {
+                        (a + 1, b)
+                    } else {
+                        (a, b + 1)
+                    };
+                    assert_eq!(trace.path[i + 1], expected);
+                    if decision.margin == 0.0 {
+                        first_finite_tie.get_or_insert((rows, cols, bits));
+                    }
+                }
+                if rows == cols && rows >= 2 && reverse(&trace) != trace.path {
+                    first_square_reversal.get_or_insert((rows, cols, bits));
+                }
+                count += 1;
+            }
+        }
+    }
+    assert_eq!(count, 689);
+    assert_eq!(first_finite_tie, Some((3, 3, 0)));
+    assert_eq!(first_square_reversal, Some((3, 3, 8)));
+}
+
+#[test]
+fn axial_priority_discount_and_power_are_distinguishable() {
+    let a = [vec![0.0], vec![1.0], vec![0.0]];
+    let b = [vec![0.0], vec![0.0], vec![1.0]];
+    let tie = align(&a, &b).unwrap();
+    assert_eq!(tie.path, AXIAL_A);
+    assert_eq!(tie.walk[1].margin, 0.0);
+    assert_eq!(tie.walk[1].costs[1], tie.walk[1].costs[2]);
+    assert_ne!(tie.path, AXIAL_B);
+    // A unit diagonal multiplier would have selected A-only at 0.95.
+    let grid = from_costs(3, 3, &[0.0, 0.95, 0.95, 1.0]).unwrap();
+    assert_eq!(grid.path, DIAGONAL);
+    assert_eq!(grid.prefix[2][2], 0.90394786214451761);
+    let probe = align(&[vec![0.0], vec![2.0]], &[vec![0.0], vec![0.0]]).unwrap();
+    assert_eq!(probe.cells[0].local, 4.0_f64.powf(f64::from(0.32264042946823823_f32)));
+    assert_ne!(probe.cells[0].local, 2.0); // Euclidean norm substitution
+}
+
+#[test]
+fn same_final_scalar_can_hide_an_altered_route() {
+    let zeros = vec![vec![0.0]; 3];
+    let baseline = align(&zeros, &zeros).unwrap();
+    assert_eq!(baseline.path, DIAGONAL);
+    assert_eq!(baseline.walk[1].costs, [0.0; 3]);
+    let mutated = AXIAL_A;
+    assert!(valid_path(3, 3, &mutated));
+    assert_ne!(mutated, DIAGONAL);
+    for route in [&baseline.path[..], &mutated[..]] {
+        assert_eq!(nsim(&zeros, &zeros, route).unwrap().distance, 0.0);
+    }
+    assert_eq!(align(&zeros, &zeros).unwrap().path, DIAGONAL);
+}
+
+#[test]
+fn reverse_route_alone_changes_similarity() {
+    let a = [vec![0.0], vec![0.0], vec![8.0]];
+    let b = vec![vec![0.0]; 3];
+    let trace = align(&a, &b).unwrap();
+    assert_eq!(trace.path, AXIAL_B);
+    assert_eq!(reverse(&trace), DIAGONAL);
+    assert_eq!(nsim(&a, &b, &trace.path).unwrap().distance, 0.0);
+    let alt = nsim(&a, &b, &DIAGONAL).unwrap();
+    assert_eq!(alt.window, [3, 1]);
+    assert_eq!(alt.cells[2].mean, [8.0 / 3.0, 0.0]);
+    assert!(alt.distance > 0.0);
+    assert_eq!(align(&a, &b).unwrap().path, AXIAL_B);
+}
+
+#[test]
+fn fixed_divisor_causal_windows_and_pointwise_centering() {
+    let a = vec![vec![4.0, 0.0], vec![0.0, 0.0]];
+    let b = vec![vec![0.0; 2]; 2];
+    let route = [(0, 0), (1, 1)];
+    let trace = nsim(&a, &b, &route).unwrap();
+    assert_eq!(trace.window, [2, 2]);
+    assert_eq!(trace.cells[0].mean[0], 1.0); // truncated-count division gives 4
+    assert_eq!(trace.cells[0].variance[0], 2.25);
+    assert_eq!(trace.cells[3].variance[0], 3.0);
+    let falling = vec![vec![4.0], vec![2.0]];
+    let trace = nsim(&falling, &falling, &route).unwrap();
+    // Pointwise residuals are 2 and -1. Centering both on 3 would give 1 and -1.
+    assert_eq!(trace.cells[1].variance[0], 2.5);
+    assert_eq!(trace.cells[1].covariance, 2.5);
+    let mut impulse = vec![vec![0.0; 6]; 9];
+    impulse[0][0] = 40.0;
+    let long: Vec<_> = (0..9).map(|i| (i, i)).collect();
+    let trace = nsim(&impulse, &impulse, &long).unwrap();
+    assert_eq!(trace.window, [8, 5]);
+    assert_eq!(trace.cells[7 * 6 + 4].mean[0], 1.0);
+    assert_eq!(trace.cells[5].mean[0], 0.0);
+    assert_eq!(trace.cells[8 * 6].mean[0], 0.0);
+    assert!(nsim(&a, &b, &[(0, 2)]).is_err());
+}
+
+#[test]
+fn witness_cli_replays_the_frozen_file() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_witness"))
+        .output().unwrap();
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["authority"], "predicted");
+    assert_eq!(report["input_sha256"],
+        "25c6647f1c200c2dff951f527a6c404d1f2b457b6542c2c3f571f846ebb741a5");
+    assert_eq!(report["alignment"]["path"], serde_json::json!(AXIAL_B));
+    assert_eq!(report["reverse_path"], serde_json::json!(DIAGONAL));
+}

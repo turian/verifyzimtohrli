@@ -1,0 +1,190 @@
+{
+  "schema": "verifyzimtohrli/source-v1",
+  "audit": "source-and-distribution-bytes",
+  "publication": {
+    "preprint": "https://arxiv.org/abs/2509.26133v1",
+    "submitted": "2025-09-30T11:54:44Z",
+    "journal": "https://doi.org/10.1121/10.0046909",
+    "online": "2026-10-27",
+    "experiment_commit": null,
+    "experiment_binary_sha256": null,
+    "preprint_chronological_proxy": "ecb24ecb1523d864221661d34ae712632d13011e"
+  },
+  "google": {
+    "repository": "google/zimtohrli",
+    "revision": "bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94",
+    "committed": "2026-10-23T11:48:05Z",
+    "archive_sha256": "1b0c4aa97f306eab1d8773e1e9aaa201a713e4436aa0dee70e0b9a9e7b8a5e91",
+    "submodule": {
+      "third_party/highway": "7fff3c667fb62475cdfb2b6c441452c8223c1a67"
+    },
+    "patches": [],
+    "files": {
+      "cpp/zimt/audio.cc": "9b98d10d847c6589415e6d3bc077d10aeaeebb1be56a82e21bddd920c55a647c",
+      "cpp/zimt/audio.h": "c9c1b1e5668d7851c76033afdae16db9de7403ac9d52e488738cdc29fbc818d4",
+      "cpp/zimt/compare.cc": "e253b48ad7e117b46bac8d78286bcf9948f2f5a5ef38faf030c978ffc89297e0",
+      "cpp/zimt/goohrli.cc": "739ff15c51b46f0dedeb8dd854b6e87708a337cb1f98d201153989e5c7fdf935",
+      "cpp/zimt/mos.h": "026d395e3c950d42e8bb57ad6139ca7fead328308cb90c2558fc59c5311f9d48",
+      "cpp/zimt/pyohrli.cc": "53f2afec5cf7071a1775636a9a1351ddcce75e469661ce8352caeefccc2fa933",
+      "cpp/zimt/pyohrli.py": "60e5b898692db1a81c3167b8f79fc83dd1493d71638571beec390f8d3cc57c27",
+      "cpp/zimt/resample.h": "7ace555cf6ff70947ebd93e50fa0dd8622f1301219e456c4872f0785a299a938",
+      "cpp/zimt/zimtohrli.cc": "83ece07c8702ca7a0fe9f645a46a4d86953a107d91812eb52183a277299a698d",
+      "cpp/zimt/zimtohrli.h": "a8f52791a5ec89e505605f3eecd8e89d91ebe50260f42609e23732d477955814",
+      "go/aio/aio.go": "f3f8c64fe0fae1eb38107b5dd76e72d0f378e4f6bbc38b84f1afd50747a80dbc",
+      "go/bin/compare/compare.go": "fb96811b0d8bb181723a16ec4b6a1149b6a9feff4205130c8c28d77bd7699de0",
+      "go/goohrli/goohrli.go": "c87600932d73bda9b8ac318a98561b81dde42f3c0e4da2d988086bc8b92f5fc1",
+      "pyproject.toml": "39cfd79357375faa365371183888fcb1cc24614597bcc67a4f85397e1de6b86c",
+      "setup.py": "28a992e104378dab9235c52d55a9e1d60be0c12993508bf595ed3f2d35b07177"
+    },
+    "parameter_blocks": [
+      {
+        "file": "cpp/zimt/zimtohrli.h",
+        "lines": [
+          [
+            58,
+            60
+          ],
+          [
+            75,
+            76
+          ],
+          [
+            88,
+            106
+          ],
+          [
+            274,
+            278
+          ],
+          [
+            335,
+            368
+          ],
+          [
+            550,
+            560
+          ]
+        ],
+        "sha256": "6ac588405ea514e260c3e5eac4033089e7679833de5f7dee190469149d040f45"
+      },
+      {
+        "file": "cpp/zimt/zimtohrli.cc",
+        "lines": [
+          [
+            137,
+            137
+          ],
+          [
+            313,
+            317
+          ],
+          [
+            423,
+            440
+          ],
+          [
+            579,
+            579
+          ],
+          [
+            649,
+            650
+          ],
+          [
+            688,
+            719
+          ]
+        ],
+        "sha256": "dfc22e3119a53ce86bdd4b5a47a97e0a0409b2ce12e24f68b56b3a22d6b60aa9"
+      }
+    ],
+    "dispatch": "HWY_DYNAMIC_DISPATCH",
+    "compiler": null,
+    "selected_target": null,
+    "entry": "pyohrli.Pyohrli().distance",
+    "metric": "zimtohrli_google_latest"
+  },
+  "challenge": {
+    "package": "zimtohrli==0.2.1.post1",
+    "wheel": {
+      "url": "https://files.pythonhosted.org/packages/1a/64/169441e6be2b1981df321f539684bac2b7d3af1bded312ad4c4bec725a1f/zimtohrli-0.2.1.post1-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "uploaded": "2025-09-30T08:12:08.000931Z",
+      "sha256": "be6fbb52bc5967970a0dd5159b32812c9dbf7e8d6c9ef85b1b05afc0cf1db05b",
+      "files": {
+        "_pyohrli.cpython-313-x86_64-linux-gnu.so": "12ff9334b8ea5685fd058411a198263cfad5c7220ff56eb7e35646f955e27dfd",
+        "zimtohrli.py": "60e5b898692db1a81c3167b8f79fc83dd1493d71638571beec390f8d3cc57c27"
+      }
+    },
+    "sdist": {
+      "url": "https://files.pythonhosted.org/packages/8d/91/da58ac8f4bf82dda1261e9b9f04983bd8cef4327fea67d68c01cf702d76d/zimtohrli-0.2.1.post1.tar.gz",
+      "uploaded": "2025-09-30T08:12:26.818231Z",
+      "sha256": "0463fa5eb8614f46408b463a7f2a3595a2bd699a8b0ae48c0751ac2b37d6095b",
+      "files": {
+        "cpp/zimt/mos.h": "ab111e044cf0f8f3643490c4785b8509931976d22d8216994b171fcbabaa4d22",
+        "cpp/zimt/pyohrli.cc": "53f2afec5cf7071a1775636a9a1351ddcce75e469661ce8352caeefccc2fa933",
+        "cpp/zimt/zimtohrli.h": "bf59fd125c3b45b663f23dc394b5a6433a4708a943238b86af211ca8a50fe14d",
+        "cpp/zimt/zimtohrli.py": "60e5b898692db1a81c3167b8f79fc83dd1493d71638571beec390f8d3cc57c27",
+        "setup.py": "f735bdf0bc12905610abf666c9a1bead4f4b4dca89c4dec47bb8931220943c2f"
+      }
+    },
+    "matching_google_source_revisions": [
+      "09c20f5fa1bc792a1a461114848facf4df1556f8",
+      "ecb24ecb1523d864221661d34ae712632d13011e"
+    ],
+    "verified_binary_source_revision": null,
+    "entry": "zimtohrli.Pyohrli().distance",
+    "metric": "zimtohrli_challenge_era"
+  },
+  "earlier_tag": {
+    "google_tag": "v0.2.1",
+    "revision": "5c23d9e76958edcec0d596ba2073916ee33dbfa7",
+    "committed": "2025-06-27T14:15:46Z",
+    "header_sha256": "80266183e59a2cf310fb948c31d190e3c23f01f00dbfc1aa2bb8ffec6ce49331",
+    "commits_to_google_pin": 51
+  },
+  "audio_factors": {
+    "repository": "turian-2027/audio-factors",
+    "revision": "6de41a16d526a97936abeb8dee538215abd675c3",
+    "committed": "2026-12-15T04:58:27Z",
+    "files": {
+      "audio_factors/reporting/zimtohrli_scoring_copies.py": "b1fb1b338d4be7609fefa30cf2429f99f30f750f2c5fee410d2237faa4384140",
+      "audio_factors/scalar_statistics.py": "9dd173ce66e17fa4d92ea69748b02d014e62ae9c355fe49641823d4ed2f14f62",
+      "audio_factors/scoring/backends/sealed_worker_results.py": "757ef81589516b895d2d7a35f8a3d8b085e25ad89e96e18fd198ce080b165710",
+      "audio_factors/scoring/backends/zimtohrli_records.py": "0a92c7a1ee9acf8ffcc2de8aa9393349124fa61bbf66bb914e90015f97571837",
+      "audio_factors/scoring/comparisons/prepared_waveforms.py": "1fe9dda1a61736a411f08cefbe107c42240ac5cfd8db948890e141565c5b5b3d",
+      "audio_factors/scoring/protocol_reductions.py": "fb913d2237e3c1352b628bb5c8ed7ffd5ce6d4b0cb6a956fe26ddc44216725ab",
+      "audio_factors/scoring/statistics.py": "866ce51751712077f6b144f236aca6c631b754c6f3e3fd05e2aed521c50bdc53",
+      "audio_factors/scoring/worker_score_table.py": "b3966f43ca44459ad313c7e8f067bb7c5f01196892dda57e6701b8fc89dd44f6",
+      "audio_factors/scoring/zimtohrli.py": "07c3d6fdacb6a9a3b2f1f4fec140a7883cadb78109012f21cc290ab4b1be9eec",
+      "config/reconstruction_scoring.yaml": "012aa036471b4cccb06a8e87e243d0feba28dbee81e56c05d2aabd4415243940",
+      "metric_environments/sealed_runtime_build.py": "a7332a016a85beda93431de0170bea539b317465abb3b8b42c14c960cb76a07b",
+      "metric_environments/zimtohrli/README.md": "cc8840a9ee5cc6432d78cb82a5ea315782185f25d0c3c7e6027c21e1b752b131",
+      "metric_environments/zimtohrli/build_runtime.py": "081d0f1d495d89643144c1dbbc8379045cbf6b284f7109f9d2963c724fbf5e10",
+      "metric_environments/zimtohrli/builds.py": "2867edff1943903441df53491c49b2d38e5dc5fa85fcba0affe9842ad4999e2f",
+      "metric_environments/zimtohrli/native_scores.py": "a2d219afddc976e1762946f3348e0efc946430c804b5636d6a91b2d9e2f2c5a9",
+      "metric_environments/zimtohrli/requirements.txt": "b5745cc8a2a3ef8e1fed41fb66ea0cb6a8b6ae3a1edee60fcddb0db0137e854b",
+      "metric_environments/zimtohrli/score_build.py": "459b7505bba8fd0479f70e2957f329b73d6a22ba8044cfccb6cb4f2f0e1db88f",
+      "metric_environments/zimtohrli/score_pairs.py": "63cd078598ea0e0b51ac2e8678f073ca5ea2e2906c6599e4998f8116d12da8ad",
+      "metric_environments/zimtohrli/verify_backend.py": "14b9a2d83c1a5e58c818fd400c77502844e5edfed33bb1dcf4aabe85acd1674a",
+      "zoo_environments/worker_protocol/metric_worker_protocol.py": "e88e30a4a67d3ee960c5538c2336ec1c9c52fef37e107bde9c6810d8a12a9725",
+      "zoo_environments/worker_protocol/zoo_worker_protocol.py": "c0a43aa86435bf6098786449a78bc0e0d9dd08025323541d6bdc3b14ebf8f070"
+    },
+    "declared_runtime_sha256": "99217296e5e9658d7f4565749728269122c49ce148800629c5bd04a9aaa23020",
+    "build_inputs": "adapters/reference/pins.json",
+    "worker": "metric_environments/zimtohrli/score_pairs.py",
+    "runtime": "Linux x86_64 CPython 3.13",
+    "parameter_overrides": {},
+    "sample_rate_hz": 48000,
+    "dtype": "float32",
+    "orientation": "reference-first",
+    "channel_counts": [
+      1,
+      2
+    ],
+    "output": "channel_distances",
+    "folds": {
+      "distance": "mean_over_channels",
+      "channel_rms": "rms_over_channels"
+    }
+  }
+}

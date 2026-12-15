@@ -1,0 +1,137 @@
+"""Insert V09 observers in a separate copy of the exact Google translation unit."""
+
+import hashlib
+import json
+import math
+from pathlib import Path
+import sys
+
+PIN = "83ece07c8702ca7a0fe9f645a46a4d86953a107d91812eb52183a277299a698d"
+
+
+def instrument(source, target):
+    raw = source.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != PIN:
+        raise ValueError("V09: changed Google zimtohrli.cc")
+    code = raw.decode()
+
+    def after(anchor, observer, count=1):
+        nonlocal code
+        if code.count(anchor) != count:
+            raise ValueError(f"V09: unexpected occurrences of {anchor!r}")
+        code = code.replace(anchor, anchor + "\n" + observer)
+
+    after("#define ZIMTOHRLI_ALIGNMENT_DEFINED", r"""
+template <class... Values>
+void V09Trace(const char* tag, Values... values) {
+  std::cerr.precision(17);
+  std::cerr << "[\"" << tag << "\"";
+  ((std::cerr << ',' << values), ...);
+  std::cerr << "]\n";
+}""")
+    after("CostMatrix cost_matrix(spec_a.num_steps, spec_b.num_steps);", """
+  const bool tiny = spec_a.num_dims == 1 && spec_a.num_steps == 3 && spec_b.num_steps == 3;
+  if (tiny) V09Trace("border", cost_matrix.get(0,0), cost_matrix.get(0,1),
+                     cost_matrix.get(0,2), cost_matrix.get(1,0), cost_matrix.get(2,0));""")
+    after("cost_matrix.set(spec_a_index, spec_b_index, costmin);", """
+      if (tiny) V09Trace("cost", spec_a_index, spec_b_index,
+          spec_a[spec_a_index][0], spec_b[spec_b_index][0], cost_at_index,
+          sync_cost + kMul00 * cost_at_index, bwd_cost + cost_at_index,
+          fwd_cost + cost_at_index, costmin);""")
+    after("double min_cost = std::numeric_limits<double>::max();", """
+    const auto from = pos;
+    std::array<double, 3> inspected{};
+    size_t n = 0;""")
+    after("double cost = cost_matrix.get(test_pos.first, test_pos.second);", """
+      if (tiny) inspected[n++] = cost;""")
+    after("    result.push_back(pos);", """
+    if (tiny) {
+      auto ranked = inspected;
+      std::sort(ranked.begin(), ranked.end());
+      V09Trace("walk", from.first, from.second, inspected[0], inspected[1],
+               inspected[2], pos.first, pos.second, ranked[1] - ranked[0]);
+    }""")
+    after("double nsim_sum = 0.0;", """
+  const bool tiny = num_steps == 3 && num_channels == 1;""")
+    after("const Vf structure = hn::Pow(df, structure_clamped, P1);", """
+      if (tiny) {
+        V09Trace("window", step_index, step_a(step_index), step_b(step_index),
+                 step_window, channel_window,
+                 a[step_a(step_index)][0], b[step_b(step_index)][0],
+                 hn::GetLane(mean_a_vec), hn::GetLane(mean_b_vec),
+                 var_a[step_index][0], var_b[step_index][0], hn::GetLane(cov_vec));
+        V09Trace("terms", step_index,
+                 hn::GetLane(hn::Add(hn::Add(hn::Abs(mean_a_vec), hn::Abs(mean_b_vec)), C1)),
+                 hn::GetLane(intensity), hn::GetLane(hn::MulAdd(std_a_vec, std_b_vec, C3)),
+                 hn::GetLane(structure_base), hn::GetLane(structure_clamped),
+                 hn::GetLane(structure));
+      }""", count=2)
+    after("    nsim_sum += hn::ReduceSum(d, hn::Add(nsim_accu1, nsim_accu2));", """
+    if (tiny) V09Trace("sum", step_index, nsim_sum);""")
+    target.write_text(code)
+    print("V09 instrumented source SHA-256", hashlib.sha256(target.read_bytes()).hexdigest())
+
+
+def validate(rows):
+    # Preserve invocation order. The public wrapper repeats the supplied path.
+    pos = 0
+
+    def take(name, width):
+        nonlocal pos
+        if pos >= len(rows):
+            raise ValueError(f"V09: missing {name} at row {pos}")
+        row = rows[pos]
+        pos += 1
+        if len(row) != width + 1 or row[0] != name or not all(map(math.isfinite, row[1:])):
+            raise ValueError(f"V09: malformed {name} at row {pos - 1}")
+        return row[1:]
+
+    def dtw(endpoint):
+        if take("border", 5) != [0] + [sys.float_info.max] * 4:
+            raise ValueError("V09: unexpected border")
+        for coord in ([1, 1], [1, 2], [2, 1], [2, 2]):
+            if take("cost", 9)[:2] != coord:
+                raise ValueError("V09: unexpected cost coordinate")
+        for origin, target in (([0, 0], [1, 1]), ([1, 1], endpoint)):
+            step = take("walk", 8)
+            if step[:2] != origin or step[5:7] != target:
+                raise ValueError("V09: unexpected walk coordinate")
+
+    def nsim(endpoint):
+        for index, coord in enumerate(([0, 0], [1, 1], endpoint)):
+            if take("window", 12)[:5] != [index, *coord, 3, 1]:
+                raise ValueError("V09: unexpected aligned window")
+            if take("terms", 7)[0] != index or take("sum", 2)[0] != index:
+                raise ValueError("V09: unexpected NSIM order")
+
+    dtw([2, 2])  # zero tie
+    dtw([1, 2])
+    nsim([1, 2])
+    nsim([2, 2])  # counterfactual
+    dtw([1, 2])
+    nsim([1, 2])
+    if pos != len(rows):
+        raise ValueError("V09: trailing observations")
+
+
+def check(path):
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    validate(rows)
+    # Alter the selected coordinate only. Reject this even when the score survives.
+    altered = [row.copy() for row in rows]
+    altered[13][6] = 2
+    try:
+        validate(altered)
+    except ValueError as error:
+        if str(error) != "V09: unexpected walk coordinate":
+            raise
+    else:
+        raise ValueError("V09: undetected walk mutation")
+    validate(rows)
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "--check":
+        check(Path(sys.argv[2]))
+    else:
+        instrument(Path(sys.argv[1]), Path(sys.argv[2]))

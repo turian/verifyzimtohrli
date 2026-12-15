@@ -1,0 +1,109 @@
+# Checking local waveform derivatives
+
+We ask whether the estimate gradient predicts a small change in **raw
+per-channel distance** while the same discrete decisions hold. We treat
+conditioning and a short numerical update as separate questions. None of
+these checks measures listener preference or training effectiveness.
+
+We use [V18](https://github.com/turian/verifyzimtohrli/issues/8) protocol
+`directional-f32-v1` in [the Rust probe](../src/gradient.rs). The thresholds
+below govern the analytic controls and developmental probes. We have no
+calibrated release thresholds, wheel results or qualified devices yet.
+Before confirmation we need the [native observations](https://github.com/turian/verifyzimtohrli/issues/7)
+and [repeatability measurements](https://github.com/turian/verifyzimtohrli/issues/17).
+We must freeze the policy hash, fixture identities, directions, required
+signals, device settings and exclusions before inspecting holdout results.
+Changes require a new version and fresh confirmation.
+
+## What we compare
+
+We run the public scorer at 48 kHz with binary32 samples in [−1, 1], without
+autocast, TF32 or approximate kernels. We record the CPU model and dispatch
+or the CUDA device, runtime and driver, Torch version, deterministic settings,
+wheel hash, configuration and input hashes. We check CPU and each declared
+CUDA configuration independently. Unlisted configurations remain unmeasured.
+
+We seed the vector–Jacobian product with one output channel at a time.
+We require a finite gradient of the original estimate, with exactly zero
+entries outside that example and channel. We compare each item alone, in a
+batch and after permutation, including a shared reference paired with
+different estimates. We require unchanged reference and estimate bytes,
+including for noncontiguous views. We keep all continuous operations on
+the selected path in the graph, including the carried state, gathered
+features and both pair-dependent scales.
+
+For a selected channel of length T we freeze a unit-infinity-norm direction
+*d*. We use the estimate divided by its peak for gain, a unit impulse at
+⌊T/2⌋ for a transient, a pre-split impulse at sample 0 for a late-frame
+readout across a carried chunk, and SplitMix64 signs (seed 0, high bit 1
+means +1, in sample order). We probe asymmetric stereo one side at a time.
+We give the auxiliary late-frame readout its own identifier and keep its
+results separate from public distances. We select cases with amplitude
+headroom and a nonzero expected response independently of the candidate.
+We reject out-of-range perturbations without clipping.
+
+For *h* = 2⁻⁸, 2⁻⁹, 2⁻¹⁰ and 2⁻¹¹ in full-scale sample units, we form
+*x±* = binary32(*x* ± *h d*) and evaluate both sides afresh. We compare
+the following scalars in binary64, using the actual rounded chord.
+
+- The centered slope is *s* = (D(*x+*) − D(*x−*)) / (2*h*).
+- The predicted slope is *p* = ∑ᵢ *gᵢ* (*x+ᵢ* − *x−ᵢ*) / (2*h*).
+- We use *b* = 2ε / *h* + 0.005 |*s*|, with ε = 2⁻²³. The first term
+  allows for rounding of bounded scores. It does not quantify internal
+  accumulation error. The relative allowance is provisional.
+
+We retain every step. For agreement the two smallest steps must have
+slopes within the sum of their budgets and each must satisfy |*s* − *p*|
+≤ *b*. On required nonzero directions we also require |*s*| > 4*b* at
+both steps. A failed convergence or resolution check is unresolved. We
+cannot replace it with the best-looking step.
+
+## Which branch we checked
+
+For the original and **both** signs at every step, we compare the flattened
+reference and estimate maximum indices, scale branch, ordered frame pairs
+through the terminal pair, and flags for nonlinear choices such as floors,
+clamps and zero guards in execution order. We require the adapter to check
+trace coverage, shape and path validity before supplying these observations.
+We record the minimum gap between winner and runner-up or to a threshold,
+divided by the larger of one and their absolute magnitudes. We retain
+individual margins and operand locations in the source trace.
+
+Any changed decision or zero margin marks the sweep unstable. The probe
+retains both branch fingerprints at each step. In the report we must include
+the first changed index and both operands, count changed entries including
+unmatched suffixes, and report *h*, sign, distance difference and projected
+residual. We keep silence, ties, repeated or identical material, path
+switches and undefined derivatives in separate diagnostic rows. A nonfinite
+gradient, including one caused by invalid arithmetic on an inactive branch,
+fails a required finite case. An unstable required case blocks confirmation
+until a documented replacement is frozen. We retain both observations.
+
+## Conditioning and a bounded update
+
+For each case, branch and device we report L2 and infinity norms, counts
+and fractions of exact zeros and nonfinite values over all T entries of
+the owned channel. We withhold norms if any entry is nonfinite.
+We compare gradients after the smallest positive perturbation, after
+scaling the estimate by 1 − 2⁻⁸ and across devices on matching bytes.
+We report L2 change, largest absolute change and its first index only for
+matching stable branches. Otherwise we record the branch change.
+
+On preselected stable, nonstationary inputs we replay the original unchanged
+and take exactly one step, clipping *x* − (*g* / ‖*g*‖∞) / 512 to [−1, 1].
+We record the starting and updated sample hashes, peak amplitude and actual
+peak step, all three scores and fingerprints. We require a bit-identical
+no-update score, unchanged branches, a nonzero step and a decrease greater
+than 8ε. We must verify this floor exceeds observed noise before release.
+
+## An independent control
+
+We use [an analytic fixture](../tests/gradient.rs) with *x* = (¼, ⅛, ½),
+carry *s* = *x₀* + 2*x₁* + *x₂* and scale *m* = max(*x*). For D = *m s*²
+the value is ½ and the gradient is (1, 2, 2). Detaching the early carry
+drops the first component to zero. Detaching the scale changes the last
+component to one. We require both errors to fail and the restored vector
+to agree. We also reject an absent gradient, cross-example leakage, an
+altered replay and a reversed update. This fixture checks the comparison
+logic. We still need the [public Torch probes](https://github.com/turian/torchzimtohrli/issues/8)
+and independent replay against the exact wheel.
