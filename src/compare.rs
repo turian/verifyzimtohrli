@@ -249,18 +249,11 @@ fn compare_array(
     Ok(())
 }
 
-fn evaluate(expected: &Bundle, actual: &Bundle, policy: &Policy, explore: bool) -> Result<Report, String> {
+// Record all declared gaps even if the first numerical difference occurs
+// before a missing observation in this case or a later one.
+fn coverage(expected: &Bundle, actual: &Bundle, explore: bool) -> Report {
     let mut report = Report::stop(Verdict::Pass, "all declared observations agree");
     for (a, b) in expected.cases.iter().zip(&actual.cases) {
-        for (name, x, y) in [
-            ("fixture.reference", &a.fixture.reference, &b.fixture.reference),
-            ("fixture.estimate", &a.fixture.estimate, &b.fixture.estimate),
-        ] {
-            compare_array(&mut report, a, name, x, y, None)?;
-            if report.first.is_some() {
-                return Ok(report);
-            }
-        }
         for (x, y) in fields(a).zip(fields(b)) {
             for (field, side) in [(x, "expected"), (y, "submission")] {
                 if field.data.is_none() || field.authority == Authority::Predicted {
@@ -277,13 +270,6 @@ fn evaluate(expected: &Bundle, actual: &Bundle, policy: &Policy, explore: bool) 
                     reason: "derived value in place of measurement".into(),
                 });
             }
-            if let (Some(left), Some(right)) = (&x.data, &y.data) {
-                let budget = policy.budgets.iter().find(|rule| rule.field == x.name);
-                compare_array(&mut report, a, &x.name, left, right, budget)?;
-                if report.first.is_some() {
-                    return Ok(report);
-                }
-            }
         }
     }
     if !report.gaps.is_empty() {
@@ -297,6 +283,31 @@ fn evaluate(expected: &Bundle, actual: &Bundle, policy: &Policy, explore: bool) 
         } else {
             Verdict::Unmeasured
         };
+    }
+    report
+}
+
+fn evaluate(expected: &Bundle, actual: &Bundle, policy: &Policy, explore: bool) -> Result<Report, String> {
+    let mut report = coverage(expected, actual, explore);
+    for (a, b) in expected.cases.iter().zip(&actual.cases) {
+        for (name, x, y) in [
+            ("fixture.reference", &a.fixture.reference, &b.fixture.reference),
+            ("fixture.estimate", &a.fixture.estimate, &b.fixture.estimate),
+        ] {
+            compare_array(&mut report, a, name, x, y, None)?;
+            if report.first.is_some() {
+                return Ok(report);
+            }
+        }
+        for (x, y) in fields(a).zip(fields(b)) {
+            if let (Some(left), Some(right)) = (&x.data, &y.data) {
+                let budget = policy.budgets.iter().find(|rule| rule.field == x.name);
+                compare_array(&mut report, a, &x.name, left, right, budget)?;
+                if report.first.is_some() {
+                    return Ok(report);
+                }
+            }
+        }
     }
     Ok(report)
 }

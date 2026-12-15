@@ -76,6 +76,11 @@ also needs [independent qualification](https://github.com/turian/verifyzimtohrli
 | 2 | BLOCKED | We lack a valid reference, policy, file or mandatory observation. |
 | 2 | UNMEASURED, UNSUPPORTED, SKIPPED | We report the reason for incomplete coverage. |
 
+After both inventories validate, we collect coverage for every case before
+comparing values. The numerical walk stops at the first difference. We
+still report missing observations and failed controls in later fields and
+cases under `gaps`. The word count covers only the operands we compared.
+
 We preserve every expected field even on exploratory runs. A partial
 submission gives the reason for each unavailable field with null data.
 Omitting the row changes the inventory and fails. With `--explore` before

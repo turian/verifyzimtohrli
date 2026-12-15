@@ -125,6 +125,8 @@ pub struct Difference {
     pub minus: Observation,
     pub plus: Observation,
     pub slope: f64,
+    /// Forward minus backward slope, both anchored at the original score.
+    pub one_sided_gap: f64,
     pub projection: f64,
     pub budget: f64,
 }
@@ -186,6 +188,10 @@ pub fn probe(
         let plus = evaluate(&b)?.checked()?;
         let span = 2.0 * f64::from(h);
         let slope = (f64::from(plus.distance) - f64::from(minus.distance)) / span;
+        let center = f64::from(original.distance);
+        let one_sided_gap = ((f64::from(plus.distance) - center)
+            - (center - f64::from(minus.distance)))
+            / f64::from(h);
         // Project onto the chord actually representable in binary32.
         let projection = g
             .iter()
@@ -198,17 +204,23 @@ pub fn probe(
             minus,
             plus,
             slope,
+            one_sided_gap,
             projection,
             budget: 2.0 * EPS / f64::from(h) + 0.005 * slope.abs(),
         });
     }
     let fine = &differences[STEPS.len() - 2..];
+    // A kink can cancel in every centered difference. Extrapolate the
+    // one-sided gap to cancel the term proportional to h from curvature.
+    let gap = 2.0 * fine[1].one_sided_gap - fine[0].one_sided_gap;
+    let gap_budget = 2.0 * (2.0 * fine[1].budget + fine[0].budget);
     let verdict = if differences
         .iter()
         .any(|d| !original.stable_with(&d.minus) || !original.stable_with(&d.plus))
     {
         Verdict::BranchUnstable
     } else if (fine[0].slope - fine[1].slope).abs() > fine[0].budget + fine[1].budget
+        || gap.abs() > gap_budget
         || (require_signal && fine.iter().any(|d| d.slope.abs() <= 4.0 * d.budget))
     {
         Verdict::Unresolved

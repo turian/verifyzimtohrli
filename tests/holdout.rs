@@ -7,7 +7,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 use support::Scratch;
-use verifyzimtohrli::holdout::{Counts, check_bundle, check_stage, read_pinned};
+use verifyzimtohrli::holdout::{Counts, Multiplicity, check_bundle, check_stage, read_pinned};
 
 fn sha(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
@@ -89,7 +89,12 @@ fn check_counts_grants_and_leakage() {
     let (mut plan, grants) = controls(&dir.0);
     assert_eq!(
         check(&dir.0, &plan, &grants).unwrap(),
-        Counts { sources: 32, pairs: 192, held_groups: 1, held_pairs: 5, identities: 32, conditions: 3 }
+        Counts {
+            sources: 32, pairs: 192, held_groups: 1, held_pairs: 5, identities: 32, conditions: 3,
+            references: Multiplicity { rows: 32, originals: 32, decoded: 32 },
+            ordered_pairs: Multiplicity { rows: 224, originals: 224, decoded: 224 },
+            changed_estimates: Multiplicity { rows: 192, originals: 192, decoded: 192 },
+        }
     );
     let plan_bytes = serde_json::to_vec(&plan).unwrap();
     let grant_bytes = serde_json::to_vec(&grants).unwrap();
@@ -150,6 +155,81 @@ fn check_counts_grants_and_leakage() {
     assert!(check(&dir.0, &gap, &grants).unwrap_err().contains("held_groups: 0"));
     plan["recordings"][0]["pairs"].as_array_mut().unwrap().pop();
     assert!(check(&dir.0, &plan, &grants).unwrap_err().contains("insufficient inventory"));
+}
+
+#[test]
+fn count_decoded_pairs_and_allow_a_shared_estimate_in_one_split() {
+    let dir = Scratch::new();
+    let (mut plan, mut grants) = controls(&dir.0);
+    let baseline = check(&dir.0, &plan, &grants).unwrap();
+    // Different original A files, with the second also bound to the first A's PCM.
+    let mut aliases = grants.clone();
+    let mut selection = plan.clone();
+    let pcm16: Vec<u8> = [-16384i16, 1024].into_iter().flat_map(i16::to_le_bytes).collect();
+    let pcm32: Vec<u8> = [-1073741824i32, 67108864].into_iter().flat_map(i32::to_le_bytes).collect();
+    let decoded16: Vec<_> = pcm16.chunks_exact(2)
+        .map(|w| i16::from_le_bytes(w.try_into().unwrap()) as f32 / 32768.0)
+        .collect();
+    let decoded32: Vec<_> = pcm32.chunks_exact(4)
+        .map(|w| i32::from_le_bytes(w.try_into().unwrap()) as f32 / 2147483648.0)
+        .collect();
+    assert_ne!(sha(&pcm16), sha(&pcm32));
+    assert_eq!(decoded16, decoded32);
+    for (i, encoded, decoded) in [(1usize, pcm16, decoded16), (3, pcm32, decoded32)] {
+        let original = sha(&encoded);
+        let staged = stage(&dir.0, &decoded);
+        fs::write(dir.0.join(format!("{original}.original")), encoded).unwrap();
+        aliases[i]["reference"]["original_sha256"] = json!(original);
+        aliases[i]["reference"]["staged_sha256"] = json!(staged);
+        selection["recordings"][i]["original_sha256"] = json!(original);
+        selection["recordings"][i]["reference_sha256"] = json!(staged);
+    }
+    let error = check(&dir.0, &selection, &aliases).unwrap_err();
+    assert!(error.contains("duplicate source or reference"), "{error}");
+    assert!(error.contains("rows: 32, originals: 32, decoded: 31"), "{error}");
+
+    // Two encodings of the same B paired with the same A duplicate one ordered pair.
+    let mut aliases = grants.clone();
+    let mut selection = plan.clone();
+    let b = grants[1]["variants"][1]["estimate"].clone();
+    aliases[1]["variants"][2]["estimate"]["staged_sha256"] = b["staged_sha256"].clone();
+    selection["recordings"][1]["pairs"][2]["estimate_sha256"] = b["staged_sha256"].clone();
+    let error = check(&dir.0, &selection, &aliases).unwrap_err();
+    assert!(error.contains("duplicate pair"), "{error}");
+    assert!(error.contains("rows: 224, originals: 224, decoded: 223"), "{error}");
+
+    // The provider explicitly pairs this same B file with two different A recordings.
+    grants[3]["variants"][1]["estimate"] = b.clone();
+    let row = &mut plan["recordings"][3]["pairs"][1];
+    row["original_sha256"] = b["original_sha256"].clone();
+    row["estimate_sha256"] = b["staged_sha256"].clone();
+    let shared = check(&dir.0, &plan, &grants).unwrap();
+    assert_eq!(shared.changed_estimates, Multiplicity { rows: 192, originals: 191, decoded: 191 });
+    assert_eq!(shared.ordered_pairs, baseline.ordered_pairs);
+    assert_eq!((shared.sources, shared.pairs), (32, 192));
+
+    // The same sharing across the holdout boundary must still fail.
+    plan["recordings"][3]["split"] = json!("holdout");
+    let error = check(&dir.0, &plan, &grants).unwrap_err();
+    assert!(error.contains("audio crosses splits"), "{error}");
+    assert!(error.contains("rows: 192, originals: 191, decoded: 191"), "{error}");
+}
+
+#[test]
+fn variant_ids_are_global_even_for_unselected_grants() {
+    let dir = Scratch::new();
+    let (plan, mut grants) = controls(&dir.0);
+    let mut extra = grants[0].clone();
+    extra["source"] = json!("unselected");
+    extra["group"] = json!("unselected");
+    extra["reference"]["original_sha256"] = json!(sha(b"other acquired file"));
+    extra["variants"].as_array_mut().unwrap().truncate(1);
+    extra["variants"][0]["id"] = json!("unselected-0");
+    grants.as_array_mut().unwrap().push(extra);
+    assert_eq!(check(&dir.0, &plan, &grants).unwrap().pairs, 192);
+    grants[32]["variants"][0]["id"] = grants[1]["variants"][1]["id"].clone();
+    let error = check(&dir.0, &plan, &grants).unwrap_err();
+    assert!(error.contains("duplicate grant variant ID: 1-1"), "{error}");
 }
 
 #[test]

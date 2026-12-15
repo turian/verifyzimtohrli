@@ -6,7 +6,7 @@ conditioning and a short numerical update as separate questions. None of
 these checks measures listener preference or training effectiveness.
 
 We use [V18](https://github.com/turian/verifyzimtohrli/issues/8) protocol
-`directional-f32-v2` in [the Rust probe](../src/gradient.rs). The thresholds
+`directional-f32-v3` in [the Rust probe](../src/gradient.rs). The thresholds
 below govern the analytic controls and developmental probes. We have no
 calibrated release thresholds, wheel results or qualified devices yet.
 Before confirmation we need the [native observations](https://github.com/turian/verifyzimtohrli/issues/7)
@@ -58,12 +58,27 @@ slopes within the sum of their budgets and each must satisfy |*s* − *p*|
 both steps. A failed convergence or resolution check is unresolved. We
 cannot replace it with the best-looking step.
 
+In v3 we also check the original score. A centered difference cancels
+any error shared by the two perturbations and never uses D(*x*). We
+record the forward slope minus the backward slope,
+*q(h)* = (D(*x+*) − 2D(*x*) + D(*x−*)) / *h*. For the smallest step
+*h* we require |2*q(h)* − *q(2h)*| ≤ 2(2*b(h)* + *b(2h)*). The weights
+cancel the term proportional to *h* from smooth quadratic curvature.
+We count the budget once per side at each weight. Excess disagreement
+is unresolved even if every recorded branch matches.
+
+For example, along a displacement *t* we test ½ + *t* + 64*t*².
+Adding ⅛|*t*| preserves the centered slope of one at every step while
+the limiting one-sided slopes become ⅞ and 9⁄8. We also perturb only
+the original score by 2⁻¹⁰. Both changes must prevent agreement. A
+finite sweep cannot rule out finer changes between sampled points.
+
 ## Which branch we checked
 
 For the original and **both** signs at every step, we compare the flattened
 reference and estimate maximum indices, scale branch, ordered frame pairs
 through the terminal pair, and flags for nonlinear choices such as floors,
-clamps and zero guards in execution order. In v2 we include both unpadded
+clamps and zero guards in execution order. We include both unpadded
 frame counts and the shared band count in the fingerprint. We check each
 maximum against its own frame-major array and require a [valid path](../src/alignment.rs)
 from the origin to the first edge. A consistently truncated path could

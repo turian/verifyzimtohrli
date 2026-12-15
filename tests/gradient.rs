@@ -133,6 +133,32 @@ fn keeps_unresolved_cases_separate_from_agreement() {
 }
 
 #[test]
+fn centered_agreement_can_hide_a_kink_or_a_stale_original_score() {
+    for (kink, offset, verdict) in [
+        (0.0, 0.0, Verdict::Agreement),
+        (0.125, 0.0, Verdict::Unresolved),
+        (0.0, 1.0 / 1024.0, Verdict::Unresolved),
+        (0.0, 0.0, Verdict::Agreement),
+    ] {
+        let result = probe(&X, &EARLY, &G, true, |x| {
+            let mut y = analytic(x)?;
+            let t = x[0] - X[0];
+            y.distance = 0.5 + t + 64.0 * t * t + kink * t.abs();
+            if t == 0.0 {
+                y.distance += offset;
+            }
+            Ok(y)
+        })
+        .unwrap();
+        for d in &result.differences {
+            assert_eq!(d.slope, 1.0);
+            assert_eq!(d.projection, 1.0);
+        }
+        assert_eq!(result.verdict, verdict);
+    }
+}
+
+#[test]
 fn conditioning_and_bounded_descent_have_separate_controls() {
     assert_eq!(conditioning(&G).unwrap().norms, Some((3.0, 2.0)));
     let mut update = descent(&X, &G, analytic).unwrap();
