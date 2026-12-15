@@ -33,8 +33,8 @@ frozen results without changing the package release criteria.
 
 ## Working in this checkout
 
-Run `make help` for available operations. The reference environment, locked
-Python tooling and CI are tracked in [V03 · reference setup](https://github.com/turian/verifyzimtohrli/issues/2). Unavailable
+Run `make help` for available operations. The Rust and Lean toolchains, reference
+environment and CI are tracked in [V03 · reference setup](https://github.com/turian/verifyzimtohrli/issues/2). Unavailable
 targets return an error until there is a check to run.
 
 [Back to the project](../README.md)
