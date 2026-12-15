@@ -2,6 +2,7 @@
 """Print selected audit sources together as UTF-8 text for private review."""
 
 import argparse
+from fnmatch import fnmatchcase
 import hashlib
 import io
 import json
@@ -38,12 +39,33 @@ def pdf(data):
     return text.decode().replace("\f", "\n\n")
 
 
-def archive(data, suffixes=""):
+def notebook(text):
+    """Keep cell sources in order, without executing code or copying saved outputs."""
+    cells = []
+    for cell in json.loads(text)["cells"]:
+        source = "".join(cell["source"])
+        if cell["cell_type"] == "code":
+            cells.append("# %%\n" + source)
+        else:
+            cells.append("# %% [" + cell["cell_type"] + "]\n# " + source.replace("\n", "\n# "))
+    return "\n\n".join(cells)
+
+
+def archive(data, *patterns):
+    files = []
     with tarfile.open(fileobj=io.BytesIO(data)) as tar:
-        return "\n\n".join(
-            f"===== {item.name} =====\n{tar.extractfile(item).read().decode()}"
-            for item in tar if item.isfile() and item.name.endswith(suffixes)
-        )
+        for item in tar:
+            if not item.isfile():
+                continue
+            if patterns and not any(fnmatchcase(item.name, p) for p in patterns):
+                continue
+            name = item.name
+            text = tar.extractfile(item).read().decode()
+            if patterns and name.endswith(".ipynb"):
+                name += " (Python cells)"
+                text = notebook(text)
+            files.append(f"===== {name} =====\n{text}")
+    return "\n\n".join(files)
 
 
 def section(title, url, digest, render):
@@ -88,18 +110,21 @@ def main():
             "Alakuijala et al. · Zimtohrli v1 · CC BY 4.0 · LaTeX",
             "https://arxiv.org/src/2509.26133v1",
             "0facedb054827c86b7fe8a991697c819fb1ce564088f33ae28653421656319f5",
-            lambda data: archive(data, (".tex", ".bbl", "refs.bib")),
+            lambda data: archive(data, "*.tex", "*.bbl", "refs.bib"),
         ))
     if args.core or args.reference or sources:
         pins = "adapters/reference/pins.json"
         raw = git("show", f"{revision}:{pins}") if revision else (ROOT / pins).read_bytes()
         google = json.loads(raw)["downloads"]["google"]
-        suffixes = ("/cpp/zimt/zimtohrli.h", "/cpp/zimt/zimtohrli.cc")
+        patterns = ("*/cpp/zimt/zimtohrli.h", "*/cpp/zimt/zimtohrli.cc")
         if args.reference or sources:
-            suffixes = (".cc", ".h", ".go", ".py", ".sh", ".cmake", "/CMakeLists.txt", "/LICENSE")
+            patterns = (
+                "*.cc", "*.h", "*.go", "*.py", "*.sh", "*.cmake", "*.ipynb", "*.md",
+                "*/CMakeLists.txt", "*/LICENSE", "*/pyproject.toml", "*/go.mod", "*/MANIFEST.in",
+            )
         parts.append(section(
             "Google Zimtohrli · Apache-2.0", google["url"], google["sha256"],
-            lambda data: archive(data, suffixes),
+            lambda data: archive(data, *patterns),
         ))
     sections = []
     if parts:

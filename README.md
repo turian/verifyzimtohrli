@@ -125,14 +125,15 @@ docs, tests and fixtures. We omit symlinks, uncommitted edits and untracked
 files. We can add individual sources or use `--sources` for all of them.
 
 ```sh
-./context --latex             # Read arXiv v1 before looking at Google
+./context --latex             # arXiv v1 TeX and bibliography
 ./context --paper --core      # PDF text, zimtohrli.h and zimtohrli.cc
 ./context --reference         # Google C++, Go, Python, build scripts and tests
 ./context --repo --latex --core  # Full verifier and selected sources
 ```
 
-We check equations in the TeX when PDF extraction loses an exponent. We
-omit figures, notebooks, audio and external dependencies.
+We check equations in the TeX when PDF extraction loses an exponent. The
+Google selection includes Markdown and Python cells from both notebooks.
+We omit saved cell outputs, figures, audio and external dependencies.
 
 We use Git, Python 3, curl and, for PDF text, Poppler’s `pdftotext`. We check
 SHA-256 on every read and cache downloads in `$XDG_CACHE_HOME/verifyzimtohrli`
