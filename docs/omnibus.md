@@ -110,13 +110,13 @@ We run `make check-deps` in CI to check weekly Dependabot coverage, the
 14-day cooldown for routine proposals and consistent GitHub Action pins.
 We review security updates separately.
 
-Run `make audit` in a trusted checkout with uv and the GitHub CLI. We look
+We run `make audit` in a trusted checkout with uv and curl. We look
 up release tags for action commits and send package names, ecosystems and
 versions to [OSV](https://osv.dev/). The [audit script](../scripts/dependencies.rs)
 checks registry entries in uv and Cargo locks, pinned experiment requirements,
-citation tools and Actions. A match makes the command fail so we can review
+and Actions. A match makes the command fail so we can review
 the affected code. An empty result applies only to the versions we queried
-that day. System packages, toolchain binaries and vendored sources require
+that day. The pinned jsonschema CLI, system packages, toolchain binaries and vendored sources require
 separate checks.
 
 ## Software citation

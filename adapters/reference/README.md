@@ -18,8 +18,8 @@ application or challenge wheel. See the [source audit](../../docs/source-audit.m
 ## Reproduce on a Linux x86-64 build worker
 
 We use the [hosted job](../../.github/workflows/reference.yml) with a new
-private directory. Staging requires Python 3.11 or later, curl, GNU tar and
-Docker. The digest-pinned container has no network for compilation or scoring.
+private directory. We use the [pinned Rust toolchain](../../rust-toolchain.toml),
+Python 3.11 or later, curl, GNU tar and Docker. The digest-pinned container has no network for compilation or scoring.
 A read-only stage and isolated CPython 3.13.9 processes keep the two extensions
 named `_pyohrli` apart. We check both wrapper and extension paths and digests.
 The replay uses an already trusted stage and local image. The build manifest
@@ -71,7 +71,8 @@ These observations do not freeze numerical tolerances or qualify a candidate.
 
 ## Which Python versions do we exercise?
 
-We run the offline ODAQ parsing, receipt and dispatch controls with CPython
+We check the native replay receipts in Rust. We run the offline ODAQ
+parser and reference dispatch controls with CPython
 3.11.18, 3.12.16, 3.13.18, 3.14.10 and 3.15.2 in one
 [hosted job](../../.github/workflows/reference.yml). We compile the native
 references once and preserve their separate CPython 3.13.9 ABI. Passing
