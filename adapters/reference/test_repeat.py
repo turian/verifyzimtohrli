@@ -73,6 +73,38 @@ class RepeatTest(unittest.TestCase):
                 mutate(invalid["profiles"]["challenge_era"])
                 repeat.compare(invalid, invalid, self.header, self.inputs)
 
+    def test_same_exported_bytes_require_the_frozen_layout(self):
+        case = repeat.load(repeat.INVENTORY, repeat.INVENTORY_SHA256)[0]
+        self.assertEqual(case["id"], "first-1")
+        fixture = {"recipe": "synthetic-v1/first-1", "sample_rate": 48000, "units": "normalized"}
+        for role, word in (("reference", "3f400000"), ("estimate", "00000000")):
+            fixture[role] = {
+                "dtype": "f32",
+                "shape": [1, 1],
+                "valid": [1, 1],
+                "axes": ["channel", "sample"],
+                "origin": [0, 0],
+                "sha256": case[role + "_sha256"],
+                "words": [word],
+            }
+        original = repeat.input_channels(case, fixture)
+        for field, value in (("sample_rate", 44100), ("units", "pcm"), ("recipe", "other")):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "input metadata"):
+                repeat.input_channels(case, {**fixture, field: value})
+        for field, value, reason in (
+            ("axes", ["sample", "channel"], "layout"),
+            ("origin", [0, 1], "layout"),
+            ("valid", [1, 0], "layout"),
+            ("shape", [True, 1], "layout"),
+            ("dtype", "u32", "layout"),
+            ("words", ["3F400000"], "words"),
+            ("words", ["3f400001"], "bytes"),
+        ):
+            changed = {**fixture["reference"], field: value}
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, reason):
+                repeat.input_channels(case, {**fixture, "reference": changed})
+        self.assertEqual(repeat.input_channels(case, fixture), original)
+
     def test_inventory_and_coverage_pins(self):
         inventory = repeat.load(repeat.INVENTORY, repeat.INVENTORY_SHA256)
         with tempfile.TemporaryDirectory() as scratch:
@@ -124,10 +156,19 @@ class RepeatTest(unittest.TestCase):
     def test_historical_scope_and_unsupported_configuration(self):
         runner = {"GITHUB_ACTIONS": "true", "RUNNER_OS": "Linux", "RUNNER_ARCH": "X64"}
         report = {"os": "Linux-test"}
-        self.assertTrue(repeat.baseline_scope(report, runner))
-        self.assertFalse(repeat.baseline_scope(report, {**runner, "RUNNER_ARCH": "ARM64"}))
-        self.assertFalse(repeat.baseline_scope(report, {}))
-        self.assertFalse(repeat.baseline_scope({"os": "Other"}, runner))
+        path = repeat.HERE / "pins.json"
+        pins, sha = repeat.load_hashed(path)
+        self.assertTrue(repeat.baseline_scope(report, runner, sha))
+        self.assertFalse(repeat.baseline_scope(report, {**runner, "RUNNER_ARCH": "ARM64"}, sha))
+        self.assertFalse(repeat.baseline_scope(report, {}, sha))
+        self.assertFalse(repeat.baseline_scope({"os": "Other"}, runner, sha))
+        with tempfile.TemporaryDirectory() as scratch:
+            changed = Path(scratch) / "pins.json"
+            changed.write_bytes(path.read_bytes() + b"\n")
+            parsed, changed_sha = repeat.load_hashed(changed)
+            self.assertEqual(parsed, pins)
+            self.assertFalse(repeat.baseline_scope(report, runner, changed_sha))
+            self.assertTrue(repeat.baseline_scope(report, runner, sha))
         scores = repeat.BASELINE_SCORES.copy()
         self.assertEqual(repeat.cross_run(scores, True)["status"], "MATCH")
         self.assertEqual(repeat.cross_run(scores, False)["status"], "UNSUPPORTED")

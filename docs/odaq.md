@@ -81,6 +81,14 @@ python3 -I adapters/reference/stage.py "$NATIVE" --replay --odaq "$OUT/odaq" --m
 cargo run --locked --offline --bin odaq -- "$OUT/odaq/manifest.json" "$pin" "$NATIVE/odaq.json"
 ```
 
+In [hosted CI](../.github/workflows/reference.yml) we install the
+[Ubuntu 24.04 amd64 decoder](https://packages.ubuntu.com/noble/amd64/ffmpeg/download)
+from the authenticated package index at `7:6.1.1-3ubuntu5`. We verify the
+package and executable SHA-256 before running the two-pass controls on
+every supported interpreter. We check which executable the importer
+will resolve. We clear supplementary groups in the offline scoring steps.
+The runtime library versions remain observations in the private receipt.
+
 We keep both pins outside the stage. We use the resolved FFmpeg executable
 for both passes. The decoder pin covers its SHA-256, the full `-version`
 report digest, reported build and runtime library versions, Python

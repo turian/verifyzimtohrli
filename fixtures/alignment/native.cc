@@ -6,6 +6,7 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -42,17 +43,40 @@ bool CheckAxialTie(const Spectrogram& a, const Spectrogram& b, const char* order
   return false;
 }
 
-int main() {
+int main(int argc, char** argv) {
   const Zimtohrli model;
   const Path diagonal{{0, 0}, {1, 1}, {2, 2}};
   const Path expected{{0, 0}, {1, 1}, {1, 2}};
   Spectrogram a(3, 1, std::vector<float>{0, 0, 8});
   Spectrogram b(3, 1, std::vector<float>{0, 0, 0});
+  if (argc == 2 && std::string_view(argv[1]) == "--zero-tie") {
+    const auto route = DTW(b, b);
+    const float similarity = NSIM(b, b, route, 8, 5);
+    if (!std::isfinite(similarity)) return 1;
+    std::cout << std::setprecision(std::numeric_limits<float>::max_digits10)
+              << R"({"path":)";
+    PrintPath(route);
+    std::cout << R"(,"similarity":)" << similarity << "}\n";
+    return 0;
+  }
+  if (argc != 1) return 2;
+
   Spectrogram empty(0, 1);
   // Distance short-circuits empty inputs before any DTW call.
   if (model.Distance(empty, b) != 1 || model.Distance(b, empty) != 1 ||
       DTW(b, b) != diagonal) {
     std::cerr << "empty-distance guard or zero-cost tie order changed\n";
+    return 1;
+  }
+  // The origin already touches an edge for either singleton. A 2x3
+  // zero grid reaches its first edge with one diagonal move.
+  const Spectrogram one(1, 1, std::vector<float>{0});
+  const Spectrogram two(2, 1, std::vector<float>{0, 0});
+  const Path origin{{0, 0}};
+  const Path first_edge{{0, 0}, {1, 1}};
+  if (DTW(one, b) != origin || DTW(b, one) != origin ||
+      DTW(two, b) != first_edge || DTW(b, two) != first_edge) {
+    std::cerr << "rectangular DTW did not stop at the first edge\n";
     return 1;
   }
   const auto path = DTW(a, b);

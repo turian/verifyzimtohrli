@@ -3,7 +3,9 @@
 import hashlib
 import json
 import math
+import os
 import struct
+import subprocess
 import sys
 from pathlib import Path
 
@@ -30,10 +32,25 @@ void V09Trace(const char* tag, Values... values) {
   ((std::cerr << ',' << values), ...);
   std::cerr << "]\n";
 }""")
+    # Only the separate zero-tie replay enables this change. The observers
+    # record the actual native choice after all three comparisons.
+    strict = "if (cost < min_cost) {"
+    if code.count(strict) != 1:
+        raise ValueError("V09: expected a single strict successor comparison")
+    code = code.replace(strict, "if (last_tie ? cost <= min_cost : cost < min_cost) {")
     after("CostMatrix cost_matrix(spec_a.num_steps, spec_b.num_steps);", """
-  const bool tiny = spec_a.num_dims == 1 && spec_a.num_steps == 3 && spec_b.num_steps == 3;
-  if (tiny) V09Trace("border", cost_matrix.get(0,0), cost_matrix.get(0,1),
-                     cost_matrix.get(0,2), cost_matrix.get(1,0), cost_matrix.get(2,0));""")
+  const bool tiny = spec_a.num_dims == 1 && spec_a.num_steps <= 3 && spec_b.num_steps <= 3;
+  const bool last_tie = tiny && std::getenv("V09_LAST_TIE") != nullptr;
+  if (tiny && spec_a.num_steps == 3 && spec_b.num_steps == 3) {
+    V09Trace("border", cost_matrix.get(0,0), cost_matrix.get(0,1),
+             cost_matrix.get(0,2), cost_matrix.get(1,0), cost_matrix.get(2,0));
+  } else if (tiny) {
+    V09Trace("rectangle", spec_a.num_steps, spec_b.num_steps, cost_matrix.get(0,0));
+    for (size_t j = 1; j < spec_b.num_steps; ++j)
+      V09Trace("edge", 0, j, cost_matrix.get(0,j));
+    for (size_t i = 1; i < spec_a.num_steps; ++i)
+      V09Trace("edge", i, 0, cost_matrix.get(i,0));
+  }""")
     after("cost_matrix.set(spec_a_index, spec_b_index, costmin);", """
       if (tiny) V09Trace("cost", spec_a_index, spec_b_index,
           spec_a[spec_a_index][0], spec_b[spec_b_index][0], cost_at_index,
@@ -128,7 +145,7 @@ def check_windows(baseline, shortened, restored):
         raise ValueError("V09: restoring the two-step window changed the trace")
 
 
-def validate(rows):
+def validate(rows, *, zero_only=False):
     # Preserve invocation order. The public wrapper repeats the supplied path.
     pos = 0
 
@@ -142,27 +159,60 @@ def validate(rows):
             raise ValueError(f"V09: malformed {name} at row {pos - 1}")
         return row[1:]
 
+    m = sys.float_info.max
+
+    def rectangle(height, width):
+        # All interior cells cost zero. The first row and column are
+        # unreachable except at the origin, so the first move is diagonal.
+        if take("rectangle", 3) != [height, width, 0]:
+            raise ValueError(f"V09: wrong grid shape or origin at row {pos - 1}")
+        for j in range(1, width):
+            if take("edge", 3) != [0, j, m]:
+                raise ValueError(f"V09: wrong top border at row {pos - 1}")
+        for i in range(1, height):
+            if take("edge", 3) != [i, 0, m]:
+                raise ValueError(f"V09: wrong left border at row {pos - 1}")
+        for i in range(1, height):
+            for j in range(1, width):
+                totals = [0 if i == j else m, m if i == 1 else 0, m if j == 1 else 0]
+                if take("cost", 9) != [i, j, 0, 0, 0, *totals, 0]:
+                    raise ValueError(f"V09: wrong rectangular cost at cell {(i, j)}")
+        if min(height, width) == 2 and take("walk", 8) != [0, 0, 0, m, m, 1, 1, m]:
+            raise ValueError(f"V09: wrong first-edge walk at row {pos - 1}")
+
     def dtw(endpoint, operands=None):
-        if take("border", 5) != [0] + [sys.float_info.max] * 4:
+        if take("border", 5) != [0] + [m] * 4:
             raise ValueError("V09: unexpected border")
-        for coord in ([1, 1], [1, 2], [2, 1], [2, 2]):
+        if operands is not None:
+            # For both tie fixtures the local costs are (q, 0, 0, q).
+            a, b = operands
+            q = abs(a[1] - b[1])
+            d = q * 0.90394786214451761
+            totals = ([d, m, m, d], [m, m, d, d], [m, d, m, d], [2 * d, d + q, d + q, 2 * d])
+        for i, coord in enumerate(([1, 1], [1, 2], [2, 1], [2, 2])):
             cell = take("cost", 9)
             if cell[:2] != coord:
                 raise ValueError("V09: unexpected cost coordinate")
             if operands is not None:
-                a, b = operands
                 x, y = a[coord[0]], b[coord[1]]
                 # The squared differences here are zero or one, unchanged by the power.
                 if cell[2:5] != [x, y, abs(x - y)]:
-                    raise ValueError(f"V09: wrong axial operands at row {pos - 1}")
+                    raise ValueError(f"V09: wrong tie operands at row {pos - 1}")
+                for field, want, got in zip(
+                    ("diagonal", "A-only", "B-only", "prefix"), totals[i], cell[5:], strict=True
+                ):
+                    if got != want:
+                        raise ValueError(
+                            f"V09: operand {field}: cell {coord}, expected {want}, got {got}"
+                        )
         for index, (origin, target) in enumerate((([0, 0], [1, 1]), ([1, 1], endpoint)), 1):
             step = take("walk", 8)
             if step[:2] != origin:
                 raise ValueError(f"V09: wrong walk origin at row {pos - 1}")
-            if operands is not None and index == 2:
-                d = 0.90394786214451761
-                if step[2:5] != [2 * d, d, d] or step[7] != 0:
-                    raise ValueError(f"V09: missing strict axial tie at row {pos - 1}")
+            if operands is not None:
+                costs = [d, m, m] if index == 1 else [2 * d, d, d]
+                if step[2:5] != costs or step[7] != (m if index == 1 else 0):
+                    raise ValueError(f"V09: wrong successor costs or gap at row {pos - 1}")
             if step[5:7] != target:
                 raise WalkMismatch(pos - 1, index, target, step[5:7])
         return pos - 1
@@ -176,7 +226,17 @@ def validate(rows):
                 raise ValueError("V09: unexpected NSIM order")
         return rows[start:pos]
 
-    dtw([2, 2])  # zero tie
+    zeros = [0, 0, 0]
+    zero_walk = dtw([2, 2], (zeros, zeros))
+    if zero_only:
+        for window in nsim([2, 2])[::3]:
+            if window[6:] != [0] * 7:
+                raise ValueError(f"V09: nonzero sample or moment at step {window[1]}")
+        if pos != len(rows):
+            raise ValueError("V09: trailing zero-tie observations")
+        return zero_walk
+    for height, width in ((1, 3), (3, 1), (2, 3), (3, 2)):
+        rectangle(height, width)
     supplied = dtw([1, 2])
     nsim([1, 2])
     nsim([2, 2])  # counterfactual
@@ -192,6 +252,51 @@ def validate(rows):
     if pos != len(rows):
         raise ValueError("V09: trailing observations")
     return supplied, first, second
+
+
+def check_zero_tie():
+    def run(binary, *, mutate=False):
+        env = os.environ.copy()
+        env.pop("V09_LAST_TIE", None)
+        if mutate:
+            env["V09_LAST_TIE"] = "1"
+        return subprocess.run(
+            [binary, "--zero-tie"], env=env, capture_output=True, check=True
+        )
+
+    pristine = run("/stage/native")
+    baseline = run("/tmp/observed")
+    if pristine.stdout != baseline.stdout or pristine.stderr:
+        raise ValueError("V09: pristine zero-tie probe differs")
+    result = json.loads(baseline.stdout)
+    if result["path"] != [[0, 0], [1, 1], [2, 2]] or not math.isfinite(result["similarity"]):
+        raise ValueError("V09: invalid zero-tie result")
+    rows = [json.loads(line) for line in baseline.stderr.splitlines()]
+    walk = validate(rows, zero_only=True)
+
+    mutant = run("/tmp/observed", mutate=True)
+    altered = [json.loads(line) for line in mutant.stderr.splitlines()]
+    try:
+        validate(altered, zero_only=True)
+    except WalkMismatch as error:
+        if error.row != walk:
+            raise
+        first = str(error)
+    else:
+        raise ValueError("V09: changing strict tie priority escaped detection")
+
+    # Only the winning pair and its use in the last NSIM window may change.
+    # All samples, moments, nonlinear terms and the final score must agree.
+    expected = [row.copy() for row in rows]
+    expected[walk][6:8] = [1, 2]
+    expected[-3][2:4] = [1, 2]
+    result["path"][2] = [1, 2]
+    if altered != expected or json.loads(mutant.stdout) != result:
+        raise ValueError("V09: wrong first difference or side effect of last-tie mutation")
+    restored = run("/tmp/observed")
+    if restored.stdout != pristine.stdout or restored.stderr != baseline.stderr:
+        raise ValueError("V09: restoring strict tie priority changed the result or trace")
+    print(first, "(last-tie control, unchanged similarity, restored)")
 
 
 def check(path):
@@ -215,5 +320,6 @@ def check(path):
 if __name__ == "__main__":
     if sys.argv[1] == "--check":
         check(Path(sys.argv[2]))
+        check_zero_tie()
     else:
         instrument(Path(sys.argv[1]), Path(sys.argv[2]))

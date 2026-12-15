@@ -69,6 +69,10 @@ fn source_url(value: &str) -> bool {
     }
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     if authority.starts_with('[') {
+        // A link-local interface number has no portable meaning in a source locator.
+        if authority.contains('%') {
+            return false;
+        }
         return authority
             .strip_prefix('[')
             .and_then(|v| v.strip_suffix(']'))

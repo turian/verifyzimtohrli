@@ -326,6 +326,8 @@ fn require_https_for_mapping_and_both_assets_without_network_access() {
             "https:///path",
             "https://?no-host",
             "https://user@example.invalid/",
+            "https://[fe80::1%2]:443/audio",
+            "https://[fe80::1%252]/audio",
             "https://example.invalid:65536/",
             "https://example.invalid/with space",
         ] {

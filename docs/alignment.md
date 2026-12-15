@@ -51,11 +51,30 @@ in both orders. Exchanging the inputs changes the operands recorded at
 (1,1), so a repeated run in the original order cannot stand in for both.
 
 We check the complete path in the pristine and instrumented C++ probes.
-The trace check also requires the supplied values, the three successor
-costs and a zero winning margin. In each order we replace (2,1) with
-(1,2) in a separate copy of the trace. Both routes are structurally valid.
+The trace check also requires the supplied values, all incoming totals
+and prefix minima, the three successor costs and a zero winning margin.
+In each order we replace (2,1) with (1,2) in a separate copy of the
+trace. Both routes are structurally valid.
 We require rejection at the first different pair, path index 2, and
 recheck the original observations.
+
+## Can a different native walk give the same score?
+
+We supply three zero frames on each side. From (0,0) the diagonal costs
+zero and the other two successors cost $M$. From (1,1) all three cost
+zero. We require the pristine probe and the instrumented probe to return
+the diagonal path and the same similarity.
+
+In a separate process we set `V09_LAST_TIE=1` for the instrumented
+`--zero-tie` probe. This changes the [successor comparison](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L599-L617)
+from `<` to `<=` on the tiny grid. The last candidate now wins the tie.
+We require the first disagreement at path index 2, where (2,2) becomes
+(1,2). The final NSIM window must use that new pair. All costs, samples,
+moments, nonlinear terms, running sums and the returned similarity must
+stay equal. We then rerun the original comparison in a fresh process
+and require byte-identical output and trace. We keep the first
+disagreement in the private build log and exclude the altered run from
+the reference trace. A crash or a missing observation fails the control.
 
 ## Which other substitutions can we detect?
 
@@ -118,15 +137,23 @@ supplied costs to [0, 10¹⁰⁰] and aligned NSIM samples to [0, 10¹⁵].
 The scalar probe rejects empty grids. The native wrapper checks both
 empty-input orders at the public distance guard before entering DTW.
 
+For rectangular one-band inputs we supply zeros. We require 1×3 and 3×1
+paths to contain only the origin. On 2×3 and 3×2 we require exactly one
+move, to (1,1). We check all border cells, interior costs and successor
+comparisons against those predictions, including the absence of a move
+when the origin is already on an edge.
+
 The [reference build](../adapters/reference/build.sh) links the probe once
 against pristine objects and once against a [separately instrumented copy](../fixtures/alignment/trace.py).
 We pin the source hash, compare both probe outputs byte for byte, and
-check the ordered observations. For the 3×1 supplied spectrograms we
-record these JSON array fields in each private trace.
+check the ordered observations. For the supplied one-band spectrograms
+we record these JSON array fields in each private trace.
 
 | Tag | Fields after the tag |
 | --- | --- |
-| border | origin, remaining first row, remaining first column |
+| border | origin, remaining first row, remaining first column of a 3×3 grid |
+| rectangle | A length, B length, origin cost |
+| edge | i, j, cost of a non-origin rectangular border cell |
 | cost | i, j, A, B, powered delta, diagonal and two axial incoming totals, prefix minimum |
 | walk | i, j, diagonal and two axial successor costs, selected i, selected j, runner-up gap |
 | window | path index, i, j, step and band limits, A and B samples, means, variances, covariance |
@@ -137,7 +164,9 @@ We reconstruct incoming totals and nonlinear divisors from their native
 operands in the observer. The wrapper records the final similarities
 and raw distance. We alter one recorded winning coordinate, require the
 trace check to reject it, then check the original again. This control
-tests trace integrity. We still need [executable mutations](https://github.com/turian/verifyzimtohrli/issues/20)
+tests trace integrity. The separate executable control covers tie
+priority on one supplied grid. We still need the other
+[stage mutations](https://github.com/turian/verifyzimtohrli/issues/20)
 and a frozen [numerical policy](https://github.com/turian/verifyzimtohrli/issues/17)
 before qualifying implementations.
 

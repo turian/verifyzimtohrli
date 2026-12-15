@@ -28,6 +28,18 @@ jobs:
           version: "0.13.8"
           checksum: 5acfd9177cfecf0bf87578f059728215ccc884388988f55f7a65041b57387d91
           enable-cache: false
+      - name: Check the Ubuntu decoder before running the two-pass controls
+        working-directory: ${{ runner.temp }}
+        run: |
+          # Ubuntu 24.04 amd64. Check both the signed-index download and the executable.
+          sudo apt-get update -qq
+          apt-get download ffmpeg=7:6.1.1-3ubuntu5
+          mv ffmpeg_*.deb decoder.deb
+          echo '1a23baace5f2688a47e28119aedae6993cd638e6279a7227dfc52d9a337a1c17  decoder.deb' | sha256sum -c -
+          sudo apt-get install -qq -y --no-install-recommends ./decoder.deb
+          echo 'ed16af623947494a72e284b6eb8ff225f2da22b38b5d5069c2fd4b4ba3384e41  /usr/bin/ffmpeg' | sha256sum -c -
+          test "$(readlink -f "$(command -v ffmpeg)")" = /usr/bin/ffmpeg
+          ffmpeg -version
       - name: Check the software citation
         run: |
           curl -fsSL --retry 2 -o "$RUNNER_TEMP/cff.json" \
@@ -73,7 +85,6 @@ jobs:
           UV_PYTHON: 3.13.18
         run: |
           umask 077
-          command -v ffmpeg >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg; }
           (cd candidate && uv sync --locked --no-editable)
           cd "$RUNNER_TEMP"
           curl --proto '=https' -fsSL -o ODAQ.zip https://zenodo.org/api/records/10405774/files/ODAQ.zip/content
@@ -102,7 +113,7 @@ jobs:
           umask 077
           # Score the verified input under the runner user, without network access.
           # Neither successful output nor an unexpected traceback goes to the job log.
-          sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
+          sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups \
             --no-new-privs env -i HOME="$HOME" PATH="$PATH" OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 \
             candidate/.venv/bin/python -I candidate/benchmarks/odaq.py \
             "$RUNNER_TEMP/odaq" "$pin" "$RUNNER_TEMP/torch.json" \
@@ -124,7 +135,7 @@ jobs:
         if: inputs.full_odaq
         run: |
           umask 077
-          sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
+          sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups \
             --no-new-privs env -i HOME="$HOME" PATH="$PATH" OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 \
             candidate/.venv/bin/python -I candidate/tools/probe_resonator.py "$RUNNER_TEMP/zimt" \
             --difference "$RUNNER_TEMP/resonator-difference.json"

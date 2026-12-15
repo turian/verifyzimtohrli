@@ -1,0 +1,126 @@
+# How far can the two resonator states grow?
+
+We budget ten minutes for this [V17 study](https://github.com/turian/verifyzimtohrli/issues/22).
+We restrict the question to one zero-initialized resonator, its filtered input
+and the arithmetic of one update. We find an exact contraction in a weighted
+norm for the real recurrence. A two-sample example already distinguishes
+rounding each operation from rounding the exact result once.
+
+## What enters the state?
+
+We read [the pinned update](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.h#L67-L81)
+with $x_0=y_0=0$. We index the first input by $n=0$ and write
+
+$$
+x_{n+1}=a x_n+b y_n+u_n,\qquad y_{n+1}=y_n+x_{n+1}.
+$$
+
+We use the stored binary32 words as exact real coefficients. With
+$D=2^{29}$ we have $a=520865184/D$ (`3f785e2d`) and
+$b=-11861154/D$ (`bcb4fca2`). The assignments are linear in the old
+state and input in real arithmetic. The comment about nonlinearity does
+not identify a nonlinear operation in these assignments.
+
+For the [32-tap window](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.h#L333-L352)
+we take $u_n=\sum_{j=0}^{31} h_j w_{n+j}$ with $|w_k|\le 1$ and
+zero extension. The real dot product satisfies
+$|u_n|\le U=\sum_j |h_j|=8857943235/2^{36}$.
+We obtain the numerator by reading the `reso_kernel` words as in the
+[header-pinned probe](../fixtures/filter/trace.py), scaling their absolute
+values by $2^{36}$ and summing the 32 integers. This bound allows arbitrary
+windows individually. Overlapping windows constrain which sequences we
+can realize. We have not bounded the rounded SIMD reduction.
+[The caller](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L479-L496)
+adds the direct FIR result to the returned $x_{n+1}$ outside the feedback
+loop. We exclude the rotators, energy, loudness and pair scaling.
+
+## A real-arithmetic envelope
+
+Let $s=(x,y)^T$, $d=(1,1)^T$ and
+$M=\left(\begin{smallmatrix}a&b\\a&1+b\end{smallmatrix}\right)$.
+Then $s_{n+1}=Ms_n+d u_n$. We use
+
+$$
+Q(x,y)=a x^2+(1+b-a)xy-b y^2,\qquad \|s\|_Q=\sqrt{Q(x,y)}.
+$$
+
+The symmetric matrix of $Q$ has positive leading entry and determinant
+$\Delta=-ab-(1+b-a)^2/4$. Here $4D^2\Delta=24695071149007868>0$,
+so the square root defines a norm. Substitution gives $Q(Ms)=a Q(s)$
+and $Q(d)=1$. The [Rust check](../src/bin/resonator.rs) clears denominators
+and tests the first identity on $(1,0),(0,1),(1,1)$ in integer arithmetic.
+These evaluations determine the two square coefficients and the cross
+coefficient of the difference of the quadratic forms.
+
+Put $r=\sqrt a<1$. The triangle inequality gives
+$\|s_{n+1}\|_Q\le r\|s_n\|_Q+|u_n|$. Iteration from zero yields
+
+$$
+\|s_n\|_Q\le \sum_{j=0}^{n-1} r^{n-1-j}|u_j|
+\le U\frac{1-r^n}{1-r}.
+$$
+
+Completing the square bounds $|x|$ and $|y|$ by the norm times
+$\sqrt{-b/\Delta}$ and $\sqrt{a/\Delta}$ respectively. During $k$
+zero-input steps the norm decays by exactly $r^k$. Individual coordinates
+can grow during decay. Replacing only $a$ by $17/16$ keeps the corresponding
+form positive definite and makes $r>1$. After a nonzero impulse this
+control grows without bound in the real model.
+
+## A rounding witness and a remaining obligation
+
+We eliminate $x_n=y_n-y_{n-1}$ and independently carry $y_{-1}=y_0=0$ in
+binary64, evaluating $y_{n+1}=(1+a+b)y_n-a y_{n-1}+u_n$.
+For the [leading unit impulse](filter.md), $u_0=h_0$ (`bbf9d8ad`) and
+all later inputs vanish. The first update sets both states to $h_0$.
+Using the old $x$ in the second assignment would leave $y_1=0$.
+
+At sample 1, the exact value $y_2=(1+a+b)h_0=-8562543113343443/2^{59}$
+fits in binary64. Its nearest binary32 word is `bc735cb3`. Rounding
+each binary32 product and sum separately gives `bc735cb4`. We keep
+both predictions in the [test](../tests/resonator.rs). At later samples
+the binary64 recurrence itself can round. Its discrepancy from binary32
+is a diagnostic and supplies no acceptance tolerance.
+
+For a rounded trajectory with the same input, let $e_n$ be its state
+minus the real state. Let $\eta_n$ be the computed new $x$ minus the exact
+first assignment on the rounded old state, and $\zeta_n$ the computed
+new $y$ minus the exact sum of old $y$ and **computed** new $x$.
+Then $e_{n+1}=M e_n+d\eta_n+(0,\zeta_n)^T$, hence
+
+$$
+\|e_{n+1}\|_Q\le r\|e_n\|_Q+|\eta_n|+\sqrt{-b}\,|\zeta_n|.
+$$
+
+We leave open the uniform bounds on these residuals over reachable
+rounded states, including subnormals and contraction of multiply-adds.
+We have no Lean proof or axiom audit for this study. The missing formal
+step is to derive the norm inequality for the forced transition from
+positive definiteness and the quadratic identity, then iterate it over
+arbitrary finite input sequences. The integer checks cover the two fixed
+coefficient choices only.
+
+## How we reproduce the predictions
+
+On a build worker with the locked dependencies staged we run
+
+```sh
+cargo test --locked --offline --test resonator
+cargo run --locked --offline --bin resonator
+```
+
+We use 565 samples for `leading` and 1024 for each direct-input control.
+We hold $u=1/8$ throughout `sustained`, alternate its sign starting
+positive in `alternating`, and turn it off after 128 samples in `decay`.
+We apply it once followed by silence for `impulse` and `unstable`.
+The level is a dyadic value close to the single-window ceiling. We make
+no waveform realizability claim for these direct inputs.
+
+We hash little-endian binary32 inputs and interleaved post-update $(x,y)$
+words separately. We generated the test digests independently by rounding
+each product and addition with Python `struct.pack("<f", value)` and
+unpacking before the next operation. We report the first numerical
+difference after rounding the scalar prediction to binary32, and the
+largest absolute differences from the binary64 predictor with their first
+zero-based indices. These are model predictions. The [native observations](https://github.com/turian/verifyzimtohrli/issues/16)
+require separately paired pristine and instrumented runs.
