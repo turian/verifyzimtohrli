@@ -9,20 +9,29 @@ use std::{
     process::{Command, Output},
 };
 
-fn step(name: &str) -> String {
+fn step(command: &str) -> String {
     let workflow: Value =
         serde_yaml_ng::from_str(include_str!("../../.github/workflows/reference.yml")).unwrap();
     let job = &workflow["jobs"]["smoke"];
     assert_eq!(job["defaults"]["run"]["shell"], "bash");
-    job["steps"].as_array().unwrap().iter()
-        .find(|s| s["name"] == name).unwrap()["run"]
-        .as_str().unwrap().to_owned()
+    let mut scripts = job["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s["run"].as_str())
+        .filter(|body| body.contains(command));
+    let script = scripts.next().expect("missing hosted command");
+    assert!(scripts.next().is_none(), "ambiguous hosted command");
+    script.to_owned()
 }
 
 fn executable(name: &str) -> PathBuf {
     env::split_paths(&env::var_os("PATH").unwrap())
         .map(|dir| dir.join(name))
-        .find(|file| file.is_file()).unwrap().canonicalize().unwrap()
+        .find(|file| file.is_file())
+        .unwrap()
+        .canonicalize()
+        .unwrap()
 }
 
 fn run(root: &Path, script: &str, fault: &str) -> Output {
@@ -35,7 +44,8 @@ fn run(root: &Path, script: &str, fault: &str) -> Output {
         .env("GITHUB_WORKSPACE", env!("CARGO_MANIFEST_DIR"))
         .env("FAULT", fault)
         .current_dir(root)
-        .output().unwrap()
+        .output()
+        .unwrap()
 }
 
 fn quiet(out: Output, code: i32) {
@@ -56,7 +66,7 @@ fn staging(root: &Path, child: &Path) {
     fs::copy(child, root.join("bin/ffmpeg")).unwrap();
     fs::write(root.join("ODAQ.zip"), b"private-archive").unwrap();
 
-    let script = step("Stage both original archives on this worker only");
+    let script = step("--decoder-pin");
     let (pin, _) = script.split_once("python3 -I \"$importer\" ODAQ.zip").unwrap();
     quiet(run(root, pin, ""), 0);
     let digest = fs::read_to_string(root.join("decoder.sha256")).unwrap();
@@ -82,11 +92,15 @@ fn staging(root: &Path, child: &Path) {
 }
 
 fn native(root: &Path, child: &Path) {
-    let google = step("Check all full-length Google observations");
-    let variation = step("Repeat the sealed reference and change only the static vector target");
+    // Stop at the summary. Sealing a real build requires separate native evidence.
+    let marker = "google-summary.json";
+    let script = step(marker);
+    let last = script.lines().position(|line| line.contains(marker)).unwrap();
+    let google: String = script.split_inclusive('\n').take(last + 1).collect();
+    let variation = step("target/debug/odaq variation");
     fs::create_dir(root.join("zimt")).unwrap();
     fs::create_dir(root.join("odaq")).unwrap();
-    let (pin, scores, _) = study(root);
+    let (pin, scores, torch) = study(root);
     fs::rename(root.join("manifest"), root.join("odaq/manifest.json")).unwrap();
     fs::write(root.join("manifest.sha256"), &pin).unwrap();
     let path = root.join("zimt/odaq.json");
@@ -119,28 +133,32 @@ fn native(root: &Path, child: &Path) {
     let mut restored = run(root, &variation, "");
     restored.stdout = restored.stdout.strip_prefix(&failed.stdout[..]).unwrap().to_vec();
     assert_eq!(public_report(restored)["different_channels"], 0);
+    fs::write(root.join("torch.json"), torch.to_string()).unwrap();
 }
 
-fn torch(root: &Path, child: &Path) {
-    symlink(child, root.join("bin/sudo")).unwrap();
+fn crosscheck(root: &Path, child: &Path) {
+    fs::create_dir_all(root.join("candidate/.venv/bin")).unwrap();
+    symlink(child, root.join("candidate/.venv/bin/python")).unwrap();
     symlink(env!("CARGO_BIN_EXE_check_adapters"), root.join("target/debug/check_adapters")).unwrap();
-    fs::write(root.join("match.json"), json!({"wheel_sha256": "a".repeat(64)}).to_string()).unwrap();
-    let script = step("Check the same full trials on CPU and cross-check both rank statistics");
-    for (fault, message) in [
-        ("sudo", "Private Torch replay failed"),
-        ("", "Private Torch replay was not silent"),
-    ] {
-        let out = run(root, &script, fault);
-        assert_eq!(out.status.code(), Some(1));
-        assert!(out.stdout.is_empty());
-        assert_eq!(out.stderr, format!("Error: \"{message}\"\n").as_bytes());
-        for stream in ["stdout", "stderr"] {
-            let name = format!("torch-{stream}");
-            private_log(root, &name, &format!("private-sudo-{stream}"));
-            fs::remove_file(root.join(name)).unwrap();
-        }
-        assert!(!root.join("torch.json").exists());
+    // Control the observer protocol only. These canned values are not rank evidence.
+    for (profile, rho) in [("google", 0.5), ("torch", -0.5)] {
+        let summary = json!({
+            "profile": profile, "pairs": 210, "spearman_signed": rho, "spearman_abs": 0.5,
+        });
+        fs::write(root.join(format!("{profile}-summary.json")), summary.to_string()).unwrap();
     }
+    let marker = "target/debug/check_adapters crosscheck";
+    let script = step(marker);
+    let command = script.lines().find(|s| s.contains(marker)).unwrap();
+    let out = run(root, command, "python");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    assert_eq!(out.stderr, b"Private ODAQ cross-check failed\n");
+    assert_eq!(fs::read(root.join("observer-exit")).unwrap(), b"37");
+    let out = run(root, command, "");
+    assert!(out.status.success() && out.stderr.is_empty());
+    assert_eq!(out.stdout, b"google 210 complete stereo rows, signed and absolute rank checks passed\n\
+                             torch 210 complete stereo rows, signed and absolute rank checks passed\n");
 }
 
 #[test]
@@ -149,14 +167,17 @@ fn hosted_odaq_failures_keep_both_streams_private() {
     let root = scratch.0.join("private-canary");
     fs::create_dir_all(root.join("bin")).unwrap();
     fs::create_dir_all(root.join("target/debug")).unwrap();
-    for tool in ["cat", "cp", "cmp", "id"] {
+    for tool in ["cat", "cp", "cmp"] {
         symlink(executable(tool), root.join("bin").join(tool)).unwrap();
     }
     let child = root.join("child");
     assert!(Command::new("rustc")
         .args(["--edition=2024", "tests/support/odaq_child.rs", "-o"])
-        .arg(&child).status().unwrap().success());
+        .arg(&child)
+        .status()
+        .unwrap()
+        .success());
     staging(&root, &child);
     native(&root, &child);
-    torch(&root, &child);
+    crosscheck(&root, &child);
 }

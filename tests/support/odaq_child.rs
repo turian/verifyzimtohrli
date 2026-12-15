@@ -1,5 +1,5 @@
 //! Offline child processes for the hosted ODAQ diagnostics test.
-use std::{env, fs, io::Write, path::Path, process};
+use std::{env, fs, io::{Read, Write}, path::Path, process};
 
 fn main() {
     let args: Vec<_> = env::args().collect();
@@ -31,7 +31,20 @@ fn main() {
                 fs::copy(Path::new(&args[1]).join("odaq.json"), &args[4]).unwrap();
             }
         }
-        "sudo" => assert!(args.iter().any(|arg| arg.ends_with("/verify-wheel.py"))),
+        "python" => {
+            assert!(args[2].ends_with("observe_ranks.py"));
+            let mut input = String::new();
+            std::io::stdin().read_to_string(&mut input).unwrap();
+            assert!(!input.contains("private"));
+            eprintln!("private-observer-stderr");
+            if fault == name {
+                println!("private-observer-stdout");
+                fs::write("observer-exit", "37").unwrap();
+                process::exit(37);
+            }
+            println!("[0.5,-0.5]");
+            return;
+        }
         _ => panic!("unexpected child"),
     }
     println!("private-{name}-stdout");
