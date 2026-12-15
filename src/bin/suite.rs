@@ -1,5 +1,8 @@
 //! Report hosted checks for this checkout. Keep this file buildable with rustc alone.
+use std::io::Write;
 use std::process::{Command, ExitCode, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 const HELP: &str = "make test    Wait for the offline Rust and Lean checks on GitHub.
 make verify  Wait for those checks and the two native reference smoke tests.
@@ -46,6 +49,28 @@ fn wait(workflow: &str) -> Option<(i32, String)> {
         output.status.code()?,
         String::from_utf8(output.stdout).ok()?,
     ))
+}
+
+// Bakery owns CI polling. Dropping the sender stops the timer without a final sleep.
+fn with_heartbeat<T>(
+    interval: Duration,
+    work: impl FnOnce() -> T,
+    mut tick: impl FnMut(Duration) + Send,
+) -> T {
+    let start = Instant::now();
+    tick(start.elapsed());
+    std::thread::scope(|scope| {
+        let (done, timer) = mpsc::channel::<()>();
+        // A failed timer spawn must still let the wait run.
+        let _ = std::thread::Builder::new().spawn_scoped(scope, move || {
+            while let Err(mpsc::RecvTimeoutError::Timeout) = timer.recv_timeout(interval) {
+                tick(start.elapsed());
+            }
+        });
+        let result = work();
+        drop(done);
+        result
+    })
 }
 
 fn receipt_id<'a>(line: &'a str, code: i32, head: &str) -> Option<&'a str> {
@@ -151,6 +176,7 @@ fn report(
     mut run: impl FnMut(&str) -> Option<(i32, String)>,
     mut inspect: impl FnMut(&str, &str) -> Option<String>,
     mut emit: impl FnMut(&str),
+    mut progress: impl FnMut(&str) + Send,
 ) -> u8 {
     let Some(head) = snapshot() else {
         eprintln!("BLOCKED cannot identify a clean checkout");
@@ -158,9 +184,22 @@ fn report(
         return BLOCKED;
     };
     let mut code = BLOCKED;
+    let total = if target == "test" { 1 } else { 2 };
+    let mut completed = 0;
     for workflow in ["ci", "Native references"] {
         emit(&format!("Checking \"{workflow}\" at {head}"));
-        let Some((status, output)) = run(workflow) else {
+        let phase = format!("{completed}/{total} workflows completed | {workflow}");
+        let Some((status, output)) = with_heartbeat(
+            Duration::from_secs(30),
+            || run(workflow),
+            |elapsed| {
+                progress(&format!(
+                    "{phase} | waiting for {} | elapsed {}s | ETA unavailable",
+                    required(workflow).0,
+                    elapsed.as_secs()
+                ));
+            },
+        ) else {
             eprintln!("BLOCKED cannot read hosted checks with bakery ci-wait");
             break;
         };
@@ -170,6 +209,7 @@ fn report(
             break;
         };
         let checked = if status == 0 {
+            progress(&format!("{phase} | checking required steps"));
             inspect(workflow, id)
                 .map(|view| step_status(workflow, id, &head, &view))
                 .unwrap_or(BLOCKED)
@@ -179,6 +219,9 @@ fn report(
         if snapshot().as_deref() != Some(&head) {
             eprintln!("BLOCKED cannot confirm the same clean checkout after waiting");
             break;
+        }
+        if matches!(checked, 0 | FAIL) {
+            completed += 1;
         }
         if checked != status as u8 {
             code = checked;
@@ -192,6 +235,7 @@ fn report(
             break;
         }
     }
+    progress(&format!("{completed}/{total} workflows completed"));
     let label = LABELS[code as usize];
     emit(&format!("suite: {label} {code} target={target} sha={head}"));
     code
@@ -213,7 +257,17 @@ fn main() -> ExitCode {
             BLOCKED.into()
         }
         Some(target @ ("test" | "verify")) => {
-            report(target, clean_head, wait, details, |line| println!("{line}")).into()
+            report(
+                target,
+                clean_head,
+                wait,
+                details,
+                |line| println!("{line}"),
+                |line| {
+                    let _ = writeln!(std::io::stderr(), "{line}");
+                },
+            )
+            .into()
         }
         _ => {
             eprintln!("{HELP}");
@@ -248,17 +302,35 @@ mod tests {
     }
 
     #[test]
+    fn heartbeat_repeats_during_one_wait() {
+        let (send, receive) = mpsc::channel();
+        let mut ticks = 0;
+        let elapsed = with_heartbeat(
+            Duration::from_millis(1),
+            || receive.recv_timeout(Duration::from_secs(2)).unwrap(),
+            |elapsed| {
+                ticks += 1;
+                if ticks == 3 {
+                    send.send(elapsed).unwrap();
+                }
+            },
+        );
+        assert!(!elapsed.is_zero());
+    }
+
+    #[test]
     fn scope_and_result() {
-        for (target, status, run) in [
-            ("test", 0, "49481529276"),
-            ("verify", 0, "49481529357"),
-            ("verify", 1, "49481529276"),
-            ("verify", 2, "none"),
-            ("verify", 3, "49481529357"),
+        for (target, status, run, count) in [
+            ("test", 0, "49481529276", "1/1"),
+            ("verify", 0, "49481529357", "2/2"),
+            ("verify", 1, "49481529276", "1/2"),
+            ("verify", 2, "none", "1/2"),
+            ("verify", 3, "49481529357", "1/2"),
         ] {
             let label = LABELS[status as usize];
             let mut calls = vec![];
             let mut lines = vec![];
+            let mut progress = vec![];
             let run = if run == "none" {
                 run.into()
             } else {
@@ -278,12 +350,27 @@ mod tests {
                 },
                 finished,
                 |line| lines.push(line.to_owned()),
+                |line| progress.push(line.to_owned()),
             );
             assert_eq!(i32::from(code), status);
+            let total = if target == "test" { 1 } else { 2 };
+            let start = format!("0/{total} workflows completed | ci | waiting");
+            assert!(progress[0].starts_with(&start));
+            assert!(progress[0].contains("elapsed "));
+            assert!(progress[0].ends_with("s | ETA unavailable"));
+            assert_eq!(progress.last().unwrap(), &format!("{count} workflows completed"));
+            assert!(lines.iter().all(|line| !line.contains("workflows completed")));
+            assert_eq!(
+                progress.iter().any(|line| line.ends_with("checking required steps")),
+                status != 1
+            );
             if target == "test" || status == 1 {
                 assert_eq!(calls, ["ci"]);
             } else {
                 assert_eq!(calls, ["ci", "Native references"]);
+                assert!(progress.iter().any(|line| {
+                    line.starts_with("1/2 workflows completed | Native references | waiting")
+                }));
                 assert_eq!(lines[1], receipt("49481529276").trim_end());
             }
             assert_eq!(lines[lines.len() - 2], last);
@@ -320,6 +407,7 @@ mod tests {
                 |_| Some((status, output.clone())),
                 |_, _| panic!("invalid receipt reached the hosted lookup"),
                 |s| lines.push(s.to_owned()),
+                |_| {},
             );
             assert_eq!(code, BLOCKED);
             assert!(lines.iter().all(|s| !s.contains("PASS")));
@@ -363,6 +451,7 @@ mod tests {
                     }
                 },
                 |line| lines.push(line.to_owned()),
+                |_| {},
             );
             assert_eq!(code, expected);
             let label = LABELS[code as usize];
@@ -376,7 +465,7 @@ mod tests {
     #[test]
     fn reject_dirty_or_moved_head_and_missing_second_run() {
         assert_eq!(
-            report("verify", || None, |_| panic!("dirty checkout"), finished, |_| {}),
+            report("verify", || None, |_| panic!("dirty checkout"), finished, |_| {}, |_| {}),
             BLOCKED
         );
         let mut heads = [clean(), Some(OTHER.into())].into_iter();
@@ -386,7 +475,8 @@ mod tests {
                 || heads.next().unwrap(),
                 |_| Some((0, receipt("1"))),
                 finished,
-                |s| assert!(!s.contains("PASS"))
+                |s| assert!(!s.contains("PASS")),
+                |_| {},
             ),
             BLOCKED
         );
@@ -396,7 +486,8 @@ mod tests {
                 clean,
                 |name| (name == "ci").then(|| (0, receipt("1"))),
                 finished,
-                |s| assert!(!s.starts_with("suite: PASS"))
+                |s| assert!(!s.starts_with("suite: PASS")),
+                |_| {},
             ),
             BLOCKED
         );
