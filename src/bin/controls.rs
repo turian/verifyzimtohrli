@@ -1,7 +1,8 @@
 //! Independent recount of public synthetic-v1 Google and Torch channel scores.
 #![forbid(unsafe_code)]
 
-use serde::{Deserialize, Serialize};
+use serde::de::{Error, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Number, Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, env, fs, path::Path, process::ExitCode};
@@ -84,7 +85,31 @@ struct Environment {
     python: String,
     torch: String,
     cpu_dispatch: String,
+    #[serde(deserialize_with = "unique_modules")]
     module_sha256: BTreeMap<String, String>,
+}
+
+// A plain BTreeMap would silently retain the last value for a repeated name.
+fn unique_modules<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<String, String>, D::Error> {
+    struct Modules;
+    impl<'de> Visitor<'de> for Modules {
+        type Value = BTreeMap<String, String>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a unique hash for each installed module")
+        }
+
+        fn visit_map<M: MapAccess<'de>>(self, mut input: M) -> Result<Self::Value, M::Error> {
+            let mut modules = BTreeMap::new();
+            while let Some((key, value)) = input.next_entry()? {
+                if modules.insert(key, value).is_some() {
+                    return Err(M::Error::custom("duplicate module"));
+                }
+            }
+            Ok(modules)
+        }
+    }
+    d.deserialize_map(Modules)
 }
 
 #[derive(Deserialize)]
@@ -257,11 +282,37 @@ fn recount(native: &[Row], candidate: &[Row], pin: &str) -> Check<Comparison> {
     })
 }
 
+fn check_modules(modules: &BTreeMap<String, String>) -> Check<()> {
+    let encoded = serde_json::to_vec(modules).map_err(|_| "module encoding")?;
+    if sha(&encoded) != MODULES {
+        return Err("installed module hashes");
+    }
+    Ok(())
+}
+
+fn check_installed(dir: &Path) -> Check<()> {
+    let unreadable = "installed module files";
+    if !fs::symlink_metadata(dir).map_err(|_| unreadable)?.is_dir() {
+        return Err(unreadable);
+    }
+    let mut modules = BTreeMap::new();
+    for entry in fs::read_dir(dir).map_err(|_| unreadable)? {
+        let entry = entry.map_err(|_| unreadable)?;
+        let name = entry.file_name().into_string().map_err(|_| unreadable)?;
+        if !name.ends_with(".py") {
+            continue;
+        }
+        if !entry.file_type().map_err(|_| unreadable)?.is_file() {
+            return Err(unreadable);
+        }
+        modules.insert(name, sha(&fs::read(entry.path()).map_err(|_| unreadable)?));
+    }
+    check_modules(&modules)
+}
+
 fn read_candidate(path: &Path) -> Check<(Candidate, Vec<u8>)> {
     let data = fs::read(path).map_err(|_| "missing candidate rows")?;
     let cpu: Candidate = serde_json::from_slice(&data).map_err(|_| "candidate format")?;
-    let modules =
-        serde_json::to_vec(&cpu.environment.module_sha256).map_err(|_| "module hashes")?;
     if cpu.schema != "torch-cpu-controls-v1"
         || cpu.inventory_sha256 != INVENTORY
         || cpu.sample_rate != 48000
@@ -275,15 +326,21 @@ fn read_candidate(path: &Path) -> Check<(Candidate, Vec<u8>)> {
             cpu.environment.cpu_dispatch.as_str(),
             "NO AVX" | "DEFAULT" | "AVX" | "AVX2" | "AVX512"
         )
-        || sha(&modules) != MODULES
     {
         return Err("candidate profile or coverage");
     }
+    check_modules(&cpu.environment.module_sha256)?;
     Ok((cpu, data))
 }
 
 fn run() -> Check<(Value, bool)> {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    if let [mode, dir] = args.as_slice()
+        && mode == "check-installed"
+    {
+        check_installed(Path::new(dir))?;
+        return Ok((json!({"installed_modules_sha256": MODULES}), true));
+    }
     let [native, repeat, first, second] = args.as_slice() else {
         return Err("usage: controls NATIVE REPEAT CANDIDATE_FIRST CANDIDATE_SECOND");
     };

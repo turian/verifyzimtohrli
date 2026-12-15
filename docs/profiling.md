@@ -35,7 +35,7 @@ For a host build we link the same probe against that build’s objects with
 the corresponding flags instead. We keep the two configurations separate.
 
 On two Linux workers the portable medians were 50.14 and 48.61 ms. With
-host tuning we measured 24.80 and 24.92 ms (80.6 and 80.2 times real time).
+host tuning we measured 24.803 and 24.924 ms (80.6 and 80.2 times real time).
 Both virtual CPUs exposed Intel family 6 model 85. GCC 14.2.0 selected
 `cascadelake`. Both guests reported about 2.20 GHz. Their physical processor
 models and effective frequencies were unavailable. We ran one scoring
@@ -172,13 +172,22 @@ OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 \
   > "$OUT/functional.json"
 ```
 
-For the ten-second Python comparison we use `--case stress --batch 1`,
-one worker, `--channels 1` or `--channels 2`, one warmup and five repeats.
-We time the two stereo channels separately inside one pair. On the same
-four-vCPU allocation the portable build took 0.287 s mono and 0.586 s stereo.
-The host build took 0.167 s and 0.325 s. Our timed call excludes file input,
-setup and the first invocation. We cannot attribute the gap from the paper
-to clock frequency, Python overhead or any one change in the algorithm.
+For the [ten-second Python and CUDA trials](https://github.com/turian/torchzimtohrli/issues/89#issuecomment-7731569124)
+we used `--case stress --batch 1`, one worker, one or two channels,
+one warmup and three repeats. The portable build took 0.305 s mono and
+0.603 s stereo. The host build took 0.166 s and 0.336 s. We measured
+stereo by scoring the channels separately inside one pair. We exclude file
+input, setup and the first invocation. We cannot attribute the gap from
+the paper to clock frequency, Python overhead or a single algorithm change.
+
+On [the matched batch](https://github.com/turian/torchzimtohrli/issues/89#issuecomment-7731459786)
+we timed Google with host tuning on one and four workers (3.645 s and
+1.098 s). At [the measured Torch revision](https://github.com/turian/torchzimtohrli/tree/5fd588f44533256b16a28928c00f890d60b30374)
+we timed the same 14 eight-second stereo pairs on one NVIDIA L4 (85.279 s).
+The linked run records the input hashes, driver and individual durations.
+The [hosted CPU run](https://github.com/turian/verifyzimtohrli/actions/runs/49516954797/job/152446001687)
+also measured a median 18.494 ms for the two-second C++ program with the
+portable build on one AMD EPYC 9V45 vCPU. The 4.307 GHz reading is a snapshot.
 We track [replays on identified hardware](https://github.com/turian/verifyzimtohrli/issues/92).
 
 ## Interpret the records

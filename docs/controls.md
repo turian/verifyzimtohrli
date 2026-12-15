@@ -13,11 +13,23 @@ check](repeatability.md) on the Linux x86-64 worker. We use Google's
 [fixed revision](https://github.com/google/zimtohrli/tree/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94)
 with [the pinned build](../adapters/reference/pins.json) and static SSE2.
 We use one Torch CPU thread, Python 3.13.18 and Torch 2.14.1+cpu.
-The [launcher](../scripts/run_controls.sh) starts two fresh containers
+Before starting the scorer, the [launcher](../scripts/run_controls.sh)
+runs the following independent check on the host. We read the installed
+top-level Python files without importing the candidate. We reject a
+symlink in place of the package directory or a module file.
+
+```sh
+cargo run --locked --offline --bin controls -- check-installed \
+  candidate/.venv/lib/python3.13/site-packages/torchzimtohrli
+```
+
+We then start two fresh containers
 from the same digest-pinned `gcc:14.2.0-bookworm` image as the native
 stage. The interpreter, installed package and inputs are read-only. Each
-run has temporary storage, no network and no writable host mount. The
-host saves each receipt separately. The launcher records numeric CPU
+run has temporary storage, no network and no writable host mount.
+Inside each container we check that the inputs and interpreter configuration
+are readable, cannot be opened for append and that temporary storage is
+writable. The host saves each receipt separately. The launcher records numeric CPU
 family and model. The changed user space, including glibc, prevents us
 from attributing a difference from [earlier Ubuntu runs](https://github.com/turian/verifyzimtohrli/issues/17#issuecomment-7729565718)
 to CPU family alone.
@@ -40,7 +52,8 @@ channels of duplicated mono pairs. We recompute the `synthetic-scores-v1`
 digests and require the [observed Google digest](https://github.com/turian/verifyzimtohrli/issues/18#issuecomment-7727507983).
 
 We require matching Torch CPU dispatch labels from the x86 list in the
-[reader](../src/bin/controls.rs). We pin both installed module maps to
+[reader](../src/bin/controls.rs). We reject duplicate module names before
+hashing. We bind the host observation and both reported module maps to
 the [ten Python files](https://github.com/turian/torchzimtohrli/tree/2c9413c9c4509fd9ac7cf3a4c2fdb70988a77c00/src/torchzimtohrli)
 by hashing the compact JSON object of base names and lowercase file
 SHA-256 digests in sorted key order, without a trailing newline. We
@@ -69,11 +82,23 @@ different word with zero absolute and ULP error.
 
 We test a signed-zero change, a false claim of agreement and restoration
 in the [binary tests](../src/bin/controls.rs). The [CLI tests](../tests/controls.rs)
-use the Python [native receipt encoder](../adapters/reference/repeat.py)
-on dummy rows. We reject changed module hashes, unrecognized or changed
-dispatch, a stale receipt, reordered or duplicated channels, changed
-samples and fabricated native scores. We run both with
+require `python3` on the path for the [native receipt encoder](../adapters/reference/repeat.py)
+on dummy rows. We reject duplicate module names, exchanged file hashes,
+unrecognized or changed dispatch, a stale receipt, linked replay files,
+reordered or duplicated channels, changed samples and fabricated native
+scores. We run these with
 `cargo test --locked --offline --bin controls --test controls`.
+
+The launcher additionally runs `cargo test --locked --offline --test controls -- --ignored`
+after both fresh replays. This test requires the real native digest.
+We first require a successful recount. In a scratch copy of the second
+receipt we flip the low bit of the binary32 distance for `first-1`, channel
+zero, leaving its comparison stale. We require exit 1, both predicted
+words at that channel, exactly one changed channel and a maximum of one
+ULP. Separately we invert just the reported digest agreement and require
+exit 1 with zero changed channels. In both cases the first report must
+still match. Restoring the original second file bytes must reproduce the
+entire successful recount, including its file hashes.
 
 We rely on the workflow for process isolation, source selection and package
 installation. A receipt alone cannot prove how either scorer ran. We keep

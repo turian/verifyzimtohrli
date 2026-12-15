@@ -7,7 +7,9 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 use support::Scratch;
-use verifyzimtohrli::holdout::{Counts, Multiplicity, check_bundle, check_stage, read_pinned};
+use verifyzimtohrli::holdout::{
+    Counts, Multiplicity, Shortfall, check_bundle, check_stage, read_pinned, shortfall,
+};
 
 fn sha(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
@@ -195,10 +197,11 @@ fn check_counts_grants_and_leakage() {
             .contains("held_groups: 0")
     );
     plan["recordings"][0]["pairs"].as_array_mut().unwrap().pop();
+    let error = check(&dir.0, &plan, &grants).unwrap_err();
+    assert!(error.contains("insufficient inventory"), "{error}");
     assert!(
-        check(&dir.0, &plan, &grants)
-            .unwrap_err()
-            .contains("insufficient inventory")
+        error.contains("missing Shortfall { sources: 0, changed_pairs: 1, held_groups: 0 }"),
+        "{error}"
     );
 }
 
@@ -356,6 +359,72 @@ fn an_unselected_grant_can_link_exposure_and_splits() {
     }
     grants.as_array_mut().unwrap().pop();
     assert_eq!(check(&dir.0, &plan, &grants).unwrap(), baseline);
+}
+
+#[test]
+fn published_study_totals_cannot_supply_independent_confirmation() {
+    // ODAQ v1 plus BSU had 210 rated rows. Even treating all 194 distinct
+    // ordered PCM pairs as changed leaves only 22 references and no seal.
+    // https://github.com/turian/verifyzimtohrli/issues/6#issuecomment-7728879522
+    assert_eq!(
+        shortfall(22, 194, 0),
+        Shortfall {
+            sources: 10,
+            changed_pairs: 0,
+            held_groups: 1
+        }
+    );
+    // SASSEC had 14 identities among 182 distinct ordered pairs.
+    // https://github.com/turian/verifyzimtohrli/issues/6#issuecomment-7725892925
+    assert_eq!(
+        shortfall(14, 182 - 14, 0),
+        Shortfall {
+            sources: 18,
+            changed_pairs: 24,
+            held_groups: 1
+        }
+    );
+    assert_eq!(shortfall(32, 192, 1), Shortfall::default());
+}
+
+#[test]
+fn development_archive_pins_override_a_clear_label_on_either_side() {
+    let dir = Scratch::new();
+    let (plan, mut grants) = controls(&dir.0);
+    let baseline = check(&dir.0, &plan, &grants).unwrap();
+    // Change only a provenance field. No study files enter these controls.
+    let odaq = "ef9004e2bce5876c6c8b1f44e211d9d9f9400fb736b17ddc7a649b40a50cd025";
+    let sassec = "775de730c19f325043748a87db518d4385433238a5d5a9fd3b017efbc957d865";
+    let pilot = "badf4f6fc7a18904efe305892fd8303efea4e2d7ce31a0e21cfe10b1cc8da186";
+    for archive in [odaq, sassec, pilot] {
+        for field in [
+            "/0/reference/archive_sha256",
+            "/0/variants/1/estimate/archive_sha256",
+        ] {
+            let original = grants.pointer(field).unwrap().clone();
+            *grants.pointer_mut(field).unwrap() = json!(archive);
+            let error = check(&dir.0, &plan, &grants).unwrap_err();
+            assert!(
+                error.contains("documented development archive: recording-0"),
+                "{error}"
+            );
+            *grants.pointer_mut(field).unwrap() = original;
+            assert_eq!(check(&dir.0, &plan, &grants).unwrap(), baseline);
+        }
+    }
+
+    // The same archive remains eligible for development, outside the clear subset.
+    grants[1]["reference"]["archive_sha256"] = json!(odaq);
+    let counts = check(&dir.0, &plan, &grants).unwrap();
+    assert_eq!((counts.sources, counts.pairs), (32, 192));
+    assert_eq!(
+        (
+            counts.clear_development_sources,
+            counts.clear_development_pairs
+        ),
+        (30, 180)
+    );
+    assert_eq!((counts.held_groups, counts.held_pairs), (1, 5));
 }
 
 #[test]

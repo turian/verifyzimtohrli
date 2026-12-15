@@ -60,11 +60,25 @@ mod tests {
             let local = vec![1.0; (rows - 1) * (cols - 1)];
             let mut prefix = from_costs(rows, cols, &local).unwrap().prefix;
             assert!(valid_prefix(&prefix, rows, cols));
+            let last = prefix.pop().unwrap();
+            assert!(!valid_prefix(&prefix, rows, cols));
+            prefix.push(last.clone());
+            prefix.push(last);
+            assert!(!valid_prefix(&prefix, rows, cols));
+            prefix.truncate(rows);
+            assert!(valid_prefix(&prefix, rows, cols));
             for i in 0..rows {
+                let last = prefix[i].pop().unwrap();
+                assert!(!valid_prefix(&prefix, rows, cols));
+                prefix[i].extend([last, last]);
+                assert!(!valid_prefix(&prefix, rows, cols));
+                prefix[i].truncate(cols);
+                assert!(valid_prefix(&prefix, rows, cols));
                 for j in 0..cols {
                     let cost = prefix[i][j];
                     // A finite impostor can still exceed every ordinary cost.
                     for invalid in [
+                        f64::NAN,
                         f64::INFINITY,
                         if cost == f64::MAX { 1e100 } else { f64::MAX },
                     ] {

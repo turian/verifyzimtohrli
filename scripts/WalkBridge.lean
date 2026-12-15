@@ -12,8 +12,14 @@ private def firstDiff (expected actual : List Nat) : Option Nat :=
 private inductive Fault where
   | tie
   | stop
+  deriving BEq
 
-private def checkRow (a b bits : Nat) (line : String) : IO (Option Fault) := do
+private structure Mutation where
+  fault : Fault
+  row : String
+  reason : String
+
+private def checkRow (a b bits : Nat) (line : String) : IO (Option Mutation) := do
   let rows := a + 1
   let cols := b + 1
   let key := [rows, cols, bits]
@@ -39,10 +45,8 @@ private def checkRow (a b bits : Nat) (line : String) : IO (Option Fault) := do
       throw <| IO.userError "missing three-way tie at (1,1)"
   let expected := observation (runWalk grid a b (a + b) 0 0)
   let actual := fields.drop (3 + rows * cols)
-  let check : IO Unit := do
-    if let some k := firstDiff expected actual then
-      throw <| IO.userError s!"grid {key}, field {k}: Lean {expected}, Rust {actual}"
-  check
+  if let some k := firstDiff expected actual then
+    throw <| IO.userError s!"grid {key}, field {k}: Lean {expected}, Rust {actual}"
   -- The tie mutant preserves both the endpoint and length. The stop mutant
   -- changes both. Each observation includes internally consistent metadata.
   let control : Option (Fault × Nat × List (Nat × Nat)) := match key with
@@ -50,30 +54,67 @@ private def checkRow (a b bits : Nat) (line : String) : IO (Option Fault) := do
     | [1, 2, 0] => some (.stop, 0, [(0, 0), (0, 1)])
     | _ => none
   if let some (fault, index, mutant) := control then
-    unless firstDiff expected (observation mutant) == some index do
-      throw <| IO.userError s!"wrong mutation result at {key}"
-    check
-    return some fault
+    let changed := observation mutant
+    let row := String.intercalate " " ((key ++ ranks ++ changed).map toString)
+    return some ⟨fault, row, s!"grid {key}, field {index}: Lean {expected}, Rust {changed}"⟩
   return none
 
-def main (args : List String) : IO Unit := do
-  let [file] := args | throw <| IO.userError "usage: WalkBridge.lean WALKS.txt"
+private def readExport (file : System.FilePath) : IO (Array String × List (Nat × Mutation)) := do
   let lines ← IO.FS.lines file
   unless lines.size == 689 do
     throw <| IO.userError s!"expected 689 grids, got {lines.size}"
   let mut count := 0
-  let mut ties := 0
-  let mut stops := 0
+  let mut changes : List (Nat × Mutation) := []
   for a in [:4] do
     for b in [:4] do
       for bits in [:(2 ^ (a * b))] do
-        match ← checkRow a b bits lines[count]! with
-        | some .tie => ties := ties + 1
-        | some .stop => stops := stops + 1
-        | none => pure ()
+        if let some mutation ← checkRow a b bits lines[count]! then
+          changes := (count, mutation) :: changes
         count := count + 1
   unless count == lines.size do
     throw <| IO.userError "incomplete enumeration"
+  return (lines, changes)
+
+private def controlCounts (completed : List Fault) : IO (Nat × Nat) := do
+  let ties := completed.count .tie
+  let stops := completed.count .stop
   unless ties == 1 && stops == 1 do
     throw <| IO.userError s!"expected one tie and one stop control, got {ties} and {stops}"
+  return (ties, stops)
+
+private def requireRejection (action : IO α) (reason : String) : IO Unit := do
+  match ← action.toBaseIO with
+  | .ok _ => throw <| IO.userError s!"expected rejection: {reason}"
+  | .error err => unless err.toString == reason do throw err
+
+def main (args : List String) : IO Unit := do
+  let [file] := args | throw <| IO.userError "usage: WalkBridge.lean WALKS.txt"
+  let (lines, changes) ← readExport file
+  let count := lines.size
+  let original ← IO.FS.readBinFile file
+  let completed ← IO.FS.withTempDir fun dir => do
+    let copy := dir / "walks.txt"
+    let replay (index : Nat) (row reason : String) : IO Unit := do
+      let altered := lines.set! index row
+      IO.FS.writeFile copy (String.intercalate "\n" altered.toList ++ "\n")
+      requireRejection (readExport copy) reason
+      IO.FS.writeBinFile copy original
+      let (restored, _) ← readExport copy
+      unless restored == lines do throw <| IO.userError "changed rows after restoration"
+    -- The second row is the 1 × 2 grid. Ranks [0,0] satisfy the rank-count
+    -- rule, so only the independent sentinel guard catches this change.
+    let fields := (lines[1]!.splitOn " ").toArray
+    let badBorder := String.intercalate " " (fields.set! 4 "0").toList
+    replay 1 badBorder s!"wrong border rank at {[1, 2, 0]}, cell (0,1): 0"
+    let mut rejected : List Fault := []
+    for (index, mutation) in changes do
+      replay index mutation.row mutation.reason
+      rejected := mutation.fault :: rejected
+    return rejected
+  let (ties, stops) ← controlCounts completed
+  let rejection := "expected one tie and one stop control, got "
+  requireRejection (controlCounts (completed.erase .tie)) (rejection ++ "0 and 1")
+  requireRejection (controlCounts (completed.erase .stop)) (rejection ++ "1 and 0")
+  requireRejection (controlCounts (.tie :: completed)) (rejection ++ "2 and 1")
+  requireRejection (controlCounts (.stop :: completed)) (rejection ++ "1 and 2")
   IO.println s!"{count} ranked Rust grids agree with runWalk. Tie and stop controls rejected and restored. tie={ties}, stop={stops}."

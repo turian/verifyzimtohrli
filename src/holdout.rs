@@ -8,6 +8,14 @@ use std::fs;
 use std::io::{ErrorKind, Read};
 use std::path::Path;
 
+// Publicly documented development inputs. See docs/holdout.md for the
+// evidence behind each pin. A different archive still needs overlap review.
+const EXPOSED_ARCHIVES: [&str; 3] = [
+    "ef9004e2bce5876c6c8b1f44e211d9d9f9400fb736b17ddc7a649b40a50cd025", // ODAQ v1
+    "775de730c19f325043748a87db518d4385433238a5d5a9fd3b017efbc957d865", // SASSEC
+    "badf4f6fc7a18904efe305892fd8303efea4e2d7ce31a0e21cfe10b1cc8da186", // PACC-T pilot
+];
+
 fn check_hash(hash: sha2::digest::Output<Sha256>, expected: &str) -> Result<(), String> {
     let actual = format!("{hash:x}");
     if actual != expected {
@@ -132,6 +140,12 @@ struct Grant {
     variants: Vec<Variant>,
 }
 
+impl Grant {
+    fn assets(&self) -> impl Iterator<Item = &Asset> {
+        std::iter::once(&self.reference).chain(self.variants.iter().map(|v| &v.estimate))
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Recording {
@@ -232,6 +246,22 @@ pub struct Counts {
     pub changed_estimates: Multiplicity,
 }
 
+/// Necessary numerical minima only. Aggregate counts cannot establish admission.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Shortfall {
+    pub sources: usize,
+    pub changed_pairs: usize,
+    pub held_groups: usize,
+}
+
+pub fn shortfall(sources: usize, changed_pairs: usize, held_groups: usize) -> Shortfall {
+    Shortfall {
+        sources: 32usize.saturating_sub(sources),
+        changed_pairs: 192usize.saturating_sub(changed_pairs),
+        held_groups: 1usize.saturating_sub(held_groups),
+    }
+}
+
 // Hash each supplied file as well as the exact samples that will be scored.
 // The grant binds the pair to the reviewed transcription of the provider's mapping.
 fn check_original(root: &Path, sha: &str, extension: &str) -> Result<(), String> {
@@ -312,7 +342,7 @@ fn lineages(grants: &[Grant]) -> Vec<usize> {
         };
         link(("group", &g.group));
         link(("source", &g.source));
-        for asset in std::iter::once(&g.reference).chain(g.variants.iter().map(|v| &v.estimate)) {
+        for asset in g.assets() {
             link(("original", &asset.original_sha256));
             link(("staged", &asset.staged_sha256));
         }
@@ -328,7 +358,7 @@ pub fn check_stage(root: &Path, plan: &[u8], grants: &[u8]) -> Result<Counts, St
     }
     let grants: Vec<Grant> = serde_json::from_slice(grants).map_err(|e| format!("grants: {e}"))?;
     let mut approved = HashMap::new();
-    let mut exposed_groups = HashSet::new();
+    let mut exposed_groups = HashMap::new();
     let mut variant_ids = HashSet::new();
     for (g, group) in grants.iter().zip(lineages(&grants)) {
         if !g.reference.reviewed()
@@ -358,8 +388,14 @@ pub fn check_stage(root: &Path, plan: &[u8], grants: &[u8]) -> Result<Counts, St
                 return Err(format!("duplicate grant variant ID: {}", v.id));
             }
         }
-        if g.tuning_overlap != "clear" {
-            exposed_groups.insert(group);
+        if g.assets()
+            .any(|a| EXPOSED_ARCHIVES.contains(&a.archive_sha256.as_str()))
+        {
+            exposed_groups.insert(group, "documented development archive");
+        } else if g.tuning_overlap != "clear" {
+            exposed_groups
+                .entry(group)
+                .or_insert("uncleared tuning overlap");
         }
     }
 
@@ -408,9 +444,11 @@ pub fn check_stage(root: &Path, plan: &[u8], grants: &[u8]) -> Result<Counts, St
         {
             return Err(format!("incomplete recording: {}", g.source));
         }
-        let uncleared = exposed_groups.contains(&group);
-        if r.split == "holdout" && uncleared {
-            return Err(format!("uncleared tuning overlap: {}", g.source));
+        let exposure = exposed_groups.get(&group);
+        if r.split == "holdout"
+            && let Some(reason) = exposure
+        {
+            return Err(format!("{reason}: {}", g.source));
         }
         if mappings.insert(&g.mapping_sha256) {
             check_original(root, &g.mapping_sha256, "mapping")?;
@@ -483,7 +521,7 @@ pub fn check_stage(root: &Path, plan: &[u8], grants: &[u8]) -> Result<Counts, St
                 held.insert(group);
                 held_sources += 1;
                 held_pairs += changed;
-            } else if !uncleared {
+            } else if exposure.is_none() {
                 clear_development_sources += 1;
                 clear_development_pairs += changed;
             }
@@ -504,8 +542,11 @@ pub fn check_stage(root: &Path, plan: &[u8], grants: &[u8]) -> Result<Counts, St
         ordered_pairs: plan.ordered_pairs(),
         changed_estimates: plan.changed_estimates(),
     };
-    if counts.sources < 32 || counts.pairs < 192 || counts.held_groups == 0 {
-        return Err(format!("insufficient inventory: {counts:?}"));
+    let missing = shortfall(counts.sources, counts.pairs, counts.held_groups);
+    if missing != Shortfall::default() {
+        return Err(format!(
+            "insufficient inventory: {counts:?}, missing {missing:?}"
+        ));
     }
     if !mono || !stereo {
         return Err("need both mono and asymmetric stereo references".into());
