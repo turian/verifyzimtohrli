@@ -20,7 +20,7 @@ to the [listening benchmark](odaq.md).
 We can run [Native references](../.github/workflows/reference.yml) with
 `torch_controls` enabled and `full_odaq` disabled. We rebuild the native
 observations and check their repeatability before staging the
-[pinned Torch package](https://github.com/turian/torchzimtohrli/tree/5b5c3fb92dcda5988163187390eb6ed8ea4bea3c).
+[earlier pinned Torch package](https://github.com/turian/torchzimtohrli/tree/5b5c3fb92dcda5988163187390eb6ed8ea4bea3c).
 We run the installed public scorer offline from the worker’s temporary
 directory. We pass the inventory and the observed native rows so the
 [reader](https://github.com/turian/torchzimtohrli/blob/5b5c3fb92dcda5988163187390eb6ed8ea4bea3c/tools/replay_controls.py)
@@ -41,7 +41,7 @@ example pins the Git revision that contains the v1 inventory.
 
 ```sh
 prefix=$(mktemp -d)
-cargo install --git https://github.com/turian/verifyzimtohrli --rev 04f5aab9aaff19466d2b8d73171417bda2398503 --locked --bin synthetic --root "$prefix"
+cargo install --git https://github.com/turian/verifyzimtohrli --rev facf0614cd75501973aae43019e12c6a0846a05f --locked --bin synthetic --root "$prefix"
 "$prefix/bin/synthetic" check
 ```
 

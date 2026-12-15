@@ -12,7 +12,10 @@ already been evaluated upstream. We make no claim about unseen sources.
 ## Coordinate the pair
 
 We use `v0.9.0` in both repositories. We link the two GitHub Releases in
-both directions and identify the tested bytes by SHA-256. We keep one
+both directions and identify the tested bytes by SHA-256. The
+[PyPI workflow](https://github.com/turian/torchzimtohrli/blob/main/.github/workflows/publish.yml)
+requires the product tag, staged commit and Torch main to agree. We hold
+Torch main at the frozen revision through the download check. We keep one
 [freeze record](https://github.com/turian/torchzimtohrli/issues/25) for the
 product commit, manifest, sdist and wheel hashes. The
 [qualification record](https://github.com/turian/verifyzimtohrli/issues/9)
@@ -50,7 +53,8 @@ We run these checks from a clean merged checkout. Before tagging we match
 the version in the root Cargo package, its lock entry, the Lake package and
 the dated `CITATION.cff` to `0.9.0`. We keep Cargo publishing disabled.
 We distribute the Lean package through Lake and the Rust command from Git.
-This cycle has no verifier PyPI, crates.io or separate Reservoir upload.
+PyPI is for Torch. We track [crates.io readiness](https://github.com/turian/verifyzimtohrli/issues/206)
+separately. Lake consumers can use the Git revision before Reservoir indexing.
 
 ## Follow progress
 
@@ -196,7 +200,9 @@ test "$(git -C .lake/packages/verifyzimtohrli rev-parse HEAD)" = "$REF"
 lake build Consumer
 ```
 
-The generator checks 129 distinct synthetic inputs. The Lake consumer
+We copy `lean-toolchain` before resolving dependencies so Lake uses the
+same compiler without a restart. The generator checks 129 distinct input
+pairs and computes no scores. The Lake consumer
 checks that a separate project can import the model. We also download
 the GitHub source archive, unpack it on a fresh worker and repeat
 `cargo test --locked --workspace` and `lake build` there. We record those

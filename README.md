@@ -9,64 +9,64 @@ and [0.9.0 milestone](https://github.com/turian/verifyzimtohrli/milestone/1)
 define the remaining release checks. We have published development measurements.
 The exact 0.9.0 Torch wheel still awaits independent qualification.
 
+## Try the verifier
+
+For audio scoring, use [torchzimtohrli](https://github.com/turian/torchzimtohrli#score-a-batch).
+Here we check the inputs, decisions and scores independently.
+
+With Git and Rust 1.100.1, we can check the [synthetic inputs](docs/synthetic.md)
+from a clean directory without a local checkout.
+
+```sh
+cargo install --locked --git https://github.com/turian/verifyzimtohrli.git \
+  --rev facf0614cd75501973aae43019e12c6a0846a05f --bin synthetic --root ./install
+./install/bin/synthetic check
+```
+
+We expect `129 distinct synthetic inputs verified, scores UNMEASURED`.
+To see how equal scores can hide different paths, [replay a tie](docs/comparison.md#replay-a-tie).
+To use the proofs, [import the Lean model with Lake](docs/lean.md#use-the-model-in-another-project).
+
 ## How we check implementations
 
 We use Rust to [compare portable observations](docs/comparison.md) and
 Lean to [check progress, tie order and first-edge stopping](docs/lean.md). For 0.9.0 we require the same retained wheel on CPU and CUDA for
-[Google’s full ODAQ benchmark](docs/odaq.md). We pool ODAQ v1 and Ball State
-University ratings separately for each of 210 full-length trial rows. We compare 420 channel
-distances per device before stereo RMS. The 194 distinct ordered PCM pairs
+[Google’s full ODAQ benchmark](docs/odaq.md). For each of 210 full-length trial–file
+pairs we average 26 original and 16 Ball State University ratings. We compare
+420 channel distances per device before stereo RMS. The 194 distinct ordered PCM pairs
 cover 22 previously evaluated references. We defer [independent confirmation
 on unseen sources](docs/holdout.md) until after 0.9.0.
 
 We use the [129 synthetic pairs](docs/synthetic.md) only as diagnostic
 controls. They contribute zero benchmark pairs. An
 [isolated adapter](adapters/reference/README.md) stages two native builds
-and checks the inputs and loaded libraries. Use `make help` to list hosted
-checks and `make verify` to [follow progress](docs/release.md#follow-progress).
-`suite: PASS 0` leaves wheel qualification open.
-[The research guide](docs/omnibus.md) links the evidence and open work.
+and checks the inputs and loaded libraries. Readers can inspect [hosted checks](https://github.com/turian/verifyzimtohrli/actions).
+Maintainers use [`make verify`](docs/omnibus.md#working-in-this-checkout) with
+`bakery` and GitHub access. A passing suite leaves wheel qualification open.
 
 ## What we have tested
+
+In a [development replay](https://github.com/turian/verifyzimtohrli/issues/199#issuecomment-7749713438)
+with the [updated rotations](https://github.com/turian/torchzimtohrli/commit/bb2a01a44ea295bb8271d6e726771c8064f2f8d5),
+we recorded the 420 paths that Torch passed to its similarity calculation
+on each device. Each matched the path we recomputed from Google’s rescaled
+features on the same worker. Against that static SSE2 build, 60 CPU and 67 A100 channel
+distances differed. The maximum absolute difference was 5.96 × 10⁻⁸ on each
+device. Stereo ranks were unchanged. [Release tolerances](docs/budgets.md)
+remain open.
 
 | Profile | Test and result | Qualification limit |
 | --- | --- | --- |
 | Original forward on CPU | We replayed pinned Google C++ and the historical challenge wheel in isolated CPython 3.13.9 processes on hosted Ubuntu 24.04. [Native job](https://github.com/turian/verifyzimtohrli/actions/runs/49514288377/job/152436770534) | The challenge wheel is a proxy for the historical submission. |
-| Development Torch forward on CPU | Against Google, 87 of 420 channel distances differed over 210 full stereo ODAQ trials. The largest absolute difference was 8.34465 × 10⁻⁷ (rounded). [Paired CPU receipt](https://github.com/turian/verifyzimtohrli/issues/6#issuecomment-7728879522) | We cannot use this development result to set tolerances or qualify the release wheel. |
-| Development Torch forward on CUDA | On one NVIDIA L4, float32, all 28 synthetic channel paths matched CPU and 18 raw distances differed, with a maximum difference of 2.98023 × 10⁻⁷ (rounded). [CUDA 13.0 and Torch 2.14.1 receipt](https://github.com/turian/torchzimtohrli/issues/22#issuecomment-7727599518) | These controls contribute zero real benchmark pairs. Full-corpus CUDA parity remains unmeasured. |
+| Earlier Torch wheel on CPU | Against Google, 87 of 420 channel distances differed over 210 full stereo ODAQ trials. The largest absolute difference was 8.34465 × 10⁻⁷ (rounded). [Paired CPU receipt](https://github.com/turian/verifyzimtohrli/issues/6#issuecomment-7728879522) | We cannot use this development result to set tolerances or qualify the release wheel. |
+| Earlier synthetic CUDA check | On one NVIDIA L4, float32, all 28 synthetic channel paths matched CPU and 18 raw distances differed, with a maximum difference of 2.98023 × 10⁻⁷ (rounded). [CUDA 13.0 and Torch 2.14.1 receipt](https://github.com/turian/torchzimtohrli/issues/22#issuecomment-7727599518) | These controls contribute zero real benchmark pairs. |
 | Development Torch backward on CPU and L4 | A 96-sample directional derivative agreed with finite differences on both devices. Both 1,137-sample directions remained unresolved on each. [Case, environment and step results](https://github.com/turian/torchzimtohrli/issues/8#issuecomment-7730292674) | The verifier's [gradient reader](docs/gradient.md) still needs independently exported wheel operands. Training utility is unmeasured. |
 | Rust and Lean | We compared complete routes on 689 grids and checked one extracted Rust alignment step against its Lean specification. [Grid replay](https://github.com/turian/verifyzimtohrli/issues/10#issuecomment-7729415397) · [Pinned extraction run](https://github.com/turian/verifyzimtohrli/actions/runs/49514288474) | The proof covers the step under its ordering assumptions. Floating-point front ends and framework gradients remain outside it. |
 | Exact release wheel, CPU and CUDA | The [development archive check](https://github.com/turian/verifyzimtohrli/actions/runs/49507475923) accepts matching bytes and rejects a swapped archive. | Full ODAQ replay and short-window gradient regression checks on the retained wheel remain unmeasured. [Release runbook](docs/release.md) · [V20 criteria](https://github.com/turian/verifyzimtohrli/issues/9) |
 
-## Profiling against Google CPU
-
-We [time the same stereo batch](docs/profiling.md) through Google’s Python
-binding with one and four CPU workers and through PyTorch on CUDA.
-We include transfers in the GPU timing and distinguish the portable SSE2
-build from one compiled for the worker’s CPU. These synthetic timings
-measure execution cost. We evaluate [numerical agreement](docs/controls.md)
-and [listening trials](docs/odaq.md) separately.
-
-| Measurement | Elapsed time | Audio seconds per second |
-| --- | ---: | ---: |
-| [Google README](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/README.md#L87), one 2.5 GHz core | Unspecified | ≈70 |
-| [Paper, Table 2](https://arxiv.org/pdf/2509.26133#page=4), Python, 10 s, i9-9900K | 1.01 s | 9.9 |
-| Our runs of Google C++, 2 s mono tones, one thread | 24.803–24.924 ms | 80.2–80.6 |
-| Google C++ on one pinned Xeon vCPU, portable / v3 / v4 | 27.83 / 20.37 / 25.74 ms | 71.9 / 98.2 / 77.7 |
-| Google Python binding, 10 s mono, one worker | 0.165636 s | 60.4 |
-| Google Python binding, 14 × 8 s stereo, one / four workers | 3.645 / 1.098 s | 30.7 / 102.0 |
-| PyTorch on NVIDIA L4, same stereo batch | 85.279 s | 1.31 |
-
-We report warm wall-time medians. We compiled Google’s code for the worker
-CPU. The first two C++ runs and the Python single-pair tests exposed
-Intel family 6 model 85 and a 2.20 GHz snapshot. E2B exposed an Intel
-Xeon (family 6 model 106) reporting 2.60 GHz. We used separate static
-builds for its three [compiler targets](docs/profiling.md#the-same-workload-on-one-logical-cpu).
-The batch worker exposed four x86-64 virtual CPUs. Exact physical
-models and sustained clocks remain unknown. Comparing the host-tuned
-Google binding with PyTorch on the L4, two of 28 channel distances differed.
-The largest gap was 5.96 × 10⁻⁸. The published workloads
-and build settings are incomplete, so we cannot infer a speedup over either.
+For speed comparisons, see the [Torch timings](https://github.com/turian/torchzimtohrli#how-fast-is-scoring)
+and [Google CPU measurements](docs/profiling.md). We report timings on
+generated inputs separately from the listening study.
 
 ## Three sources, three questions
 
@@ -113,35 +113,7 @@ will accept portable results from other implementations as well.
 
 [Research guide](docs/omnibus.md) · [All issues](https://github.com/turian/verifyzimtohrli/issues) · [PyTorch roadmap](https://github.com/turian/torchzimtohrli/issues/1)
 
-## Read the sources together
-
-For a private audit we run [`./context --all`](context). It prints the reference
-material first, then the verifier under review, with explicit boundaries, the
-Git revision and file names. We can pipe stdout to `pbcopy` on macOS. The
-character count goes to stderr.
-
-We include every regular text file in the local Git HEAD archive with
-`--repo`. New paths and extensions appear automatically. We list the path
-and byte count for files containing a NUL byte or invalid UTF-8. We omit
-symlinks, uncommitted edits and untracked files. We can add individual
-references or use `--sources` for all of them.
-
-```sh
-./context --latex             # arXiv v1 TeX and bibliography
-./context --paper --core      # PDF text, zimtohrli.h and zimtohrli.cc
-./context --reference         # Google C++, Go, Python, build scripts and tests
-./context --repo --latex --core  # Full verifier and selected sources
-```
-
-We check equations in the TeX when PDF extraction loses an exponent. The
-Google selection includes Markdown and Python cells from both notebooks.
-We omit saved cell outputs, figures, audio and external dependencies.
-
-We compile the reader on first use with Make and the pinned Rust compiler.
-We use Git, curl, tar, jq, shasum and, for PDF text, Poppler’s `pdftotext`. We check
-SHA-256 on every read and cache downloads in `$XDG_CACHE_HOME/verifyzimtohrli`
-(default `~/.cache/verifyzimtohrli`). We keep the output local and
-respect each source’s terms.
+For a local audit we can [read the paper, reference and verifier together](docs/omnibus.md#read-the-sources-together).
 
 ## Citation and license
 

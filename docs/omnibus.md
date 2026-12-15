@@ -58,6 +58,36 @@ on hosted workers. We leave deployment disabled.
 | First disagreement | [Portable records](schema.md), [alignment witnesses](alignment.md) and [comparison CLI](comparison.md) |
 | Coverage | [Synthetic inputs](synthetic.md), [ODAQ listening trials](odaq.md), [paired differences](odaq-comparison.md), [post-release confirmation inventory](holdout.md) and [gradient protocol](gradient.md) |
 
+## Read the sources together
+
+For a private audit we run [`./context --all`](../context). It prints the reference
+material first, then the verifier under review, with explicit boundaries, the
+Git revision and file names. We can pipe stdout to `pbcopy` on macOS. The
+character count goes to stderr.
+
+We include every regular text file in the local Git HEAD archive with
+`--repo`. New paths and extensions appear automatically. We list the path
+and byte count for files containing a NUL byte or invalid UTF-8. We omit
+symlinks, uncommitted edits and untracked files. We can add individual
+references or use `--sources` for all of them.
+
+```sh
+./context --latex             # arXiv v1 TeX and bibliography
+./context --paper --core      # PDF text, zimtohrli.h and zimtohrli.cc
+./context --reference         # Google C++, Go, Python, build scripts and tests
+./context --repo --latex --core  # Full verifier and selected sources
+```
+
+We check equations in the TeX when PDF extraction loses an exponent. The
+Google selection includes Markdown and Python cells from both notebooks.
+We omit saved cell outputs, figures, audio and external dependencies.
+
+We compile the reader on first use with Make and the pinned Rust compiler.
+We use Git, curl, tar, jq, shasum and, for PDF text, Poppler’s `pdftotext`. We check
+SHA-256 on every read and cache downloads in `$XDG_CACHE_HOME/verifyzimtohrli`
+(default `~/.cache/verifyzimtohrli`). We keep the output local and
+respect each source’s terms.
+
 ## Independent statement check
 
 We [review one proof from the statement to the executable control](proof-review.md).

@@ -153,3 +153,30 @@ with `#eval IO.println` claiming the proof has no axiom dependencies.
 We require rejection for the message location even though the text
 matches the report format. A compiler error fails either control.
 We then recheck the unchanged reports.
+
+## Use the model in another project
+
+We tested this preview from an empty directory with Lean 4.36.0, Lake and Git.
+We pin the consumer toolchain before resolving the dependency.
+
+```sh
+echo leanprover/lean4:v4.36.0 > lean-toolchain
+cat > lakefile.toml <<'EOF'
+name = "consumer"
+
+[[require]]
+name = "verifyzimtohrli"
+git = "https://github.com/turian/verifyzimtohrli.git"
+rev = "facf0614cd75501973aae43019e12c6a0846a05f"
+
+[[lean_lib]]
+name = "Consumer"
+EOF
+printf '%s\n' 'import VerifyZimtohrli' '#check VerifyZimtohrli.choose' > Consumer.lean
+lake update
+lake build Consumer
+```
+
+We expect Lean to print the type of `VerifyZimtohrli.choose`. This checks the
+import. The [proof review](proof-review.md) separately checks the statements
+and their assumptions.
