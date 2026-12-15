@@ -137,7 +137,23 @@ def hosted_gate(ref, gate, selected_id=None):
     return "PASS", link
 
 
-def check(ref, run_id, suite_only, tag=None):
+def cpu_controls(ref, directory, wheel, digest):
+    if git("rev-parse", "HEAD") != ref:
+        return "BLOCKED"
+    result = subprocess.run([ROOT / "target/debug/controls", "check-replay", directory,
+                             ref, wheel, digest], capture_output=True, timeout=30)
+    if result.returncode not in (0, 1):
+        return "BLOCKED"
+    evidence = json.loads(result.stdout)
+    expected = {"verifier": ref, "wheel_sha256": wheel, "receipt_sha256": digest,
+                "cpu_controls": "FAIL" if result.returncode else "MATCH",
+                "qualification": "UNMEASURED", "benchmark_pairs": 0}
+    if not isinstance(evidence, dict) or not expected.items() <= evidence.items():
+        return "BLOCKED"
+    return evidence["cpu_controls"]
+
+
+def check(ref, run_id, suite_only, tag=None, cpu_replay=None):
     # Follow make verify in order. No suite result is a wheel measurement.
     stage = "tag"
     try:
@@ -152,6 +168,14 @@ def check(ref, run_id, suite_only, tag=None):
             print(f"{stage} {verdict} {evidence} ref={source}")
             if verdict != "PASS":
                 return verdict, stage
+        if cpu_replay:
+            stage = "V20-CPU-controls"
+            result = cpu_controls(ref, *cpu_replay)
+            print(f"Installed CPU controls {result} benchmark_pairs=0")
+            if result != "MATCH":
+                return result, stage
+            print(f"Both-device ODAQ, CUDA controls and other release evidence remain outstanding. {V20}")
+            return "BLOCKED", "V20-qualification"
     except TagError as exc:
         print(f"Tag replay blocked. {exc}", file=sys.stderr)
         return "BLOCKED", stage
@@ -160,7 +184,7 @@ def check(ref, run_id, suite_only, tag=None):
         return "BLOCKED", stage
     if suite_only:
         return "PASS", "complete"
-    print(f"Exact-wheel V20 BLOCKED. The suite has no installed-wheel qualification receipt reader. Resume at {V20}")
+    print(f"Exact-wheel V20 BLOCKED. Missing installed-wheel evidence. Resume at {V20}")
     return "BLOCKED", "V20"
 
 
@@ -169,12 +193,15 @@ def main(argv=None):
     parser.add_argument("--ref", required=True, help="full merged verifier commit")
     parser.add_argument("--run", type=int, help="pin the main ci.yml push run ID")
     parser.add_argument("--tag", help="also replay the clean local suite tag and its applicable extraction")
-    parser.add_argument("--suite-only", action="store_true", help="report shared correctness CI only")
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--cpu-replay", nargs=3, metavar=("DIR", "WHEEL_SHA256", "REPLAY_SHA256"),
+                       help="recount independently pinned installed CPU controls only")
+    scope.add_argument("--suite-only", action="store_true", help="report shared correctness CI only")
     args = parser.parse_args(argv)
     if not re.fullmatch("[0-9a-f]{40}", args.ref):
         parser.error("--ref requires a full lowercase commit SHA")
-    status, stage = check(args.ref, args.run, args.suite_only, args.tag)
-    scope = "exact-wheel" if stage == "V20" else "suite-tag" if args.tag is not None else "suite-ci"
+    status, stage = check(args.ref, args.run, args.suite_only, args.tag, args.cpu_replay)
+    scope = "exact-wheel" if stage.startswith("V20") else "suite-tag" if args.tag is not None else "suite-ci"
     print(f"{scope} {status} {CODES[status]} ref={args.ref} stage={stage} wheel=UNMEASURED")
     return CODES[status]
 
