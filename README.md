@@ -12,8 +12,9 @@ verification results yet.
 ## How we check implementations
 
 We use Rust to [compare portable observations](docs/comparison.md) and
-Lean to [check a discrete choice rule](VerifyZimtohrli.lean). We generate
-[129 synthetic pairs](docs/synthetic.md) from pinned recipes. An
+Lean to [check a discrete choice rule](VerifyZimtohrli.lean). We plan to benchmark on [at least 192 real-audio pairs from 32 or more
+recordings](docs/holdout.md). We use the [129 synthetic pairs](docs/synthetic.md)
+only as diagnostic controls. They contribute zero benchmark pairs. An
 [isolated adapter](adapters/reference/README.md) stages two native builds
 and checks the inputs and loaded libraries. Use `make help` for the hosted
 checks. [The research guide](docs/omnibus.md) links the evidence and open work.

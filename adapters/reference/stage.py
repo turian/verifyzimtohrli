@@ -3,11 +3,11 @@
 import hashlib
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parents[1]
 PINS = json.loads((HERE / "pins.json").read_text())
 PYTHON = "/stage/python/bin/python3.13"
 
@@ -68,7 +68,29 @@ def stage(directory):
                 raise SystemExit(f"{name}: tar exited {unpacked.returncode}")
 
 
+def diagnostic(log):
+    """Only disclose known adapter locations, exception types and profile labels."""
+    text = log.read_text(errors="replace")
+    frames = re.findall(
+        r'File "/(?:adapter|alignment)/(stage|observe|trace)\.py", line ([0-9]{1,4})\b', text
+    )
+    types = re.findall(
+        r"^(IndexError|KeyError|TypeError|ValueError|FileNotFoundError|PermissionError|"
+        r"ModuleNotFoundError|ImportError|RuntimeError|OSError|StopIteration|SyntaxError|"
+        r"subprocess\.CalledProcessError|json\.decoder\.JSONDecodeError):",
+        text,
+        re.MULTILINE,
+    )
+    profiles = re.findall(
+        r"^(?:ValueError|RuntimeError): (challenge_era|google_latest):", text, re.MULTILINE
+    )
+    labels = [f"{module}.py line {number}" for module, number in frames[-4:]]
+    return ", ".join(labels + types[-2:] + profiles[-1:]) or "no adapter traceback"
+
+
 def container(directory, build, fixtures=None):
+    # Only the host has a checkout. In the container this module lives at /adapter.
+    root = HERE.parents[1]
     # Expose only inputs to the job, never the checkout's .git or host credentials.
     command = [
         "docker",
@@ -94,9 +116,9 @@ def container(directory, build, fixtures=None):
     if build:
         command += [
             "-v",
-            f"{ROOT / 'provenance/source.json'}:/source.json:ro",
+            f"{root / 'provenance/source.json'}:/source.json:ro",
             "-v",
-            f"{ROOT / 'fixtures/alignment'}:/alignment:ro",
+            f"{root / 'fixtures/alignment'}:/alignment:ro",
             "-e",
             "CXXFLAGS=" + PINS["cxxflags"],
         ]
@@ -105,7 +127,7 @@ def container(directory, build, fixtures=None):
     if fixtures:
         command += [
             "-v",
-            f"{ROOT / 'fixtures/synthetic/v1.json'}:/inventory.json:ro",
+            f"{root / 'fixtures/synthetic/v1.json'}:/inventory.json:ro",
             "-v",
             f"{fixtures}:/fixtures:ro",
         ]
@@ -141,7 +163,8 @@ if __name__ == "__main__":
                 if location.is_file()
                 else "container startup"
             )
-            raise SystemExit(f"Native build failed at {step}, see private build.log")
+            detail = diagnostic(root / "build.log")
+            raise SystemExit(f"Native build failed at {step} ({detail}), see private build.log")
         print("Native build and alignment controls passed")
     cases = args.fixtures.resolve(strict=True) if args.fixtures else None
     with (root / "observe.log").open("wb") as log:
@@ -152,7 +175,8 @@ if __name__ == "__main__":
             check=False,
         )
     if result.returncode:
-        raise SystemExit("offline scoring failed, see private observe.log")
+        detail = diagnostic(root / "observe.log")
+        raise SystemExit(f"Offline scoring failed ({detail}), see private observe.log")
     output = root / ("fixtures.json" if cases else "smoke.json")
     report = json.loads(result.stdout)
     output.write_bytes(result.stdout)

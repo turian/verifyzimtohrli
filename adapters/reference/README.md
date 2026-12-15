@@ -50,7 +50,8 @@ source. Google and challenge results can legitimately differ.
 
 The private `native-smoke-v1` reports contain build and platform details,
 loaded file hashes, exit status and one record per ordered pair and channel.
-We print only status, counts and digests. Hosted workers discard the reports
+We print status, counts and digests. For a failure we can also report adapter
+line numbers, exception classes and the affected profile. Hosted workers discard the reports
 and private diagnostics after the job. An authorized worker can retain the
 directory privately under the [permissions inventory](../../docs/permissions.md).
 These observations do not freeze numerical tolerances or qualify a candidate.
