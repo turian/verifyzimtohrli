@@ -51,7 +51,21 @@ source. Google and challenge results can legitimately differ.
 The private `native-smoke-v1` reports contain build and platform details,
 loaded file hashes, exit status and one record per ordered pair and channel.
 We print status, counts and digests. For a failure we can also report adapter
-line numbers, exception classes and the affected profile. Hosted workers discard the reports
+line numbers, exception classes and the affected profile. For trace failures
+we distinguish `alignment/trace.py` and `filter/trace.py` and report known
+operand names. We keep observed words and exception messages in the private
+log. The [offline controls](../../docs/dispatch.md) cover these diagnostics
+and substitutions in the sealed build. Hosted workers discard the reports
 and private diagnostics after the job. An authorized worker can retain the
 directory privately under the [permissions inventory](../../docs/permissions.md).
 These observations do not freeze numerical tolerances or qualify a candidate.
+
+
+## Which Python versions do we exercise?
+
+We run the offline ODAQ parsing, receipt and dispatch controls with CPython
+3.11.18, 3.12.16, 3.13.18, 3.14.10 and 3.15.2 in one
+[hosted job](../../.github/workflows/reference.yml). We compile the native
+references once and preserve their separate CPython 3.13.9 ABI. Passing
+the portable checks does not establish support for loading the original
+binary extensions on another interpreter.

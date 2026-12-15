@@ -69,13 +69,15 @@ def stage(directory):
 
 
 def diagnostic(log):
-    """Only disclose known adapter locations, exception types and profile labels."""
+    """Keep observed words and free-form exception messages in the private log."""
     text = log.read_text(errors="replace")
     frames = re.findall(
-        r'File "/(?:adapter|alignment|filter)/(stage|observe|trace|dispatch)\.py", line ([0-9]{1,4})\b', text
+        r'File "/(?:adapter/(stage|observe|dispatch)|((?:alignment|filter)/trace))'
+        r'\.py", line ([0-9]{1,4})\b',
+        text,
     )
     types = re.findall(
-        r"^(IndexError|KeyError|TypeError|ValueError|FileNotFoundError|PermissionError|"
+        r"^(IndexError|KeyError|TypeError|ValueError|WalkMismatch|FileNotFoundError|PermissionError|"
         r"ModuleNotFoundError|ImportError|RuntimeError|OSError|StopIteration|SyntaxError|"
         r"subprocess\.CalledProcessError|json\.decoder\.JSONDecodeError):",
         text,
@@ -84,7 +86,19 @@ def diagnostic(log):
     profiles = re.findall(
         r"^(?:ValueError|RuntimeError): (challenge_era|google_latest):", text, re.MULTILINE
     )
-    labels = [f"{module}.py line {number}" for module, number in frames[-4:]]
+    labels = [f"{module or trace}.py line {line}" for module, trace, line in frames[-4:]]
+    # Accept only known field names and never copy an observation or array index.
+    fields = re.findall(
+        r"^ValueError: (?:V0[79]: operand |(?:silence|leading|delayed|negative|final) )"
+        r"(A|B|mean_A|mean_B|var_A|var_B|covariance|structure_ratio|structure_clamped|"
+        r"frames|sample|first|last|reso_fir|linear_fir|x_before|y_before|x_after|y_after|drive|weight|"
+        r"frequency_hz|bandwidth_hz|decay|gain|step_re|step_im|initial_re|initial_im|"
+        r"before_re|before_im|after_re|after_im)(?:\[[0-9]+\])?:",
+        text,
+        re.MULTILINE,
+    )
+    if fields:
+        labels.append(f"operand {fields[-1]}")
     return ", ".join(labels + types[-2:] + profiles[-1:]) or "no adapter traceback"
 
 

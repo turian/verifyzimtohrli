@@ -26,16 +26,41 @@ contribution in one run of the unit impulse at 31. The first drive must
 differ at sample 0, the completed frames must change, and restoring the
 original calculation must reproduce the full trace and frames.
 
+### Does the sign of zero matter?
+
+We compare the drive equations by exact numerical equality. For silence,
+we flip just the sign bit of the first zero drive sample in a copy of
+the trace. We require the same numerical result and retain the changed
+word. Replacing that sample with the smallest positive normal binary32
+value must fail at sample 0. We then check the original trace again.
+
+We compare complete frames and split traces byte for byte. To test the
+frame comparison independently of how silence maps to dB, we construct
+two copies of the full output with $+0$ and $-0$ at the same coordinate.
+We require rejection, then restore the sign and require agreement. The
+phasor comparison also distinguishes both zero words.
+
 ## Can equal frames hide different phasors?
 
 We capture all 128 bands at [initialization](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L421-L442)
 and immediately before and after the first [renormalization](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L185-L197).
-We recompute center frequencies and bandwidths from the pinned table,
-then derive each gain $g$ from the observed decay. We take the complex
-rotation step $c+is$ from the constructor. Starting at $(g,0)$, we replay
-564 rotations $(x,y) \mapsto (cx-sy,cy+sx)$. We check both coordinates
-before and after scaling by $g/\sqrt{x^2+y^2}$. We round each operation
-to binary32 and compare words exactly for the [static SSE2 build](dispatch.md).
+We predict each constructor word from the [pinned frequency table](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.h#L84-L110)
+before reading any observations. For each center frequency we subtract the
+two adjacent geometric means to obtain its bandwidth $b$. We compute
+$0.9996073584827937^{0.73227703638356523 b}$ in binary64 and round once to
+binary32 for the decay. We use this decay to derive the gain $g$. We round
+$2\pi/48000$ to binary32 before multiplying by the center frequency and
+evaluate the rotation step $c+is$ with the system math library's `cosf`
+and negated `sinf`. This checks the constructor independently of its outputs.
+The two computations share the pinned build's math library.
+
+Starting at $(g,0)$, we replay 564 rotations
+$(x,y) \mapsto (cx-sy,cy+sx)$. We check both coordinates before and after
+scaling by $g/\sqrt{x^2+y^2}$. We round each recurrence operation to
+binary32 and compare words exactly for the [static SSE2 build](dispatch.md).
+In separate copies of the first band we change the low bit of the decay,
+real step and imaginary step. Each fault must first appear at the changed
+operand. We then recheck the original words.
 
 We repeat the delayed impulse with renormalization disabled. Only sample
 564 remains after the boundary. Its phasor enters the first accumulator
@@ -62,9 +87,9 @@ with binary32 words in `phasors.fields` order. The `before` and `after`
 components bracket the call between samples 563 and 564. The control
 records the first differing field and band, both words and the frame hash.
 
-We observe the decay and rotation constants directly. We have no independent
-check of their transcendental functions here. Per-update phasors, accumulator
-states, energy partitions, later boundaries, pair scaling and the opaque
-challenge extension remain unmeasured by this probe. [V07](https://github.com/turian/verifyzimtohrli/issues/5)
+We record the three changed constructor words and their predictions in
+`phasors.constant_controls`. Per-update phasors, accumulator states, energy
+partitions, later boundaries, pair scaling and the opaque challenge extension
+remain unmeasured by this probe. [V07](https://github.com/turian/verifyzimtohrli/issues/5)
 and [V08](https://github.com/turian/verifyzimtohrli/issues/16) track the
 remaining inputs and observations.

@@ -3,6 +3,7 @@
 import hashlib
 import json
 import math
+import os
 import struct
 import sys
 from pathlib import Path
@@ -12,6 +13,13 @@ ROOT = HERE.parents[1]
 INVENTORY = ROOT / "fixtures/synthetic/v1.json"
 INVENTORY_SHA256 = "bfb6fba02f9cb89e24056236aeb1bb56ff3b5e3b26c291d0da29339f16042bee"
 SCORE_VERSION = "synthetic-scores-v1"
+# Native observations recorded in https://github.com/turian/verifyzimtohrli/issues/18
+BASELINE_REVISION = "217f45e2ec3a92c26873258f1630d1dab09da94d"
+BASELINE_PINS = "7f12c0fd3b9bf14eaaae0ff978efc3b729d3a170fb9456ca1970e4314c42cc9e"
+BASELINE_SCORES = {
+    "challenge_era": "1e9758ebb25c78dbb0564ee24d1f876c93a8ec5201ea6ab5288542c63a9cbb24",
+    "google_latest": "570a4b78aec9c0845194a13c75705f237cf953e69531d3c2b7e9f1d15e0974be",
+}
 # (scored channels, unsupported channels)
 COVERAGE = {"challenge_era": (88, 66), "google_latest": (154, 0)}
 PROFILES = tuple(COVERAGE)
@@ -163,6 +171,26 @@ def score_digest(profile, rows):
     return hashlib.sha256(json.dumps(payload, separators=(",", ":")).encode("ascii")).hexdigest()
 
 
+def baseline_scope(report, runner):
+    # metadata() already checks the ABI, compiler, dispatch, libraries and sample format.
+    return (
+        runner.get("GITHUB_ACTIONS") == "true"
+        and runner.get("RUNNER_OS") == "Linux"
+        and runner.get("RUNNER_ARCH") == "X64"
+        and report["os"].startswith("Linux-")
+        and digest(HERE / "pins.json") == BASELINE_PINS
+        and SCORE_VERSION == "synthetic-scores-v1"
+    )
+
+
+def cross_run(observed, supported, expected=BASELINE_SCORES):
+    require(set(observed) == set(expected) == set(PROFILES), "cross-run profiles")
+    if not supported:
+        return {"status": "UNSUPPORTED", "reason": "outside baseline configuration"}
+    changed = [p for p in PROFILES if observed[p] != expected[p]]
+    return {"status": "MISMATCH" if changed else "MATCH", "changed_profiles": changed}
+
+
 def compare(first, second, expected, rows):
     summary = {"schema": "native-repeat-v1", "profiles": {}, "first_difference": None}
     for run, report in enumerate((first, second), 1):
@@ -212,11 +240,22 @@ def main(stage, directory):
     check_coverage(result["profiles"])
     result["receipt_sha256"] = [digest(first), digest(second)]
     result["inventory_sha256"] = INVENTORY_SHA256
+    result["baseline_revision"] = BASELINE_REVISION
     if result["first_difference"] is None:
         result["score_version"] = SCORE_VERSION
+        scores = {p: score_digest(p, baseline["profiles"][p]["rows"]) for p in PROFILES}
         for profile, stats in result["profiles"].items():
-            stats["score_sha256"] = score_digest(profile, baseline["profiles"][profile]["rows"])
-    result["result"] = "FAIL" if result["first_difference"] else "PASS"
+            stats["score_sha256"] = scores[profile]
+        result["cross_run"] = cross_run(scores, baseline_scope(baseline, os.environ))
+    else:
+        result["cross_run"] = {"status": "SKIPPED", "reason": "fresh processes differed"}
+    status = result["cross_run"]["status"]
+    result["result"] = {
+        "MATCH": "PASS",
+        "MISMATCH": "BLOCKED",
+        "UNSUPPORTED": "UNSUPPORTED",
+        "SKIPPED": "FAIL",
+    }[status]
     (stage / "repeat.json").write_text(json.dumps(result, indent=2) + "\n")
     print("repeat.json SHA-256", digest(stage / "repeat.json"))
     for profile, stats in result["profiles"].items():
@@ -228,7 +267,8 @@ def main(stage, directory):
             print(SCORE_VERSION, profile, "SHA-256", stats["score_sha256"])
     if result["first_difference"]:
         print("First changed channel", result["first_difference"][0])
-    return int(result["result"] == "FAIL")
+    print("Native baseline comparison", status, *result["cross_run"].get("changed_profiles", []))
+    return {"PASS": 0, "FAIL": 1, "BLOCKED": 2, "UNSUPPORTED": 2}[result["result"]]
 
 
 if __name__ == "__main__":
