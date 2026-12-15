@@ -132,6 +132,42 @@ fn axial_tie_advances_the_first_argument_in_both_orders() {
 }
 
 #[test]
+fn swapping_arguments_changes_distance_on_an_axial_tie() {
+    // align takes scaled features. Equal peaks skip Google's pair scaling.
+    let a = [vec![0.0], vec![24.0], vec![0.0]];
+    let b = [vec![0.0], vec![0.0], vec![24.0]];
+    let [(pairs_ab, ab), (pairs_ba, ba)] = [(&a, &b), (&b, &a)].map(|(first, second)| {
+        // Only the diagonal mismatches. After the forced first step the
+        // successor costs are [2s, s, s] for discounted mismatch cost s > 0.
+        let trace = align(first, second).unwrap();
+        assert_eq!(trace.path, AXIAL_A);
+        let score = nsim(first, second, &trace.path).unwrap();
+        assert_eq!(score.window, [3, 1]);
+        let pairs = score.cells.iter().map(|cell| cell.sample).collect::<Vec<_>>();
+        (pairs, score.distance)
+    });
+    assert_eq!(pairs_ab, [[0.0, 0.0], [24.0, 0.0], [0.0, 0.0]]);
+    assert_eq!(pairs_ba, [[0.0, 0.0], [0.0, 24.0], [24.0, 24.0]]);
+
+    // Dividing every prefix by three gives means (8,0) twice for AB,
+    // and (0,8), (8,16) for BA. Structure is one until both sides vary.
+    // BA's last two residual pairs (0,16), (16,8) give a final ratio
+    // (128 + 3*C3)/(sqrt(256*320) + 3*C3) < 0.46, below the floor.
+    let c1 = 26.426389124321354_f64;
+    let power = 1.0500187278772866;
+    let single = (c1 / (8.0 + c1)).powf(power);
+    let both = ((2.0 * 128_f64.sqrt() + c1) / (24.0 + c1)).powf(power);
+    let floor = 0.6325126087671703_f64.powf(0.25808223975919764);
+    let expected_ab = 1.0 - (1.0 + 2.0 * single) / 3.0;
+    let expected_ba = 1.0 - (1.0 + single + both * floor) / 3.0;
+    // Allow binary32 rounding of the terms and mean against the closed forms.
+    let tolerance = 2.0 * f64::from(f32::EPSILON);
+    assert!((f64::from(ab) - expected_ab).abs() < tolerance, "AB {ab} vs {expected_ab}");
+    assert!((f64::from(ba) - expected_ba).abs() < tolerance, "BA {ba} vs {expected_ba}");
+    assert!(ab > ba);
+}
+
+#[test]
 fn discount_and_power_are_distinguishable() {
     // A unit diagonal multiplier would have selected A-only at 0.95.
     let grid = from_costs(3, 3, &[0.0, 0.95, 0.95, 1.0]).unwrap();
