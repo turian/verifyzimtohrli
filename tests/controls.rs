@@ -93,9 +93,8 @@ print(json.dumps(report))
             "candidate_score_sha256":google,"exact_digest_match":true,"channel_differences":[]},
     });
     fs::write(root.join("first"), cpu.to_string()).unwrap();
-    let reject = |proof: &Value, candidate: &Value, reason: &str| {
+    let reject_file = |proof: &Value, reason: &str| {
         fs::write(root.join("repeat"), proof.to_string()).unwrap();
-        fs::write(root.join("candidate"), candidate.to_string()).unwrap();
         let out = Command::new(env!("CARGO_BIN_EXE_controls"))
             .args(["native", "repeat", "first", "candidate"])
             .current_dir(root)
@@ -108,12 +107,27 @@ print(json.dumps(report))
             format!("BLOCKED {reason}")
         );
     };
+    let reject = |proof: &Value, candidate: &Value, reason: &str| {
+        fs::write(root.join("candidate"), candidate.to_string()).unwrap();
+        reject_file(proof, reason);
+    };
     #[cfg(unix)]
     {
         fs::hard_link(root.join("first"), root.join("candidate")).unwrap();
-        reject(&repeat, &cpu, "expected two candidate receipts");
+        reject_file(&repeat, "expected two candidate receipts");
+        fs::remove_file(root.join("candidate")).unwrap();
+        std::os::unix::fs::symlink("first", root.join("candidate")).unwrap();
+        reject_file(&repeat, "expected regular candidate receipts");
         fs::remove_file(root.join("candidate")).unwrap();
     }
+    // A last-value-wins decoder would recover the pinned map here.
+    let duplicate_key = cpu.to_string().replacen(
+        r#""metric.py":"#,
+        r#""metric.py":"ignored","metric.py":"#,
+        1,
+    );
+    fs::write(root.join("candidate"), duplicate_key).unwrap();
+    reject_file(&repeat, "candidate format");
     let mut stale = repeat.clone();
     stale["receipt_sha256"][1] = json!("private/path");
     reject(&stale, &cpu, "native repeatability receipt");
@@ -124,7 +138,11 @@ print(json.dumps(report))
     reject(&repeat, &wrong, "candidate dispatch changed");
     wrong = cpu.clone();
     wrong["environment"]["module_sha256"]["metric.py"] = json!("0".repeat(64));
-    reject(&repeat, &wrong, "candidate profile or coverage");
+    reject(&repeat, &wrong, "installed module hashes");
+    let modules = &cpu["environment"]["module_sha256"];
+    wrong["environment"]["module_sha256"]["metric.py"] = modules["_nsim.py"].clone();
+    wrong["environment"]["module_sha256"]["_nsim.py"] = modules["metric.py"].clone();
+    reject(&repeat, &wrong, "installed module hashes");
     wrong = cpu.clone();
     wrong["rows"][0]["id"] = json!("private/path");
     reject(&repeat, &wrong, "control identity, order or samples");
@@ -142,4 +160,89 @@ print(json.dumps(report))
     reject(&repeat, &changed, "control identity, order or samples");
     // A plausible-looking success receipt cannot promote all-zero dummy scores.
     reject(&repeat, &cpu, "native score digest");
+}
+
+#[test]
+fn installed_check_reads_regular_python_files_without_importing_them() {
+    let root = Scratch::new();
+    let check = |reason: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_controls"))
+            .arg("check-installed")
+            .arg(&root.0)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        assert_eq!(out.stderr, format!("BLOCKED {reason}\n").as_bytes());
+    };
+    fs::write(root.0.join("unexpected.py"), b"raise RuntimeError").unwrap();
+    check("installed module hashes");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("unexpected.py", root.0.join("metric.py")).unwrap();
+        check("installed module files");
+    }
+}
+
+// The hosted launcher supplies both real receipts. Never allow a test digest
+// to stand in for the pinned native score on the CLI.
+#[test]
+#[ignore = "requires the staged native and installed CPU replays"]
+fn challenge_second_replay_and_restore() {
+    use std::path::{Path, PathBuf};
+    let root = PathBuf::from(std::env::var_os("RUNNER_TEMP").unwrap());
+    let second = root.join("candidate-controls-second.json");
+    let run = |path: &Path, expected: i32| -> Value {
+        let out = Command::new(env!("CARGO_BIN_EXE_controls"))
+            .arg(root.join("zimt/fixtures.json"))
+            .arg(root.join("zimt/repeat.json"))
+            .arg(root.join("candidate-controls-first.json"))
+            .arg(path)
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(expected),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let clean = run(&second, 0);
+    let scratch = Scratch::new();
+    let altered = scratch.0.join("second.json");
+    let original = fs::read(&second).unwrap();
+    let mut replay: Value = serde_json::from_slice(&original).unwrap();
+    let old = (replay["rows"][0]["distance"].as_f64().unwrap() as f32).to_bits();
+    let new = old ^ 1;
+    replay["rows"][0]["distance"] = json!(f64::from(f32::from_bits(new)));
+    fs::write(&altered, replay.to_string()).unwrap();
+    let changed = run(&altered, 1);
+    assert_eq!(changed["candidate_report"], "MATCH");
+    let repeat = &changed["candidate_repeat"];
+    assert_eq!(repeat["candidate_report"], "MISMATCH");
+    assert_eq!(repeat["different_channels"], 1);
+    assert_eq!(repeat["max_ulp"], 1);
+    assert_eq!(
+        repeat["first_difference"],
+        json!({
+            "id":"first-1", "channel":0,
+            "first_word":format!("{old:08x}"), "second_word":format!("{new:08x}"),
+        })
+    );
+    fs::write(&altered, &original).unwrap();
+    assert_eq!(run(&altered, 0), clean);
+
+    // Change only the report. The independently recounted rows must still match.
+    let mut replay: Value = serde_json::from_slice(&original).unwrap();
+    let flag = &mut replay["comparison"]["exact_digest_match"];
+    *flag = json!(!flag.as_bool().unwrap());
+    fs::write(&altered, replay.to_string()).unwrap();
+    let stale = run(&altered, 1);
+    assert_eq!(stale["candidate_report"], "MATCH");
+    assert_eq!(stale["candidate_repeat"]["candidate_report"], "MISMATCH");
+    assert_eq!(stale["candidate_repeat"]["different_channels"], 0);
+    assert!(stale["candidate_repeat"]["first_difference"].is_null());
+    fs::write(&altered, original).unwrap();
+    assert_eq!(run(&altered, 0), clean);
 }

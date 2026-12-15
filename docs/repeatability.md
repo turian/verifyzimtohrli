@@ -60,6 +60,46 @@ In the separate [Torch recount](controls.md) we log the first differing
 pair of words for each comparison of **public synthetic controls**.
 We keep listening-study operands and per-trial scores private.
 
+## Which binary32 gap is largest?
+
+The [native receipt](../adapters/reference/repeat.py) and [CPU recount](../src/bin/controls.rs)
+use binary64 subtraction to summarize absolute differences. Subtracting
+two binary32 values can still round in binary64. To inspect a possible tie
+we use the [operand diagnostic](../src/bin/repeatability.rs). We supply
+aligned pairs from the same stage in the same units, one pair of eight-digit
+lowercase hexadecimal words per line, separated by a single space.
+
+For example, we can replay the [public Google and Torch score words](https://github.com/turian/verifyzimtohrli/issues/17#issuecomment-7729565718)
+for `final-31` and `first-31`, in that order.
+
+```sh
+printf '%s\n' '3c6e37c0 3c6e3800' '3b9dca00 3b9dc980' |
+  cargo run --locked --offline --bin repeatability
+```
+
+Both gaps are $2^{-24}$. The first spans 64 ULPs and the second spans
+128. We therefore expect `max_abs_at` to be 0 and `max_ulp_at` to be 1.
+Separately, the [two rounded resonator predictions](resonator-stability.md#a-rounding-witness-and-a-remaining-obligation)
+`bc735cb3 bc735cb4` differ by one ULP, or $2^{-30}$ in state units.
+
+We return `max_abs` as two binary64 numbers whose **exact sum** is the
+gap. We use FastTwoSum on signed operands $x,y$ chosen so that
+$x\ge |y|$ and $x+y$ is the absolute difference. With round-to-nearest
+we compute $h=\mathrm{round}(x+y)$ and retain the residual $y-(h-x)$.
+Binary64 has sufficient exponent range for the largest sum and the
+smallest nonzero residual. We compare the high parts first, then the
+residuals, keeping the first maximum. For example, 1 and $1+2^{-149}$
+both round to 1. The second gap has a positive residual.
+
+The `binary32-gaps/1` summary uses zero-based input rows. We count a
+zero sign change in `changed` and `first_difference` alone. Missing
+differences and locations of zero maxima are `null`. Exit 0 means the
+measurement completed. Empty, malformed or nonfinite input exits 2
+without a partial summary. We test these [controls](../tests/repeatability.rs)
+with `cargo test --locked --offline --test repeatability`. We retain input
+provenance and alignment separately. The diagnostic sets no tolerance
+and leaves the existing repeatability decisions unchanged.
+
 ## Can a change repeat exactly?
 
 Two runs can repeat the same incorrect output. To detect a change across
