@@ -369,3 +369,34 @@ fn retains_first_private_violations_in_manifest_order_and_refuses_overwrite() {
     assert!(restored.status.success());
     assert_eq!(restored.stdout, baseline.stdout);
 }
+
+#[test]
+fn installed_replay_binds_the_wheel_to_the_prediction_bytes() {
+    let scratch = Scratch::new();
+    let root = &scratch.0;
+    let (pin, google, mut torch) = study(root);
+    torch["device"] = json!("cpu");
+    let wheel = "a".repeat(64);
+    let session = json!({
+        "schema":"installed-odaq-v1", "qualification":"UNMEASURED", "channels":420,
+        "manifest_sha256":pin, "wheel_sha256":wheel, "device":"cpu",
+        "predictions_sha256":hash(torch.to_string().as_bytes()),
+    }).to_string();
+    let digest = hash(session.as_bytes());
+    fs::write(root.join("session"), session).unwrap();
+    let run = |rows: &Value, proof: &str, archive: &str, device: &str| {
+        compare(root, &google, rows, &pin, &["--installed", "session", proof, archive, device])
+    };
+    let mut other = torch.clone();
+    other["rows"][0]["distances"] = json!([0.5, 0.5]);
+    for failure in [
+        run(&other, &digest, &wheel, "cpu"),
+        run(&torch, &digest, &pin, "cpu"),
+        run(&torch, &digest, &wheel, "cuda"),
+        run(&torch, &pin, &wheel, "cpu"),
+    ] {
+        assert_eq!(failure.status.code(), Some(1));
+        assert!(failure.stdout.is_empty() && !root.join("locator").exists());
+    }
+    assert!(run(&torch, &digest, &wheel, "cpu").status.success());
+}

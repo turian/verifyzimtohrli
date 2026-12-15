@@ -1,6 +1,7 @@
 """Check the installed wheel in the scoring process before accepting its output."""
 
 import base64
+from contextlib import nullcontext
 import csv
 import hashlib
 import importlib.metadata
@@ -73,11 +74,22 @@ if (Path(importlib.util.find_spec(name).origin) != root / "__init__.py"
 if sys.argv[1:] == ["--check-only"]:
     sys.exit(0)
 sys.argv = sys.argv[1:]
-try:
-    runpy.run_path(sys.argv[0], run_name="__main__")
-except SystemExit as result:
-    if result.code not in (0, None):
-        raise
+observation = nullcontext()
+device = os.environ.get("ZIMT_ODAQ_DEVICE")
+if device is not None:
+    # The ODAQ positional arguments are stage, manifest digest and output.
+    manifest = (Path(sys.argv[1]) / "manifest.json").read_bytes()
+    if hashlib.sha256(manifest).hexdigest() != sys.argv[2]:
+        reject("wrong ODAQ manifest digest")
+    guard = runpy.run_path(str(Path(__file__).with_name("odaq_device.py")))["guard"]
+    observation = guard(device, json.loads(manifest)["pairs"])
+    manifest_pin, predictions = sys.argv[2], Path(sys.argv[3])
+with observation:
+    try:
+        runpy.run_path(sys.argv[0], run_name="__main__")
+    except SystemExit as result:
+        if result.code not in (0, None):
+            raise
 if name not in sys.modules:
     raise SystemExit(2)
 for key, module in tuple(sys.modules.items()):
@@ -86,3 +98,16 @@ for key, module in tuple(sys.modules.items()):
         filename = "__init__.py" if key == name else key.split(".")[-1] + ".py"
         if path != root / filename or path not in owned:
             raise SystemExit(2)
+
+# The scorer uses a fresh private path. Only a complete, observed replay gets a receipt.
+if device is not None:
+    raw = predictions.read_bytes()
+    scores = json.loads(raw)
+    if scores["device"] != device or scores["manifest_sha256"] != manifest_pin:
+        reject("wrong ODAQ prediction identity")
+    with open(str(predictions) + ".installed.json", "x") as output:
+        json.dump({
+            "schema": "installed-odaq-v1", "qualification": "UNMEASURED",
+            "manifest_sha256": manifest_pin, "wheel_sha256": pin, "device": device,
+            "channels": 420, "predictions_sha256": hashlib.sha256(raw).hexdigest(),
+        }, output)
