@@ -9,14 +9,13 @@ const CHALLENGE: &str = "zimtohrli_challenge_era";
 const GOOGLE: &str = "zimtohrli_google_latest";
 const TORCH: &str = "torchzimtohrli_0_9_0_bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94";
 
-// One stereo frame in the application writer's float32 RIFF layout.
+// scipy.io.wavfile.write(buf, 48000, np.array([[1, 0]], dtype=np.float32)), SciPy 1.15.3.
+const STEREO: &[u8] = b"RIFF:\0\0\0WAVEfmt \x12\0\0\0\x03\0\x02\0\x80\xbb\0\0\0\xdc\x05\0\
+    \x08\0 \0\0\0fact\x04\0\0\0\x01\0\0\0data\x08\0\0\0\0\0\x80?\0\0\0\0";
+
 fn wave(left: f32) -> Vec<u8> {
-    let mut bytes = b"RIFF\x3a\0\0\0WAVEfmt \x12\0\0\0\x03\0\x02\0".to_vec();
-    bytes.extend(48_000u32.to_le_bytes());
-    bytes.extend(384_000u32.to_le_bytes());
-    bytes.extend_from_slice(b"\x08\0\x20\0\0\0fact\x04\0\0\0\x01\0\0\0data\x08\0\0\0");
-    bytes.extend(left.to_le_bytes());
-    bytes.extend(0.0f32.to_le_bytes());
+    let mut bytes = STEREO.to_vec();
+    bytes[58..62].copy_from_slice(&left.to_le_bytes());
     bytes
 }
 
@@ -29,9 +28,8 @@ fn recount_worker_blocks_in_manifest_order_and_preserve_unequal_channels() {
     let scratch = Scratch::new();
     let root = &scratch.0;
     let digest = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
-    let input = wave(1.0);
     let outside = wave(-1.25);
-    fs::write(root.join("a.wav"), &input).unwrap();
+    fs::write(root.join("a.wav"), STEREO).unwrap();
     fs::write(root.join("b.wav"), &outside).unwrap();
     let pair = |key: &str, reference: &str, estimate: &str| {
         let hash = |path: &str| digest(&fs::read(root.join(path)).unwrap());
@@ -47,9 +45,12 @@ fn recount_worker_blocks_in_manifest_order_and_preserve_unequal_channels() {
         pair("estimate", "a.wav", "b.wav"),
     ];
     let manifest = jsonl(&pairs);
-    for name in ["native-pairs", "torch-pairs"] {
-        fs::write(root.join(name), &manifest).unwrap();
-    }
+    let stage = |text: &str| {
+        for name in ["native-pairs", "torch-pairs"] {
+            fs::write(root.join(name), text).unwrap();
+        }
+    };
+    stage(&manifest);
     let block = |metric: &str, values: [f64; 2]| {
         let mut rows = Vec::new();
         for (i, pair) in pairs.iter().enumerate() {
@@ -68,17 +69,16 @@ fn recount_worker_blocks_in_manifest_order_and_preserve_unequal_channels() {
     native.extend(block(GOOGLE, [0.0, 1.0]));
     let torch = block(TORCH, [0.0, 1.0]);
     fs::write(root.join("native"), jsonl(&native)).unwrap();
-    let run = || {
-        Command::new(env!("CARGO_BIN_EXE_application"))
-            .current_dir(root)
-            .arg(digest(manifest.as_bytes()))
-            .args(["native-pairs", "native", "torch-pairs", "torch"])
-            .output()
-            .unwrap()
+    let command = |frozen: &str| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_application"));
+        cmd.current_dir(root)
+            .arg(digest(frozen.as_bytes()))
+            .args(["native-pairs", "native", "torch-pairs", "torch"]);
+        cmd
     };
     let compare = |rows: &[Value]| {
         fs::write(root.join("torch"), jsonl(rows)).unwrap();
-        let out = run();
+        let out = command(&manifest).output().unwrap();
         assert!(out.status.success(), "{:?}", out.stderr);
         assert!(out.stderr.is_empty());
         assert!(!String::from_utf8_lossy(&out.stdout).contains("private"));
@@ -90,30 +90,60 @@ fn recount_worker_blocks_in_manifest_order_and_preserve_unequal_channels() {
     assert_eq!(clean[GOOGLE]["channel_distances"]["different"], 0);
     assert_eq!(clean[CHALLENGE]["distance"]["max_abs"], 0.5);
     assert_eq!(clean[CHALLENGE]["channel_rms"]["max_abs"], 0.5f64.sqrt());
+    let out = command(&manifest).arg("private.json").output().unwrap();
+    assert!(out.status.success());
+    assert!(out.stderr.is_empty());
+    assert_eq!(serde_json::from_slice::<Value>(&out.stdout).unwrap(), clean);
+    assert!(clean[CHALLENGE].get("first_unequal").is_none());
+    assert!(clean.get("manifest_sha256").is_none());
+    let bytes = fs::read(root.join("private.json")).unwrap();
+    let receipt: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(receipt["summary"], clean);
+    assert_eq!(receipt["manifest_sha256"], digest(manifest.as_bytes()));
+    assert_eq!(receipt["native_scores_sha256"], digest(jsonl(&native).as_bytes()));
+    assert_eq!(receipt["torch_scores_sha256"], digest(jsonl(&torch).as_bytes()));
+    assert_eq!(receipt["first_unequal"], json!({
+        (CHALLENGE):{"pair_index":0, "channel":1, "native":0.0, "torch":1.0},
+        (GOOGLE):null
+    }));
     let swapped = compare(&block(TORCH, [1.0, 0.0]));
     assert_eq!(swapped[GOOGLE]["channel_distances"]["different"], 2);
     assert_eq!(swapped[GOOGLE]["distance"]["different"], 0);
     assert_eq!(swapped[GOOGLE]["channel_rms"]["different"], 0);
     assert_eq!(compare(&torch), clean);
 
+    let blocked = |frozen: &str, reason: &str| {
+        let out = command(frozen).output().unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        assert_eq!(out.stderr, format!("BLOCKED {reason}\n").as_bytes());
+    };
     let reject = |name: &str, changed: &[u8], reason: &str| {
         let path = root.join(name);
         let original = fs::read(&path).unwrap();
         fs::write(&path, changed).unwrap();
-        let out = run();
-        assert_eq!(out.status.code(), Some(2));
-        assert!(out.stdout.is_empty());
-        assert_eq!(out.stderr, format!("BLOCKED {reason}\n").as_bytes());
+        blocked(&manifest, reason);
         fs::write(&path, original).unwrap();
         assert_eq!(compare(&torch), clean);
     };
+    reject("native-pairs", b"{}\n", "staged manifest identity");
     reject("torch-pairs", b"{}\n", "staged manifest identity");
     reject("a.wav", &outside, "staged WAV identity");
     reject("torch", jsonl(&torch[1..]).as_bytes(), "worker pair coverage");
     let repeated = jsonl(&torch).replacen(r#""value":0.0"#, r#""value":1.0,"value":0.0"#, 1);
-    reject("torch", repeated.as_bytes(), "invalid worker JSONL");
+    reject("torch", repeated.as_bytes(), "invalid score JSONL");
+    let mut undefined = native.clone();
+    undefined[3]["outputs"]["channel_distances"][1] =
+        json!({"status":"upstream_undefined", "value":null, "reason":"not_a_number"});
+    reject("native", jsonl(&undefined).as_bytes(), "missing worker measurement");
+    // A failed singleton retry marks every channel of that pair missing.
+    let mut failed = torch.clone();
+    let missing = json!({"status":"failed", "value":null, "reason":"candidate_scoring_error"});
+    failed[0]["outputs"]["channel_distances"] = json!([missing, missing]);
+    reject("torch", jsonl(&failed).as_bytes(), "missing worker measurement");
     native.swap(0, 3);
     reject("native", jsonl(&native).as_bytes(), "worker key, order or profile");
+    native.swap(0, 3);
     let mut duplicate = torch.clone();
     duplicate[1] = torch[0].clone();
     reject("torch", jsonl(&duplicate).as_bytes(), "worker key, order or profile");
@@ -130,4 +160,48 @@ fn recount_worker_blocks_in_manifest_order_and_preserve_unequal_channels() {
     let mut bad = torch.clone();
     bad[1]["outputs"] = torch[2]["outputs"].clone();
     reject("torch", jsonl(&bad).as_bytes(), "worker eligibility");
+
+    // Pin each mutation so identity checks cannot mask the intended rejection.
+    let repeated = manifest.replacen(r#""role":null"#, r#""role":null,"role":null"#, 1);
+    stage(&repeated);
+    blocked(&repeated, "invalid manifest JSONL");
+    let mut duplicate = pairs.clone();
+    duplicate[1]["pair_key"] = pairs[0]["pair_key"].clone();
+    let repeated = jsonl(&duplicate);
+    stage(&repeated);
+    blocked(&repeated, "invalid or duplicate staged pair");
+
+    let reject_wave = |bytes: &[u8], reason: &str| {
+        fs::write(root.join("changed.wav"), bytes).unwrap();
+        let mut changed = pairs.clone();
+        changed[0] = pair("private/key", "a.wav", "changed.wav");
+        let frozen = jsonl(&changed);
+        stage(&frozen);
+        blocked(&frozen, reason);
+    };
+    for offset in [0, 20, 22, 24, 32, 38, 46, 50, 54] {
+        let mut malformed = STEREO.to_vec();
+        malformed[offset] ^= 1;
+        reject_wave(&malformed, "unsupported staged WAV");
+    }
+    for value in [f32::NAN, f32::INFINITY] {
+        reject_wave(&wave(value), "unsupported staged WAV");
+    }
+    for (frames, reason) in [(0u32, "unsupported staged WAV"), (2, "staged shape mismatch")] {
+        let mut changed = STEREO[..58].to_vec();
+        changed[4..8].copy_from_slice(&(50 + 8 * frames).to_le_bytes());
+        changed[46..50].copy_from_slice(&frames.to_le_bytes());
+        changed[54..58].copy_from_slice(&(8 * frames).to_le_bytes());
+        changed.resize(58 + 8 * frames as usize, 0);
+        reject_wave(&changed, reason);
+    }
+
+    let excluded = jsonl(&pairs[1..]);
+    stage(&excluded);
+    fs::write(root.join("native"), jsonl(&[&native[1..3], &native[4..]].concat())).unwrap();
+    fs::write(root.join("torch"), jsonl(&torch[1..])).unwrap();
+    blocked(&excluded, "no scored pairs");
+    stage(&manifest);
+    fs::write(root.join("native"), jsonl(&native)).unwrap();
+    assert_eq!(compare(&torch), clean);
 }

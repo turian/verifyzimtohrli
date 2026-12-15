@@ -275,6 +275,7 @@ fn installed_wheel_wrong_move_and_restoration() {
             "torchzimtohrli-0.9.0-py3-none-any.whl"
         );
         let obs = &record["observation"];
+        assert_eq!(obs["waveform"], original["observation"]["waveform"]);
         assert_eq!(obs["python"], "3.13.18");
         assert_eq!(obs["torch"], "2.14.1+cpu");
         reports.push(check_module(

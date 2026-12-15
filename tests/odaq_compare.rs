@@ -32,15 +32,17 @@ fn private_comparison_aligns_channels_and_rejects_incomplete_or_misbound_inputs(
     torch["rows"].as_array_mut().unwrap().reverse();
 
     let locator = root.join("locator");
-    let run = |a: &Value, b: &Value, digest: &str| {
+    let compare = |a: &Value, b: &Value, digest: &str, extra: &[&str]| {
         fs::write(root.join("a"), a.to_string()).unwrap();
         fs::write(root.join("b"), b.to_string()).unwrap();
         Command::new(env!("CARGO_BIN_EXE_odaq"))
             .current_dir(root)
             .args(["compare", "manifest", digest, "a", "b", "locator"])
+            .args(extra)
             .output()
             .unwrap()
     };
+    let run = |a: &Value, b: &Value, digest: &str| compare(a, b, digest, &[]);
     let read = |scores: &Value| {
         let output = run(&google, scores, &pin);
         assert!(output.status.success() && output.stderr.is_empty());
@@ -89,6 +91,34 @@ fn private_comparison_aligns_channels_and_rejects_incomplete_or_misbound_inputs(
             "rms": {"id": "private0/file1.wav"},
         })
     );
+
+    let policy = json!({"version": 1, "id": "fixture", "budgets": [
+        {"field": "distance", "units": "dimensionless", "absolute": 0.5, "relative": 0.},
+        {"field": "channel_distance", "units": "dimensionless", "absolute": 0.125, "relative": 0.5}
+    ]}).to_string();
+    let hash = format!("{:x}", Sha256::digest(policy.as_bytes()));
+    fs::write(root.join("cpu.json"), &policy).unwrap();
+    let checked = |b: &Value| compare(&google, b, &pin, &["cpu.json", &hash]);
+
+    // The largest gap passes at Google 1. The last channel has a tighter limit.
+    let mut edge = torch.clone();
+    edge["rows"][209]["distances"] = json!([0.125, 1.5]);
+    edge["rows"][0]["distances"][1] = json!(0.5_f64.next_down());
+    assert!(checked(&edge).status.success());
+    fs::remove_file(&locator).unwrap();
+    edge["rows"][0]["distances"][1] = json!(0.5_f64.next_up());
+    let failure = checked(&edge);
+    assert!(!failure.status.success() && failure.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&failure.stderr).contains("channels over budget: 1"));
+    assert!(!locator.exists());
+    let strict = policy.replacen(r#""absolute":0.5"#, r#""absolute":0.0"#, 1);
+    let strict_hash = format!("{:x}", Sha256::digest(strict.as_bytes()));
+    fs::write(root.join("cpu.json"), strict).unwrap();
+    edge["rows"][0]["distances"][1] = json!(0.25);
+    let failure = compare(&google, &edge, &pin, &["cpu.json", &strict_hash]);
+    assert!(String::from_utf8_lossy(&failure.stderr).contains("RMS over budget: 1"));
+    assert!(!locator.exists());
+    assert!(!checked(&torch).status.success());
 
     for fault in 0..9 {
         let mut b = torch.clone();

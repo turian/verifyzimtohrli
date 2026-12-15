@@ -246,16 +246,37 @@ def check_native(stage, predicted, kernels):
                 raise ValueError("native resonator sample order")
             for j, expected in enumerate(state, start=7):
                 if row[j] != expected:
-                    return i, trace["fields"][j]
+                    return {
+                        "sample": i,
+                        "field": trace["fields"][j],
+                        "expected": expected,
+                        "observed": row[j],
+                    }
         return None
 
     if fault := first_difference():
-        raise ValueError(f"native resonator mismatch at {fault}")
+        # Keep operand words private, even when the runner logs the exception.
+        witness = {
+            "filter_sha256": smoke["filter_sha256"],
+            "revision": trace["revision"],
+            "case": leading["id"],
+            "input_sha256": leading["input_sha256"],
+            **fault,
+        }
+        with tempfile.NamedTemporaryFile(
+            mode="w", dir=stage, prefix="resonator-difference-", suffix=".json", delete=False
+        ) as output:
+            json.dump(witness, output)
+        raise ValueError(
+            f"native resonator mismatch at leading sample {fault['sample']} ({fault['field']})"
+        )
     # Distinguish a truncated comparison that misses the last physical sample.
     last = leading["rows"][-1]
     saved = last[8]
     last[8] = f"{int(saved, 16) ^ 1:08x}"
-    if first_difference() != (564, "y_after"):
+    if first_difference() != {
+        "sample": 564, "field": "y_after", "expected": saved, "observed": last[8]
+    }:
         raise ValueError("missed changed last resonator state")
     last[8] = saved
     if first_difference() is not None:

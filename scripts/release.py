@@ -91,7 +91,7 @@ def tag_source(ref, tag):
 def hosted_gate(ref, gate, selected_id=None):
     workflow, name, job_name, steps = gate
     rows = gh("run", "list", "--branch", "main", "--event", "push", "--commit", ref,
-              "--workflow", workflow, "--limit", "1", "--json", "databaseId")
+              "--workflow", workflow, "--limit", "1", "--json", "databaseId,attempt")
     if rows == []:
         if selected_id is None and gh("api", f"repos/{REPO}/git/ref/heads/main")["object"]["sha"] == ref:
             return "PENDING", f"waiting for GitHub to create the main push run for {workflow}"
@@ -101,26 +101,31 @@ def hosted_gate(ref, gate, selected_id=None):
         return "BLOCKED", f"invalid run ID for {workflow}"
     if selected_id is not None and run_id != selected_id:
         return "BLOCKED", f"expected --run {run_id} for {workflow}"
-    run = gh("run", "view", str(run_id), "--json",
+    attempt = rows[0]["attempt"]
+    if type(attempt) is not int or attempt <= 0:
+        return "BLOCKED", f"invalid attempt for {workflow}"
+    run = gh("run", "view", str(run_id), "--attempt", str(attempt), "--json",
              "databaseId,headSha,event,headBranch,workflowName,status,conclusion,jobs,url,attempt")
     url = f"https://github.com/{REPO}/actions/runs/{run_id}"
-    if (type(run["databaseId"]) is not int or run["databaseId"] != run_id or run["url"] != url
-            or type(run["attempt"]) is not int or run["attempt"] <= 0):
+    link = f"{url}/attempts/{attempt}"
+    if (type(run["databaseId"]) is not int or run["databaseId"] != run_id
+            or type(run["attempt"]) is not int or run["attempt"] != attempt
+            or run["url"] not in (url, link)):
         return "BLOCKED", f"inconsistent run identity for {workflow}"
-    link = f"{url}/attempts/{run['attempt']}"
     if (run["headSha"], run["event"], run["headBranch"], run["workflowName"]) != (ref, "push", "main", name):
         return "BLOCKED", f"wrong revision, event, branch or workflow at {link}"
     if run["status"] in {"queued", "in_progress", "requested", "waiting", "pending"}:
         return "PENDING", link
     if run["status"] != "completed":
         return "BLOCKED", f"unknown run status at {link}"
-    if run["conclusion"] in {"failure", "timed_out"}:
-        return "FAIL", link
+    if run["conclusion"] != "success":
+        verdict = "FAIL" if run["conclusion"] in {"failure", "timed_out"} else "BLOCKED"
+        return verdict, f"run concluded {run['conclusion']} at {link}"
     jobs = [job for job in run["jobs"] if job["name"] == job_name]
     if (len(jobs) == 1 and jobs[0]["status"] == "completed"
             and jobs[0]["conclusion"] in {"failure", "timed_out"}):
-        return "FAIL", link
-    if (run["conclusion"] != "success" or len(jobs) != 1
+        return "FAIL", f"{job_name} concluded {jobs[0]['conclusion']} at {link}"
+    if (len(jobs) != 1
             or (jobs[0]["status"], jobs[0]["conclusion"]) != ("completed", "success")):
         return "BLOCKED", f"incomplete {job_name} at {link}"
     for step_name in steps:
