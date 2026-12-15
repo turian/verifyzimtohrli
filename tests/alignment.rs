@@ -5,10 +5,30 @@ const AXIAL_A: [Position; 3] = [(0, 0), (1, 1), (2, 1)];
 const AXIAL_B: [Position; 3] = [(0, 0), (1, 1), (1, 2)];
 
 #[test]
-fn guards_borders_and_terminal_rule() {
-    for (r, c) in [(0, 0), (0, 1), (1, 0), (usize::MAX, 3)] {
+fn empty_axes_and_one_silent_frame() {
+    let one = [vec![0.0]];
+    let origin = [(0, 0)];
+    for (r, c) in [(0, 0), (0, 1), (1, 0)] {
+        let (a, b) = (&one[..r], &one[..c]);
         assert!(from_costs(r, c, &[]).is_err());
+        assert!(align(a, b).is_err());
+        assert!(!valid_path(r, c, &origin));
+        assert!(nsim(a, b, &origin).unwrap_err().starts_with("empty axis"));
     }
+
+    let no_bands = [vec![]];
+    assert!(align(&no_bands, &no_bands).is_err());
+    assert!(nsim(&no_bands, &no_bands, &origin).is_err());
+
+    let trace = align(&one, &one).unwrap();
+    assert_eq!(trace.path, origin);
+    assert!(nsim(&one, &one, &[]).is_err());
+    assert_eq!(nsim(&one, &one, &trace.path).unwrap().distance, 0.0);
+}
+
+#[test]
+fn guards_borders_and_terminal_rule() {
+    assert!(from_costs(usize::MAX, 3, &[]).is_err());
     for cost in [-1.0, f64::INFINITY, f64::NAN, f64::MAX] {
         assert!(from_costs(2, 2, &[cost]).is_err());
     }
