@@ -44,6 +44,14 @@ jobs:
           echo "$digest  $archive" | sha256sum -c -
           tar --zstd -xf "$archive"
           echo "$RUNNER_TEMP/lean-$version-linux/bin" >> "$GITHUB_PATH"
+      - name: Resolve the additional verifier tool crates for review in the draft
+        run: |
+          mkdir "$RUNNER_TEMP/resolve"
+          cp Cargo.toml Cargo.lock "$RUNNER_TEMP/resolve/"
+          cp -r src "$RUNNER_TEMP/resolve/"
+          printf '%s\n' 'serde_yaml_ng = "=0.10.0"' 'toml = "=1.1.6"' >> "$RUNNER_TEMP/resolve/Cargo.toml"
+          cargo tree --manifest-path "$RUNNER_TEMP/resolve/Cargo.toml"
+          printf 'RESOLVED_LOCK %s\n' "$(base64 -w0 "$RUNNER_TEMP/resolve/Cargo.lock")"
       - name: Run the checked-in fixtures without dependency downloads
         env:
           CARGO_NET_OFFLINE: "true"
