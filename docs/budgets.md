@@ -111,3 +111,21 @@ The [controls](../tests/budgets.rs) use the analytical fixture and synthetic
 trial metadata. They change a rule and its local digest, exercise provisional
 decisions and invalid rules, remove evidence and change a trial key.
 We reject the duplicate even with a matching digest, then restore the baseline.
+
+## Apply a reviewed device policy
+
+We match the registration to the study manifest, including 22 distinct
+reference digests and 194 ordered PCM pairs. We copy the corresponding
+policy digest from the successful preflight. On the private worker we run
+
+```sh
+cargo run --locked --offline --bin odaq -- compare "$MANIFEST" "$MANIFEST_SHA256" \
+  "$GOOGLE" "$TORCH" "$PRIVATE_LOCATOR" "$POLICY" "$POLICY_SHA256"
+```
+
+We check all 420 channel residuals against the channel rule. If the policy
+also specifies `distance`, we check all 210 stereo RMS residuals against
+that rule. A difference equal to its allowance passes. We reject a changed
+policy or an exceeded allowance. We still need independent evidence of
+which device and wheel produced the rows. Omitting the final two arguments
+runs the diagnostic comparison without a budget.

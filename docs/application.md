@@ -1,7 +1,7 @@
 # Do the staged worker results preserve channel order?
 
 We compare one complete call of the [two native builds](source-audit.md#what-the-application-calls)
-with the [opt-in Torch worker](https://github.com/turian/torchzimtohrli/blob/2e3c6877d30f416f13edb465ca9b5ca0592b4a1c/integrations/audio_factors/score_pairs.py).
+with the [opt-in Torch worker](https://github.com/turian/torchzimtohrli/blob/ab993d7fcab82636fcd91c2506a2b3d87a6e8cda/integrations/audio_factors/score_pairs.py).
 We use each worker’s existing `pairs.jsonl` and `scores.jsonl` before any
 host reduction. A table of means cannot distinguish a channel swap.
 
@@ -16,7 +16,7 @@ We use absolute paths for these already staged inputs:
 - `AF` points to the read-only [Audio Factors checkout at 6de41a16](https://github.com/turian-2027/audio-factors/blob/6de41a16d526a97936abeb8dee538215abd675c3/metric_environments/zimtohrli/README.md).
   `RUNTIME` is the unpacked sealed runtime whose archive was verified against
   the [zimtohrli runtime_sha256](https://github.com/turian-2027/audio-factors/blob/6de41a16d526a97936abeb8dee538215abd675c3/config/reconstruction_scoring.yaml#L148-L153).
-- `TZ_ROOT` points to the [adapter checkout at 2e3c6877](https://github.com/turian/torchzimtohrli/blob/2e3c6877d30f416f13edb465ca9b5ca0592b4a1c/docs/adapter.md).
+- `TZ_ROOT` points to the [adapter checkout at ab993d7f](https://github.com/turian/torchzimtohrli/blob/ab993d7fcab82636fcd91c2506a2b3d87a6e8cda/docs/adapter.md).
   `CANDIDATE_PYTHON` is the isolated interpreter with the staged 0.9.0
   wheel, Torch, NumPy and SciPy. We retain the wheel hash and imported
   module path privately. We stop if either environment is unavailable.
@@ -78,3 +78,8 @@ worker lines cannot establish execution provenance, verify host table
 entries or identify the installed wheel. Those require the private
 [application replay](https://github.com/turian/verifyzimtohrli/issues/21)
 and [artifact qualification](https://github.com/turian/verifyzimtohrli/issues/9).
+
+We can append a fresh private output path to the application command.
+The file records both score-file digests and the first unequal channel
+for each native comparison, including the pair index and both values.
+We use the same frozen manifest to interpret that index.
