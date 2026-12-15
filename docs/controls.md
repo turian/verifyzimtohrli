@@ -15,7 +15,7 @@ enter the [native repeatability check](repeatability.md). We use Google's
 [fixed revision](https://github.com/google/zimtohrli/tree/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94)
 with [the pinned build](../adapters/reference/pins.json) and static SSE2.
 We use one Torch CPU thread, Python 3.13.18 and Torch 2.14.1+cpu.
-Before starting the scorer, the [launcher](../scripts/run_controls.sh)
+Before starting the scorer, the [launcher](../scripts/run_controls.rs)
 runs the following independent check on the host. We require the pinned
 package directory to contain only regular Python source files. We reject
 a linked package root, linked modules, subdirectories, cached bytecode and
@@ -85,7 +85,7 @@ omit arbitrary environment strings from the public report.
 ## Did the batched scorer use the intended order?
 
 A scalar replay could return the same ordered scores. We run
-`bash scripts/run_controls.sh batch-order` and require a separate `torch-cpu-batch-order-v1` receipt
+`target/debug/run_controls batch-order` and require a separate `torch-cpu-batch-order-v1` receipt
 from the third Torch container. The host separates the two JSON files
 at a literal NUL byte and checks them before the usual score recounts.
 

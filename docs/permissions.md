@@ -82,10 +82,14 @@ changes, rights and receipt redactions against the proposed destination.
 The repository owner must separately authorize any public visibility or
 external distribution. We keep unresolved entries excluded.
 
+From the repository root we run `target/debug/source-visibility check` after
+`cargo build --locked --bins`. The [visibility tool](../.github/source-visibility.rs)
+uses the GitHub CLI to read the setting without changing it.
+
 ## Check an archive before installation
 
 A duplicate member can overwrite an earlier copy during extraction. After
-[checking candidate identity](candidate.md), we run the [archive reader](../scripts/check_permissions.py)
+[checking candidate identity](candidate.md), we run the [archive reader](../scripts/check_permissions.rs)
 once per pinned wheel and sdist on a private Linux worker. We use a separate
 reviewed list for each destination in the format above. We give wheel paths
 from the ZIP root and sdist paths relative to `torchzimtohrli-0.9.0/`.
@@ -94,7 +98,7 @@ the rights review.
 
 ```sh
 cargo build --locked --offline --bin holdout
-python3 -I -B scripts/check_permissions.py target/debug/holdout \
+target/debug/check_permissions target/debug/holdout \
   "$ARCHIVE" "$ARCHIVE_SHA256" "$INVENTORY" "$INVENTORY_SHA256"
 cargo test --locked --offline --test permissions
 ```

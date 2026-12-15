@@ -13,7 +13,7 @@ environment that actually reads the hosted receipts.
 
 ## Hosted procedure
 
-The [hosted build](../adapters/reference/build.sh) separately checks
+The [hosted build](../adapters/reference/build.rs) separately checks
 [filter transitions and complete frame bytes](filter.md) and
 [alignment decisions](alignment.md) against the native implementation.
 

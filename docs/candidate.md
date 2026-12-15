@@ -93,8 +93,8 @@ match with the first successful report.
 
 [Native references](../.github/workflows/reference.yml) uses the same
 producer and lock pins. With either Torch input enabled we run the
-[same archive challenges](../scripts/stage_candidate.sh), then
-[install the restored wheel](../scripts/replay_candidate.sh) outside
+[same archive challenges](../scripts/stage_candidate.rs), then
+[install the restored wheel](../scripts/replay_candidate.rs) outside
 both checkouts. We compare the installed files to the reviewed source
 and check the wheel digest, local installation URL and module origins
 inside each scoring process. We bind the two scalar reports, batch report

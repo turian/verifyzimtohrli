@@ -163,6 +163,6 @@ and track command-line defaults and raw entry-point measurements in the
 [profile comparison](https://github.com/turian/verifyzimtohrli/issues/15).
 
 On a staged worker we run `cargo test --locked --offline --bin odaq`
-and `python3 -I -B scripts/check_axioms.py` after `lake build`. The
+and `target/debug/check_axioms` after `lake build`. The
 [axiom audit](lean.md#how-we-audit-the-proof) checks the three channel
 claims separately from the alignment model.

@@ -14,3 +14,84 @@ publish = false
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["float_roundtrip"] }
 sha2 = "=0.10.9"
+serde_yaml_ng = "=0.10.0"
+toml = "=1.1.6"
+zip = { version = "=6.0.0", default-features = false, features = ["deflate"] }
+tar = "=0.4.47"
+flate2 = "=1.1.11"
+
+[[bin]]
+name = "dependencies"
+path = "scripts/dependencies.rs"
+
+[[bin]]
+name = "citation"
+path = "scripts/citation.rs"
+
+[[bin]]
+name = "release"
+path = "scripts/release.rs"
+
+[[bin]]
+name = "check_statement"
+path = "scripts/check_statement.rs"
+
+[[bin]]
+name = "toolchains"
+path = "scripts/toolchains.rs"
+
+[[bin]]
+name = "source-visibility"
+path = ".github/source-visibility.rs"
+
+[[bin]]
+name = "stage-bubblewrap"
+path = ".github/stage-bubblewrap.rs"
+
+[[bin]]
+name = "check_axioms"
+path = "scripts/check_axioms.rs"
+
+[[bin]]
+name = "check_kernels"
+path = "scripts/check_kernels.rs"
+
+[[bin]]
+name = "check_permissions"
+path = "scripts/check_permissions.rs"
+
+[[bin]]
+name = "run_controls"
+path = "scripts/run_controls.rs"
+
+[[bin]]
+name = "profile_cpu"
+path = "scripts/profile_cpu.rs"
+
+[[bin]]
+name = "profile_reference"
+path = "scripts/profile_reference.rs"
+
+[[bin]]
+name = "reference_ssse3"
+path = "scripts/reference_ssse3.rs"
+
+[[bin]]
+name = "stage_candidate"
+path = "scripts/stage_candidate.rs"
+
+[[bin]]
+name = "replay_candidate"
+path = "scripts/replay_candidate.rs"
+
+[[bin]]
+name = "check_extraction"
+path = "extraction/check.rs"
+
+[[bin]]
+name = "check_adapters"
+path = "scripts/check_adapters.rs"
+
+[[bin]]
+name = "build_reference"
+path = "adapters/reference/build.rs"

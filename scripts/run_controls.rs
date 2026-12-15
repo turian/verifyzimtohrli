@@ -1,0 +1,367 @@
+//! Hosted CPU controls. Only the host opens receipts in RUNNER_TEMP.
+
+use std::env;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{self, Command, Stdio};
+
+fn blocked(reason: &str) -> ! {
+    eprintln!("BLOCKED {reason}");
+    process::exit(2)
+}
+
+fn checked(cmd: &mut Command) -> io::Result<()> {
+    let status = cmd.status()?;
+    if !status.success() {
+        process::exit(status.code().unwrap_or(1));
+    }
+    Ok(())
+}
+
+fn output(cmd: &mut Command) -> io::Result<String> {
+    let result = cmd.stderr(Stdio::inherit()).output()?;
+    if !result.status.success() {
+        process::exit(result.status.code().unwrap_or(1));
+    }
+    Ok(String::from_utf8(result.stdout)
+        .map_err(io::Error::other)?
+        .trim_end_matches('\n')
+        .to_owned())
+}
+
+fn private(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+}
+
+// A literal NUL separates the two private streams. Neither is a path supplied
+// by the container. Never overwrite a receipt from a previous run.
+fn save(bytes: &[u8], first: &Path, second: Option<&Path>) -> io::Result<()> {
+    if let Some(second) = second {
+        let split = bytes
+            .iter()
+            .position(|&b| b == 0)
+            .ok_or_else(|| io::Error::other("missing receipt separator"))?;
+        private(first)?.write_all(&bytes[..split])?;
+        private(second)?.write_all(&bytes[split + 1..])
+    } else {
+        private(first)?.write_all(bytes)
+    }
+}
+
+fn send(path: &str) -> io::Result<()> {
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err(io::Error::other("expected regular output"));
+    }
+    io::copy(&mut File::open(path)?, &mut io::stdout().lock())?;
+    Ok(())
+}
+
+// Run the same binary from a read-only mount. The scorer can write only
+// inside the container, and its stdout never shares the receipt stream.
+fn inside(mode: &str) -> io::Result<()> {
+    let venv = directory("VIRTUAL_ENV")?;
+    let mut python = Command::new(venv.join("bin/python"));
+    python.args(["-I", "-B"]).arg(venv.join("verify-wheel.py"));
+    if mode == "resonator" {
+        let status = python
+            .args([
+                "/probe.py",
+                "/stage",
+                "--difference",
+                "/tmp/difference.json",
+                "--energy-words",
+                "/tmp/energy.json",
+            ])
+            .stdout(File::create_new("/tmp/summary")?)
+            .status()?;
+        if !status.success() {
+            if Path::new("/tmp/difference.json").is_file() {
+                send("/tmp/difference.json")?;
+            }
+            process::exit(status.code().unwrap_or(1));
+        }
+        send("/tmp/summary")?;
+        io::stdout().write_all(&[0])?;
+        return send("/tmp/energy.json");
+    }
+
+    // Exercise the actual mounts, including a positive control on tmpfs.
+    File::create_new("/tmp/writable")?;
+    for path in [
+        venv.join("pyvenv.cfg"),
+        "/inventory.json".into(),
+        "/inputs/first-31.json".into(),
+        "/native.json".into(),
+    ] {
+        File::open(&path)?;
+        if OpenOptions::new().append(true).open(&path).is_ok() {
+            return Err(io::Error::other("writable replay input"));
+        }
+    }
+    checked(
+        python
+            .args([
+                "/replay.py",
+                "/inventory.json",
+                "/inputs",
+                "/tmp/result.json",
+                mode,
+                "/native.json",
+            ])
+            .stdout(Stdio::null()),
+    )?;
+    send("/tmp/result.json")?;
+    if mode == "--native-batches" {
+        io::stdout().write_all(&[0])?;
+        send("/tmp/result.json.batch-order.json")?;
+    }
+    Ok(())
+}
+
+fn directory(name: &str) -> io::Result<PathBuf> {
+    env::var_os(name)
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .ok_or_else(|| io::Error::other(format!("missing {name}")))
+}
+
+fn cpu_fields(text: &str) -> Option<(u32, u32)> {
+    let number = |field: &str| {
+        let value = text
+            .lines()
+            .filter_map(|line| line.split_once(':'))
+            .find(|(name, _)| name.trim_end() == field)?
+            .1
+            .trim_start();
+        if !value.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        value.parse().ok()
+    };
+    Some((number("cpu family")?, number("model")?))
+}
+
+fn main() -> io::Result<()> {
+    let mut args = env::args_os();
+    let program = args.next().unwrap();
+    let mode = args.next().unwrap_or_default();
+    if program == "/run_controls" && mode == "--inside" {
+        return match args.next().as_deref().and_then(|s| s.to_str()) {
+            Some(flag @ ("resonator" | "--native" | "--native-batches")) => inside(flag),
+            _ => blocked("unknown CPU replay mode"),
+        };
+    }
+    if mode != "resonator" && mode != "batch-order" {
+        blocked("unknown CPU replay mode");
+    }
+    env::set_current_dir(directory("GITHUB_WORKSPACE")?)?;
+    let root = env::current_dir()?;
+    let temp = directory("RUNNER_TEMP")?;
+    let stage = temp.join("zimt");
+    let venv = temp.join("candidate-wheel");
+    let pin = output(
+        Command::new("jq")
+            .args(["-er", ".wheel_sha256"])
+            .arg(temp.join("match.json")),
+    )?;
+    let runtime = PathBuf::from(output(Command::new("uv").args([
+        "python",
+        "dir",
+        "--offline",
+    ]))?);
+    let image = output(Command::new("jq").args([
+        "-er",
+        r#".image | select(test("@sha256:[0-9a-f]{64}$"))"#,
+        "adapters/reference/pins.json",
+    ]))?;
+    let uid = output(Command::new("id").arg("-u"))?;
+    if uid == "0"
+        || runtime.as_os_str().is_empty()
+        || !venv
+            .join("bin/python")
+            .canonicalize()
+            .is_ok_and(|p| p.starts_with(&runtime))
+    {
+        blocked("expected a non-root worker and a uv-managed interpreter");
+    }
+    let gid = output(Command::new("id").arg("-g"))?;
+    let exe = env::current_exe()?;
+    let controls = exe.with_file_name("controls");
+    let modules = venv.join("lib/python3.13/site-packages/torchzimtohrli");
+    checked(Command::new(&controls).arg("check-installed").arg(&modules))?;
+
+    let sandbox = |mounts: &[(PathBuf, &str)]| {
+        let mut docker = Command::new("docker");
+        docker.args([
+            "run",
+            "--rm",
+            "--pull=never",
+            "--network=none",
+            "--read-only",
+            "--log-driver=none",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
+            "--user",
+            &format!("{uid}:{gid}"),
+            "--tmpfs",
+            "/tmp:rw,nodev,nosuid,mode=1777",
+            "--workdir",
+            "/tmp",
+            "-e",
+            "HOME=/tmp",
+            "-e",
+            "OMP_NUM_THREADS=1",
+            "-e",
+            "MKL_NUM_THREADS=1",
+            "-e",
+            &format!("VIRTUAL_ENV={}", venv.display()),
+            "-e",
+            &format!("ZIMT_WHEEL_SHA256={pin}"),
+        ]);
+        for path in [&runtime, &venv] {
+            docker.arg("--mount").arg(format!(
+                "type=bind,src={0},dst={0},readonly",
+                path.display()
+            ));
+        }
+        for (src, dst) in mounts {
+            docker.arg("--mount").arg(format!(
+                "type=bind,src={},dst={dst},readonly",
+                src.display()
+            ));
+        }
+        docker.arg(&image);
+        docker
+    };
+    if mode == "resonator" {
+        let summary = temp.join("resonator-observation.txt");
+        let result = sandbox(&[
+            (exe, "/run_controls"),
+            (root.join("candidate/tools/probe_resonator.py"), "/probe.py"),
+            (stage.join("smoke.json"), "/stage/smoke.json"),
+            (stage.join("v07-v08.json"), "/stage/v07-v08.json"),
+        ])
+        .args(["/run_controls", "--inside", "resonator"])
+        .stderr(Stdio::null())
+        .output()?;
+        if !result.status.success()
+            || save(&result.stdout, &summary, Some(&temp.join("energy.json"))).is_err()
+        {
+            let code = result.status.code().filter(|&n| n != 0).unwrap_or(1);
+            eprintln!("Isolated CPU resonator probe failed ({code})");
+            process::exit(code);
+        }
+        checked(Command::new(&controls).arg("check-energy").arg(summary))?;
+        println!("CPU resonator probe exited successfully");
+        return Ok(());
+    }
+
+    checked(
+        sandbox(&[(root.join("candidate/benchmarks/odaq.py"), "/odaq.py")])
+            .arg(venv.join("bin/python"))
+            .arg("-IB")
+            .arg(venv.join("test_odaq_device.py")),
+    )?;
+    println!("Installed ODAQ device controls passed");
+    let tie = sandbox(&[
+        (root.join("scripts/challenge_walk.py"), "/challenge_walk.py"),
+        (stage.join("near-tie.jsonl"), "/near-tie.jsonl"),
+    ])
+    .arg(venv.join("bin/python"))
+    .args(["-I", "-B"])
+    .arg(venv.join("verify-wheel.py"))
+    .args(["/challenge_walk.py", "/near-tie.jsonl", "--device", "cpu"])
+    .stderr(private(&temp.join("near-tie.stderr"))?)
+    .output()?;
+    if !tie.status.success() || tie.stdout != b"near-tie passed\n" {
+        blocked("isolated CPU near-tie challenge");
+    }
+    println!("CPU near-tie path, prefixes, tie control and restoration passed");
+    let Some((family, model)) = cpu_fields(&fs::read_to_string("/proc/cpuinfo")?) else {
+        blocked("CPU family or model");
+    };
+    println!("CPU family {family} model {model}");
+
+    let order = temp.join("candidate-controls-batched.json.batch-order.json");
+    for run in ["first", "second", "batched"] {
+        let batched = run == "batched";
+        let flag = if batched {
+            "--native-batches"
+        } else {
+            "--native"
+        };
+        let result = sandbox(&[
+            (exe.clone(), "/run_controls"),
+            (
+                root.join("candidate/tools/replay_controls.py"),
+                "/replay.py",
+            ),
+            (root.join("fixtures/synthetic/v1.json"), "/inventory.json"),
+            (temp.join("inputs"), "/inputs"),
+            (stage.join("fixtures.json"), "/native.json"),
+        ])
+        .args(["/run_controls", "--inside", flag])
+        .stderr(Stdio::null())
+        .output()?;
+        let report = temp.join(format!("candidate-controls-{run}.json"));
+        if !result.status.success()
+            || save(&result.stdout, &report, batched.then_some(order.as_path())).is_err()
+        {
+            blocked(&format!("isolated CPU replay ({run})"));
+        }
+    }
+    checked(
+        Command::new(controls)
+            .arg("check-batches")
+            .arg(temp.join("candidate-controls-batched.json"))
+            .arg(order),
+    )?;
+    // The ignored integration tests create private copies of both real receipts.
+    checked(
+        Command::new("sh")
+            .args([
+                "-c",
+                "umask 077 && exec cargo test --locked --offline --test controls -- --ignored",
+            ])
+            .env("ZIMT_CONTROL_MODULES", modules),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn cpu_fields_are_numeric_and_ignore_brand_strings() {
+        let text = "cpu family\t: 6\nmodel name\t: private\nmodel\t\t: 143\n";
+        assert_eq!(cpu_fields(text), Some((6, 143)));
+        assert_eq!(cpu_fields(&text.replace("143", "143x")), None);
+        assert_eq!(cpu_fields("cpu family: 6\nmodel name: 143"), None);
+    }
+
+    #[test]
+    fn receipts_are_private_exact_and_never_replaced() -> io::Result<()> {
+        let dir = env::temp_dir().join(format!("run-controls-{}", process::id()));
+        fs::create_dir(&dir)?;
+        let first = dir.join("report");
+        let second = dir.join("order");
+        assert!(save(b"missing separator", &first, Some(&second)).is_err());
+        assert!(!first.exists());
+        save(b"one\n\0two\n", &first, Some(&second))?;
+        assert!(save(b"changed", &first, None).is_err());
+        assert_eq!(fs::read(&first)?, b"one\n");
+        assert_eq!(fs::read(&second)?, b"two\n");
+        for path in [first, second] {
+            assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o777, 0o600);
+            fs::remove_file(path)?;
+        }
+        fs::remove_dir(dir)
+    }
+}

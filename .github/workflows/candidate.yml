@@ -4,7 +4,7 @@ on:
   pull_request:
     paths: &inputs
       - .github/workflows/candidate.yml
-      - scripts/stage_candidate.sh
+      - scripts/stage_candidate.rs
       - rust-toolchain.toml
       - src/bin/candidate.rs
       - tests/candidate.rs
@@ -43,5 +43,10 @@ jobs:
           version: "0.13.10"
           checksum: bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c
           enable-cache: false
+      - name: Build the verifier binaries with the pinned Rust toolchain
+        run: |
+          rustup show active-toolchain
+          rustc --version --verbose
+          cargo build --locked --bins
       - name: Build the verifier and stage the pinned producer
-        run: bash scripts/stage_candidate.sh
+        run: target/debug/stage_candidate

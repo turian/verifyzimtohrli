@@ -111,8 +111,8 @@ provides the three strict comparisons of the ranked successors.
 
 We use [Lean 4.36.0](../lean-toolchain) with `Std` and no additional
 Lake packages. On the [hosted worker](../.github/workflows/ci.yml)
-we run `lake build` and then `python3 -I -B scripts/check_axioms.py`.
-The [audit](../scripts/check_axioms.py) runs
+we run `lake build` and then `target/debug/check_axioms`.
+The [audit](../scripts/check_axioms.rs) runs
 `lake env lean --json -DwarningAsError=true -Dpp.fullNames=true` on each model.
 We maintain separate inventories of eighteen alignment theorems and
 three [channel theorems](../PaperChannels.lean). We scan for the

@@ -23,48 +23,24 @@ jobs:
           rustup show active-toolchain
           rustc --version --verbose
           cargo fetch --locked
-          bash .github/stage-bubblewrap.sh
-          version=$(sed -n 's/^leanprover\/lean4:v//p' lean-toolchain)
-          [[ "$version" =~ ^4[.][0-9]+[.][0-9]+$ ]]
-          # Share the Lean archive with extraction. Only extraction uses Charon's nightly Rust.
-          digest=$(python3 -IB - "$version" <<'PY'
-          import sys, tomllib
-          from pathlib import Path
-          lean = tomllib.loads(Path("extraction.toml").read_text())["lean"]
-          if lean["version"] != sys.argv[1]:
-              raise SystemExit("Model and backend Lean versions disagree")
-          print(lean["linux_x86_64_sha256"])
-          PY
-          )
-          [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
-          archive="lean-$version-linux.tar.zst"
-          cd "$RUNNER_TEMP"
-          curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 -o "$archive" \
-            "https://github.com/leanprover/lean4/releases/download/v$version/$archive"
-          echo "$digest  $archive" | sha256sum -c -
-          tar --zstd -xf "$archive"
-          echo "$RUNNER_TEMP/lean-$version-linux/bin" >> "$GITHUB_PATH"
-      - name: Resolve the additional verifier tool crates for review in the draft
-        run: |
-          mkdir "$RUNNER_TEMP/resolve"
-          cp Cargo.toml Cargo.lock "$RUNNER_TEMP/resolve/"
-          cp -r src "$RUNNER_TEMP/resolve/"
-          printf '%s\n' 'serde_yaml_ng = "=0.10.0"' 'toml = "=1.1.6"' >> "$RUNNER_TEMP/resolve/Cargo.toml"
-          cargo tree --manifest-path "$RUNNER_TEMP/resolve/Cargo.toml"
-          printf 'RESOLVED_LOCK %s\n' "$(base64 -w0 "$RUNNER_TEMP/resolve/Cargo.lock")"
+          cargo build --locked --offline --bins
+          target/debug/stage-bubblewrap
+          target/debug/toolchains lean
       - name: Run the checked-in fixtures without dependency downloads
         env:
           CARGO_NET_OFFLINE: "true"
         run: |
           make help
-          python3 -B -m unittest discover -s scripts -p test_release.py
+          rustc --edition=2024 --test "$PWD/scripts/context.rs" -o "$RUNNER_TEMP/context-test"
+          "$RUNNER_TEMP/context-test"
+          ./context --repo > /dev/null
           cargo test --workspace --locked --offline
           cargo run --locked --offline --bin synthetic -- check
           lean --version
           lake build
-          python3 -I -B scripts/check_axioms.py
+          target/debug/check_axioms
           cargo run --locked --offline --bin walk_bridge > "$RUNNER_TEMP/walks.txt"
           lake env lean --run scripts/WalkBridge.lean "$RUNNER_TEMP/walks.txt"
           git diff --exit-code -- Cargo.lock lake-manifest.json
       - name: Replay the model and reject a weaker theorem in a clean sandbox
-        run: bash scripts/check_statement.sh
+        run: target/debug/check_statement

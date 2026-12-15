@@ -70,8 +70,11 @@ the compiler, Charon, Aeneas, Lean backend and Mathlib revisions together.
 Routine upgrades wait 14 days after publication of the required binaries.
 We expedite relevant security and kernel soundness fixes after review.
 
-On the hosted Linux worker we run `bash scripts/check_statement.sh` with
-[Bubblewrap 0.13.1](../.github/stage-bubblewrap.sh) and Lean 4.36.0.
+We install [Bubblewrap 0.13.1](../.github/stage-bubblewrap.rs) only on a temporary
+GitHub-hosted Linux worker. After `cargo build --locked --bins`, we run
+`target/debug/stage-bubblewrap` from the repository root.
+It writes `COMPARATOR_BWRAP` to `GITHUB_ENV` for subsequent steps.
+We run `target/debug/check_statement` with Lean 4.36.0.
 We follow [Lean Eval’s sandbox setup](https://github.com/leanprover/lean-eval/blob/063acb7e9c63ae1c1a6b40fcecd58c5406796994/scripts/install_bwrap.sh)
 and grant namespace creation only to the pinned binary on the temporary worker. We build the default model from source in a
 fresh directory and run `lake check`. We use `lake comparator --paranoid`
@@ -88,7 +91,7 @@ statement and the changed definition respectively. A third copy proves
 the original claim using a forbidden fourth axiom. We require rejection
 of that dependency and replay the original with all six kernels.
 
-We [check the same three-axiom policy](../scripts/check_axioms.py) in the
+We [check the same three-axiom policy](../scripts/check_axioms.rs) in the
 model and [extraction](../extraction/comparator.json) configurations.
 The [extraction replay](extraction.md#would-a-weaker-statement-pass)
 covers two theorems and their exported dependencies. The
@@ -109,7 +112,7 @@ We review security updates separately.
 
 Run `make audit` in a trusted checkout with uv and the GitHub CLI. We look
 up release tags for action commits and send package names, ecosystems and
-versions to [OSV](https://osv.dev/). The [audit script](../scripts/dependencies.py)
+versions to [OSV](https://osv.dev/). The [audit script](../scripts/dependencies.rs)
 checks registry entries in uv and Cargo locks, pinned experiment requirements,
 citation tools and Actions. A match makes the command fail so we can review
 the affected code. An empty result applies only to the versions we queried

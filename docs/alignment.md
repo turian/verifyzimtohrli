@@ -202,7 +202,7 @@ the installed scorer.
 ## Does the checked wheel preserve this choice?
 
 After restoration we retain the validated observer trace privately as
-`near-tie.jsonl`. The [isolated CPU replay](../scripts/run_controls.sh)
+`near-tie.jsonl`. The [isolated CPU replay](../scripts/run_controls.rs)
 uses the [wheel verifier](../scripts/verify_wheel.py) to run the
 [challenge](../scripts/challenge_walk.py). We put the samples in band zero
 and pad each frame with 127 zeros. We require the complete rolling path
@@ -312,7 +312,7 @@ move, to (1,1). We check all border cells, interior costs and successor
 comparisons against those predictions, including the absence of a move
 when the origin is already on an edge.
 
-The [reference build](../adapters/reference/build.sh) links the probe once
+The [reference build](../adapters/reference/build.rs) links the probe once
 against pristine objects and once against a [separately instrumented copy](../fixtures/alignment/trace.py).
 We pin the source hash, compare both probe outputs byte for byte, and
 check the ordered observations. We record these JSON array fields in
