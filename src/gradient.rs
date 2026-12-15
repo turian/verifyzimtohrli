@@ -2,8 +2,10 @@
 //! scope of these diagnostic thresholds and the trace producer's obligations.
 
 use crate::alignment::valid_path;
+use sha2::{Digest, Sha256};
 use std::ops::Range;
 
+pub const PROTOCOL_ID: &str = "directional-f32-v3";
 pub const STEPS: [f32; 4] = [1.0 / 256.0, 1.0 / 512.0, 1.0 / 1024.0, 1.0 / 2048.0];
 const EPS: f64 = f32::EPSILON as f64;
 
@@ -52,7 +54,11 @@ impl Observation {
                 .frames
                 .into_iter()
                 .zip(branch.maxima)
-                .any(|(frames, peak)| frames.checked_mul(branch.bands).is_none_or(|len| peak >= len))
+                .any(|(frames, peak)| {
+                    frames
+                        .checked_mul(branch.bands)
+                        .is_none_or(|len| peak >= len)
+                })
             || branch.nonlinear.is_empty()
             || !self.margin.is_finite()
             || self.margin < 0.0
@@ -69,6 +75,9 @@ impl Observation {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
+    Protocol,
+    UpdateInventory,
+    EstimateDigest(UpdateStage),
     Shape,
     MissingGradient,
     NonfiniteGradient(usize),
@@ -141,6 +150,7 @@ pub enum Verdict {
 
 #[derive(Debug)]
 pub struct Probe {
+    pub protocol: &'static str,
     pub original: Observation,
     pub differences: Vec<Difference>,
     pub verdict: Verdict,
@@ -224,12 +234,16 @@ pub fn probe(
         || (require_signal && fine.iter().any(|d| d.slope.abs() <= 4.0 * d.budget))
     {
         Verdict::Unresolved
-    } else if fine.iter().any(|d| (d.projection - d.slope).abs() > d.budget) {
+    } else if fine
+        .iter()
+        .any(|d| (d.projection - d.slope).abs() > d.budget)
+    {
         Verdict::Mismatch
     } else {
         Verdict::Agreement
     };
     Ok(Probe {
+        protocol: PROTOCOL_ID,
         original,
         differences,
         verdict,
@@ -238,21 +252,39 @@ pub fn probe(
 
 #[derive(Debug)]
 pub struct Update {
+    pub protocol: &'static str,
     pub original: Observation,
     pub control: Observation,
     pub updated: Observation,
     pub estimate: Vec<f32>,
+    pub start_sha256: String,
+    pub updated_sha256: String,
+    pub start_peak: f32,
+    pub end_peak: f32,
     pub peak_step: f32,
 }
 
 impl Update {
     pub fn decreased(&self) -> bool {
-        self.peak_step > 0.0
+        self.protocol == PROTOCOL_ID
+            && self.peak_step > 0.0
             && self.original.stable_with(&self.control)
             && self.original.stable_with(&self.updated)
             && self.original.distance.to_bits() == self.control.distance.to_bits()
             && f64::from(self.original.distance) - f64::from(self.updated.distance) > 8.0 * EPS
     }
+}
+
+fn estimate_digest(x: &[f32]) -> String {
+    let mut digest = Sha256::new();
+    for v in x {
+        digest.update(v.to_le_bytes());
+    }
+    format!("{:x}", digest.finalize())
+}
+
+fn peak_amplitude(x: &[f32]) -> f32 {
+    x.iter().map(|v| v.abs()).fold(0.0, f32::max)
 }
 
 /// One projected step and a fresh no-update replay. No line search.
@@ -263,7 +295,7 @@ pub fn descent(
 ) -> Result<Update, Error> {
     valid_input(x)?;
     let g = owned_vjp(Some(gradient), x.len(), 0..x.len())?;
-    let peak = g.iter().map(|v| v.abs()).fold(0.0, f32::max);
+    let peak = peak_amplitude(g);
     if peak == 0.0 {
         return Err(Error::Stationary);
     }
@@ -273,9 +305,14 @@ pub fn descent(
         .map(|(&v, &grad)| (v - (grad / peak) / 512.0).clamp(-1.0, 1.0))
         .collect();
     Ok(Update {
+        protocol: PROTOCOL_ID,
         original: evaluate(x)?.checked()?,
         control: evaluate(x)?.checked()?,
         updated: evaluate(&estimate)?.checked()?,
+        start_sha256: estimate_digest(x),
+        updated_sha256: estimate_digest(&estimate),
+        start_peak: peak_amplitude(x),
+        end_peak: peak_amplitude(&estimate),
         peak_step: x
             .iter()
             .zip(&estimate)
@@ -283,6 +320,60 @@ pub fn descent(
             .fold(0.0, f32::max),
         estimate,
     })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateStage {
+    Original,
+    NoUpdate,
+    Updated,
+}
+
+#[derive(Debug, Clone)]
+pub struct RecordedScore {
+    pub stage: UpdateStage,
+    pub estimate_sha256: String,
+    pub observation: Observation,
+}
+
+/// Reconstruct the prescribed update from the frozen input and submitted
+/// gradient. Accept only the three ordered measurements, never a claimed
+/// decrease. Call Update::decreased on the returned observations.
+pub fn replay_descent(
+    protocol: &str,
+    x: &[f32],
+    gradient: &[f32],
+    rows: &[RecordedScore],
+) -> Result<Update, Error> {
+    use UpdateStage::{NoUpdate, Original, Updated};
+    if protocol != PROTOCOL_ID {
+        return Err(Error::Protocol);
+    }
+    if !rows
+        .iter()
+        .map(|row| row.stage)
+        .eq([Original, NoUpdate, Updated])
+    {
+        return Err(Error::UpdateInventory);
+    }
+    let mut observations = rows.iter();
+    let result = descent(x, gradient, |_| {
+        Ok(observations
+            .next()
+            .ok_or(Error::UpdateInventory)?
+            .observation
+            .clone())
+    })?;
+    for row in rows {
+        let expected = match row.stage {
+            Original | NoUpdate => &result.start_sha256,
+            Updated => &result.updated_sha256,
+        };
+        if &row.estimate_sha256 != expected {
+            return Err(Error::EstimateDigest(row.stage));
+        }
+    }
+    Ok(result)
 }
 
 #[derive(Debug)]

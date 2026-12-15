@@ -15,6 +15,12 @@ We must freeze the policy hash, fixture identities, directions, required
 signals, device settings and exclusions before inspecting holdout results.
 Changes require a new version and fresh confirmation.
 
+We return the executable's `PROTOCOL_ID` with each sweep and bounded
+update. We check it against this document in the [offline tests](../tests/gradient.rs).
+The [Torch development probe](https://github.com/turian/torchzimtohrli/blob/c0352c77d8df137a0b6bd2b1a1403cd4f7ede963/tools/probe_gradients.py)
+labels its own output `gain-development-v1`. It shares our four step sizes
+but omits the one-sided check below. We keep those results separate.
+
 ## What we compare
 
 We run the public scorer at 48 kHz with binary32 samples in [−1, 1], without
@@ -114,6 +120,17 @@ We record the starting and updated sample hashes, peak amplitude and actual
 peak step, all three scores and fingerprints. We require a bit-identical
 no-update score, unchanged branches, a nonzero step and a decrease greater
 than 8ε. We must verify this floor exceeds observed noise before release.
+
+For offline replay we pass the protocol identifier, the original estimate,
+its gradient and three `RecordedScore` rows to `replay_descent`. We require
+`Original`, `NoUpdate` and `Updated` in that order. We hash each mono
+estimate as contiguous little-endian binary32 samples with SHA-256.
+The first two digests must match the starting bytes. We reconstruct the
+third input from the gradient and compare its digest. We then call
+`Update::decreased` on the returned observations. A successful parse
+alone establishes no decrease. Replay checks consistency of the recorded
+observations. We still need an independently witnessed execution to
+establish their origin and that the unchanged input ran twice.
 
 ## An independent control
 
