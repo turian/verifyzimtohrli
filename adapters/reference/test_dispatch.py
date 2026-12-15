@@ -11,6 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import dispatch
+import ssse3
 import stage
 
 
@@ -57,6 +58,29 @@ class DispatchTest(unittest.TestCase):
         for name, values in (("built", self.built), ("dispatch", self.receipt)):
             (self.root / f"{name}.json").write_text(json.dumps(values))
         dispatch.check_sealed(self.root, provenance=self.provenance)
+
+    def test_alternate_target_and_link_map(self):
+        source = self.root / "source"
+        obj = self.paths[-1]
+        link_map = self.root / "extension.map"
+        sites = list("abcdefgg")
+        self.source.write_text(" ".join(f"HWY_DYNAMIC_DISPATCH({name})" for name in sites))
+
+        def replay(target="SSSE3", linked=obj, output=self.library):
+            link_map.write_text(f"LOAD {linked}\nOUTPUT({output} elf64-x86-64)\n")
+            obj.with_suffix(".ii").write_text(
+                " ".join(f"N_{target}::{name}()" for name in sites)
+            )
+            return ssse3.check_dispatch(source, link_map, self.library)
+
+        self.assertEqual(replay(), obj)
+        with self.assertRaisesRegex(ValueError, "static SSSE3"):
+            replay(target="SSE2")
+        with self.assertRaisesRegex(ValueError, "fresh scoring object"):
+            replay(linked=self.root / "other/zimtohrli.o")
+        with self.assertRaisesRegex(ValueError, "different extension"):
+            replay(output=self.native)
+        self.assertEqual(replay(), obj)
 
     def test_source_and_matching_receipt_substitution(self):
         original = self.source.read_bytes()

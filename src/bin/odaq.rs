@@ -228,6 +228,59 @@ fn write_private(path: &str, locator: &Value) -> Result<(), String> {
     serde_json::to_writer(file, locator).map_err(|_| "cannot write private locator".into())
 }
 
+// Count adjacent equalities (a group of k adds k-1) separately from
+// positive gaps. Only the folded stereo scores enter the study ranking.
+fn spacing(mut values: Vec<f64>) -> Value {
+    values.sort_by(f64::total_cmp);
+    let mut ties = 0;
+    let mut least: Option<f64> = None;
+    for pair in values.windows(2) {
+        let gap = pair[1] - pair[0];
+        if gap == 0.0 {
+            ties += 1;
+        } else {
+            least = Some(least.map_or(gap, |old| old.min(gap)));
+        }
+    }
+    json!({"adjacent_ties": ties, "min_positive_gap": least})
+}
+
+fn variation(manifest: &Manifest, pin: &str, a: Scores, b: Scores) -> Result<Value, String> {
+    let read = |scores: &Scores| {
+        if scores.profile != "google" {
+            return Err("expected two Google runs");
+        }
+        validated(manifest, pin, scores).map_err(|_| "invalid reference observations")
+    };
+    let first = read(&a)?;
+    let second = read(&b)?;
+    let mut changed = 0;
+    let mut max_diff = 0.0_f64;
+    for (x, y) in first.iter().zip(&second) {
+        for (u, v) in x.channels.into_iter().zip(y.channels) {
+            if u.to_bits() != v.to_bits() {
+                changed += 1;
+            }
+            max_diff = max_diff.max((u - v).abs());
+        }
+    }
+    let rms = |rows: &[Observation]| rows.iter().map(|o| o.rms).collect::<Vec<_>>();
+    let x = rms(&first);
+    let y = rms(&second);
+    let moved = centered_ranks(&x).iter().zip(centered_ranks(&y))
+        .filter(|(u, v)| **u != *v).count();
+    let gaps = |rows: &[Observation]| {
+        let channel = |i: usize| spacing(rows.iter().map(|o| o.channels[i]).collect());
+        json!({"left": channel(0), "right": channel(1), "rms": spacing(rms(rows))})
+    };
+    Ok(json!({
+        "manifest_sha256": pin, "pairs": first.len(), "different_channels": changed,
+        "max_abs_channel": max_diff, "changed_rms_midranks": moved,
+        "max_abs_rms": x.iter().zip(&y).map(|(u,v)| (u-v).abs()).fold(0.0, f64::max),
+        "first": gaps(&first), "second": gaps(&second),
+    }))
+}
+
 fn run() -> Result<Value, String> {
     let args: Vec<_> = env::args().skip(1).collect();
     if args.first().is_some_and(|arg| arg == "compare") {
@@ -261,6 +314,17 @@ fn run() -> Result<Value, String> {
             _ => return Err("expected DIR REGISTRATION_SHA256 DEVICE".into()),
         };
         return compare(&manifest, pin, load(google)?, load(torch)?, budget, private);
+    }
+    if let [mode, path, pin, first, second] = args.as_slice()
+        && mode == "variation"
+    {
+        let raw = read_pinned(Path::new(path), pin).map_err(|_| "cannot verify manifest")?;
+        let manifest = serde_json::from_slice(&raw).map_err(|_| "invalid manifest")?;
+        let load = |file: &str| {
+            let bytes = fs::read(file).map_err(|_| "cannot read reference scores")?;
+            serde_json::from_slice(&bytes).map_err(|_| "invalid reference data")
+        };
+        return variation(&manifest, pin, load(first)?, load(second)?);
     }
     let [path, pin, scores] = args.as_slice() else {
         return Err("usage: odaq STAGE/manifest.json MANIFEST_SHA256 SCORES.json".into());
@@ -298,6 +362,27 @@ mod tests {
         assert!((rho + 5.0 / 6.0).abs() < 1e-15);
         assert!(spearman(&[0., 0.], &[1., 2.]).is_err());
         assert!(spearman(&[1., 2.], &[0., 0.]).is_err());
+    }
+
+    #[test]
+    fn reference_spread_detects_a_split_tie_and_joins_by_trial() {
+        let (manifest, a) = control();
+        let (_, mut b) = control();
+        b.rows.reverse();
+        let pin = "a".repeat(64);
+        b.rows[1].distances = [2., 2.];
+        let report = variation(&manifest, &pin, a, b).unwrap();
+        assert_eq!(report["different_channels"], 2);
+        assert_eq!(report["max_abs_channel"], 0.5);
+        assert_eq!(report["changed_rms_midranks"], 105);
+        assert_eq!(report["first"]["rms"]["adjacent_ties"], 208);
+        assert_eq!(report["second"]["rms"]["adjacent_ties"], 207);
+        assert_eq!(report["second"]["left"]["min_positive_gap"], 0.5);
+        assert_eq!(spacing(vec![1., 1.])["min_positive_gap"], Value::Null);
+        let (_, a) = control();
+        let (_, mut b) = control();
+        b.profile = "torch".into();
+        assert!(variation(&manifest, &pin, a, b).is_err());
     }
 
     fn control() -> (Manifest, Scores) {
