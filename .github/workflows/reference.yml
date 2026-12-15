@@ -26,7 +26,7 @@ jobs:
     name: Native reference smoke
     runs-on: ubuntu-24.04
     env:
-      PRODUCER: ab993d7fcab82636fcd91c2506a2b3d87a6e8cda
+      PRODUCER: d8cf2b99bd017868a6d7acdd6bc486817e02a8d0
       LOCK: 44aa79f28ceae093f5d10318bb05586e2ddc165008da9fa206a26cb4bba02076
     timeout-minutes: ${{ (inputs.full_odaq || inputs.google_variation) && 75 || 15 }}
     steps:

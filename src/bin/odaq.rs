@@ -140,6 +140,50 @@ struct DeviceBudget<'a> {
     selected: RegisteredPolicy,
 }
 
+// Every unordered pair of trial rows contributes one ordering. This includes
+// repeated audio because the study assigns ranks to trials, not unique files.
+fn rank_changes(manifest: &Manifest, google: &[Observation], torch: &[Observation]) -> Value {
+    use std::cmp::Ordering::Equal;
+
+    let (mut repeated, mut google_mismatch, mut torch_mismatch) = (0, 0, 0);
+    let (mut splits, mut merges, mut reversals) = (0, 0, 0);
+    for (i, a) in manifest.pairs.iter().enumerate() {
+        for (j, b) in manifest.pairs[..i].iter().enumerate() {
+            let same = a.reference_sha256 == b.reference_sha256
+                && a.estimate_sha256 == b.estimate_sha256;
+            // validated() has already rejected nonfinite RMS values.
+            let g = google[i].rms.partial_cmp(&google[j].rms).unwrap();
+            let t = torch[i].rms.partial_cmp(&torch[j].rms).unwrap();
+            repeated += usize::from(same);
+            google_mismatch += usize::from(same != (g == Equal));
+            torch_mismatch += usize::from(same != (t == Equal));
+            if g != t {
+                match (g, t) {
+                    (Equal, _) => splits += 1,
+                    (_, Equal) => merges += 1,
+                    _ => reversals += 1,
+                }
+            }
+        }
+    }
+    let rms = |rows: &[Observation]| rows.iter().map(|o| o.rms).collect::<Vec<_>>();
+    let x = rms(google);
+    let y = rms(torch);
+    let moved = centered_ranks(&x).into_iter().zip(centered_ranks(&y))
+        .filter(|(a, b)| a != b).count();
+    let mos: Vec<_> = manifest.pairs.iter().map(|pair| pair.mos).collect();
+    let delta = match (spearman(&x, &mos), spearman(&y, &mos)) {
+        (Ok(g), Ok(t)) => json!({"signed": t - g, "absolute": t.abs() - g.abs()}),
+        _ => Value::Null,
+    };
+    json!({
+        "same_pcm_pairs": repeated, "google_tie_pcm_disagreements": google_mismatch,
+        "torch_tie_pcm_disagreements": torch_mismatch, "split_ties": splits,
+        "new_ties": merges, "reversals": reversals, "changed_midranks": moved,
+        "spearman_delta": delta,
+    })
+}
+
 fn compare(
     manifest: &Manifest,
     pin: &str,
@@ -166,7 +210,7 @@ fn compare(
     let policy = budget.as_ref().map(|b| &b.selected.policy);
     let mut channels_over = Violations::default();
     let mut rms_over = Violations::default();
-    for ((pair, a), b) in manifest.pairs.iter().zip(google).zip(torch) {
+    for ((pair, a), b) in manifest.pairs.iter().zip(&google).zip(&torch) {
         for index in 0..2 {
             let diff = (a.channels[index] - b.channels[index]).abs();
             if let Some(p) = policy {
@@ -192,6 +236,7 @@ fn compare(
     }
     let mut summary = json!({
         "pairs": manifest.pairs.len(), "channels": manifest.pairs.len() * 2,
+        "ranks": rank_changes(manifest, &google, &torch),
         "different_channels": different_channels, "different_rms": different_rms,
         "max_abs_channel": max_abs_channel, "max_abs_rms": max_abs_rms,
     });

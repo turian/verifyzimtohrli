@@ -215,7 +215,7 @@ We require only the prefix at (2,1) to change, falling to the value at
 afterward. This tests supplied features independently of waveform scoring.
 
 For a separate CUDA run we can pass `--device cuda` with the same trace.
-The [pinned implementation](https://github.com/turian/torchzimtohrli/blob/ab993d7fcab82636fcd91c2506a2b3d87a6e8cda/src/torchzimtohrli/_alignment.py#L208-L236)
+The [pinned implementation](https://github.com/turian/torchzimtohrli/blob/d8cf2b99bd017868a6d7acdd6bc486817e02a8d0/src/torchzimtohrli/_alignment.py#L208-L236)
 requires 128 bands for fused dispatch. We require one fused call per walk
 and replay its input grid with auditing enabled. CPU success gives no
 CUDA evidence.
