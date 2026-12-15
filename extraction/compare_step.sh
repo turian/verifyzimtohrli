@@ -7,6 +7,7 @@ cd "${AENEAS_BACKEND:?}"
 test "$PWD" = "${RUNNER_TEMP:?}/aeneas-release/backends/lean"
 "${COMPARATOR_BWRAP:?}" --unshare-user --ro-bind / / /usr/bin/true
 cp "$here/../VerifyZimtohrli.lean" "$here/StepRules.lean" "$here/StepChallenge.lean" "$here/comparator.json" .
+python3 -IB "$here/../scripts/check_axioms.py" --check-config comparator.json
 cp "$work/restored/WalkStep.lean" .
 # Freeze the actual generated function used in both statements, independently
 # of this run's generator. Its source and translation must survive restoration.
@@ -52,6 +53,7 @@ restrict_to_squares "$here/StepChallenge.lean" StepSquare.lean
 # A statement mismatch precedes kernel replay. First check the weakened
 # proof against its own independent statement and the same axiom policy.
 jq '.challenge_module = "StepSquare"' comparator.json > square.json
+python3 -IB "$here/../scripts/check_axioms.py" --check-config square.json
 lake comparator --config=square.json 2>&1 | tee "$work/square.log"
 grep -Fxq 'Lean default kernel accepts the solution' "$work/square.log"
 grep -Fxq 'Your solution is okay!' "$work/square.log"

@@ -81,10 +81,19 @@ We restrict the [axioms](../comparator.json) to `propext`, `Quot.sound`
 and `Classical.choice`. We require all bundled checkers, including nanoda,
 to accept the proof.
 
-We restrict the two axial costs to equality in a temporary copy.
-That valid proof still passes `lake check`. We require Comparator to
-reject the named statement, then replay the original. This checks the
-scope of one model theorem. The Rust implementation, translation and
+We restrict the two axial costs to equality, then separately change the
+selector so it overlooks a cheaper estimate. Both copies still pass
+`lake check`. We require Comparator to reject the changed
+statement and the changed definition respectively. A third copy proves
+the original claim using a forbidden fourth axiom. We require rejection
+of that dependency and replay the original with all six kernels.
+
+We [check the same three-axiom policy](../scripts/check_axioms.py) in the
+model and [extraction](../extraction/comparator.json) configurations.
+The [extraction replay](extraction.md#would-a-weaker-statement-pass)
+covers two theorems and their exported dependencies. The
+[full backend audit](https://github.com/turian/verifyzimtohrli/actions/runs/49520210050/job/152457400886)
+failed on additional axioms elsewhere in Aeneas. The translation and
 public PyTorch call each require separate evidence.
 
 ## Checking dependencies

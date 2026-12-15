@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 
 
@@ -15,6 +16,7 @@ CHANNEL_CLAIMS = {
     "PaperChannels.unequal_channels",
 }
 ALLOWED = {"propext", "Classical.choice", "Quot.sound"}
+CONFIGS = (Path("comparator.json"), Path("extraction/comparator.json"))
 # Keep this list independent of the #print commands. Deleting a theorem and its
 # report together must still fail the audit.
 REQUIRED = {
@@ -38,6 +40,54 @@ NONCODE = re.compile(
 )
 BLOCK = re.compile(r"/-|-/")
 PRINT = re.compile(r"\s*(#print)\s+axioms\s+([\w.']+)\s*")
+
+
+def check_config(name, raw):
+    def unique(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError(f"{name}: duplicate Comparator key")
+        return obj
+
+    config = json.loads(raw, object_pairs_hook=unique)
+    axioms = config.get("permitted_axioms") if isinstance(config, dict) else None
+    if (not isinstance(axioms, list) or not all(isinstance(a, str) for a in axioms)
+            or sorted(axioms) != sorted(ALLOWED)):
+        raise ValueError(f"{name}: expected exactly the three standard axioms")
+
+
+def check_configs(staged=None):
+    root = Path(__file__).resolve().parents[1]
+    for name in CONFIGS:
+        check_config(name, (root / name).read_text())
+    if staged is not None:
+        check_config(f"staged {staged}", staged.read_text())
+
+
+def check_config_controls():
+    for name in CONFIGS:
+        original = name.read_text()
+        config = json.loads(original)
+        allowed = config["permitted_axioms"]
+        cases = [
+            (json.dumps({**config, "permitted_axioms": altered}),
+             "expected exactly the three standard axioms")
+            for altered in (allowed[:-1], allowed + ["sorryAx"], allowed + [allowed[0]],
+                            dict.fromkeys(allowed))
+        ]
+        # A last-key-wins decoder would see the unchanged policy here.
+        duplicate = '{"permitted_axioms":["sorryAx"],' + original.lstrip()[1:]
+        cases.append((duplicate, "duplicate Comparator key"))
+        for altered, reason in cases:
+            try:
+                check_config(name, altered)
+            except ValueError as error:
+                if str(error) != f"{name}: {reason}":
+                    raise
+            else:
+                raise ValueError(f"{name}: accepted altered Comparator policy")
+        check_config(name, original)
+        print(f"{name}: rejected {len(cases)} policy changes and rechecked the original")
 
 
 def code_only(text):
@@ -100,10 +150,10 @@ def check(source, messages, required):
         raise ValueError(f"unmatched Lean commands: {sorted(commands)}")
 
 
-def lean(source):
+def lean(source, *, full_names=True):
     result = subprocess.run(
         ["lake", "env", "lean", "--json", "-DwarningAsError=true",
-         "-Dpp.fullNames=true", str(source)],
+         "-Dpp.fullNames=true" if full_names else "-Dpp.fullNames=false", str(source)],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
     )
     if result.returncode:
@@ -157,9 +207,8 @@ private theorem hidden : True := trivial
 
 
 def main():
-    config = json.loads(Path("comparator.json").read_text())
-    if sorted(config["permitted_axioms"]) != sorted(ALLOWED):
-        raise ValueError("Comparator and printed audit must use the same three axioms")
+    check_configs()
+    check_config_controls()
     check_inventory()
     messages = lean(MODEL)
     check(MODEL, messages, REQUIRED)
@@ -197,6 +246,13 @@ theorem probe : True := Audit.propext
 #print axioms probe
 end Audit
 """)
+        # Measure the short rendering separately. It cannot authorize a proof.
+        short = lean(control, full_names=False)
+        report = REPORT.fullmatch(short[0]["data"].rstrip()) if len(short) == 1 else None
+        if not report or report[2] not in {"propext", "Audit.propext"}:
+            raise ValueError("expected one short-name collision report")
+        print(f"With pp.fullNames=false, Audit.propext prints as {report[2]} "
+              f"(matches an allowed name: {report[2] in ALLOWED})")
         require_rejection(
             control, lean(control), {"Audit.probe"}, "Audit.probe: forbidden axioms ['Audit.propext']"
         )
@@ -214,4 +270,9 @@ end Audit
 
 
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) == 1:
+        main()
+    elif len(sys.argv) == 3 and sys.argv[1] == "--check-config":
+        check_configs(Path(sys.argv[2]))
+    else:
+        sys.exit("usage: check_axioms.py [--check-config STAGED_CONFIG]")

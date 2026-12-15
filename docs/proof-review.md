@@ -2,8 +2,9 @@
 
 We review two ways to get the wrong answer. We can prove a claim that
 excludes some ties, or we can change the executable while leaving the
-claim intact. We use the [same revision](https://github.com/turian/verifyzimtohrli/tree/7c6c8a07af94ff5b450495ba4a4ed5f1b00b9604)
-for both checks. We also have successful [model](https://github.com/turian/verifyzimtohrli/actions/runs/49514288389)
+claim intact. We ran both checks on 15 December 2026 at
+[the same revision](https://github.com/turian/verifyzimtohrli/tree/7c6c8a07af94ff5b450495ba4a4ed5f1b00b9604).
+We also have successful [model](https://github.com/turian/verifyzimtohrli/actions/runs/49514288389)
 and [extraction](https://github.com/turian/verifyzimtohrli/actions/runs/49514288474)
 runs at the [merged revision](https://github.com/turian/verifyzimtohrli/commit/a2cd2fc66553ef3de61e45d7542570fc0ccef97f).
 
@@ -57,17 +58,28 @@ We can replay this control with `bash extraction/check.sh` on a staged
 worker. The interior result assumes correct strict comparisons and
 in-bounds `u32` indices strictly below both last indices. At either edge
 an in-bounds cell stays fixed for any comparison bits. We rely on the
-Rust frontend, Charon, Aeneas, Lean and imported libraries. Independent
-[replay of the extracted theorems and their imports](https://github.com/turian/verifyzimtohrli/issues/85)
-remains open. Neither check verifies floating-point costs, the Rust loop,
-waveform reachability or a C++, Torch or CUDA scorer.
+Rust frontend, Charon, Aeneas, Lean and imported libraries.
+
+## Which dependencies did we replay?
+
+At [the later revision](https://github.com/turian/verifyzimtohrli/commit/5dc7dfa67d2c474f8cd6132c311cc83f2b43d30e)
+we replayed the [model](https://github.com/turian/verifyzimtohrli/actions/runs/49526472146)
+and [both extracted theorems](https://github.com/turian/verifyzimtohrli/actions/runs/49526472235).
+For the extracted step we required six kernels to accept the original
+and restored proofs with their exported dependencies. We used the default
+kernel alone to establish that the [square-grid restriction](extraction.md#would-a-weaker-statement-pass)
+was provable before comparing it with the unrestricted challenge.
+The [whole-backend audit](https://github.com/turian/verifyzimtohrli/issues/85)
+remains open because other Aeneas declarations use additional axioms.
+Neither check verifies floating-point costs, the Rust loop, waveform
+reachability or a C++, Torch or CUDA scorer.
 
 ## How we record a rule change
 
 The [scoped request](https://github.com/turian/verifyzimtohrli/issues/87)
 led to [two new review rules](https://github.com/turian/verifyzimtohrli/blob/66c897678aa2d1ad974d3ce41c0011b753de2bbe/AGENTS.md#L29-L34).
 The [approval record](https://github.com/turian/verifyzimtohrli/pull/88)
-quotes the instruction for that change.
+identifies the session, the date and the instruction for that change.
 
 > "combine these practices." There should be AGENTS.md updates in the repos
 > and new issues. and we standardize our tooling and make PRs and explain why.
