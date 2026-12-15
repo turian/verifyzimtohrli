@@ -41,12 +41,17 @@ fn controls(root: &Path) -> (Value, Value) {
         let mut pairs = vec![];
         let mut variants = vec![];
         // Uneven provider inventories, plus a control with identical PCM per source.
-        let reference = stage(root, &[-0.5, (i + 1) as f32 / 64.0, 0.5, 0.0][..channels * 2]);
+        let reference = stage(
+            root,
+            &[-0.5, (i + 1) as f32 / 64.0, 0.5, 0.0][..channels * 2],
+        );
         let a = supplied(root, &format!("a-{i}"), &reference);
         let changes = if i % 2 == 0 { 5 } else { 7 };
         for j in 0..=changes {
             let x = (8 * i + j) as f32 / 256.0;
-            let hash = if j == 0 { reference.clone() } else {
+            let hash = if j == 0 {
+                reference.clone()
+            } else {
                 stage(root, &[x, -x, -x, x][..channels * 2])
             };
             let id = format!("{i}-{j}");
@@ -76,11 +81,18 @@ fn controls(root: &Path) -> (Value, Value) {
             "pairs": pairs
         }));
     }
-    (json!({"version": "real-v2", "sample_rate": 48000, "recordings": recordings}), json!(grants))
+    (
+        json!({"version": "real-v2", "sample_rate": 48000, "recordings": recordings}),
+        json!(grants),
+    )
 }
 
 fn check(root: &Path, plan: &Value, grants: &Value) -> Result<Counts, String> {
-    check_stage(root, &serde_json::to_vec(plan).unwrap(), &serde_json::to_vec(grants).unwrap())
+    check_stage(
+        root,
+        &serde_json::to_vec(plan).unwrap(),
+        &serde_json::to_vec(grants).unwrap(),
+    )
 }
 
 #[test]
@@ -90,11 +102,31 @@ fn check_counts_grants_and_leakage() {
     assert_eq!(
         check(&dir.0, &plan, &grants).unwrap(),
         Counts {
-            sources: 32, active_groups: 32, pairs: 192, held_groups: 1,
-            held_pairs: 5, identities: 32, conditions: 3,
-            references: Multiplicity { rows: 32, originals: 32, decoded: 32 },
-            ordered_pairs: Multiplicity { rows: 224, originals: 224, decoded: 224 },
-            changed_estimates: Multiplicity { rows: 192, originals: 192, decoded: 192 },
+            sources: 32,
+            active_groups: 32,
+            pairs: 192,
+            clear_development_sources: 31,
+            clear_development_pairs: 187,
+            held_groups: 1,
+            held_sources: 1,
+            held_pairs: 5,
+            identities: 32,
+            conditions: 3,
+            references: Multiplicity {
+                rows: 32,
+                originals: 32,
+                decoded: 32
+            },
+            ordered_pairs: Multiplicity {
+                rows: 224,
+                originals: 224,
+                decoded: 224
+            },
+            changed_estimates: Multiplicity {
+                rows: 192,
+                originals: 192,
+                decoded: 192
+            },
         }
     );
     let plan_bytes = serde_json::to_vec(&plan).unwrap();
@@ -150,12 +182,24 @@ fn check_counts_grants_and_leakage() {
     rejects(&bad, "duplicate source");
     let mut gap = plan.clone();
     gap["recordings"][1]["material"] = json!("environment");
-    assert!(check(&dir.0, &gap, &grants).unwrap_err().contains("missing coverage: music"));
+    assert!(
+        check(&dir.0, &gap, &grants)
+            .unwrap_err()
+            .contains("missing coverage: music")
+    );
     gap = plan.clone();
     gap["recordings"][0]["split"] = json!("development");
-    assert!(check(&dir.0, &gap, &grants).unwrap_err().contains("held_groups: 0"));
+    assert!(
+        check(&dir.0, &gap, &grants)
+            .unwrap_err()
+            .contains("held_groups: 0")
+    );
     plan["recordings"][0]["pairs"].as_array_mut().unwrap().pop();
-    assert!(check(&dir.0, &plan, &grants).unwrap_err().contains("insufficient inventory"));
+    assert!(
+        check(&dir.0, &plan, &grants)
+            .unwrap_err()
+            .contains("insufficient inventory")
+    );
 }
 
 #[test]
@@ -166,12 +210,20 @@ fn count_decoded_pairs_and_allow_a_shared_estimate_in_one_split() {
     // Different original A files, with the second also bound to the first A's PCM.
     let mut aliases = grants.clone();
     let mut selection = plan.clone();
-    let pcm16: Vec<u8> = [-16384i16, 1024].into_iter().flat_map(i16::to_le_bytes).collect();
-    let pcm32: Vec<u8> = [-1073741824i32, 67108864].into_iter().flat_map(i32::to_le_bytes).collect();
-    let decoded16: Vec<_> = pcm16.chunks_exact(2)
+    let pcm16: Vec<u8> = [-16384i16, 1024]
+        .into_iter()
+        .flat_map(i16::to_le_bytes)
+        .collect();
+    let pcm32: Vec<u8> = [-1073741824i32, 67108864]
+        .into_iter()
+        .flat_map(i32::to_le_bytes)
+        .collect();
+    let decoded16: Vec<_> = pcm16
+        .chunks_exact(2)
         .map(|w| i16::from_le_bytes(w.try_into().unwrap()) as f32 / 32768.0)
         .collect();
-    let decoded32: Vec<_> = pcm32.chunks_exact(4)
+    let decoded32: Vec<_> = pcm32
+        .chunks_exact(4)
         .map(|w| i32::from_le_bytes(w.try_into().unwrap()) as f32 / 2147483648.0)
         .collect();
     assert_ne!(sha(&pcm16), sha(&pcm32));
@@ -187,7 +239,10 @@ fn count_decoded_pairs_and_allow_a_shared_estimate_in_one_split() {
     }
     let error = check(&dir.0, &selection, &aliases).unwrap_err();
     assert!(error.contains("duplicate source or reference"), "{error}");
-    assert!(error.contains("rows: 32, originals: 32, decoded: 31"), "{error}");
+    assert!(
+        error.contains("rows: 32, originals: 32, decoded: 31"),
+        "{error}"
+    );
 
     // Two encodings of the same B paired with the same A duplicate one ordered pair.
     let mut aliases = grants.clone();
@@ -197,7 +252,20 @@ fn count_decoded_pairs_and_allow_a_shared_estimate_in_one_split() {
     selection["recordings"][1]["pairs"][2]["estimate_sha256"] = b["staged_sha256"].clone();
     let error = check(&dir.0, &selection, &aliases).unwrap_err();
     assert!(error.contains("duplicate pair"), "{error}");
-    assert!(error.contains("rows: 224, originals: 224, decoded: 223"), "{error}");
+    assert!(
+        error.contains("rows: 224, originals: 224, decoded: 223"),
+        "{error}"
+    );
+
+    // Relabelling the exact same files also fails, even with a distinct trial ID.
+    aliases[1]["variants"][2]["estimate"] = b.clone();
+    selection["recordings"][1]["pairs"][2]["original_sha256"] = b["original_sha256"].clone();
+    let error = check(&dir.0, &selection, &aliases).unwrap_err();
+    assert!(
+        error.contains("rows: 224, originals: 223, decoded: 223"),
+        "{error}"
+    );
+    assert_eq!(check(&dir.0, &plan, &grants).unwrap(), baseline);
 
     // Reusing B requires a reviewed provider mapping for the second A too.
     let row = &mut plan["recordings"][3]["pairs"][1];
@@ -208,19 +276,86 @@ fn count_decoded_pairs_and_allow_a_shared_estimate_in_one_split() {
     grants[3]["variants"][1]["estimate"] = b.clone();
     grants[3]["group"] = grants[1]["group"].clone();
     let shared = check(&dir.0, &plan, &grants).unwrap();
-    assert_eq!(shared.changed_estimates, Multiplicity { rows: 192, originals: 191, decoded: 191 });
+    assert_eq!(
+        shared.changed_estimates,
+        Multiplicity {
+            rows: 192,
+            originals: 191,
+            decoded: 191
+        }
+    );
     assert_eq!(shared.ordered_pairs, baseline.ordered_pairs);
-    assert_eq!((shared.sources, shared.active_groups, shared.pairs), (32, 31, 192));
+    assert_eq!(
+        (shared.sources, shared.active_groups, shared.pairs),
+        (32, 31, 192)
+    );
 
     // Even with unrelated group IDs, sharing across the holdout boundary must fail.
     grants[3]["group"] = json!("group-3");
+    assert_eq!(check(&dir.0, &plan, &grants).unwrap(), shared);
     plan["recordings"][3]["split"] = json!("holdout");
     let error = check(&dir.0, &plan, &grants).unwrap_err();
     assert!(error.contains("audio crosses splits"), "{error}");
-    assert!(error.contains("rows: 192, originals: 191, decoded: 191"), "{error}");
+    assert!(
+        error.contains("rows: 192, originals: 191, decoded: 191"),
+        "{error}"
+    );
     plan["recordings"][3]["split"] = json!("development");
     grants[3]["group"] = grants[1]["group"].clone();
     assert_eq!(check(&dir.0, &plan, &grants).unwrap(), shared);
+}
+
+#[test]
+fn an_unselected_grant_can_link_exposure_and_splits() {
+    let dir = Scratch::new();
+    let (plan, mut grants) = controls(&dir.0);
+    let baseline = check(&dir.0, &plan, &grants).unwrap();
+
+    // An alternate release of source 1 carries the PCM of a variant of
+    // source 3. Neither its group ID nor its original file occurs in the plan.
+    let mut alias = grants[1].clone();
+    alias["group"] = json!("another-release");
+    alias["reference"]["original_sha256"] = json!(sha(b"alternate container"));
+    alias["reference"]["staged_sha256"] =
+        grants[3]["variants"][1]["estimate"]["staged_sha256"].clone();
+    alias["variants"] = json!([]);
+    grants.as_array_mut().unwrap().push(alias);
+    let linked = check(&dir.0, &plan, &grants).unwrap();
+    assert_eq!((linked.active_groups, linked.pairs), (31, 192));
+
+    // Both development sources have seven changes plus an identity.
+    for exposure in ["known", "unknown"] {
+        grants[3]["tuning_overlap"] = json!(exposure);
+        let counts = check(&dir.0, &plan, &grants).unwrap();
+        assert_eq!(
+            (counts.sources, counts.pairs, counts.identities),
+            (32, 192, 32)
+        );
+        assert_eq!(
+            (
+                counts.clear_development_sources,
+                counts.clear_development_pairs
+            ),
+            (29, 173)
+        );
+        assert_eq!((counts.held_sources, counts.held_pairs), (1, 5));
+
+        // Redirect the alias to the sealed source. Exposure reaches it
+        // transitively even though the seal and the file pins did not change.
+        grants[32]["source"] = grants[0]["source"].clone();
+        let error = check(&dir.0, &plan, &grants).unwrap_err();
+        assert!(
+            error.contains("uncleared tuning overlap: recording-0"),
+            "{error}"
+        );
+        grants[3]["tuning_overlap"] = json!("clear");
+        let error = check(&dir.0, &plan, &grants).unwrap_err();
+        assert!(error.contains("split leakage"), "{error}");
+        grants[32]["source"] = grants[1]["source"].clone();
+        assert_eq!(check(&dir.0, &plan, &grants).unwrap(), linked);
+    }
+    grants.as_array_mut().unwrap().pop();
+    assert_eq!(check(&dir.0, &plan, &grants).unwrap(), baseline);
 }
 
 #[test]
@@ -258,12 +393,18 @@ fn detect_byte_reuse_and_substitution() {
     rejects(&bad, "unreviewed provider pair");
     let mut cross = grants.clone();
     cross[1]["variants"][2]["estimate"]["staged_sha256"] = estimate.clone();
-    assert!(check(&dir.0, &bad, &cross).unwrap_err().contains("audio crosses splits"));
+    assert!(
+        check(&dir.0, &bad, &cross)
+            .unwrap_err()
+            .contains("audio crosses splits")
+    );
     bad = plan.clone();
     bad["recordings"][0]["pairs"][2]["estimate_sha256"] = estimate;
     rejects(&bad, "duplicate pair");
     for (words, msg) in [
-        ([0.0, -0.0], "silent"), ([1.1, 0.0], "invalid sample"), ([f32::NAN, 0.0], "invalid sample")
+        ([0.0, -0.0], "silent"),
+        ([1.1, 0.0], "invalid sample"),
+        ([f32::NAN, 0.0], "invalid sample"),
     ] {
         let hash = stage(&dir.0, &words);
         let mut altered = grants.clone();
@@ -286,24 +427,47 @@ fn require_provider_evidence_and_both_originals() {
     for (pin, suffix) in [
         (&grants[0]["mapping_sha256"], "mapping"),
         (&grants[0]["reference"]["original_sha256"], "original"),
-        (&grants[0]["variants"][1]["estimate"]["original_sha256"], "original"),
+        (
+            &grants[0]["variants"][1]["estimate"]["original_sha256"],
+            "original",
+        ),
     ] {
         let file = dir.0.join(format!("{}.{suffix}", pin.as_str().unwrap()));
         let bytes = fs::read(&file).unwrap();
         fs::write(&file, b"substitution").unwrap();
-        assert!(check(&dir.0, &plan, &grants).unwrap_err().contains("SHA-256 mismatch"));
+        assert!(
+            check(&dir.0, &plan, &grants)
+                .unwrap_err()
+                .contains("SHA-256 mismatch")
+        );
         fs::write(file, bytes).unwrap();
     }
     let mut bad = plan.clone();
     bad["version"] = json!("real-v1");
-    assert!(check(&dir.0, &bad, &grants).unwrap_err().contains("expected real-v2"));
+    assert!(
+        check(&dir.0, &bad, &grants)
+            .unwrap_err()
+            .contains("expected real-v2")
+    );
     bad = plan.clone();
     bad["recordings"][0]["pairs"][1]["condition"] = json!("invented");
-    assert!(check(&dir.0, &bad, &grants).unwrap_err().contains("unreviewed provider pair"));
+    assert!(
+        check(&dir.0, &bad, &grants)
+            .unwrap_err()
+            .contains("unreviewed provider pair")
+    );
     bad["recordings"][0]["pairs"][1]["id"] = json!("made-up");
-    assert!(check(&dir.0, &bad, &grants).unwrap_err().contains("no supplied pair mapping"));
+    assert!(
+        check(&dir.0, &bad, &grants)
+            .unwrap_err()
+            .contains("no supplied pair mapping")
+    );
     bad["recordings"][0]["pairs"][1]["recipe"] = json!("manufacture B");
-    assert!(check(&dir.0, &bad, &grants).unwrap_err().contains("unknown field"));
+    assert!(
+        check(&dir.0, &bad, &grants)
+            .unwrap_err()
+            .contains("unknown field")
+    );
     assert_eq!(check(&dir.0, &plan, &grants).unwrap().pairs, 192);
 }
 
@@ -333,7 +497,10 @@ fn require_https_for_mapping_and_both_assets_without_network_access() {
         ] {
             *grants.pointer_mut(field).unwrap() = json!(invalid);
             let error = check(&dir.0, &plan, &grants).unwrap_err();
-            assert!(error.contains("invalid or duplicate grant"), "{field}: {error}");
+            assert!(
+                error.contains("invalid or duplicate grant"),
+                "{field}: {error}"
+            );
         }
         *grants.pointer_mut(field).unwrap() = original;
         assert_eq!(check(&dir.0, &plan, &grants).unwrap(), baseline);
@@ -375,7 +542,11 @@ fn check_reviewed_notice_inventory_and_reject_unlisted_material() {
     let mut altered: Value = serde_json::from_slice(list).unwrap();
     altered["files"][1]["kind"] = json!("restricted");
     let bad = serde_json::to_vec(&altered).unwrap();
-    assert!(check_bundle(&dir.0, "suite", &bad).unwrap_err().contains("restricted entry"));
+    assert!(
+        check_bundle(&dir.0, "suite", &bad)
+            .unwrap_err()
+            .contains("restricted entry")
+    );
     let nested = dir.0.join("extra");
     fs::create_dir(&nested).unwrap();
     let audio = nested.join("restricted.wav");
@@ -385,6 +556,10 @@ fn check_reviewed_notice_inventory_and_reject_unlisted_material() {
     fs::remove_file(audio).unwrap();
     assert_eq!(check_bundle(&dir.0, "suite", list), Ok(2));
     fs::write(dir.0.join("LICENSE"), b"modified").unwrap();
-    assert!(check_bundle(&dir.0, "suite", list).unwrap_err().contains("SHA-256 mismatch"));
+    assert!(
+        check_bundle(&dir.0, "suite", list)
+            .unwrap_err()
+            .contains("SHA-256 mismatch")
+    );
     assert!(read_pinned(Path::new("rights/notices.json"), &sha(b"other inventory")).is_err());
 }

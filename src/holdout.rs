@@ -11,7 +11,9 @@ use std::path::Path;
 fn check_hash(hash: sha2::digest::Output<Sha256>, expected: &str) -> Result<(), String> {
     let actual = format!("{hash:x}");
     if actual != expected {
-        return Err(format!("SHA-256 mismatch: expected {expected}, got {actual}"));
+        return Err(format!(
+            "SHA-256 mismatch: expected {expected}, got {actual}"
+        ));
     }
     Ok(())
 }
@@ -24,7 +26,9 @@ pub fn read_pinned(path: &Path, expected: &str) -> Result<Vec<u8>, String> {
 }
 
 fn digest(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
 fn present(s: &str) -> bool {
@@ -77,21 +81,30 @@ fn source_url(value: &str) -> bool {
             .strip_prefix('[')
             .and_then(|v| v.strip_suffix(']'))
             .is_some_and(|ip| ip.parse::<std::net::Ipv6Addr>().is_ok())
-            || authority.parse::<std::net::SocketAddrV6>().is_ok_and(|addr| addr.port() != 0);
+            || authority
+                .parse::<std::net::SocketAddrV6>()
+                .is_ok_and(|addr| addr.port() != 0);
     }
     let host = match authority.split_once(':') {
-        Some((host, port)) if port.bytes().all(|b| b.is_ascii_digit())
-            && port.parse::<u16>().is_ok_and(|p| p != 0) => host,
+        Some((host, port))
+            if port.bytes().all(|b| b.is_ascii_digit())
+                && port.parse::<u16>().is_ok_and(|p| p != 0) =>
+        {
+            host
+        }
         Some(_) => return false,
         None => authority,
     };
     let host = host.strip_suffix('.').unwrap_or(host);
-    host.len() <= 253 && host.split('.').all(|label| {
-        (1..=63).contains(&label.len())
-            && !label.starts_with('-')
-            && !label.ends_with('-')
-            && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-    })
+    host.len() <= 253
+        && host.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
 }
 
 #[derive(Deserialize)]
@@ -165,25 +178,37 @@ fn multiplicity<T: Eq + std::hash::Hash>(items: impl Iterator<Item = (T, T)>) ->
         originals.insert(raw);
         decoded.insert(pcm);
     }
-    Multiplicity { rows, originals: originals.len(), decoded: decoded.len() }
+    Multiplicity {
+        rows,
+        originals: originals.len(),
+        decoded: decoded.len(),
+    }
 }
 
 impl Plan {
     fn references(&self) -> Multiplicity {
-        multiplicity(self.recordings.iter().map(|r| (&r.original_sha256, &r.reference_sha256)))
+        multiplicity(
+            self.recordings
+                .iter()
+                .map(|r| (&r.original_sha256, &r.reference_sha256)),
+        )
     }
 
     fn ordered_pairs(&self) -> Multiplicity {
         multiplicity(self.recordings.iter().flat_map(|r| {
             r.pairs.iter().map(move |p| {
-                ((&r.original_sha256, &p.original_sha256), (&r.reference_sha256, &p.estimate_sha256))
+                (
+                    (&r.original_sha256, &p.original_sha256),
+                    (&r.reference_sha256, &p.estimate_sha256),
+                )
             })
         }))
     }
 
     fn changed_estimates(&self) -> Multiplicity {
         multiplicity(self.recordings.iter().flat_map(|r| {
-            r.pairs.iter()
+            r.pairs
+                .iter()
                 .filter(move |p| p.estimate_sha256 != r.reference_sha256)
                 .map(|p| (&p.original_sha256, &p.estimate_sha256))
         }))
@@ -195,7 +220,10 @@ pub struct Counts {
     pub sources: usize,
     pub active_groups: usize,
     pub pairs: usize,
+    pub clear_development_sources: usize,
+    pub clear_development_pairs: usize,
     pub held_groups: usize,
+    pub held_sources: usize,
     pub held_pairs: usize,
     pub identities: usize,
     pub conditions: usize,
@@ -233,7 +261,9 @@ fn check_audio(root: &Path, asset: &Asset, rec: &Grant) -> Result<bool, String> 
     let meta = path.symlink_metadata().map_err(|e| format!("{sha}: {e}"))?;
     let size = rec.samples_per_channel.checked_mul(4 * rec.channels);
     if !meta.is_file() || size != usize::try_from(meta.len()).ok() || size.is_none() {
-        return Err(format!("{sha}: expected a regular file of the declared shape"));
+        return Err(format!(
+            "{sha}: expected a regular file of the declared shape"
+        ));
     }
     let bytes = read_pinned(&path, sha)?;
     if Some(bytes.len()) != size {
@@ -259,6 +289,37 @@ fn check_audio(root: &Path, asset: &Asset, rec: &Grant) -> Result<bool, String> 
     Ok(asymmetric)
 }
 
+// Resolve related recordings before selection. Even an unselected grant can
+// connect a development source to a held group through a shared waveform.
+fn lineages(grants: &[Grant]) -> Vec<usize> {
+    fn root(parents: &mut [usize], mut i: usize) -> usize {
+        while parents[i] != i {
+            parents[i] = parents[parents[i]];
+            i = parents[i];
+        }
+        i
+    }
+
+    let mut parents: Vec<_> = (0..grants.len()).collect();
+    let mut owners = HashMap::new();
+    for (i, g) in grants.iter().enumerate() {
+        // Attach each earlier component to the current grant, initially a singleton.
+        let mut link = |key| {
+            if let Some(j) = owners.insert(key, i) {
+                let previous = root(&mut parents, j);
+                parents[previous] = i;
+            }
+        };
+        link(("group", &g.group));
+        link(("source", &g.source));
+        for asset in std::iter::once(&g.reference).chain(g.variants.iter().map(|v| &v.estimate)) {
+            link(("original", &asset.original_sha256));
+            link(("staged", &asset.staged_sha256));
+        }
+    }
+    (0..grants.len()).map(|i| root(&mut parents, i)).collect()
+}
+
 /// Pass only pinned inputs here. No rights decision comes from the candidate.
 pub fn check_stage(root: &Path, plan: &[u8], grants: &[u8]) -> Result<Counts, String> {
     let plan: Plan = serde_json::from_slice(plan).map_err(|e| format!("plan: {e}"))?;
@@ -269,7 +330,7 @@ pub fn check_stage(root: &Path, plan: &[u8], grants: &[u8]) -> Result<Counts, St
     let mut approved = HashMap::new();
     let mut exposed_groups = HashSet::new();
     let mut variant_ids = HashSet::new();
-    for g in &grants {
+    for (g, group) in grants.iter().zip(lineages(&grants)) {
         if !g.reference.reviewed()
             || !present(&g.source)
             || !present(&g.group)
@@ -281,10 +342,14 @@ pub fn check_stage(root: &Path, plan: &[u8], grants: &[u8]) -> Result<Counts, St
             || g.samples_per_channel == 0
             || !matches!(g.tuning_overlap.as_str(), "clear" | "known" | "unknown")
             || g.variants.iter().any(|v| {
-                !present(&v.id) || !present(&v.condition)
-                    || !present(&v.evidence) || !v.estimate.reviewed()
+                !present(&v.id)
+                    || !present(&v.condition)
+                    || !present(&v.evidence)
+                    || !v.estimate.reviewed()
             })
-            || approved.insert(&g.reference.original_sha256, g).is_some()
+            || approved
+                .insert(&g.reference.original_sha256, (g, group))
+                .is_some()
         {
             return Err(format!("invalid or duplicate grant for {}", g.source));
         }
@@ -294,7 +359,7 @@ pub fn check_stage(root: &Path, plan: &[u8], grants: &[u8]) -> Result<Counts, St
             }
         }
         if g.tuning_overlap != "clear" {
-            exposed_groups.insert(&g.group);
+            exposed_groups.insert(group);
         }
     }
 
@@ -306,7 +371,10 @@ pub fn check_stage(root: &Path, plan: &[u8], grants: &[u8]) -> Result<Counts, St
     let mut held = HashSet::new();
     let mut split_by_audio = HashMap::new();
     let mut staged_by_original = HashMap::new();
+    let mut held_sources = 0;
     let mut held_pairs = 0;
+    let mut clear_development_sources = 0;
+    let mut clear_development_pairs = 0;
     let mut mono = false;
     let mut stereo = false;
     let mut coverage = HashSet::new();
@@ -316,13 +384,14 @@ pub fn check_stage(root: &Path, plan: &[u8], grants: &[u8]) -> Result<Counts, St
     let mut active_groups = HashSet::new();
     let mut mappings = HashSet::new();
     for r in &plan.recordings {
-        let g = approved
+        let &(g, group) = approved
             .get(&r.original_sha256)
             .ok_or_else(|| format!("no reviewed grant for {}", r.original_sha256))?;
         if !sources.insert(&g.source) || !references.insert(&r.reference_sha256) {
             return Err(format!(
                 "duplicate source or reference: {}, declared references {:?}",
-                g.source, plan.references()
+                g.source,
+                plan.references()
             ));
         }
         if g.reference.staged_sha256 != r.reference_sha256 {
@@ -330,16 +399,17 @@ pub fn check_stage(root: &Path, plan: &[u8], grants: &[u8]) -> Result<Counts, St
         }
         if r.pairs.is_empty()
             || !matches!(r.split.as_str(), "development" | "holdout")
-            || !matches!(r.material.as_str(), "speech" | "music" | "environment" | "effects" | "mixed")
+            || !matches!(
+                r.material.as_str(),
+                "speech" | "music" | "environment" | "effects" | "mixed"
+            )
             || !matches!(r.density.as_str(), "quiet" | "dense")
             || !matches!(r.envelope.as_str(), "sustained" | "transient")
         {
             return Err(format!("incomplete recording: {}", g.source));
         }
-        if groups.insert(&g.group, &r.split).is_some_and(|prev| prev != &r.split) {
-            return Err(format!("split leakage in group {}", g.group));
-        }
-        if r.split == "holdout" && exposed_groups.contains(&g.group) {
+        let uncleared = exposed_groups.contains(&group);
+        if r.split == "holdout" && uncleared {
             return Err(format!("uncleared tuning overlap: {}", g.source));
         }
         if mappings.insert(&g.mapping_sha256) {
@@ -351,13 +421,18 @@ pub fn check_stage(root: &Path, plan: &[u8], grants: &[u8]) -> Result<Counts, St
             if !ids.insert(&p.id) || !pairs.insert((&r.reference_sha256, &p.estimate_sha256)) {
                 return Err(format!(
                     "invalid or duplicate pair: {}, declared ordered pairs {:?}",
-                    p.id, plan.ordered_pairs()
+                    p.id,
+                    plan.ordered_pairs()
                 ));
             }
-            let v = g.variants.iter().find(|v| v.id == p.id)
+            let v = g
+                .variants
+                .iter()
+                .find(|v| v.id == p.id)
                 .ok_or_else(|| format!("no supplied pair mapping: {}", p.id))?;
             let b = &v.estimate;
-            if p.condition != v.condition || p.original_sha256 != b.original_sha256
+            if p.condition != v.condition
+                || p.original_sha256 != b.original_sha256
                 || p.estimate_sha256 != b.staged_sha256
             {
                 return Err(format!("unreviewed provider pair: {}", p.id));
@@ -366,13 +441,20 @@ pub fn check_stage(root: &Path, plan: &[u8], grants: &[u8]) -> Result<Counts, St
                 (&r.original_sha256, &r.reference_sha256),
                 (&p.original_sha256, &p.estimate_sha256),
             ] {
-                if staged_by_original.insert(original, staged).is_some_and(|prev| prev != staged) {
+                if staged_by_original
+                    .insert(original, staged)
+                    .is_some_and(|prev| prev != staged)
+                {
                     return Err(format!("inconsistent decoding of supplied bytes: {}", p.id));
                 }
-                if split_by_audio.insert(staged, &r.split).is_some_and(|prev| prev != &r.split) {
+                if split_by_audio
+                    .insert(staged, &r.split)
+                    .is_some_and(|prev| prev != &r.split)
+                {
                     return Err(format!(
                         "audio crosses splits: {}, declared changed estimates {:?}",
-                        p.id, plan.changed_estimates()
+                        p.id,
+                        plan.changed_estimates()
                     ));
                 }
             }
@@ -384,16 +466,26 @@ pub fn check_stage(root: &Path, plan: &[u8], grants: &[u8]) -> Result<Counts, St
                 conditions.insert(p.condition.as_str());
             }
         }
+        if groups
+            .insert(group, &r.split)
+            .is_some_and(|prev| prev != &r.split)
+        {
+            return Err(format!("split leakage in group {}", g.group));
+        }
         // An identity-only group cannot supply a source, a missing stratum or a holdout.
         if changed > 0 {
             active_sources += 1;
-            active_groups.insert(&g.group);
+            active_groups.insert(group);
             coverage.extend([r.material.as_str(), r.density.as_str(), r.envelope.as_str()]);
             mono |= g.channels == 1;
             stereo |= asymmetric;
             if r.split == "holdout" {
-                held.insert(&g.group);
+                held.insert(group);
+                held_sources += 1;
                 held_pairs += changed;
+            } else if !uncleared {
+                clear_development_sources += 1;
+                clear_development_pairs += changed;
             }
         }
     }
@@ -401,7 +493,10 @@ pub fn check_stage(root: &Path, plan: &[u8], grants: &[u8]) -> Result<Counts, St
         sources: active_sources,
         active_groups: active_groups.len(),
         pairs: pairs.len() - identities,
+        clear_development_sources,
+        clear_development_pairs,
         held_groups: held.len(),
+        held_sources,
         held_pairs,
         identities,
         conditions: conditions.len(),
@@ -418,7 +513,14 @@ pub fn check_stage(root: &Path, plan: &[u8], grants: &[u8]) -> Result<Counts, St
     if counts.conditions < 2 {
         return Err("need multiple published conditions".into());
     }
-    for key in ["speech", "music", "quiet", "dense", "sustained", "transient"] {
+    for key in [
+        "speech",
+        "music",
+        "quiet",
+        "dense",
+        "sustained",
+        "transient",
+    ] {
         if !coverage.contains(key) {
             return Err(format!("missing coverage: {key}"));
         }
@@ -444,15 +546,18 @@ struct Entry {
 /// Compare every extracted file against an independently reviewed inventory.
 /// Refuse symlinks and special files, including paths which point outside the tree.
 pub fn check_bundle(root: &Path, destination: &str, allowlist: &[u8]) -> Result<usize, String> {
-    let bundle: Bundle = serde_json::from_slice(allowlist).map_err(|e| format!("allowlist: {e}"))?;
+    let bundle: Bundle =
+        serde_json::from_slice(allowlist).map_err(|e| format!("allowlist: {e}"))?;
     if !matches!(destination, "suite" | "wheel" | "sdist") || bundle.destination != destination {
         return Err("unapproved or mismatched private destination".into());
     }
     let mut files = HashMap::new();
     let mut kinds = HashSet::new();
     for f in &bundle.files {
-        let allowed = matches!(f.kind.as_str(), "license" | "notice" | "code" | "docs" | "metadata")
-            || (destination == "suite" && f.kind == "synthetic");
+        let allowed = matches!(
+            f.kind.as_str(),
+            "license" | "notice" | "code" | "docs" | "metadata"
+        ) || (destination == "suite" && f.kind == "synthetic");
         if !allowed || !digest(&f.sha256) || files.insert(f.path.as_str(), &f.sha256).is_some() {
             return Err(format!("invalid or restricted entry: {}", f.path));
         }
@@ -479,7 +584,9 @@ pub fn check_bundle(root: &Path, destination: &str, allowlist: &[u8]) -> Result<
             }
             let name = path.strip_prefix(root).map_err(|e| e.to_string())?;
             let name = name.to_str().ok_or("non-UTF-8 bundle path")?;
-            let hash = files.remove(name).ok_or_else(|| format!("unlisted file: {name}"))?;
+            let hash = files
+                .remove(name)
+                .ok_or_else(|| format!("unlisted file: {name}"))?;
             read_pinned(&path, hash)?;
         }
     }

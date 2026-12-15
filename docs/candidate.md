@@ -19,22 +19,38 @@ cargo run --locked --offline --bin candidate -- "$STAGE" \
 ```
 
 We hash the original manifest bytes before parsing them. We require the
-[producer’s v1 encoding](https://github.com/turian/torchzimtohrli/blob/1a8fea14f19a85c6bef137db1ee5ea6ba0b10334/tools/check_dist.py)
+[producer’s v1 encoding](https://github.com/turian/torchzimtohrli/blob/0ed04d951085d0f38f6e164b141d6e3a575ec831/tools/check_dist.py)
 with sorted keys, two-space indentation and a final newline. We check the
-[Linux CPU build matrix](https://github.com/turian/torchzimtohrli/blob/1a8fea14f19a85c6bef137db1ee5ea6ba0b10334/docs/packaging.md),
+[Linux CPU build matrix](https://github.com/turian/torchzimtohrli/blob/0ed04d951085d0f38f6e164b141d6e3a575ec831/docs/packaging.md),
 the exact declared file lists and positive API, metric and WAV test counts
 for both formats. We require identical release metadata, module hashes and
 license hashes across formats. We then hash both archives at their fixed names.
 
 The JSON result records `identity` as `MATCH` (exit 0) or `BLOCKED` with the
 first inconsistency (exit 2). In both cases `qualification` is `UNMEASURED`.
+On failure we identify the fixed input or check and, for an inventory
+difference, the first zero-based index. We omit the staging path, supplied
+pins, unexpected filenames and raw parser messages from both output streams.
 The [controls](../tests/candidate.rs) use opaque byte strings, swap and restore
 them, change the manifest and test inconsistent disclosures even under a new
 manifest digest.
 
-We trust the freeze record and the stability of the staging directory for
-this comparison. We inspect the producer’s declarations without extracting
-the archives, checking out the source or rerunning its tests. We still need
-[permission and content review](permissions.md), a clean installation of
-these same wheel bytes and [independent numerical evidence](comparison.md).
+For the release comparison we trust the freeze record and the stability of
+the staging directory. The reader inspects the producer’s declarations without
+extracting the archives, checking out the source or rerunning its tests.
+We still need [permission and content review](permissions.md), a clean
+installation of these same wheel bytes and [independent numerical evidence](comparison.md).
 We keep the files and results private.
+
+## Check a development build
+
+We run the [candidate workflow](../.github/workflows/candidate.yml) on
+relevant changes or by manual dispatch to exercise the reader against a real
+[Torch development revision](https://github.com/turian/torchzimtohrli/tree/0ed04d951085d0f38f6e164b141d6e3a575ec831).
+We pin its [dependency lock](https://github.com/turian/torchzimtohrli/blob/0ed04d951085d0f38f6e164b141d6e3a575ec831/uv.lock)
+to SHA-256 `1c62ca4502f25f3abd8d5dddcf7d78ff280a15a34584fe9cdf1704aa12f2301b`.
+We build the sdist and its wheel, run the producer’s installation checks,
+and hash the three original files before testing the staged copy. We expect
+`MATCH`, then `BLOCKED` when the sdist replaces the wheel, then the original
+result after restoration. These temporary hashes test compatibility between
+the producer and reader. They confer no authority to freeze release bytes.

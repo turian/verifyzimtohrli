@@ -98,9 +98,20 @@ fn check(dir: &Path, pin: &str, failure: Option<&str>) {
     let report: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(report["qualification"], "UNMEASURED");
     if let Some(reason) = failure {
+        for stream in [&out.stdout, &out.stderr] {
+            let text = String::from_utf8_lossy(stream);
+            assert!(!text.contains(dir.to_str().unwrap()));
+            assert!(!text.contains("private-marker"));
+            assert!(!text.contains(pin));
+        }
         assert_eq!(out.status.code(), Some(2), "{report}");
         assert_eq!(report["identity"], "BLOCKED");
-        assert!(report["detail"].as_str().unwrap().contains(reason), "{report}");
+        let detail = report["detail"].as_str().unwrap();
+        assert!(detail.contains(reason), "{report}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr),
+            format!("BLOCKED {detail}\n")
+        );
     } else {
         assert!(out.status.success(), "{report}");
         assert_eq!(report["identity"], "MATCH");
@@ -150,14 +161,26 @@ fn a_new_manifest_pin_cannot_override_release_pins_or_required_evidence() {
         ("/uv_lock_sha256", json!(hash(b"other")), "uv.lock"),
         ("/build/packages/torch", json!("other"), "build"),
         ("/artifacts/0/sha256", json!(hash(b"other")), SOURCE),
-        ("/artifacts/1/filename", json!("../other.whl"), WHEEL),
-        ("/artifacts/0/files/0", json!("restricted.wav"), "inventory"),
+        (
+            "/artifacts/1/filename",
+            json!("../private-marker.whl"),
+            WHEEL,
+        ),
+        (
+            "/artifacts/0/files/0",
+            json!("private-marker.wav"),
+            "inventory mismatch at index 0",
+        ),
         (
             "/artifacts/1/files/0",
             json!("torchzimtohrli/metric.py"),
             "inventory",
         ),
-        ("/artifacts/0/metadata/version", json!("0.9.0rc1"), "metadata"),
+        (
+            "/artifacts/0/metadata/version",
+            json!("0.9.0rc1"),
+            "metadata",
+        ),
         (
             "/artifacts/0/metadata/licenses_sha256/LICENSE",
             json!(hash(b"other")),
@@ -168,7 +191,11 @@ fn a_new_manifest_pin_cannot_override_release_pins_or_required_evidence() {
             json!(hash(b"other")),
             "disagreement",
         ),
-        ("/artifacts/0/installed_tests/test_wav", json!(0), "test evidence"),
+        (
+            "/artifacts/0/installed_tests/test_wav",
+            json!(0),
+            "test evidence",
+        ),
     ] {
         let mut changed = original.clone();
         *changed.pointer_mut(pointer).unwrap() = value;
@@ -177,10 +204,51 @@ fn a_new_manifest_pin_cannot_override_release_pins_or_required_evidence() {
     let mut changed = original.clone();
     changed["artifacts"].as_array_mut().unwrap().pop();
     check(root, &save(root, &changed), Some("manifest.json"));
-    let duplicate =
-        format!("{original:#}\n").replacen("\"test_wav\": 3", "\"test_wav\": 0,\n        \"test_wav\": 3", 1);
+    let duplicate = format!("{original:#}\n").replacen(
+        "\"test_wav\": 3",
+        "\"test_wav\": 0,\n        \"test_wav\": 3",
+        1,
+    );
     fs::write(root.join("manifest.json"), &duplicate).unwrap();
     check(root, &hash(duplicate.as_bytes()), Some("unique fields"));
+    check(root, &save(root, &original), None);
+}
+
+#[test]
+fn failure_diagnostics_keep_private_arguments_and_manifest_fields_out_of_both_streams() {
+    let dir = Scratch::new();
+    let root = &dir.0;
+    let original = control(root);
+    save(root, &original);
+    check(
+        root,
+        "private-marker",
+        Some("manifest.json: SHA-256 mismatch"),
+    );
+    for key in ["commit", "uv_lock_sha256", "private-marker"] {
+        let mut changed = original.clone();
+        changed[key] = json!("private-marker");
+        let reason = match key {
+            "commit" => "source commit",
+            "uv_lock_sha256" => "uv.lock",
+            _ => "invalid v1 data",
+        };
+        check(root, &save(root, &changed), Some(reason));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let out = Command::new(env!("CARGO_BIN_EXE_candidate"))
+            .arg(std::ffi::OsStr::from_bytes(b"private-marker\xff"))
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert_eq!(
+            out.stderr.as_slice(),
+            b"BLOCKED invalid argument encoding\n"
+        );
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("private-marker"));
+    }
     check(root, &save(root, &original), None);
 }
 
