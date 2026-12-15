@@ -45,3 +45,4 @@ cp /tmp/v09.jsonl /stage/v09.jsonl
 "$python" -I -B /filter/trace.py --check /stage/v07-v08.json
 cd /stage
 "$python" -I -B /adapter/observe.py --seal
+"$python" -I -B /adapter/dispatch.py --check /stage

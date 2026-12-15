@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import struct
 import sys
 
 PIN = "83ece07c8702ca7a0fe9f645a46a4d86953a107d91812eb52183a277299a698d"
@@ -81,6 +82,41 @@ class WalkMismatch(ValueError):
         )
 
 
+def check_windows(baseline, shortened, restored):
+    # Exact moments for [4,0,0] and [0,4,0] with a fixed divisor of two.
+    # The residuals at their own means are [2,-2,0] and [0,2,-2].
+    expected = [
+        [4, 0, 2, 0, 2, 0, 0],
+        [0, 4, 2, 2, 4, 2, -2],
+        [0, 0, 0, 2, 2, 4, -2],
+    ]
+    names = ("A", "B", "mean_A", "mean_B", "var_A", "var_B", "covariance")
+
+    def first_difference(block):
+        for i, (row, target) in enumerate(zip(block[::3], expected, strict=True)):
+            for name, want, got in zip(names, target, row[6:], strict=True):
+                if got != want:
+                    return i, name, want, got
+        return None
+
+    if difference := first_difference(baseline):
+        raise ValueError(f"V09: NSIM (step, field, expected, observed) {difference}")
+    if first_difference(shortened) != (0, "mean_A", 2, 4):
+        raise ValueError("V09: shortening must first change mean_A[0] from 2 to 4")
+    if baseline != restored:
+        raise ValueError("V09: restoring the two-step window changed the trace")
+
+    floor = struct.unpack("<f", struct.pack("<f", 0.6325126087671703))[0]
+    for i, (window, terms) in enumerate(zip(shortened[::3], baseline[1::3], strict=True)):
+        x, y = expected[i][:2]
+        if window[6:] != [x, y, x, y, 0, 0, 0]:
+            raise ValueError(f"V09: unexpected one-step NSIM operands at step {i}")
+        # The covariance of -2 makes covariance + C3 strictly negative.
+        ratio, clamped = terms[5:7]
+        if (i == 0 and (ratio, clamped) != (1, 1)) or (i > 0 and (ratio >= 0 or clamped != floor)):
+            raise ValueError(f"V09: unexpected structure clamp at step {i}")
+
+
 def validate(rows):
     # Preserve invocation order. The public wrapper repeats the supplied path.
     pos = 0
@@ -120,12 +156,14 @@ def validate(rows):
                 raise WalkMismatch(pos - 1, index, target, step[5:7])
         return pos - 1
 
-    def nsim(endpoint):
+    def nsim(endpoint, width=3):
+        start = pos
         for index, coord in enumerate(([0, 0], [1, 1], endpoint)):
-            if take("window", 12)[:5] != [index, *coord, 3, 1]:
+            if take("window", 12)[:5] != [index, *coord, width, 1]:
                 raise ValueError("V09: unexpected aligned window")
             if take("terms", 7)[0] != index or take("sum", 2)[0] != index:
                 raise ValueError("V09: unexpected NSIM order")
+        return rows[start:pos]
 
     dtw([2, 2])  # zero tie
     supplied = dtw([1, 2])
@@ -136,6 +174,10 @@ def validate(rows):
     early, late = [0, 1, 0], [0, 0, 1]
     first = dtw([2, 1], (early, late))
     second = dtw([2, 1], (late, early))
+    baseline = nsim([2, 2], 2)
+    shortened = nsim([2, 2], 1)
+    restored = nsim([2, 2], 2)
+    check_windows(baseline, shortened, restored)
     if pos != len(rows):
         raise ValueError("V09: trailing observations")
     return supplied, first, second

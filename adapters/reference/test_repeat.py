@@ -2,6 +2,7 @@
 
 import copy
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -71,6 +72,39 @@ class RepeatTest(unittest.TestCase):
                 invalid = copy.deepcopy(self.first)
                 mutate(invalid["profiles"]["challenge_era"])
                 repeat.compare(invalid, invalid, self.header, self.inputs)
+
+    def test_inventory_and_coverage_pins(self):
+        inventory = repeat.load(repeat.INVENTORY, repeat.INVENTORY_SHA256)
+        with tempfile.TemporaryDirectory() as scratch:
+            other = Path(scratch) / "changed.json"
+            # A valid JSON document with identical contents but different bytes.
+            other.write_bytes(repeat.INVENTORY.read_bytes() + b"\n")
+            self.assertEqual(repeat.load(other), inventory)
+            with self.assertRaisesRegex(ValueError, "inventory SHA-256"):
+                repeat.load(other, repeat.INVENTORY_SHA256)
+        profiles = {
+            "google_latest": {"scored": 154, "unsupported": 0},
+            "challenge_era": {"scored": 88, "unsupported": 66},
+        }
+        repeat.check_coverage(profiles)
+        profiles["challenge_era"].update(scored=89, unsupported=65)
+        with self.assertRaisesRegex(ValueError, "counts"):
+            repeat.check_coverage(profiles)
+
+    def test_common_score_change_survives_repeat_but_changes_fingerprint(self):
+        # Independently encoded compact JSON known answers for the three-row control.
+        expected = {
+            "challenge_era": "957cd9eda7233d581a54034175ab31660fdd5379d4cd05e60d9a7bbbe37f09e4",
+            "google_latest": "da446c6ba624c7b5f841a65ad47bc4a04f88bb08e921b4adb1de8a2f116d22bc",
+        }
+        for profile, digest in expected.items():
+            rows = self.first["profiles"][profile]["rows"]
+            self.assertEqual(repeat.score_digest(profile, rows), digest)
+            self.assertNotEqual(repeat.score_digest(profile, rows[::-1]), digest)
+            for report in (self.first, self.second):
+                report["profiles"][profile]["rows"][1]["distance"] += 2**-24
+            self.assertIsNone(self.check()["first_difference"])
+            self.assertNotEqual(repeat.score_digest(profile, rows), digest)
 
     def test_signed_zero(self):
         self.first["profiles"]["google_latest"]["rows"][0]["distance"] = 0.0

@@ -45,6 +45,45 @@ def compare(extension, probe):
         raise ValueError("expected the pinned SSE2 target")
 
 
+def check_sealed(stage):
+    """Bind both dispatch observations to the files sealed for scoring."""
+    built = json.loads((stage / "built.json").read_text())
+    receipt = json.loads((stage / "dispatch.json").read_text())
+    if receipt["version"] != "highway-dispatch-v1":
+        raise ValueError("unexpected dispatch receipt version")
+    compare(receipt["extension"], receipt["probe"])
+    if built["google_dispatch"] != "Highway static " + receipt["extension"]:
+        raise ValueError("dispatch target differs from sealed build")
+
+    (library,) = (stage / "google_latest").glob("_pyohrli*.so")
+    expected = {
+        library.name: built["files"]["google_latest"][library.name],
+        "native": built["native"],
+    }
+    for path in (library, stage / "native"):
+        if digest(path) != expected[path.name]:
+            raise ValueError(f"{path.name}: compiled file differs from sealed build")
+
+    def verify(hashes):
+        for name, sha in expected.items():
+            if hashes.get(name) != sha:
+                raise ValueError(f"{name}: dispatch digest differs from sealed build")
+
+    hashes = receipt["sha256"]
+    verify(hashes)
+    for name, sha in expected.items():
+        # Change one hex digit while preserving the digest format and the files.
+        altered = ("0" if sha[0] != "0" else "1") + sha[1:]
+        try:
+            verify({**hashes, name: altered})
+        except ValueError as error:
+            if str(error) != f"{name}: dispatch digest differs from sealed build":
+                raise
+        else:
+            raise ValueError(f"{name}: missed dispatch digest substitution")
+        verify(hashes)
+
+
 def main(compiler):
     stage = Path("/stage")
     obj = linked_object(stage / "extension.map")
@@ -88,4 +127,7 @@ def main(compiler):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    if sys.argv[1:2] == ["--check"]:
+        check_sealed(Path(sys.argv[2]))
+    else:
+        main(sys.argv[1:])

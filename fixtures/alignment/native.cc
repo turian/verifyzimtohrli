@@ -73,12 +73,26 @@ int main() {
       !CheckAxialTie(late, early, "late/early")) {
     return 1;
   }
+  // Hold the aligned samples fixed. Shorten only the time window, then
+  // repeat the original call to expose any dependence on earlier calls.
+  const Spectrogram left(3, 1, std::vector<float>{4, 0, 0});
+  const Spectrogram right(3, 1, std::vector<float>{0, 4, 0});
+  const float window = NSIM(left, right, diagonal, 2, 5);
+  const float shortened = NSIM(left, right, diagonal, 1, 5);
+  const float restored = NSIM(left, right, diagonal, 2, 5);
+  if (!std::isfinite(window) || !std::isfinite(shortened) ||
+      shortened <= window || restored != window) {
+    std::cerr << "NSIM window control or restoration failed\n";
+    return 1;
+  }
   std::cout << std::setprecision(std::numeric_limits<float>::max_digits10)
             << R"({"supplied_path":)";
   PrintPath(path);
   std::cout << R"(,"similarity":)" << observed
             << R"(,"reverse_similarity":)" << alternative
-            << R"(,"distance":)" << distance;
+            << R"(,"distance":)" << distance
+            << R"(,"two_step_similarity":)" << window
+            << R"(,"one_step_similarity":)" << shortened;
   // All pairs have three allocated frames. The discounted diagonal into
   // (2,2) is always a cheapest predecessor for nonnegative 3x3 local costs.
   std::vector<float> silence(1500, 0);
