@@ -9,8 +9,8 @@ impl Scratch {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         loop {
             let n = NEXT.fetch_add(1, Ordering::Relaxed);
-            let dir = std::env::temp_dir()
-                .join(format!("verifyzimtohrli-{}-{n}", std::process::id()));
+            let dir =
+                std::env::temp_dir().join(format!("verifyzimtohrli-{}-{n}", std::process::id()));
             match fs::create_dir(&dir) {
                 Ok(()) => return Self(dir),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,

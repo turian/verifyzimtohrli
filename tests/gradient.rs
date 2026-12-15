@@ -1,6 +1,7 @@
 use verifyzimtohrli::gradient::{
-    Branch, Error, Observation, PROTOCOL_ID, RecordedScore, STEPS, Scale, UpdateStage, Verdict,
-    conditioning, descent, owned_vjp, probe, replay_descent, residual, seeded_direction,
+    Branch, DirectionalScore, Error, Observation, PROTOCOL_ID, RecordedScore, RecordedSweep, STEPS,
+    Scale, UpdateStage, Verdict, conditioning, descent, owned_vjp, probe, replay_descent,
+    replay_probe, residual, seeded_direction,
 };
 
 // On this branch m = x[2]. With carry s = x[0] + 2*x[1] + x[2],
@@ -266,10 +267,9 @@ fn rejects_missing_or_invalid_observations() {
     }
 }
 
-#[test]
-fn replay_binds_both_perturbations_and_recomputes_the_directional_verdict() {
-    use verifyzimtohrli::gradient::{DirectionalScore, RecordedSweep, replay_probe};
+const REFERENCE: [f32; 3] = [0.125, -0.0625, 0.0];
 
+fn analytic_sweep() -> RecordedSweep {
     // Exact dyadic offsets in units of 2^-11. The independent byte recipe
     // in docs/gradient.md needs neither the verifier nor an audio library.
     let hashes = [
@@ -283,8 +283,7 @@ fn replay_binds_both_perturbations_and_recomputes_the_directional_verdict() {
         "0c60ef92e2c047cad0bb1f5a480e39180f6c4db14a335794cd46b51f8ba93243",
         "6c6558b1d9a2db58e2ebbb1a7092c0a646adf6473913b163601fcfa8b2f32380",
     ];
-    let reference = [0.125, -0.0625, 0.0];
-    let sweep = RecordedSweep {
+    RecordedSweep {
         protocol: PROTOCOL_ID.into(),
         reference_sha256: "ea94618053e3bdb72fe09428fdefe94a919ac080249b4f5cbcf8d4f10b3c0898".into(),
         direction_sha256: "480376c6bf738a0227f2bbf2b3506b7cde209152c0ba9a9077e5527169eb292e".into(),
@@ -301,12 +300,19 @@ fn replay_binds_both_perturbations_and_recomputes_the_directional_verdict() {
                 }
             })
             .collect(),
-    };
-    let replay = |s: &RecordedSweep| replay_probe(&reference, &X, &EARLY, &G, true, s);
+    }
+}
+
+#[test]
+fn replay_binds_both_perturbations_and_recomputes_the_directional_verdict() {
+    let sweep = analytic_sweep();
+    let replay = |s: &RecordedSweep| replay_probe(&REFERENCE, &X, &EARLY, &G, true, s);
     assert_eq!(replay(&sweep).unwrap().verdict, Verdict::Agreement);
     for i in 0..sweep.rows.len() {
         let mut bad = sweep.clone();
-        bad.rows[i].estimate_sha256 = hashes[(i + 1) % hashes.len()].into();
+        bad.rows[i].estimate_sha256 = sweep.rows[(i + 1) % sweep.rows.len()]
+            .estimate_sha256
+            .clone();
         assert_eq!(replay(&bad).unwrap_err(), Error::SweepInputDigest(i));
         bad.rows.remove(i);
         assert_eq!(replay(&bad).unwrap_err(), Error::SweepInventory);
@@ -334,11 +340,86 @@ fn replay_binds_both_perturbations_and_recomputes_the_directional_verdict() {
     // gradient reaches the numerical check and fails there instead.
     let detached = [0.0, 2.0, 2.0];
     let check_detached =
-        |s: &RecordedSweep| replay_probe(&reference, &X, &EARLY, &detached, true, s);
+        |s: &RecordedSweep| replay_probe(&REFERENCE, &X, &EARLY, &detached, true, s);
     assert_eq!(check_detached(&sweep).unwrap_err(), Error::GradientDigest);
     let mut broken = sweep.clone();
     broken.gradient_sha256 =
         "fc039cdf723882b4c8aa5316411bd1e855338615ece66968a85da69740ba272b".into();
     assert_eq!(check_detached(&broken).unwrap().verdict, Verdict::Mismatch);
     assert_eq!(replay(&sweep).unwrap().verdict, Verdict::Agreement);
+}
+
+#[test]
+fn file_replay_checks_bytes_and_recomputes_the_verdict() {
+    use serde_json::{Value, json};
+    use std::{env, fs, process};
+
+    let dir = env::temp_dir().join(format!("gradient-replay-{}", process::id()));
+    fs::create_dir(&dir).unwrap();
+    let encode = |samples: [f32; 3]| {
+        samples
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect::<Vec<_>>()
+    };
+    for (file, x) in [("r", REFERENCE), ("x", X), ("d", EARLY), ("file_canary", G)] {
+        fs::write(dir.join(file), encode(x)).unwrap();
+    }
+    let check = |record: &Value, code: i32, verdict: &str| {
+        fs::write(dir.join("sweep"), serde_json::to_vec(record).unwrap()).unwrap();
+        let result = process::Command::new(env!("CARGO_BIN_EXE_gradient"))
+            .current_dir(&dir)
+            .args(["r", "x", "d", "file_canary", "sweep"])
+            .output()
+            .unwrap();
+        assert!(result.stderr.is_empty());
+        assert!(!String::from_utf8_lossy(&result.stdout).contains("file_canary"));
+        let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(result.status.code(), Some(code), "{report}");
+        assert_eq!(report["verdict"], verdict, "{report}");
+        report
+    };
+    let good = json!(analytic_sweep());
+    assert_eq!(
+        good["rows"][0]["observation"]["distance_bits"],
+        0x3f000000_u32
+    );
+    assert_eq!(good["rows"][1]["offset_bits"], 0xbb800000_u32);
+    let report = check(&good, 0, "AGREEMENT");
+    assert_eq!(report["steps"][3]["projection"], 1.0);
+
+    let mut bad = good.clone();
+    bad["private_field_canary"] = json!("AGREEMENT");
+    let blocked = check(&bad, 2, "BLOCKED");
+    assert!(!blocked.to_string().contains("private_field_canary"));
+    let mut bad = good.clone();
+    bad["rows"][0]["offset_bits"] = json!(0x80000000_u32);
+    assert_eq!(check(&bad, 2, "BLOCKED")["detail"], "SweepInventory");
+    let mut bad = good.clone();
+    bad["rows"][8]["observation"]["margin"] = json!(0.0);
+    let unstable = check(&bad, 2, "BRANCH_UNSTABLE");
+    assert_eq!(unstable["steps"][3]["strict_margins"][1], false);
+    let mut flat = good.clone();
+    for row in flat["rows"].as_array_mut().unwrap() {
+        row["observation"]["distance_bits"] = json!(0x3f000000_u32);
+    }
+    check(&flat, 2, "UNRESOLVED");
+
+    // Reversing the scores preserves the curvature check but flips the slope.
+    let mut wrong = good.clone();
+    let rows = wrong["rows"].as_array_mut().unwrap();
+    for [minus, plus] in rows[1..].as_chunks_mut::<2>().0 {
+        std::mem::swap(
+            &mut minus["observation"]["distance_bits"],
+            &mut plus["observation"]["distance_bits"],
+        );
+    }
+    check(&wrong, 1, "MISMATCH");
+    fs::write(dir.join("file_canary"), encode([0.0, 2.0, 2.0])).unwrap();
+    assert_eq!(check(&good, 2, "BLOCKED")["detail"], "GradientDigest");
+    fs::write(dir.join("file_canary"), &encode(G)[..11]).unwrap();
+    check(&good, 2, "BLOCKED");
+    fs::write(dir.join("file_canary"), encode(G)).unwrap();
+    assert_eq!(check(&good, 0, "AGREEMENT"), report);
+    fs::remove_dir_all(dir).unwrap();
 }

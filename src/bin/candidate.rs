@@ -3,8 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, env, path::Path, process::ExitCode};
-use verifyzimtohrli::holdout::read_pinned;
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeMap, env, fs, path::Path, process::ExitCode};
 
 const SDIST: &str = "torchzimtohrli-0.9.0.tar.gz";
 const WHEEL: &str = "torchzimtohrli-0.9.0-py3-none-any.whl";
@@ -69,13 +69,20 @@ fn hex(s: &str, len: usize) -> bool {
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
-fn pinned(root: &Path, name: &str, pin: &str) -> Result<Vec<u8>, String> {
+// Only fixed names may reach diagnostics. Paths, pins and manifest values are private.
+fn pinned(root: &Path, name: &'static str, pin: &str) -> Result<Vec<u8>, String> {
     let path = root.join(name);
-    let info = path.symlink_metadata().map_err(|e| format!("{name}: {e}"))?;
+    let info = path
+        .symlink_metadata()
+        .map_err(|_| format!("{name}: missing or inaccessible file"))?;
     if !info.is_file() || info.len() == 0 {
         return Err(format!("{name}: expected a regular nonempty file"));
     }
-    read_pinned(&path, pin)
+    let bytes = fs::read(path).map_err(|_| format!("{name}: cannot read file"))?;
+    if format!("{:x}", Sha256::digest(&bytes)) != pin {
+        return Err(format!("{name}: SHA-256 mismatch"));
+    }
+    Ok(bytes)
 }
 
 fn files(wheel: bool) -> Vec<String> {
@@ -90,18 +97,28 @@ fn files(wheel: bool) -> Vec<String> {
         files.extend(["METADATA", "RECORD", "WHEEL"].map(|f| format!("{info}/{f}")));
         files.extend(LICENSES.map(|f| format!("{info}/licenses/{f}")));
     } else {
-        files.extend(["PKG-INFO", "README.md", "pyproject.toml", "pyproject.toml.orig"].map(String::from));
+        files.extend(
+            [
+                "PKG-INFO",
+                "README.md",
+                "pyproject.toml",
+                "pyproject.toml.orig",
+            ]
+            .map(String::from),
+        );
         files.extend(LICENSES.map(String::from));
     }
     files.sort();
     files
 }
 
-fn validate(row: &Archive, name: &str, pin: &str) -> Result<(), String> {
-    if row.filename != name || row.sha256 != pin {
+fn validate(row: &Archive, name: &'static str, pin: &str) -> Result<(), String> {
+    if row.filename != name {
+        return Err(format!("{name}: unexpected archive name or order"));
+    }
+    if row.sha256 != pin {
         return Err(format!(
-            "expected {name} at {pin}, got {} at {}",
-            row.filename, row.sha256
+            "{name}: manifest digest disagrees with archive pin"
         ));
     }
     let expected = files(name == WHEEL);
@@ -111,11 +128,7 @@ fn validate(row: &Archive, name: &str, pin: &str) -> Result<(), String> {
             .zip(&row.files)
             .take_while(|(a, b)| a == b)
             .count();
-        return Err(format!(
-            "{name} inventory at {i}: expected {:?}, got {:?}",
-            expected.get(i),
-            row.files.get(i)
-        ));
+        return Err(format!("{name}: inventory mismatch at index {i}"));
     }
     let tests = &row.installed_tests;
     if !tests
@@ -140,7 +153,10 @@ fn validate(row: &Archive, name: &str, pin: &str) -> Result<(), String> {
     if metadata.name != "torchzimtohrli"
         || metadata.version != "0.9.0"
         || metadata.license != "Apache-2.0"
-        || !matches!(metadata.requires_python.as_str(), "<3.16,>=3.12" | ">=3.12,<3.16")
+        || !matches!(
+            metadata.requires_python.as_str(),
+            "<3.16,>=3.12" | ">=3.12,<3.16"
+        )
         || !matches!(
             metadata.requires_dist[0].as_str(),
             "torch<2.15,>=2.14.1" | "torch>=2.14.1,<2.15"
@@ -155,15 +171,21 @@ fn validate(row: &Archive, name: &str, pin: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn run(args: &[String]) -> Result<Value, String> {
-    let [root, manifest_pin, commit, lock, sdist_pin, wheel_pin] = args else {
+fn run() -> Result<Value, String> {
+    let args = env::args_os()
+        .skip(1)
+        .map(|arg| arg.into_string().map_err(|_| "invalid argument encoding"))
+        .collect::<Result<Vec<_>, _>>()?;
+    let [root, manifest_pin, commit, lock, sdist_pin, wheel_pin] = args.as_slice() else {
         return Err(
-            "usage: candidate DIR MANIFEST_SHA256 COMMIT UV_LOCK_SHA256 SDIST_SHA256 WHEEL_SHA256".into(),
+            "usage: candidate DIR MANIFEST_SHA256 COMMIT UV_LOCK_SHA256 SDIST_SHA256 WHEEL_SHA256"
+                .into(),
         );
     };
     let root = Path::new(root);
     let raw = pinned(root, "manifest.json", manifest_pin)?;
-    let report: Manifest = serde_json::from_slice(&raw).map_err(|e| format!("manifest.json: {e}"))?;
+    let report: Manifest =
+        serde_json::from_slice(&raw).map_err(|_| "manifest.json: invalid v1 data")?;
     // The v1 producer writes sorted, indented ASCII JSON with a final newline.
     // A round trip after checking the raw digest also rejects duplicate map keys.
     if format!("{:#}\n", json!(report)).as_bytes() != raw.as_slice() {
@@ -173,13 +195,10 @@ fn run(args: &[String]) -> Result<Value, String> {
         return Err("unexpected distribution schema".into());
     }
     if !hex(commit, 40) || &report.commit != commit {
-        return Err(format!("source commit: expected {commit}, got {}", report.commit));
+        return Err("manifest.json: invalid or mismatched source commit".into());
     }
     if !hex(lock, 64) || &report.uv_lock_sha256 != lock {
-        return Err(format!(
-            "uv.lock digest: expected {lock}, got {}",
-            report.uv_lock_sha256
-        ));
+        return Err("manifest.json: invalid or mismatched uv.lock digest".into());
     }
     let build = &report.build;
     if !matches!(
@@ -211,7 +230,7 @@ fn run(args: &[String]) -> Result<Value, String> {
 }
 
 fn main() -> ExitCode {
-    match run(&env::args().skip(1).collect::<Vec<_>>()) {
+    match run() {
         Ok(report) => {
             println!("{report}");
             ExitCode::SUCCESS

@@ -21,6 +21,27 @@ use disjoint access for confirmation. After failed confirmation we retain the
 failure, record exposed groups and require a documented decision before reuse.
 We do not replace missing entries with synthetic audio or lower the minima.
 
+## Which groups remain clear?
+
+We link **all reviewed grants** that share a group ID, a source ID, an
+original file hash or a staged PCM hash. We compare both sides of each
+pair and follow links through grants outside the plan. Sharing an archive
+or a mapping table alone creates no link. We count each connected group
+once and reject a group spanning development and confirmation. A single
+`known` or `unknown` overlap anywhere in the group excludes it from
+confirmation. We still need review to identify related recordings with
+different IDs and bytes.
+
+We apply the 192-pair and 32-recording minima across the full inventory.
+We count changed pairs once in reference-first order and report identities
+separately. We report the clear development subset in
+`clear_development_sources` and `clear_development_pairs`. Only
+`held_sources` and `held_pairs` describe the sealed subset. We require
+at least one held group with a changed pair. A development group can be
+clear of known upstream overlap and still be used for tuning.
+
+## What remains unmeasured?
+
 We still need both native profiles' observations on the same inputs, linked
 by pair ID, channel, sample hashes and profile. We require the
 [comparison runner](https://github.com/turian/verifyzimtohrli/issues/19)

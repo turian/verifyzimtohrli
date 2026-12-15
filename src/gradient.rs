@@ -2,6 +2,7 @@
 //! scope of these diagnostic thresholds and the trace producer's obligations.
 
 use crate::alignment::valid_path;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::ops::Range;
 
@@ -9,7 +10,8 @@ pub const PROTOCOL_ID: &str = "directional-f32-v3";
 pub const STEPS: [f32; 4] = [1.0 / 256.0, 1.0 / 512.0, 1.0 / 1024.0, 1.0 / 2048.0];
 const EPS: f64 = f32::EPSILON as f64;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Scale {
     Unscaled,
     ReferenceLarger,
@@ -18,7 +20,8 @@ pub enum Scale {
 
 /// We retain the operands so a changed decision can be located, even if
 /// the two distances are identical. The terminal pair is path.last().
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Branch {
     /// Reference and estimate frame counts before any path padding.
     pub frames: [usize; 2],
@@ -30,8 +33,24 @@ pub struct Branch {
     pub nonlinear: Vec<u8>,
 }
 
-#[derive(Debug, Clone)]
+// Use exact IEEE words on the wire. Rounding a JSON number to f32 could
+// silently turn a different signed step into a member of the frozen sweep.
+mod binary32 {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(v: &f32, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_u32(v.to_bits())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+        u32::deserialize(d).map(f32::from_bits)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Observation {
+    #[serde(rename = "distance_bits", with = "binary32")]
     pub distance: f32,
     pub branch: Branch,
     /// Minimum normalized gap to a competing decision. Zero includes ties.
@@ -145,7 +164,8 @@ pub struct Difference {
     pub budget: f64,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Verdict {
     Agreement,
     BranchUnstable,
@@ -255,15 +275,18 @@ pub fn probe(
     })
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DirectionalScore {
     /// Positive zero for the original, then a signed step for each side.
+    #[serde(rename = "offset_bits", with = "binary32")]
     pub offset: f32,
     pub estimate_sha256: String,
     pub observation: Observation,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RecordedSweep {
     pub protocol: String,
     pub reference_sha256: String,

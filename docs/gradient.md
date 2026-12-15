@@ -188,3 +188,42 @@ with an old digest fails binding. A disconnected gradient with its own
 correct digest reaches the numerical check and fails there. These
 controls test replay consistency. They establish no observation of a
 particular wheel, recording or device.
+
+## Replaying a recorded direction from files
+
+We can run the [offline command](../src/bin/gradient.rs) for a single
+mono direction whose response we require to be nonzero. We freeze the
+first three files independently and supply the measured gradient and
+observations separately. Each of the first four files contains the same
+number of little-endian binary32 samples without a header.
+
+```sh
+cargo run --locked --offline --bin gradient -- \
+  reference.f32le estimate.f32le direction.f32le gradient.f32le sweep.json
+```
+
+We encode [`RecordedSweep`](../src/gradient.rs) as a JSON object with
+`protocol`, `reference_sha256`, `direction_sha256`, `gradient_sha256` and
+`rows`. Each of the nine rows contains `offset_bits`, `estimate_sha256`
+and an `observation` with `distance_bits`, `margin` and `branch`. Both
+`_bits` fields are unsigned integer IEEE 754 words. Positive zero is 0
+and the distance ½ is 1056964608. The margin is a binary64 number.
+The branch contains `frames`, `bands`, `maxima`, `scale`, `path` and
+`nonlinear` as defined above. We encode the scale as `unscaled`,
+`reference_larger` or `estimate_larger`, the path as ordered index
+pairs and the nonlinear flags as bytes. We reject extra fields such as
+a supplied verdict.
+
+We report the input digests, the hash of the exact JSON bytes and the
+four recomputed comparisons. Each step lists whether the margins are
+positive and the branches match in minus, plus order. We assume a
+preselected, nonstationary direction. Hashes bind supplied bytes without
+verifying the execution identity. Exit 0 means `AGREEMENT`, 1 means
+`MISMATCH`, and 2 means `BRANCH_UNSTABLE`, `UNRESOLVED` or `BLOCKED`
+for incomplete or invalid evidence. The [command test](../tests/gradient.rs)
+reverses the two observed scores at every step while retaining all input
+hashes. We expect the recomputed sign to disagree and the restored case
+to agree again. The Torch summary alone omits the samplewise gradient
+and perturbation hashes. We still need an adapter that exports these
+operands and documents the flag order and margin calculation before we
+can replay an actual Torch run.

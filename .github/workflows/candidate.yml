@@ -1,0 +1,87 @@
+name: Development archive identity
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: &inputs
+      - .github/workflows/candidate.yml
+      - src/bin/candidate.rs
+      - src/holdout.rs
+      - tests/candidate.rs
+      - Cargo.toml
+      - Cargo.lock
+  push:
+    branches: [main]
+    paths: *inputs
+
+permissions:
+  contents: read
+
+jobs:
+  identity:
+    name: Check a development handoff and reject swapped bytes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      UV_PYTHON: 3.13.18
+      PRODUCER: 0ed04d951085d0f38f6e164b141d6e3a575ec831
+      LOCK: 1c62ca4502f25f3abd8d5dddcf7d78ff280a15a34584fe9cdf1704aa12f2301b
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torchzimtohrli
+          ref: ${{ env.PRODUCER }}
+          path: torch-source
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.8"
+          checksum: 5acfd9177cfecf0bf87578f059728215ccc884388988f55f7a65041b57387d91
+          enable-cache: false
+      - name: Build the verifier and stage the pinned producer
+        run: |
+          cargo fetch --locked
+          cargo build --locked --offline --bin candidate
+          cd torch-source
+          test "$(git rev-parse HEAD)" = "$PRODUCER"
+          echo "$LOCK  uv.lock" | sha256sum --check -
+          uv python install "$UV_PYTHON"
+          uv sync --locked
+      - name: Build both archives and check their installations
+        working-directory: torch-source
+        run: |
+          build_env="$RUNNER_TEMP/package-build"
+          UV_PROJECT_ENVIRONMENT="$build_env" uv sync --locked --offline --only-group build
+          uv build --offline --no-build-isolation --python "$build_env/bin/python" --sdist
+          uv build --offline --no-build-isolation --python "$build_env/bin/python" \
+            --wheel dist/*.tar.gz --out-dir dist
+          python_path="$(uv run --locked --offline python -Ic 'import sys; print(sys._base_executable)')"
+          sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups \
+            --no-new-privs env -i HOME="$HOME" PATH="$PATH" UV_PYTHON="$python_path" \
+            UV_CACHE_DIR="$(uv cache dir)" UV_OFFLINE=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 \
+            uv run --locked --offline --no-sync python -I tools/check_dist.py > "$RUNNER_TEMP/producer.json"
+      - name: Verify copies against the originals, substitute the source archive, then restore
+        shell: bash
+        run: |
+          umask 077
+          stage=$(mktemp -d)
+          original=torch-source/dist
+          source_file=torchzimtohrli-0.9.0.tar.gz
+          wheel=torchzimtohrli-0.9.0-py3-none-any.whl
+          digest() { sha256sum "$original/$1" | cut -d' ' -f1; }
+          pins=("$(digest manifest.json)" "$PRODUCER" "$LOCK" "$(digest "$source_file")" "$(digest "$wheel")")
+          cp "$original/manifest.json" "$original/$source_file" "$original/$wheel" "$stage/"
+          probe=(target/debug/candidate "$stage" "${pins[@]}")
+          "${probe[@]}" > "$RUNNER_TEMP/match.json"
+          jq -e '.identity == "MATCH" and .qualification == "UNMEASURED"' "$RUNNER_TEMP/match.json"
+          cp "$original/$source_file" "$stage/$wheel"
+          rc=0
+          "${probe[@]}" > "$RUNNER_TEMP/blocked.json" || rc=$?
+          test "$rc" = 2
+          jq -e --arg wheel "$wheel" '.identity == "BLOCKED" and (.detail | contains($wheel + ": SHA-256 mismatch"))' \
+            "$RUNNER_TEMP/blocked.json"
+          cp "$original/$wheel" "$stage/$wheel"
+          "${probe[@]}" | cmp - "$RUNNER_TEMP/match.json"
