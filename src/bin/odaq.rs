@@ -2,6 +2,7 @@
 //! provider's trial/file keys and listener means, not a count of unique sources.
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{collections::HashMap, env, fs, path::Path, process::ExitCode};
 use verifyzimtohrli::{
     budgets::{self, RegisteredPolicy},
@@ -330,13 +331,35 @@ fn run() -> Result<Value, String> {
     let args: Vec<_> = env::args().skip(1).collect();
     if args.first().is_some_and(|arg| arg == "compare") {
         let [_, path, pin, google, torch, private, extra @ ..] = args.as_slice() else {
-            return Err("usage: odaq compare MANIFEST SHA256 GOOGLE TORCH PRIVATE_LOCATOR [DIR REGISTRATION_SHA256 DEVICE]".into());
+            return Err("usage: odaq compare MANIFEST SHA256 GOOGLE TORCH PRIVATE_LOCATOR [--installed RECEIPT SHA256 WHEEL_SHA256 DEVICE] [DIR REGISTRATION_SHA256 DEVICE]".into());
         };
         let raw = read_pinned(Path::new(path), pin).map_err(|_| "cannot verify manifest")?;
         let manifest = serde_json::from_slice(&raw).map_err(|_| "invalid manifest")?;
-        let load = |file: &str| {
-            let bytes = fs::read(file).map_err(|_| "cannot read predictions")?;
-            serde_json::from_slice(&bytes).map_err(|_| "invalid prediction data")
+        let read = |file: &str| fs::read(file).map_err(|_| "cannot read predictions");
+        let scores = |raw: &[u8]| serde_json::from_slice::<Scores>(raw).map_err(|_| "invalid prediction data");
+        let torch_bytes = read(torch)?;
+        let torch = scores(&torch_bytes)?;
+        // Read the predictions once so the exact bytes we check are the ones we compare.
+        let extra = if extra.first().is_some_and(|flag| flag == "--installed") {
+            let [_, path, digest, wheel, device, rest @ ..] = extra else {
+                return Err("expected installed receipt, digest, wheel digest and device".into());
+            };
+            let raw = read_pinned(Path::new(path), digest).map_err(|_| "cannot verify installed replay")?;
+            let session: Value = serde_json::from_slice(&raw).map_err(|_| "invalid installed replay")?;
+            if wheel.len() != 64 || !wheel.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                || !matches!(device.as_str(), "cpu" | "cuda")
+                || torch.device.as_ref() != Some(device)
+                || session != json!({
+                    "schema":"installed-odaq-v1", "qualification":"UNMEASURED",
+                    "manifest_sha256":pin, "wheel_sha256":wheel, "device":device,
+                    "channels":420, "predictions_sha256":format!("{:x}", Sha256::digest(&torch_bytes)),
+                })
+            {
+                return Err("installed replay mismatch".into());
+            }
+            rest
+        } else {
+            extra
         };
         let budget = match extra {
             [] => None,
@@ -358,7 +381,7 @@ fn run() -> Result<Value, String> {
             }
             _ => return Err("expected DIR REGISTRATION_SHA256 DEVICE".into()),
         };
-        return compare(&manifest, pin, load(google)?, load(torch)?, budget, private);
+        return compare(&manifest, pin, scores(&read(google)?)?, torch, budget, private);
     }
     if let [mode, path, pin, first, second] = args.as_slice()
         && mode == "variation"

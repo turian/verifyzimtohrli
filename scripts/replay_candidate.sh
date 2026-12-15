@@ -43,6 +43,7 @@ check_modules "$modules" || blocked "installed bytes"
 
 # Run in each read-only scorer container, in the same interpreter as the public call.
 cp scripts/verify_wheel.py "$work/verify-wheel.py"
+cp scripts/odaq_device.py scripts/test_odaq_device.py "$work/"
 
 # Exercise the copied launcher without importing the scorer on the host.
 probe() {

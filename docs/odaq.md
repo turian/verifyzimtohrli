@@ -145,6 +145,28 @@ report aggregate residuals. We enable round-trip parsing of decimal
 floating-point values before computing differences. We discard the
 worst-case locator with the private stage.
 
+We run the verifier launcher with `ZIMT_ODAQ_DEVICE=cpu` on the hosted
+worker. We check the inputs, NSIM tensors and returned scores on every
+public call against the expected device and manifest-derived batch sizes.
+We require all 420 channels. A complete CPU forward copied to CUDA would
+expose CPU tensors at NSIM. These checks do not establish where opaque
+kernel internals execute. The synthetic controls use short CPU inputs and
+deliberately misplaced tensors. Actual CUDA execution remains unmeasured.
+
+We write the private `OUTPUT.installed.json` receipt after the checks.
+For offline replay we take the receipt and wheel digests from the reviewed
+run record. We use the same private predictions with the [comparison
+command](odaq-comparison.md) and add the following before any policy arguments.
+
+```sh
+--installed "$RECEIPT" "$RECEIPT_SHA256" "$WHEEL_SHA256" "$DEVICE"
+```
+
+We check the device, manifest and exact prediction bytes against the pinned
+receipt. The development job computes a fresh receipt digest on the same
+worker, so it checks consistency only. Without `--installed` the comparison
+cannot identify the originating wheel. Neither mode qualifies a release.
+
 We also use the same installed package to [compare native drive
 operands](https://github.com/turian/torchzimtohrli/blob/d8cf2b99bd017868a6d7acdd6bc486817e02a8d0/docs/resonator.md)
 on five short diagnostic inputs. The two chunk schedules must each agree
