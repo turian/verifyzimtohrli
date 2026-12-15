@@ -1,0 +1,35 @@
+{
+  "recipe": "turian-2027/audio-factors@6de41a16d526a97936abeb8dee538215abd675c3",
+  "image": "docker.io/library/gcc:14.2.0-bookworm@sha256:82549aa8f90ada3236a8be70c74543132a76662ef33f0c3271ed802b81584a82",
+  "cxxflags": "-O3 -march=x86-64 -ffp-contract=off -DHWY_COMPILE_ONLY_STATIC",
+  "downloads": {
+    "python": {
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20251014/cpython-3.13.9%2B20251014-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+      "sha256": "c0ccda275948c79996e46993c2c5476ff5cca606dee530f1dea712179131b348"
+    },
+    "google": {
+      "url": "https://codeload.github.com/google/zimtohrli/tar.gz/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94",
+      "sha256": "1b0c4aa97f306eab1d8773e1e9aaa201a713e4436aa0dee70e0b9a9e7b8a5e91"
+    },
+    "highway": {
+      "url": "https://codeload.github.com/google/highway/tar.gz/7fff3c667fb62475cdfb2b6c441452c8223c1a67",
+      "sha256": "609c611e6445bb7bf80a6c426a771ecb34b91fbc9cc207b21f81df31af93cc56"
+    },
+    "setuptools": {
+      "url": "https://files.pythonhosted.org/packages/ef/55/6dc6d6bb953bdfc52519a0059592c52b6e3b8ad51cf8256dffceb55b0610/setuptools-84.2.1-py3-none-any.whl",
+      "sha256": "ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2"
+    },
+    "numpy": {
+      "url": "https://files.pythonhosted.org/packages/40/d6/68dd5a83914bbcaf32b3165993f7955979916708cb0156d1e28231e18803/numpy-2.5.5-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "sha256": "824025655df929268bfe6b47ed91a00d14209a6f760847cf150be446829e1ce4"
+    },
+    "scipy": {
+      "url": "https://files.pythonhosted.org/packages/41/48/6450ed9243315322bbc19ac57b9b70d66a20bf1d38d124c96bc4bf6af9ea/scipy-1.18.1-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "sha256": "fdaf5ea890a6183d0565f51a61799d67081bd5b1cf03c5f4b3fd3732108625c9"
+    },
+    "challenge_era": {
+      "url": "https://files.pythonhosted.org/packages/1a/64/169441e6be2b1981df321f539684bac2b7d3af1bded312ad4c4bec725a1f/zimtohrli-0.2.1.post1-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "sha256": "be6fbb52bc5967970a0dd5159b32812c9dbf7e8d6c9ef85b1b05afc0cf1db05b"
+    }
+  }
+}

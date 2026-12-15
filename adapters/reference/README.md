@@ -1,0 +1,56 @@
+# What ran in each reference process?
+
+We exercise the public `Pyohrli().distance(reference, estimate)` call at
+48 kHz on normalized, contiguous binary32 samples. We pass each channel
+separately, including the unequal-channel stereo case. We measure raw
+distances, with no MOS conversion or channel fold.
+
+The [download lock](pins.json) identifies seven inputs from the
+[audio-factors recipe](https://github.com/turian-2027/audio-factors/blob/6de41a16d526a97936abeb8dee538215abd675c3/metric_environments/zimtohrli/build_runtime.py).
+Access to that repository is unnecessary for reproduction. We check each
+archive before extraction. We pin the Debian userspace, GCC 14.2 and C++17,
+disable floating-point contraction and select Highway's static SSE2 target.
+We compile Google's unpatched [binding](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/setup.py)
+with its own build command, retaining the object files for the direct C++
+probe. We cannot infer the compiler or active CPU target of the original
+application or challenge wheel. See the [source audit](../../docs/source-audit.md).
+
+## Reproduce on a Linux x86-64 build worker
+
+We use the [hosted job](../../.github/workflows/reference.yml) with a new
+private directory. Staging requires Python 3.11 or later, curl, GNU tar and
+Docker. The digest-pinned container has no network for compilation or scoring.
+A read-only stage and isolated CPython 3.13.9 processes keep the two extensions
+named `_pyohrli` apart. We check both wrapper and extension paths and digests.
+The replay uses an already trusted stage and local image. The build manifest
+detects accidental substitution, and provides no signature for untrusted stages.
+
+```sh
+python3 -I adapters/reference/stage.py "$RUNNER_TEMP/zimt"
+python3 -I adapters/reference/stage.py "$RUNNER_TEMP/zimt" --replay
+
+cargo fetch --locked
+cargo run --locked --offline --bin synthetic -- export "$RUNNER_TEMP/inputs"
+python3 -I adapters/reference/stage.py "$RUNNER_TEMP/zimt" --replay \
+  --fixtures "$RUNNER_TEMP/inputs"
+```
+
+We write `smoke.json` for identity, gain, delay, a final sample after eight
+full 564-sample blocks and asymmetric stereo. We check rejection of a bad
+archive, a missing extension and an extension swapped between builds. We
+compare the pristine and instrumented [alignment probe](../../fixtures/alignment/native.cc)
+outputs byte for byte and retain its observations in `v09.jsonl`.
+
+We write `fixtures.json` in the [synthetic inventory](../../fixtures/synthetic/v1.json)
+order after checking the exported hashes. For the challenge profile we mark
+inputs of 3,948 samples or fewer unsupported. The [challenge source distribution](https://pypi.org/project/zimtohrli/0.2.1.post1/#files)
+copies eight rows for the NSIM window, and we cannot guarantee eight frames
+for those inputs. We do not infer the precise wheel implementation from this
+source. Google and challenge results can legitimately differ.
+
+The private `native-smoke-v1` reports contain build and platform details,
+loaded file hashes, exit status and one record per ordered pair and channel.
+We print only status, counts and digests. Hosted workers discard the reports
+and private diagnostics after the job. An authorized worker can retain the
+directory privately under the [permissions inventory](../../docs/permissions.md).
+These observations do not freeze numerical tolerances or qualify a candidate.

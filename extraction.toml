@@ -1,0 +1,11 @@
+# Reserved for the separate Rust-to-Lean study. CI checks the hand-written
+# model only. We pin Aeneas with the same Lean release as lean-toolchain,
+# using its charon-pin and the matching Charon rust-toolchain.
+[aeneas]
+repository = "https://github.com/AeneasVerif/aeneas"
+revision = "de8ad2ada93e05a82a7fb0a964dd51d091ce2d9b"
+
+[charon]
+repository = "https://github.com/AeneasVerif/charon"
+revision = "637a6bc8a4c2a79875af5aa4e413c7ef3aa7f391"
+rust = "nightly-2025-11-23"

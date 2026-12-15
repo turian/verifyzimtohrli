@@ -1,0 +1,93 @@
+# Which profile should a port reproduce?
+
+We propose the pinned Google Python **raw distance** as the development
+target. We keep the challenge wheel as a separate comparison. [V05](https://github.com/turian/verifyzimtohrli/issues/15)
+remains open pending direct measurements. The two builds can differ before
+alignment, even on a 48 kHz pair with exactly the same duration.
+
+We checked the [frozen clauses](publication/specification.md) and
+[predictions](publication/predictions.md) against [their hashes](publication/SHA256SUMS)
+and use the [independent qualifications](publication/review.md#qualifications-for-subsequent-comparisons).
+The [source audit](source-audit.md) and [manifest](../provenance/source.json)
+identify **G** as Google `bca3c9cd` and **C** as the source distribution
+accompanying `zimtohrli==0.2.1.post1`. For C we link the matching September
+header. It is a chronological proxy. The authors' experiment build and the
+precise build history of the wheel remain unknown.
+
+## Where to look first
+
+We give source predictions in both implementation columns. **Direct native
+measurements are UNMEASURED in this ledger for every row**. We compare
+the listed operands before interpreting final distances.
+
+| Frozen claim or choice | G | C | First discriminating observation |
+| --- | --- | --- | --- |
+| [P1–P2](publication/specification.md#inputs-and-processing-order) · 48 kHz, one channel per input, conversion and error policy open | [Wrapper](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/pyohrli.py#L47-L62) casts to float32 and flattens | Same wrapper bytes | Reject mismatched lengths, rates, nonfinite values and out-of-range samples at the caller. Capture the staged samples. P1.4 needs an explicit peak-delay convention. |
+| [A1–A2](publication/predictions.md#auditory-processing) · 128 bands and approximate decay | [Fixed centers](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.h#L86-L108) from 24.349 to 19658.3 Hz, with two guard values | Same [neighbor rule](https://github.com/google/zimtohrli/blob/ecb24ecb1523d864221661d34ae712632d13011e/cpp/zimt/zimtohrli.h#L145-L172) | A2.1's supplied 100, 200, 400 Hz yield width $\sqrt{400\cdot200}-\sqrt{200\cdot100}\approx141.42$ Hz and [decay](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L413-L440) about 0.960146. Both candidate widths in A2.1 differ. |
+| [A3–A4](publication/specification.md#auditory-processing) · unknown coupling, resonator described as nonlinear | Two 32-tap FIRs. The [linear state update](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.h#L67-L81) returns the new first state. Add the other FIR before the cascades. | [Same coupling](https://github.com/google/zimtohrli/blob/ecb24ecb1523d864221661d34ae712632d13011e/cpp/zimt/zimtohrli.h#L282-L295), different tail | Two opposing unit drives cancel before injection. A3.2's supplied final state $3+4i$ produces energy 25. The squaring introduces nonlinearity downstream. |
+| [R1](publication/predictions.md#perceptual-representation) · nominal 85 Hz | Fixed 564-sample clock and one [flush](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.h#L285-L315) | [Length-dependent clock](https://github.com/google/zimtohrli/blob/ecb24ecb1523d864221661d34ae712632d13011e/cpp/zimt/zimtohrli.h#L666-L688) | Compare stride and initial rotator gain before the first update. See the count probes below. |
+| [R2–R3](publication/specification.md#perceptual-representation) · sigmoid spreading across frequency, biased logarithm | [Logistic weights](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.h#L268-L278) partition across time. [Loudness](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L706-L725) uses $w_k\ln(E_k+b_k)$. | [Temporal overlap](https://github.com/google/zimtohrli/blob/ecb24ecb1523d864221661d34ae712632d13011e/cpp/zimt/zimtohrli.h#L254-L306) with different final-block handling | Inject energy only in band 0 into a nonterminal block. No transfer into band 1 occurs at this stage. Compare before the bias, since silent bins can later be positive. |
+| [C1](publication/predictions.md#level-adjustment-alignment-and-similarity) · peak gap reduced by 82% | [Two powers](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L636-L657), positive unequal peaks only | [Only inequality guarded](https://github.com/google/zimtohrli/blob/ecb24ecb1523d864221661d34ae712632d13011e/cpp/zimt/zimtohrli.h#L694-L714) | Record ordered peak values before and after scaling. See the reversal below. |
+| [C2](publication/specification.md#comparison-and-output) · powered deltas, search unspecified | [Square after widening](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L106-L139) float differences to double | [Square in float](https://github.com/google/zimtohrli/blob/ecb24ecb1523d864221661d34ae712632d13011e/cpp/zimt/zimtohrli.h#L594-L655), accumulate in double | For C2.1's differences $(1,1)$ both predict $2^{0.32264043}\approx1.250617$. Inspect rounding and ties separately from the walk. |
+| [C3](publication/specification.md#comparison-and-output) · modified NSIM unspecified | [Cap the trailing window](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L243-L283) to path length and band count | [Fixed 8 × 5](https://github.com/google/zimtohrli/blob/ecb24ecb1523d864221661d34ae712632d13011e/cpp/zimt/zimtohrli.h#L482-L494) | For two aligned values $[0,2]$ in one band, G's means are $[0,1]$ and the second residual-square mean is 0.5. We exclude this undersized case from C. |
+| [C4](publication/specification.md#comparison-and-output) · command-line L2 | [Distance](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L659-L669) is $1-s$ | Same orientation | For similarity 0.75 the library returns 0.25. For supplied distances 0.3 and 0.4 we get L2 0.5, CLI RMS about 0.353553 before MOS mapping, and [application mean](source-audit.md#what-the-application-calls) 0.35. Keep per-channel values first. |
+| [E1–E2](publication/specification.md#what-the-experiments-establish) · optimization and listener correlations | No reproduction claim | No reproduction claim | The distributional operand in E1 remains unspecified. The ranks of $[1,2,3]$ and $[1,4,9]$ agree even though their gaps differ. |
+
+## Clock and tail probes
+
+An exact 85 Hz clock spans 9,600 samples in 17 periods. G starts the
+third block at sample 1,128. It emits 18 frames for 9,600 samples.
+We separate emitted count $E=\lceil n/564\rceil$ from
+[allocated count](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.h#L518-L523)
+$A=\lceil f(f(f(n) f(48000/564))/48000)\rceil$, with $f$ rounding to
+nearest binary32. The [copy step](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L620-L634)
+uses $A$. These are arithmetic probes. The two long cases require only
+scalar calculations to predict their counts.
+
+| Samples | G allocated / emitted | First distinction to capture |
+| ---: | ---: | --- |
+| 31 / 32 | 1 / 1 each | G can evaluate zero / one window before flush, then 31 / 32 total. C has zero updates for both. |
+| 563 / 564 | 1 / 1 each | Only 563 adds pending energy into the partial final block. At 564 G emits a full block and renormalizes. |
+| 565 | 2 / 2 | G carries pending energy into a one-sample partial block. C uses stride 282. |
+| 384,000 | 681 / 681 | [Update counts](source-audit.md#distinguishing-the-builds) differ by 597 before comparison. |
+| 16,777,309 | 29,747 / 29,748 | Last emitted row omitted by G. |
+| 25,233,924 | 44,742 / 44,741 | Last allocated row zero-filled by G. |
+
+## Peak and path probes
+
+In real arithmetic with supplied absolute peaks $H>L>0$, the high input becomes
+$H(L/H)^{0.58282842}$ and the low input becomes $L(H/L)^{0.63102391}$.
+The new high-input to low-input ratio is $(H/L)^{-0.21385233}$.
+The order reverses before rounding. The [walkthrough](publication/walkthrough.md#can-we-turn-the-columns-into-a-score)
+uses 12 and 2. The predicted G outputs are about 4.223307 and 6.195295,
+a gap of 1.971989 instead of the linear-gap prediction 1.8. Swapping inputs
+swaps those outputs. Both sources leave $(5,5)$ and $(0,0)$ alone.
+G leaves $(10,0)$ unchanged. C's ratio is undefined for this case.
+We supply these maxima directly. A silent waveform need not give zero peaks.
+
+Both sources use a [forward walk](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L567-L618).
+The origin is zero and the other border cells start at maximum finite
+double. The diagonal discount applies to the incoming local cost.
+On a 3 × 3 zero grid at $(1,1)$ all three successors tie. The diagonal
+wins. On a 2 × 3 zero grid the walk stops at $(1,1)$, whereas a traceback
+from the far corner must include $(1,2)$. The [supplied single-band
+case](../fixtures/alignment/supplied.json) distinguishes the walks even
+with equal lengths. The last pair is $(1,2)$ forward and $(2,2)$ in
+reverse, exposing a mismatch only in reverse. We can replay these operands
+with the [scalar model](../src/bin/witness.rs) and [native probe](../fixtures/alignment/native.cc).
+These small grids test the selection rule. They establish no waveform
+reachability or global optimality.
+
+## What would settle the default
+
+The [upstream tone test](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/pyohrli_test.py#L43-L66)
+overwrites its expected distance and subtracts the result from itself.
+Any finite result would pass. We exclude those table entries as evidence.
+
+We need fresh [native runs](../adapters/reference/observe.py) on identical
+bytes, with hashes, selected CPU target and first differing operands.
+We keep short challenge distances with fewer than eight guaranteed frames
+explicitly unsupported. Missing intermediates and opaque wheel internals
+remain unmeasured. We treat changes in stride, endpoint or branch as
+discrete differences and investigate floating-point spread separately
+under [V10](https://github.com/turian/verifyzimtohrli/issues/17).

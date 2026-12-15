@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Zimtohrli observation bundle, version 1",
+  "description": "Structural checks only. The binding rules for shapes, word counts, hashes, valid lengths, coordinates and IDs are in docs/schema.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "profile", "source_revision", "policy_id", "policy_sha256", "execution", "redistribution", "cases"],
+  "properties": {
+    "version": {"const": 1},
+    "profile": {"$ref": "#/$defs/text"},
+    "source_revision": {"$ref": "#/$defs/text"},
+    "policy_id": {"$ref": "#/$defs/text"},
+    "policy_sha256": {"$ref": "#/$defs/sha256"},
+    "execution": {"$ref": "#/$defs/text"},
+    "redistribution": {"enum": ["private", "restricted", "cleared"]},
+    "cases": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/case"}}
+  },
+  "$defs": {
+    "text": {"type": "string", "pattern": "\\S"},
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "lengths": {"type": "array", "items": {"type": "integer", "minimum": 0}},
+    "array": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dtype", "axes", "origin", "shape", "valid", "words", "sha256"],
+      "properties": {
+        "dtype": {"enum": ["f32", "f64", "u32", "i32"]},
+        "axes": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/text"}},
+        "origin": {"type": "array", "items": {"type": "integer"}},
+        "shape": {"$ref": "#/$defs/lengths"},
+        "valid": {"$ref": "#/$defs/lengths"},
+        "words": {"type": "array", "items": {"type": "string"}},
+        "sha256": {"$ref": "#/$defs/sha256"}
+      },
+      "if": {"properties": {"dtype": {"const": "f64"}}},
+      "then": {"properties": {"words": {"items": {"pattern": "^[0-9a-f]{16}$"}}}},
+      "else": {"properties": {"words": {"items": {"pattern": "^[0-9a-f]{8}$"}}}}
+    },
+    "waveform": {
+      "$ref": "#/$defs/array",
+      "properties": {
+        "dtype": {"const": "f32"},
+        "axes": {"const": ["channel", "sample"]},
+        "origin": {"const": [0, 0]},
+        "shape": {"minItems": 2, "maxItems": 2, "prefixItems": [{"enum": [1, 2]}, {"minimum": 1}]}
+      }
+    },
+    "fixture": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["recipe", "sample_rate", "units", "reference", "estimate"],
+      "properties": {
+        "recipe": {"$ref": "#/$defs/text"},
+        "sample_rate": {"const": 48000},
+        "units": {"const": "normalized"},
+        "reference": {"$ref": "#/$defs/waveform"},
+        "estimate": {"$ref": "#/$defs/waveform"}
+      }
+    },
+    "field": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "required", "authority"],
+      "properties": {
+        "name": {"$ref": "#/$defs/text"},
+        "required": {"type": "boolean"},
+        "authority": {"enum": ["measured", "derived", "predicted", "unavailable", "failed", "skipped", "unsupported"]},
+        "data": {},
+        "reason": {}
+      },
+      "if": {"properties": {"authority": {"enum": ["measured", "derived", "predicted"]}}},
+      "then": {
+        "required": ["data"],
+        "properties": {"data": {"$ref": "#/$defs/array"}, "reason": {"type": "null"}}
+      },
+      "else": {
+        "required": ["reason"],
+        "properties": {"data": {"type": "null"}, "reason": {"$ref": "#/$defs/text"}}
+      }
+    },
+    "case": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "fixture", "trace", "result"],
+      "properties": {
+        "id": {"$ref": "#/$defs/text"},
+        "fixture": {"$ref": "#/$defs/fixture"},
+        "trace": {"type": "array", "items": {"$ref": "#/$defs/field"}},
+        "result": {"type": "array", "items": {"$ref": "#/$defs/field"}}
+      }
+    }
+  }
+}

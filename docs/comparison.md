@@ -1,0 +1,86 @@
+# Where do two observations first differ?
+
+We compare two [version 1 bundles](schema.md) entirely offline. We take the
+expected bundle and its SHA-256 from a pinned verifier revision. Only the last
+argument comes from the implementation under test. We keep the expected
+digest separate because accepting a candidate's own digest would let it
+replace both the observations and the numerical policy.
+
+## Replay a tie
+
+On a build worker with the Rust dependencies staged, we can run this small
+[analytical example](../fixtures/comparison/expected.json) from the repository
+root.
+
+```sh
+cargo build --locked --offline --bin compare
+d=fixtures/comparison
+pin=$(cat "$d/expected.sha256")
+target/debug/compare "$pin" "$d/expected.json" "$d/policy.json" "$d/expected.json"
+target/debug/compare "$pin" "$d/expected.json" "$d/policy.json" "$d/changed-path.json"
+```
+
+We supplied a three-by-three grid of zeros. On a tie we first take the
+diagonal. The [altered walk](../fixtures/comparison/changed-path.json) advances
+only the row. Both walks start at the origin and stop on the first edge.
+Both average to zero over visited costs. We predict a failure on the second
+coordinate of step 1, where the expected column is 1 and the submitted
+column is 0. We rerun the baseline after the change in the
+[CLI test](../tests/compare.rs). These are constructed operands. Their
+reachability through a native analyzer and any effect on modified NSIM
+remain unmeasured.
+
+## What we check
+
+We validate both complete files before numerical comparison. We require
+the pinned target profile, revision, policy ID and policy digest, and match
+the ordered case and field lists including required flags. Each array must
+carry its own valid SHA-256, finite values and matching layout. Execution
+fingerprints can differ across engines. We retain them in the input files.
+The comparison alone cannot authenticate an execution.
+
+For each case we check reference then estimate samples exactly, then the
+ordered trace and finally the results. The trusted bundle author records
+operations in execution order, including all required state transitions,
+branch decisions, costs, path, local statistics, channel distances and
+reductions for the scope of that comparison. We do not count padding as
+observations. The first numerical difference carries zero-based array
+indices, both raw words, decoded values and the allowed error. For a path
+we also report the reference `path_margin` if supplied as a vector with
+one entry per step. We index a decision by its destination step, including
+an origin placeholder at index zero. Missing margins are null.
+
+We compare exact words by default, including the sign of zero. Integer
+fields such as paths and branch choices always use this rule. For each
+floating field explicitly named in the [example policy](../fixtures/comparison/policy.json),
+we accept a submitted value $y$ when
+$|y-x| \leq a+r|x|$ for reference value $x$, absolute budget $a$ in
+the field's units and dimensionless relative budget $r$. At zero only
+the absolute term remains. We reject duplicate, unknown, negative or
+nonfinite budgets. We hash the exact policy bytes including whitespace.
+Changing a budget requires a fresh policy ID, reviewed reference pin and
+new confirmation. The example uses powers of two to test representable
+neighbors of the boundary. We have yet to measure native repeatability
+and justify [release budgets](https://github.com/turian/verifyzimtohrli/issues/17).
+
+## Reading a verdict
+
+We emit one JSON object on standard output and the diagnosis on standard
+error. We report a comparison over the supplied inventory only. A release
+also needs [independent qualification](https://github.com/turian/verifyzimtohrli/issues/9).
+
+| Exit | Verdict | Meaning |
+| --- | --- | --- |
+| 0 | PASS | All declared comparisons agree. |
+| 1 | FAIL | The submission is malformed, a control failed or an operand differs. |
+| 2 | BLOCKED | A file, trusted pin, policy or mandatory observation is missing or invalid. |
+| 2 | UNMEASURED, UNSUPPORTED, SKIPPED | We report the reason for incomplete coverage. |
+
+We preserve every expected field even on exploratory runs. A partial
+submission gives the reason for each unavailable field with null data.
+Omitting the row changes the inventory and fails. With `--explore` before
+the digest we compare available data and report missing mandatory fields
+by their reason instead of aggregating them as BLOCKED. Predictions and
+derived substitutes for required measurements cannot establish a pass.
+A failed control or an observed discrepancy still fails. We keep the
+comparison independent of Torch, Google libraries and the candidate.

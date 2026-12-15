@@ -33,8 +33,16 @@ frozen results without changing the package release criteria.
 
 ## Working in this checkout
 
-Run `make help` for available operations. The Rust and Lean toolchains, reference
-environment and CI are tracked in [V03 · reference setup](https://github.com/turian/verifyzimtohrli/issues/2). Unavailable
-targets return an error until there is a check to run.
+We use `make help` for the front door. On a pushed revision, `make test`
+waits for the Rust, Go and Lean checks. `make verify` also waits for the
+[native replay](../adapters/reference/README.md). We run expensive checks
+on hosted workers. We leave deployment disabled.
+
+| Evidence | Where we inspect it |
+| --- | --- |
+| Publication only | [Frozen clauses](publication/specification.md), [predictions](publication/predictions.md), [second reading](publication/walkthrough.md) and [review](publication/review.md) |
+| Version and authority | [Source audit](source-audit.md), [profile ledger](profiles.md) and [permissions](permissions.md) |
+| First disagreement | [Portable records](schema.md), [alignment witnesses](alignment.md) and [comparison CLI](comparison.md) |
+| Coverage | [Synthetic inputs](synthetic.md), [real-audio inventory](holdout.md) and [gradient protocol](gradient.md) |
 
 [Back to the project](../README.md)

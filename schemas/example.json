@@ -1,0 +1,205 @@
+{
+  "cases": [
+    {
+      "fixture": {
+        "estimate": {
+          "axes": [
+            "channel",
+            "sample"
+          ],
+          "dtype": "f32",
+          "origin": [
+            0,
+            0
+          ],
+          "sha256": "4a6e1e7542538124f4637b5d22b5e9322ce3d3436aa5b444f1b4b8c05df4ce7f",
+          "shape": [
+            1,
+            2
+          ],
+          "valid": [
+            1,
+            2
+          ],
+          "words": [
+            "80000000",
+            "be800000"
+          ]
+        },
+        "recipe": "codec-v1: mono negative zero followed by +1/2 vs -1/4",
+        "reference": {
+          "axes": [
+            "channel",
+            "sample"
+          ],
+          "dtype": "f32",
+          "origin": [
+            0,
+            0
+          ],
+          "sha256": "445f0f6521f4eb5f5cf4c47649d4a013b50ad3855cf595b2d8b05a86eaebab2e",
+          "shape": [
+            1,
+            2
+          ],
+          "valid": [
+            1,
+            2
+          ],
+          "words": [
+            "80000000",
+            "3f000000"
+          ]
+        },
+        "sample_rate": 48000,
+        "units": "normalized"
+      },
+      "id": "two-samples",
+      "result": [
+        {
+          "authority": "derived",
+          "data": {
+            "axes": [],
+            "dtype": "f64",
+            "origin": [],
+            "sha256": "e4319a2d73934f7c5fcec97280687f50b66a4335ae57a4ae90f3920400c8f976",
+            "shape": [],
+            "valid": [],
+            "words": [
+              "3fe8000000000000"
+            ]
+          },
+          "name": "sum_difference",
+          "reason": null,
+          "required": true
+        }
+      ],
+      "trace": [
+        {
+          "authority": "derived",
+          "data": {
+            "axes": [
+              "sample"
+            ],
+            "dtype": "f32",
+            "origin": [
+              0
+            ],
+            "sha256": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc",
+            "shape": [
+              2
+            ],
+            "valid": [
+              2
+            ],
+            "words": [
+              "00000000",
+              "00000000"
+            ]
+          },
+          "name": "sum.before",
+          "reason": null,
+          "required": true
+        },
+        {
+          "authority": "derived",
+          "data": {
+            "axes": [
+              "sample"
+            ],
+            "dtype": "f32",
+            "origin": [
+              0
+            ],
+            "sha256": "0051cfd064ea4a91086438ce7f6b3d21ca62d76ee264a63f3692e57cda89cd6e",
+            "shape": [
+              2
+            ],
+            "valid": [
+              2
+            ],
+            "words": [
+              "00000000",
+              "3f000000"
+            ]
+          },
+          "name": "sum.after",
+          "reason": null,
+          "required": true
+        },
+        {
+          "authority": "derived",
+          "data": {
+            "axes": [
+              "sample"
+            ],
+            "dtype": "u32",
+            "origin": [
+              0
+            ],
+            "sha256": "01acecb507abfe1a354aa8064f4af5d3f1acd019e37db3c11c97523b71c76e9d",
+            "shape": [
+              2
+            ],
+            "valid": [
+              2
+            ],
+            "words": [
+              "00000000",
+              "00000001"
+            ]
+          },
+          "name": "positive",
+          "reason": null,
+          "required": true
+        },
+        {
+          "authority": "derived",
+          "data": {
+            "axes": [
+              "step",
+              "coordinate"
+            ],
+            "dtype": "u32",
+            "origin": [
+              0,
+              0
+            ],
+            "sha256": "b342c83d7060c5852f741e8e009d375103df2e1f7c76fbc512e575cd86d7b03d",
+            "shape": [
+              2,
+              2
+            ],
+            "valid": [
+              2,
+              2
+            ],
+            "words": [
+              "00000000",
+              "00000000",
+              "00000001",
+              "00000001"
+            ]
+          },
+          "name": "path",
+          "reason": null,
+          "required": true
+        },
+        {
+          "authority": "unavailable",
+          "data": null,
+          "name": "simd",
+          "reason": "analytical example",
+          "required": false
+        }
+      ]
+    }
+  ],
+  "execution": "analytical, binary32 running sums and binary64 difference",
+  "policy_id": "codec-only",
+  "policy_sha256": "3e61187cd1175b80157bf15d0f2cd9db7509f7d6e64ecc175d1c10dfc0ae236a",
+  "profile": "codec-example",
+  "redistribution": "private",
+  "source_revision": "running-sum-v1",
+  "version": 1
+}
