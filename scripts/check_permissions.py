@@ -61,6 +61,13 @@ def stage(source, destination, allowed, root):
             if directory:
                 if name not in parents or size:
                     raise Blocked("unexpected directory")
+                # ZIP iteration reads only the central directory. Open empty
+                # entries too so zipfile checks each local header and name.
+                if wheel:
+                    try:
+                        archive.read(member)
+                    except zipfile.BadZipFile as exc:
+                        raise Blocked("invalid ZIP directory") from exc
                 continue
             if name not in names:
                 raise Blocked("unlisted member")

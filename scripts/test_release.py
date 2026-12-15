@@ -74,17 +74,42 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual(verdict(), "PASS")
 
     def test_receipt_readers_track_the_hosted_names(self):
-        rust = (release.ROOT / "src/bin/suite.rs").read_text()
+        rust = (release.ROOT / "src/bin/suite.rs").read_text().split("#[cfg(test)]")[0]
         names = ", ".join(f'"{gate[1]}"' for gate in release.GATES)
         self.assertIn(f"for workflow in [{names}]", rust)
         self.assertIn(f'-workflow "{release.EXTRACTION[1]}"', (release.ROOT / "Makefile").read_text())
         self.assertIn('["PASS", "FAIL", "BLOCKED", "PENDING"]', rust)
+        for _, name, job, steps in release.GATES:
+            # Match each list to its own job, so swapping the two lists fails.
+            gate = rust.split(f'"{name}" => (', 1)[1].split("],", 1)[0]
+            self.assertEqual([line.strip().strip('",') for line in gate.splitlines()
+                              if line.strip().startswith('"')], [job, *steps])
         for workflow, name, job, steps in (*release.GATES, release.EXTRACTION):
             lines = (release.ROOT / ".github/workflows" / workflow).read_text().splitlines()
             self.assertIn("name: " + name, lines)
             self.assertIn("    name: " + job, lines)
             for step in steps:
                 self.assertIn("      - name: " + step, lines)
+
+    def test_citation_rejection_and_restored_receipt(self):
+        core = receipt(release.GATES[0], 11)
+        rows, native = receipt(release.GATES[1], 12)
+        job, = native["jobs"]
+        citation, *others = job["steps"]
+        self.assertEqual(citation["name"], "Check the software citation and update policy")
+        for changed, verdict, expected in [
+            ([], "BLOCKED", 2), ([citation, citation], "BLOCKED", 2),
+            ([dict(citation, conclusion="cancelled")], "BLOCKED", 2),
+            ([dict(citation, conclusion="skipped")], "BLOCKED", 2),
+            ([dict(citation, conclusion="failure")], "FAIL", 1),
+            ([dict(citation, conclusion="timed_out")], "FAIL", 1),
+            ([citation], "PASS", 0),
+        ]:
+            run = dict(native, jobs=[dict(job, steps=changed + others)])
+            code, line = self.cli([*core, rows, run], "--suite-only")
+            stage = "reference.yml" if expected else "complete"
+            self.assertEqual(code, expected)
+            self.assertEqual(line, f"suite-ci {verdict} {expected} ref={REF} stage={stage} wheel=UNMEASURED")
 
     def test_release_tag_and_prior_extraction(self):
         source = "b" * 40
@@ -99,9 +124,14 @@ class ReleaseTest(unittest.TestCase):
             "CITATION.cff": "date-released: 2026-12-15",
             ".github/workflows/extraction.yml": workflow,
         }
-        outputs = {"rev-parse": REF, "status": "", "log": source, "diff": ""}
+        outputs = {"tag": REF, "HEAD": REF, "status": "", "log": source, "diff": ""}
 
         def read(command, *args):
+            if command == "rev-parse":
+                if args == ("HEAD",):
+                    return outputs["HEAD"]
+                self.assertEqual(args, ("--verify", "refs/tags/v0.9.0^{commit}"))
+                return outputs["tag"]
             if command == "show":
                 return files[args[0].removeprefix(REF + ":")]
             if command == "log":
@@ -114,14 +144,16 @@ class ReleaseTest(unittest.TestCase):
         tag = ["--tag", "v0.9.0", "--suite-only"]
         with patch("release.git", side_effect=read):
             for key, value in [
-                ("rev-parse", source), ("status", " M Cargo.lock"), ("diff", "src/alignment.rs"),
+                ("tag", source), ("HEAD", source), ("status", " M Cargo.lock"), ("diff", "src/alignment.rs"),
                 ("Cargo.toml", files["Cargo.toml"].replace("0.9.0", "0.9.0-dev.0")),
                 ("Cargo.lock", files["Cargo.lock"].replace("0.9.0", "0.8.0")),
                 ("CITATION.cff", ""), ("CITATION.cff", "date-released: 2026-02-30"),
                 (".github/workflows/extraction.yml", workflow.replace("extraction/**", "extraction/*")),
             ]:
                 with self.subTest(key=key), patch.dict(files if key in files else outputs, {key: value}):
-                    self.assertEqual(self.cli([], *tag)[0], 2)
+                    code, line = self.cli([], *tag)
+                    self.assertEqual(code, 2)
+                    self.assertEqual(line, f"suite-tag BLOCKED 2 ref={REF} stage=tag wheel=UNMEASURED")
             for actual, expected in [(REF, 2), (source, 0)]:
                 code, line = self.cli([*responses, *receipt(release.EXTRACTION, 13, actual)], *tag)
                 self.assertEqual(code, expected)

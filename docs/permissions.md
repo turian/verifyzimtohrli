@@ -99,11 +99,22 @@ python3 -I -B scripts/check_permissions.py target/debug/holdout \
 cargo test --locked --offline --test permissions
 ```
 
-We check both pins before reading members. We reject duplicate paths,
-links and unlisted files, copying only listed regular files into a fresh
-private directory. The Rust `bundle` check verifies their hashes, kinds,
-destination and completeness. We discard the directory after the check.
-The [controls](../tests/permissions.rs) repin altered test archives so a
-changed notice or an extra file must fail inside the inventory check.
-We restore the original bytes after each fault. These small archives use
-suite notices as test data. Release inventories still require review.
+In Python we check the distribution name and both pins before reading
+members. We reject duplicate or unsafe paths, links and unlisted files.
+We accept empty directory entries only for parents of reviewed files.
+For ZIP directories we also open the local header so that a name change
+cannot hide behind the central directory. We copy only listed regular
+files into a fresh private directory.
+
+The [Rust `bundle` check](../src/holdout.rs) then verifies the inventory
+pin, destination, file kinds, completeness and uncompressed file hashes.
+We discard the directory after the check. An extra file fails in Python.
+A missing or changed notice reaches Rust and fails the inventory check.
+
+In the [controls](../tests/permissions.rs) we first reject damaged bytes
+against the original archive digest. We then pin those same bytes to
+exercise the parser. We also change a local ZIP directory name alone and
+insert a NUL into both copies of a ZIP filename. We require the predicted
+rejection and replay the original bytes after each control. These small
+archives use suite notices as test data. Release inventories still require
+review.

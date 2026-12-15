@@ -20,7 +20,17 @@ Record the [freeze](https://github.com/turian/torchzimtohrli/issues/25), suite S
 
 ## Decide
 
-We read the first unfinished stage in the same order as `make verify`. A failed job gives FAIL 1. An absent run for the current main tip without a pin gives PENDING 3, as does a queued or running job. Missing older evidence, a wrong pin or a cancelled run gives BLOCKED 2. Suite PASS 0 leaves wheel behavior unmeasured.
+We check core CI and then native references. In `make verify` we use
+`gh run view` to inspect each successful `bakery ci-wait` run for the clean
+PR or main checkout. The release command accepts main pushes only. Both
+readers require each named job and step exactly once, including the native
+citation check. We stop at the first unfinished stage.
+
+A failed or timed-out required step or job gives FAIL 1. Missing, duplicate,
+skipped or cancelled evidence gives BLOCKED 2. In the release command a
+queued or running job gives PENDING 3, as does an absent, unpinned run at the
+current main tip. We read the final suite receipt because Make maps nonzero
+recipe exits to 2. Suite PASS 0 leaves wheel behavior unmeasured.
 
 [Read-only replay](https://github.com/turian/verifyzimtohrli/actions/runs/49514288389) uses `--ref a2cd2fc66553ef3de61e45d7542570fc0ccef97f --run 49514288389`. This passes suite CI alone and blocks on the missing installed-wheel evidence.
 
