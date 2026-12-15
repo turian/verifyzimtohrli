@@ -5,7 +5,7 @@ way to compare the published algorithm, Google’s implementation and independen
 ports. We want a disagreement to lead to a particular sample, state update or
 alignment choice.
 
-**Private research project.** The [roadmap](https://github.com/turian/verifyzimtohrli/issues/1)
+**Research in progress.** The [roadmap](https://github.com/turian/verifyzimtohrli/issues/1)
 and [0.9.0 milestone](https://github.com/turian/verifyzimtohrli/milestone/1)
 define planned checks. We have no qualified implementation or published
 verification results yet.
