@@ -49,6 +49,7 @@ jobs:
           CARGO_NET_OFFLINE: "true"
         run: |
           make help
+          python3 -B -m unittest discover -s scripts -p test_release.py
           cargo test --workspace --locked --offline
           cargo run --locked --offline --bin synthetic -- check
           lean --version
