@@ -25,7 +25,6 @@ theorem step_interior (c : Grid) (i j a b : U32)
     by_cases hrd : r < d <;> by_cases her : e < r <;> by_cases hed : e < d
     all_goals simp_all [choose, advance]
     all_goals step*
-    all_goals scalar_tac +split
   apply WP.spec_mono computed
   intro p hp
   exact ⟨hi, hj, choose d r e, choose_spec d r e, hp⟩
