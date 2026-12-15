@@ -15,7 +15,8 @@ import torch
 from torchzimtohrli import _api, functional
 
 guard = runpy.run_path(str(Path(__file__).with_name("odaq_device.py")))["guard"]
-PAIRS = [{"channels": 2, "samples_per_channel": n} for n in [32] * 203 + [33] * 7]
+# Alternate whole trials, longer first. Each duration ends with a seven-row batch.
+PAIRS = [{"channels": 2, "samples_per_channel": n} for n in [32, 31] * 15 for _ in range(7)]
 
 
 def score(rows=14, samples=32):
@@ -74,7 +75,7 @@ class DeviceTest(unittest.TestCase):
         self.assertIs(functional.zimtohrli, forward)
         self.assertIs(_api.nsim, nsim)
 
-    def test_restored_full_coverage(self):
+    def test_launcher_rejects_wrong_device_then_recovers(self):
         # Exercise the real installed launcher with two short synthetic durations.
         with TemporaryDirectory() as stage:
             root = Path(stage)
@@ -90,8 +91,17 @@ class DeviceTest(unittest.TestCase):
             pin = hashlib.sha256(raw).hexdigest()
             launcher = Path(__file__).with_name("verify-wheel.py")
             result = root / "scores"
-            subprocess.run([sys.executable, "-IB", launcher, "/odaq.py", root, pin, result],
-                           env=dict(os.environ, ZIMT_ODAQ_DEVICE="cpu"), check=True)
+            command = [sys.executable, "-IB", launcher, "/odaq.py", root, pin, result,
+                       "--device", "cpu"]
+            # Only the observer expects CUDA. A late identity rejection would leave scores.
+            inputs = set(root.iterdir())
+            failed = subprocess.run(command, env=dict(os.environ, ZIMT_ODAQ_DEVICE="cuda"),
+                                    capture_output=True, text=True)
+            self.assertEqual(failed.returncode, 2, failed.stderr)
+            self.assertIn("ODAQ blocked: invalid manifest or scoring failure", failed.stderr)
+            self.assertEqual(set(root.iterdir()), inputs)
+
+            subprocess.run(command, env=dict(os.environ, ZIMT_ODAQ_DEVICE="cpu"), check=True)
             self.assertEqual(json.loads((root / "scores.installed.json").read_bytes()), {
                 "schema": "installed-odaq-v1", "qualification": "UNMEASURED", "channels": 420,
                 "manifest_sha256": pin, "wheel_sha256": os.environ["ZIMT_WHEEL_SHA256"],
