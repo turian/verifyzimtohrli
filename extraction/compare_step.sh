@@ -63,5 +63,20 @@ lake comparator > "$work/weaker.log" 2>&1 || status=$?
 cat "$work/weaker.log"
 test "$status" = 1
 grep -Fq "theorem statement do not match: 'VerifyZimtohrli.Extracted.step_interior'" "$work/weaker.log"
+
+# Keep both statements intact. Omit #print so the proof's axiom report
+# cannot masquerade as Comparator's rejection of the extra dependency.
+sed -e '/^namespace VerifyZimtohrli\.Extracted$/a\
+axiom fourth : False
+' \
+    -e 's/^  exact ⟨rfl, \.stop hi hj edge⟩$/  exact False.elim fourth/' \
+    -e '/^#print axioms /d' "$here/StepRefinement.lean" > StepRefinement.lean
+grep -Fxq '  exact False.elim fourth' StepRefinement.lean
+status=0
+lake comparator > "$work/axiom.log" 2>&1 || status=$?
+cat "$work/axiom.log"
+test "$status" = 1
+grep -F 'VerifyZimtohrli.Extracted.fourth' "$work/axiom.log" | grep -i 'axiom'
+
 time replay restored
 sha256sum --check "$RUNNER_TEMP/backend.sha256"
