@@ -53,4 +53,13 @@ on hosted workers. We leave deployment disabled.
 | First disagreement | [Portable records](schema.md), [alignment witnesses](alignment.md) and [comparison CLI](comparison.md) |
 | Coverage | [Synthetic inputs](synthetic.md), [ODAQ listening trials](odaq.md), [paired differences](odaq-comparison.md), [confirmation inventory](holdout.md) and [gradient protocol](gradient.md) |
 
+## Software citation
+
+We read the software version from `Cargo.toml`.
+We keep the author and repository URL in `CITATION.cff`.
+Run `uv run --script scripts/citation.py --write` to refresh the citation.
+CI runs the same command with `--check` and leaves the checkout untouched.
+Until we set `date-released` in the citation file, the entry describes a
+development snapshot. Include a top-level `doi` only for that release.
+
 [Back to the project](../README.md)

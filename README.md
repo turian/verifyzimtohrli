@@ -66,7 +66,21 @@ will accept portable results from other implementations as well.
 
 ## Citation and license
 
-Cite [Joseph Turian’s verifyzimtohrli](CITATION.cff) and the revision used in your work.
+We cite the [verification suite](CITATION.cff) separately from the scorer we evaluate.
+For an exact revision, run `uv run --script scripts/citation.py --bibtex`
+from the clean checkout used in the study.
+
+<!-- citation:start -->
+```bibtex
+@software{turian_verifyzimtohrli,
+  author = {Turian, Joseph},
+  title = {{verifyzimtohrli}},
+  version = {0.9.0-dev.0},
+  note = {Development snapshot},
+  url = {https://github.com/turian/verifyzimtohrli}
+}
+```
+<!-- citation:end -->
 
 Our original code uses [Apache-2.0](LICENSE). Vendored verification code retains
 its own license. See [third-party notices](THIRD_PARTY_NOTICES.md).
