@@ -63,7 +63,14 @@ for key, stats in report["profiles"].items():
 report.update(result="PASS", pins_sha256=r["BASELINE_PINS"], inventory_sha256=r["INVENTORY_SHA256"],
               receipt_sha256=[digest, digest], score_version=r["SCORE_VERSION"],
               baseline_revision=r["BASELINE_REVISION"], cross_run=r["cross_run"](r["BASELINE_SCORES"], True))
-print(json.dumps(report))
+groups = {}
+for i, case in enumerate(r["load"](r["INVENTORY"], r["INVENTORY_SHA256"])):
+    groups.setdefault(tuple(case["shape"]), []).append(i)
+order = dict(schema="torch-cpu-batch-order-v1", inventory_sha256=r["INVENTORY_SHA256"],
+             candidate_score_sha256=r["score_digest"]("google_latest", google),
+             calls=[dict(shape=[len(group), *shape], indices=group[1:] + group[:1])
+                    for shape, group in groups.items()])
+print(json.dumps([report, order]))
 "#])
         .arg(root.join("native"))
         .output().unwrap();
@@ -72,7 +79,7 @@ print(json.dumps(report))
         "{}",
         String::from_utf8_lossy(&encoded.stderr)
     );
-    let repeat: Value = serde_json::from_slice(&encoded.stdout).unwrap();
+    let [repeat, order]: [Value; 2] = serde_json::from_slice(&encoded.stdout).unwrap();
     let cpu = json!({
         "schema":"torch-cpu-controls-v1","inventory_sha256":sha(inventory),
         "sample_rate":48000,"dtype":"f32le","pairs":129,"channels":154,"benchmark_pairs":0,
@@ -80,18 +87,20 @@ print(json.dumps(report))
             "cpu_dispatch":"AVX2", "module_sha256":{
                 "__init__.py":"d61f10470ea3f1494bb8a7339da38991ad4f5788dc85eb36231e48c564419a0f",
                 "_alignment.py":"909fb2a0edb8cb3c1168d70e925fb0448741fbaf3845134546056e8fad0e1f99",
-                "_api.py":"7356afae02c5363dceca2dad06bdfc2a7402c6487f34313452d6f60efe9b4207",
+                "_api.py":"c443a86c59cd61c6344441b40b0531e4ed88d448951aef8c14f8f17c706ece8e",
+                "_cuda_fused.py":"01ddad52d8889b51c7cc14e1fa1802688eb18671d24ab23a6af4323559dca0ab",
                 "_filterbank.py":"78265f3cf0a248a9ce5f7b8d3db97f7618effe261b976ec07abeaf9c7f44eb69",
                 "_inputs.py":"8e8423eed78624a911050bcaae1f7adc2e77a408980b2a6a819661bf8fdea9b5",
                 "_nsim.py":"bb4124e05221a0398df8bdf316a16a0beed4d2ef95c9576233291529f59790f2",
                 "_perceptual.py":"150a95d77fbbf58985314dd0101ac3bf333e8029cf204510189c4d4be7e6c45b",
                 "_resonator.py":"9d66ab6aa9410a9da01e08b67a927ba49d8b180265a37af23b66de02f7a5ba7b",
-                "functional.py":"37fbc41c09b539d84cdf32eac8c5ad8f302bce771326e4746e8ffb83db879d05",
+                "functional.py":"48009d55714216cfa12b67fdade5875d9c0a4242f7379c969e1b3c1909e8226c",
                 "metric.py":"24ff8ae6911414ae9563a28bb7a7596e5bbf16d859447fced00a7571e9c72a63"
             }},
         "rows":rows, "comparison":{"target_profile":"google_latest","target_score_sha256":google,
             "candidate_score_sha256":google,"exact_digest_match":true,"channel_differences":[]},
     });
+    challenge_batch_order(root, cpu.clone(), &order);
     fs::write(root.join("first"), cpu.to_string()).unwrap();
     let reject_file = |proof: &Value, reason: &str| {
         fs::write(root.join("repeat"), proof.to_string()).unwrap();
@@ -201,6 +210,91 @@ print(json.dumps(report))
     reject(&repeat, &changed, "control identity, order or samples");
     // A plausible-looking success receipt cannot promote all-zero dummy scores.
     reject(&repeat, &cpu, "native score digest");
+}
+
+// Only the order check can succeed with dummy scores. The separate native
+// recount above still requires the pinned reference digest.
+fn challenge_batch_order(root: &std::path::Path, mut cpu: Value, order: &Value) {
+    let batched = root.join("batched");
+    let sidecar = root.join("batched.batch-order.json");
+    cpu["comparison"]["candidate_score_sha256"] = order["candidate_score_sha256"].clone();
+    cpu["comparison"]["exact_digest_match"] = json!(false);
+    fs::write(&batched, cpu.to_string()).unwrap();
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_controls"))
+            .arg("check-batches")
+            .arg(&batched)
+            .arg(&sidecar)
+            .output()
+            .unwrap()
+    };
+    let blocked = |reason: &str| {
+        let out = run();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        assert_eq!(out.stderr, format!("BLOCKED {reason}\n").as_bytes());
+    };
+    blocked("expected regular batch receipts");
+    #[cfg(unix)]
+    {
+        let linked = root.join("linked-order");
+        fs::write(&linked, order.to_string()).unwrap();
+        std::os::unix::fs::symlink(&linked, &sidecar).unwrap();
+        blocked("expected regular batch receipts");
+        fs::remove_file(&sidecar).unwrap();
+    }
+    fs::write(&sidecar, order.to_string()).unwrap();
+    let clean = run();
+    assert!(clean.status.success());
+    let report: Value = serde_json::from_slice(&clean.stdout).unwrap();
+    assert_eq!(report["batch_order"], "MATCH");
+    assert_eq!(report["calls"], 20);
+    assert_eq!(report["pairs"], 129);
+    assert_eq!(report["channels"], 154);
+    assert_eq!(report["qualification"], "UNMEASURED");
+    assert_eq!(order["calls"][0]["indices"], json!([1, 2, 3, 40, 0]));
+    let mut swapped = order["calls"].clone();
+    swapped.as_array_mut().unwrap().swap(0, 1);
+    let mut missing = order["calls"].clone();
+    missing.as_array_mut().unwrap().pop();
+    let mismatch = "batch shape or permutation";
+    let mut duplicate = order["calls"].clone();
+    duplicate[1] = duplicate[0].clone();
+    for (pointer, fault, reason) in [
+        ("/calls", missing, "batch order coverage"),
+        ("/calls", swapped, mismatch),
+        ("/calls", duplicate, mismatch),
+        ("/calls/0/indices", json!([1, 2, 3, 40, 1]), mismatch),
+        ("/calls/0/indices", json!([1, 2, 3, 40]), mismatch),
+        ("/calls/0/indices", json!([0, 1, 2, 3, 40]), mismatch),
+        ("/calls/0/shape", json!([5, 2, 1]), mismatch),
+        ("/calls/0/indices/0", json!(true), "batch order format"),
+        (
+            "/calls/0",
+            json!([[5, 1, 1], [1, 2, 3, 40, 0]]),
+            "batch order format",
+        ),
+        ("/inventory_sha256", json!("private"), "batch order identity"),
+        (
+            "/candidate_score_sha256",
+            json!("private"),
+            "batch order identity",
+        ),
+    ] {
+        let mut changed = order.clone();
+        *changed.pointer_mut(pointer).unwrap() = fault;
+        fs::write(&sidecar, changed.to_string()).unwrap();
+        blocked(reason);
+    }
+    fs::write(&sidecar, order.to_string()).unwrap();
+    let mut changed = cpu.clone();
+    changed["rows"][0]["distance"] = json!(-0.0);
+    fs::write(&batched, changed.to_string()).unwrap();
+    blocked("batch score digest");
+    fs::write(&batched, cpu.to_string()).unwrap();
+    let restored = run();
+    assert!(restored.status.success());
+    assert_eq!(restored.stdout, clean.stdout);
 }
 
 #[test]

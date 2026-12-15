@@ -1,15 +1,17 @@
 # Which public channel differs first?
 
 We use the [Rust recount](../src/bin/controls.rs) to check the
-[installed CPU scorer’s report](https://github.com/turian/torchzimtohrli/blob/b1899b01faadcea336937f47dee7e74344257743/tools/replay_controls.py).
+[installed CPU scorer’s report](https://github.com/turian/torchzimtohrli/blob/d0fabf4f609ef8d325a47cc6dd6e5201d790069b/tools/replay_controls.py).
 We compare raw channel distances for [129 regression pairs](synthetic.md).
 These contribute zero pairs to the listening benchmark.
 
 ## Reproduce the recount
 
 We run [Native references](../.github/workflows/reference.yml) with
-`torch_controls` enabled. We first require the [native repeatability
-check](repeatability.md) on the Linux x86-64 worker. We use Google's
+`torch_controls` enabled. On the Linux x86-64 worker we first run the
+[native smoke check](../adapters/reference/README.md) and then two
+synthetic replays of the native builds. Only the two synthetic replays
+enter the [native repeatability check](repeatability.md). We use Google's
 [fixed revision](https://github.com/google/zimtohrli/tree/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94)
 with [the pinned build](../adapters/reference/pins.json) and static SSE2.
 We use one Torch CPU thread, Python 3.13.18 and Torch 2.14.1+cpu.
@@ -26,10 +28,10 @@ cargo run --locked --offline --bin controls -- check-installed \
   candidate/.venv/lib/python3.13/site-packages/torchzimtohrli
 ```
 
-We then start three fresh scorer containers
-from the same digest-pinned `gcc:14.2.0-bookworm` image as the native
-stage. The interpreter, installed package and inputs are read-only. Each
-run has temporary storage, no network and no writable host mount.
+We then start three fresh Torch containers from the same digest-pinned
+`gcc:14.2.0-bookworm` image as the native stage. The interpreter, installed
+package and inputs are read-only. Each run has temporary storage, no
+network and no writable host mount.
 Inside each container we check that the inputs and interpreter configuration
 are readable, cannot be opened for append and that temporary storage is
 writable. The host saves each receipt separately. The launcher records numeric CPU
@@ -48,7 +50,9 @@ The isolated filter probe starts from five native drives. We require its
 existing resonator checks and record 1,280 frame energies and 640 carry
 values in aggregate. We check coverage and the numeric fields before
 printing the counts and maximum absolute differences. We preserve
-signed-zero changes in the word counts. We set no energy threshold here.
+signed-zero changes in the word counts. We also [recount the private
+binary32 words](energy.md) against the native trace and check the digest
+and summary. We set no energy threshold here.
 
 We can repeat the comparison offline on that worker.
 
@@ -70,10 +74,43 @@ digests and require the [observed Google digest](https://github.com/turian/verif
 We require matching Torch CPU dispatch labels from the x86 list in the
 [reader](../src/bin/controls.rs). We reject duplicate module names before
 hashing. We bind the host observation and both reported module maps to
-the [ten Python files](https://github.com/turian/torchzimtohrli/tree/b1899b01faadcea336937f47dee7e74344257743/src/torchzimtohrli)
+the [eleven Python files](https://github.com/turian/torchzimtohrli/tree/d0fabf4f609ef8d325a47cc6dd6e5201d790069b/src/torchzimtohrli)
 by hashing the compact JSON object of base names and lowercase file
 SHA-256 digests in sorted key order, without a trailing newline. We
 omit arbitrary environment strings from the public report.
+
+## Did the batched scorer use the intended order?
+
+A scalar replay could return the same ordered scores. With a producer
+that records the calls, we use `bash scripts/run_controls.sh batch-order`.
+In this mode we require a separate `torch-cpu-batch-order-v1` receipt
+from the third Torch container. The host separates the two JSON files
+at a literal NUL byte and checks them before the usual score recounts.
+For an earlier producer without that receipt, the default launcher
+checks scores only. We leave its call order unmeasured.
+
+```sh
+batched="$RUNNER_TEMP/candidate-controls-batched.json"
+cargo run --locked --offline --bin controls -- check-batches \
+  "$batched" "$batched.batch-order.json"
+```
+
+We check the inventory SHA-256 and recompute the candidate score digest
+from the 154 binary32 words. The sidecar binds both digests to an ordered
+`calls` array. Each entry gives the observed `shape` as
+`[batch, channels, samples]` and the zero-based pair `indices` in call
+order. From the frozen inventory alone we form 20 groups of equal
+channel and sample counts, ordered by first occurrence. Within each
+group we move the first pair to the end. For example, the first call
+has shape `[5, 1, 1]` and indices `[1, 2, 3, 40, 0]`.
+
+We require exact agreement on every shape and index. We check rejection
+of a missing call, swapped calls, duplicate or missing indices, an
+unrotated group, a changed shape, stale hashes and a changed zero sign.
+Restoring both files must reproduce the original result and file hashes.
+The order check establishes consistency with the reported calls. We
+rely on the pinned producer to observe execution and the two separate
+score recounts to assess numerical agreement.
 
 ## Read the receipt
 

@@ -4,6 +4,10 @@
 set -euo pipefail
 set -o noclobber
 umask 077
+case ${1:-} in
+    ""|resonator|batch-order) ;;
+    *) echo "BLOCKED unknown CPU replay mode" >&2; exit 2 ;;
+esac
 cd "${GITHUB_WORKSPACE:?}"
 stage="${RUNNER_TEMP:?}/zimt"
 venv="$PWD/candidate/.venv"
@@ -31,18 +35,28 @@ cargo run --quiet --locked --offline --bin controls -- check-installed \
 # The controls-only job also runs this auxiliary probe. It needs just
 # two native files. Keep its optional failure witness on the host.
 if [[ ${1:-} == resonator ]]; then
+    save_energy() {
+        local summary
+        IFS= read -r -d '' summary || return 1
+        printf '%s' "$summary" > "$RUNNER_TEMP/resonator-observation.txt" || return 1
+        cat > "$RUNNER_TEMP/energy.json"
+    }
     "${sandbox[@]}" \
         --mount "type=bind,src=$PWD/candidate/tools/probe_resonator.py,dst=/probe.py,readonly" \
         --mount "type=bind,src=$stage/smoke.json,dst=/stage/smoke.json,readonly" \
         --mount "type=bind,src=$stage/v07-v08.json,dst=/stage/v07-v08.json,readonly" \
         "$image" bash -euc '
-            "$VIRTUAL_ENV/bin/python" -I -B /probe.py /stage --difference /tmp/difference.json > /tmp/summary || {
+            "$VIRTUAL_ENV/bin/python" -I -B /probe.py /stage --difference /tmp/difference.json \
+                --energy-words /tmp/energy.json > /tmp/summary || {
                 status=$?
                 if test -f /tmp/difference.json; then cat /tmp/difference.json; fi
                 exit "$status"
             }
+            test -f /tmp/energy.json && test ! -L /tmp/energy.json || exit 1
             cat /tmp/summary
-        ' 2>/dev/null > "$RUNNER_TEMP/resonator-observation.txt" || {
+            printf "\0"
+            cat /tmp/energy.json
+        ' 2>/dev/null | save_energy 2>/dev/null || {
             status=$?
             echo "Isolated CPU resonator probe failed ($status)" >&2
             exit "$status"
@@ -64,9 +78,26 @@ LC_ALL=C awk -F: '
     }
 ' /proc/cpuinfo
 
+# A literal NUL cannot occur in JSON. Split the two private byte streams
+# without giving the container a writable host directory or unpacking paths.
+save_replay() {
+    local output=$1 receipt=$2 report
+    if [[ $receipt == batch-order ]]; then
+        IFS= read -r -d '' report || return 1
+        printf '%s' "$report" > "$output" || return 1
+        cat > "$output.batch-order.json"
+    else
+        cat > "$output"
+    fi
+}
+
 for run in first second batched; do
     flag=--native
-    if [[ $run == batched ]]; then flag=--native-batches; fi
+    receipt=scalar
+    if [[ $run == batched ]]; then
+        flag=--native-batches
+        receipt=${1:-legacy}
+    fi
     # Check the actual mounts before each replay. Opening for append must
     # fail even for files the runner owns. Creating a scratch file must work.
     "${sandbox[@]}" \
@@ -84,11 +115,24 @@ for run in first second batched; do
                 "$1" /native.json >/dev/null
             test -f /tmp/result.json && test ! -L /tmp/result.json || exit 1
             cat /tmp/result.json
-        ' replay "$flag" 2>/dev/null > "$RUNNER_TEMP/candidate-controls-$run.json" || {
+            if [[ $2 == batch-order ]]; then
+                order=/tmp/result.json.batch-order.json
+                test -f "$order" && test ! -L "$order" || exit 1
+                printf "\0"
+                cat "$order"
+            fi
+        ' replay "$flag" "$receipt" 2>/dev/null |
+        save_replay "$RUNNER_TEMP/candidate-controls-$run.json" "$receipt" 2>/dev/null || {
             echo "BLOCKED isolated CPU replay ($run)" >&2
             exit 2
         }
 done
 
-# Exercise the production CLI on these two files before the normal recount.
+if [[ ${1:-} == batch-order ]]; then
+    batched="$RUNNER_TEMP/candidate-controls-batched.json"
+    cargo run --quiet --locked --offline --bin controls -- check-batches \
+        "$batched" "$batched.batch-order.json"
+fi
+
+# Exercise the production CLI on both scalar files before the normal recount.
 cargo test --locked --offline --test controls -- --ignored

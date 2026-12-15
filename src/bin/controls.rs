@@ -13,7 +13,7 @@ const PINS: &str = "7f12c0fd3b9bf14eaaae0ff978efc3b729d3a170fb9456ca1970e4314c42
 // https://github.com/turian/verifyzimtohrli/issues/18#issuecomment-7727507983
 const GOOGLE: &str = "570a4b78aec9c0845194a13c75705f237cf953e69531d3c2b7e9f1d15e0974be";
 // Compact sorted module_sha256 map for the pinned Torch revision. See docs/controls.md.
-const MODULES: &str = "632cbec7b32d9796376b18c7206a53f6e6a89192fa21288293a914688e77e291";
+const MODULES: &str = "5b1cf005e2b9e7c36190c3e0330c0459db2153edbc4c26a8b79f8b984e17b4cf";
 const PROFILE: &str = "google_latest";
 const VERSION: &str = "synthetic-scores-v1";
 type Check<T> = Result<T, &'static str>;
@@ -187,11 +187,16 @@ fn check_native(raw: &[u8], native: &Native, repeat: &Repeat) -> Check<()> {
     Ok(())
 }
 
-fn check_inputs(native: &[Row], first: &[Row], second: &[Row]) -> Check<()> {
-    if sha(include_bytes!("../../fixtures/synthetic/v1.json")) != INVENTORY {
+fn inventory_bytes() -> Check<&'static [u8]> {
+    let raw = include_bytes!("../../fixtures/synthetic/v1.json");
+    if sha(raw) != INVENTORY {
         return Err("inventory digest");
     }
-    let runs = [native, first, second];
+    Ok(raw)
+}
+
+fn check_inputs(runs: &[&[Row]]) -> Check<()> {
+    inventory_bytes()?;
     if runs.iter().any(|rows| rows.len() != 154) {
         return Err("control coverage");
     }
@@ -230,10 +235,89 @@ fn check_inputs(native: &[Row], first: &[Row], second: &[Row]) -> Check<()> {
             i += 1;
         }
     }
-    if i != native.len() {
+    if i != 154 {
         return Err("unexpected channels");
     }
     Ok(())
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct BatchOrder {
+    schema: String,
+    inventory_sha256: String,
+    candidate_score_sha256: String,
+    calls: Vec<BatchCall>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct BatchCall {
+    shape: [usize; 3],
+    indices: Vec<usize>,
+}
+
+fn check_order(raw: &[u8], score: &str) -> Check<()> {
+    let malformed = "batch order format";
+    let order: BatchOrder = serde_json::from_slice(raw).map_err(|_| malformed)?;
+    // Serde also accepts positional arrays for structs. Require named JSON
+    // objects after the typed parser has rejected duplicate or unknown keys.
+    if serde_json::from_slice::<Value>(raw).map_err(|_| malformed)?
+        != serde_json::to_value(&order).map_err(|_| malformed)?
+    {
+        return Err(malformed);
+    }
+    if order.schema != "torch-cpu-batch-order-v1"
+        || order.inventory_sha256 != INVENTORY
+        || order.candidate_score_sha256 != score
+    {
+        return Err("batch order identity");
+    }
+    // Group only the frozen inventory. A later occurrence of a shape
+    // belongs to its original group, even if other shapes intervened.
+    #[derive(Deserialize)]
+    struct Pair {
+        shape: [usize; 2],
+    }
+    let pairs: Vec<Pair> =
+        serde_json::from_slice(inventory_bytes()?).map_err(|_| "inventory format")?;
+    let mut groups = BTreeMap::new();
+    for (index, pair) in pairs.iter().enumerate() {
+        groups.entry(pair.shape).or_insert_with(Vec::new).push(index);
+    }
+    if pairs.len() != 129 || groups.len() != 20 || order.calls.len() != groups.len() {
+        return Err("batch order coverage");
+    }
+    let mut groups: Vec<_> = groups.into_iter().collect();
+    groups.sort_unstable_by_key(|(_, indices)| indices[0]);
+    for (([channels, samples], mut indices), call) in groups.into_iter().zip(order.calls) {
+        indices.rotate_left(1);
+        if call.shape != [indices.len(), channels, samples] || call.indices != indices {
+            return Err("batch shape or permutation");
+        }
+    }
+    Ok(())
+}
+
+fn check_batches(candidate: &Path, sidecar: &Path) -> Check<Value> {
+    for path in [candidate, sidecar] {
+        if !fs::symlink_metadata(path).is_ok_and(|info| info.is_file()) {
+            return Err("expected regular batch receipts");
+        }
+    }
+    let (cpu, data) = read_candidate(candidate)?;
+    let raw = fs::read(sidecar).map_err(|_| "unreadable batch order")?;
+    let score = score_digest(&cpu.rows)?;
+    if cpu.comparison.candidate_score_sha256 != score {
+        return Err("batch score digest");
+    }
+    check_order(&raw, &score)?;
+    check_inputs(&[&cpu.rows])?;
+    Ok(json!({
+        "batch_order":"MATCH", "calls":20, "pairs":cpu.pairs, "channels":cpu.rows.len(),
+        "inventory_sha256":INVENTORY, "candidate_sha256":sha(&data), "batch_order_sha256":sha(&raw),
+        "candidate_score_sha256":score, "qualification":"UNMEASURED",
+    }))
 }
 
 fn score_digest(rows: &[Row]) -> Check<String> {
@@ -386,6 +470,11 @@ fn run() -> Check<(Value, bool)> {
         let raw = fs::read_to_string(path).map_err(|_| "unreadable energy observation")?;
         return Ok((energy_report(&raw)?, true));
     }
+    if let [mode, candidate, sidecar] = args.as_slice()
+        && mode == "check-batches"
+    {
+        return Ok((check_batches(Path::new(candidate), Path::new(sidecar))?, true));
+    }
     let [native, repeat, first, second] = args.as_slice() else {
         return Err("usage: controls NATIVE REPEAT CANDIDATE_FIRST CANDIDATE_SECOND");
     };
@@ -417,7 +506,7 @@ fn run() -> Check<(Value, bool)> {
         return Err("candidate dispatch changed");
     }
     let google = &native.profiles.google_latest.rows;
-    check_inputs(google, &a.rows, &b.rows)?;
+    check_inputs(&[google, &a.rows, &b.rows])?;
     let first_actual = recount(google, &a.rows, GOOGLE)?;
     let second_actual = recount(google, &b.rows, GOOGLE)?;
     let (mut summary, valid) = report(&first_actual, &a.comparison, &receipt, &first_bytes);

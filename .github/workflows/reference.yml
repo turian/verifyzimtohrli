@@ -90,7 +90,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: turian/torchzimtohrli
-          ref: b1899b01faadcea336937f47dee7e74344257743
+          ref: d0fabf4f609ef8d325a47cc6dd6e5201d790069b
           path: candidate
           persist-credentials: false
       - name: Install the locked CPU package without editable imports
@@ -101,11 +101,12 @@ jobs:
         # Keep the pinned scorer's 14-day cutoff and CPU wheel source.
         # The historical producer override hides these lockfile inputs.
         run: |
+          echo "345b9f0befc642ba7237b7ecf8c64837363c9efce3d571b10ec223def58f46fa  uv.lock" | sha256sum --check -
           uv lock --check
           uv sync --locked --no-editable
       - name: Replay scalar and permuted CPU controls in three isolated processes
         if: inputs.torch_controls
-        run: bash scripts/run_controls.sh
+        run: bash scripts/run_controls.sh batch-order
       - name: Recompute both CPU score digests and regression differences in Rust
         if: inputs.torch_controls
         run: |
@@ -177,4 +178,13 @@ jobs:
           sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups \
             --no-new-privs env -i HOME="$HOME" PATH="$PATH" OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 \
             candidate/.venv/bin/python -I candidate/tools/probe_resonator.py "$RUNNER_TEMP/zimt" \
-            --difference "$RUNNER_TEMP/resonator-difference.json"
+            --difference "$RUNNER_TEMP/resonator-difference.json" \
+            --energy-words "$RUNNER_TEMP/energy.json" > "$RUNNER_TEMP/resonator-observation.txt"
+          cargo run --quiet --locked --offline --bin controls -- check-energy \
+            "$RUNNER_TEMP/resonator-observation.txt"
+      - name: Recount the private CPU energy words and reject changed evidence
+        if: inputs.full_odaq || inputs.torch_controls
+        run: |
+          cargo run --quiet --locked --offline --bin energy -- "$RUNNER_TEMP/zimt" \
+            "$RUNNER_TEMP/resonator-observation.txt" "$RUNNER_TEMP/energy.json"
+          cargo test --quiet --locked --offline --test energy -- --ignored
