@@ -90,7 +90,7 @@ pub fn check(dir: &Path, pin: &str) -> Result<CheckedRegistration, &'static str>
     ] {
         let bytes = read_pinned(&dir.join(name), hash)
             .map_err(|_| "missing or changed registration input")?;
-        if bytes.iter().all(u8::is_ascii_whitespace) {
+        if std::str::from_utf8(&bytes).is_ok_and(|text| text.trim().is_empty()) {
             return Err("empty registration input");
         }
     }
