@@ -121,6 +121,26 @@ class Study(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "SHA-256"):
                 stage.checked_zip(path, stage.ODAQ)
 
+    def test_crosscheck_keeps_missing_paths_and_pair_ids_private(self):
+        def assert_private_failure(root):
+            script = Path(__file__).with_name("crosscheck.py")
+            result = subprocess.run(
+                [sys.executable, "-IB", script, root], capture_output=True, text=True
+            )
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stdout, "")
+            self.assertEqual(result.stderr, "Private ODAQ cross-check failed\n")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            assert_private_failure(root)
+            (root / "odaq").mkdir()
+            (root / "zimt").mkdir()
+            (root / "odaq/manifest.json").write_text('{"pairs":[{"id":"private","mos":1}]}')
+            (root / "zimt/odaq.json").write_text('{"rows":[]}')
+            (root / "google-summary.json").write_text('{}')
+            assert_private_failure(root)
+
     def test_hosted_run_rejects_skipped_decoder(self):
         # Hide FFmpeg from the real test, then restore the local skip policy.
         control = "Study.test_two_pass_control_preserves_the_shared_manifest"
