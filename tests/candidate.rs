@@ -10,26 +10,27 @@ const SOURCE: &str = "torchzimtohrli-0.9.0.tar.gz";
 const WHEEL: &str = "torchzimtohrli-0.9.0-py3-none-any.whl";
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 
+const MODULES: [&str; 11] = [
+    "__init__",
+    "_alignment",
+    "_api",
+    "_cuda_fused",
+    "_filterbank",
+    "_inputs",
+    "_nsim",
+    "_perceptual",
+    "_resonator",
+    "functional",
+    "metric",
+];
+
 fn hash(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
 }
 
 fn control(dir: &Path) -> Value {
-    let modules = [
-        "__init__",
-        "_alignment",
-        "_api",
-        "_cuda_fused",
-        "_filterbank",
-        "_inputs",
-        "_nsim",
-        "_perceptual",
-        "_resonator",
-        "functional",
-        "metric",
-    ];
     let mut hashes = json!({});
-    for module in modules {
+    for module in MODULES {
         hashes[format!("{module}.py")] = json!(hash(module.as_bytes()));
     }
     let mut rows = vec![];
@@ -59,7 +60,7 @@ fn control(dir: &Path) -> Value {
                 ],
             )
         };
-        let mut files = modules.map(|m| format!("{prefix}/{m}.py")).to_vec();
+        let mut files = MODULES.map(|m| format!("{prefix}/{m}.py")).to_vec();
         files.extend(other.into_iter().map(String::from));
         files.sort();
         rows.push(json!({
@@ -68,7 +69,7 @@ fn control(dir: &Path) -> Value {
             "metadata": {
                 "name": "torchzimtohrli", "version": "0.9.0", "license": "Apache-2.0",
                 "licenses_sha256": {"LICENSE": hash(b"license"), "THIRD_PARTY_NOTICES.md": hash(b"notice")},
-                "requires_python": "<3.16,>=3.12", "requires_dist": ["torch<2.15,>=2.14.1", "torchmetrics<1.10,>=1.9"]
+                "requires_python": "<3.16,>=3.12", "requires_dist": ["torch>=2.14.1", "torchmetrics>=1.9"]
             }
         }));
     }
@@ -87,7 +88,15 @@ fn save(dir: &Path, value: &Value) -> String {
 }
 
 fn check(dir: &Path, pin: &str, failure: Option<&str>) {
-    let out = Command::new(env!("CARGO_BIN_EXE_candidate"))
+    probe(dir, pin, None, failure);
+}
+
+fn probe(dir: &Path, pin: &str, source: Option<&Path>, failure: Option<&str>) -> Vec<u8> {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_candidate"));
+    if let Some(path) = source {
+        command.arg("--source-modules").arg(path);
+    }
+    let out = command
         .arg(dir)
         .arg(pin)
         .arg(COMMIT)
@@ -96,13 +105,16 @@ fn check(dir: &Path, pin: &str, failure: Option<&str>) {
         .arg(hash(WHEEL.as_bytes()))
         .output()
         .unwrap();
+    for stream in [&out.stdout, &out.stderr] {
+        let text = String::from_utf8_lossy(stream);
+        assert!(!text.contains(dir.to_str().unwrap()));
+        assert!(!text.contains("private-marker"));
+    }
     let report: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(report["qualification"], "UNMEASURED");
     if let Some(reason) = failure {
         for stream in [&out.stdout, &out.stderr] {
             let text = String::from_utf8_lossy(stream);
-            assert!(!text.contains(dir.to_str().unwrap()));
-            assert!(!text.contains("private-marker"));
             assert!(!text.contains(pin));
         }
         assert_eq!(out.status.code(), Some(2), "{report}");
@@ -119,7 +131,89 @@ fn check(dir: &Path, pin: &str, failure: Option<&str>) {
         assert_eq!(report["manifest_sha256"], pin);
         assert_eq!(report["wheel_sha256"], hash(WHEEL.as_bytes()));
         assert_eq!(report["sdist_sha256"], hash(SOURCE.as_bytes()));
+        if source.is_some() {
+            assert_eq!(report["source_modules_checked"], 11);
+        } else {
+            assert!(report.get("source_modules_checked").is_none());
+        }
     }
+    out.stdout
+}
+
+#[test]
+fn two_matching_declarations_can_still_disagree_with_reviewed_source() {
+    let dir = Scratch::new();
+    let root = &dir.0;
+    let source = root.join("private-marker");
+    fs::create_dir(&source).unwrap();
+    for name in MODULES {
+        fs::write(source.join(format!("{name}.py")), name).unwrap();
+    }
+    let original = control(root);
+    let pin = save(root, &original);
+    let run = |digest: &str, reason: Option<&str>| probe(root, digest, Some(&source), reason);
+    let clean = run(&pin, None);
+    for (wrong, reason) in [
+        (false, "invalid module digests"),
+        (true, "_cuda_fused.py: SHA-256 mismatch"),
+    ] {
+        let mut changed = original.clone();
+        for row in changed["artifacts"].as_array_mut().unwrap() {
+            let hashes = &mut row["module_sha256"];
+            if wrong {
+                hashes["_cuda_fused.py"] = json!(hash(b"other"));
+            } else {
+                hashes
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("_cuda_fused.py")
+                    .unwrap();
+            }
+        }
+        let replacement = save(root, &changed);
+        if wrong {
+            // Detached identity alone has no independent source bytes.
+            check(root, &replacement, None);
+        }
+        run(&replacement, Some(reason));
+        assert_eq!(save(root, &original), pin);
+        assert_eq!(run(&pin, None), clean);
+    }
+
+    for name in MODULES {
+        let path = source.join(format!("{name}.py"));
+        fs::write(&path, b"private-marker").unwrap();
+        run(&pin, Some("SHA-256 mismatch"));
+        fs::write(path, name).unwrap();
+    }
+    let extra = source.join("private-marker.py");
+    fs::write(&extra, b"private-marker").unwrap();
+    run(&pin, Some("unexpected source module inventory"));
+    fs::remove_file(extra).unwrap();
+    let module = source.join("_cuda_fused.py");
+    fs::remove_file(&module).unwrap();
+    run(&pin, Some("missing or inaccessible file"));
+    #[cfg(unix)]
+    {
+        let copy = root.join("copy");
+        fs::write(&copy, b"_cuda_fused").unwrap();
+        std::os::unix::fs::symlink(copy, &module).unwrap();
+        run(&pin, Some("regular nonempty file"));
+        fs::remove_file(&module).unwrap();
+    }
+    fs::write(module, b"_cuda_fused").unwrap();
+    #[cfg(unix)]
+    {
+        let link = root.join("private-marker-link");
+        std::os::unix::fs::symlink(&source, &link).unwrap();
+        probe(
+            root,
+            &pin,
+            Some(&link.join("")),
+            Some("source module directory"),
+        );
+    }
+    assert_eq!(run(&pin, None), clean);
 }
 
 #[test]
@@ -201,6 +295,14 @@ fn a_new_manifest_pin_cannot_override_release_pins_or_required_evidence() {
         let mut changed = original.clone();
         *changed.pointer_mut(pointer).unwrap() = value;
         check(root, &save(root, &changed), Some(reason));
+    }
+    // A matching pair of archives must still allow downstream Torch upgrades.
+    for (index, cap) in [(0, "torch<2.15,>=2.14.1"), (1, "torchmetrics<1.10,>=1.9")] {
+        let mut changed = original.clone();
+        for row in changed["artifacts"].as_array_mut().unwrap() {
+            row["metadata"]["requires_dist"][index] = json!(cap);
+        }
+        check(root, &save(root, &changed), Some("unexpected release metadata"));
     }
     // A fresh manifest digest cannot authorize two matching omissions.
     let mut missing = original.clone();

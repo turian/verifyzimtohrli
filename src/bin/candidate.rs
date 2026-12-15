@@ -158,16 +158,30 @@ fn validate(row: &Archive, name: &'static str, pin: &str) -> Result<(), String> 
             metadata.requires_python.as_str(),
             "<3.16,>=3.12" | ">=3.12,<3.16"
         )
-        || !matches!(
-            metadata.requires_dist[0].as_str(),
-            "torch<2.15,>=2.14.1" | "torch>=2.14.1,<2.15"
-        )
-        || !matches!(
-            metadata.requires_dist[1].as_str(),
-            "torchmetrics<1.10,>=1.9" | "torchmetrics>=1.9,<1.10"
-        )
+        || metadata.requires_dist[0] != "torch>=2.14.1"
+        || metadata.requires_dist[1] != "torchmetrics>=1.9"
     {
         return Err(format!("{name}: unexpected release metadata"));
+    }
+    Ok(())
+}
+
+// The workflow supplies a separate, immutable source snapshot. Never join a manifest key.
+fn check_source(dir: &Path, declarations: &BTreeMap<String, String>) -> Result<(), String> {
+    let dir = dir.components().as_path();
+    let invalid = "expected the reviewed source module directory";
+    if !dir.symlink_metadata().map_err(|_| invalid)?.is_dir() {
+        return Err(invalid.into());
+    }
+    for entry in fs::read_dir(dir).map_err(|_| invalid)? {
+        let name = entry.map_err(|_| invalid)?.file_name();
+        if !name.to_str().is_some_and(|n| MODULES.contains(&n)) {
+            return Err("unexpected source module inventory".into());
+        }
+    }
+    for name in MODULES {
+        let digest = declarations.get(name).ok_or("missing module digest")?;
+        pinned(dir, name, digest)?;
     }
     Ok(())
 }
@@ -177,11 +191,16 @@ fn run() -> Result<Value, String> {
         .skip(1)
         .map(|arg| arg.into_string().map_err(|_| "invalid argument encoding"))
         .collect::<Result<Vec<_>, _>>()?;
-    let [root, manifest_pin, commit, lock, sdist_pin, wheel_pin] = args.as_slice() else {
-        return Err(
-            "usage: candidate DIR MANIFEST_SHA256 COMMIT UV_LOCK_SHA256 SDIST_SHA256 WHEEL_SHA256"
-                .into(),
-        );
+    let (source, pins) = match args.as_slice() {
+        [flag, dir, rest @ ..] if flag == "--source-modules" => (Some(Path::new(dir)), rest),
+        pins => (None, pins),
+    };
+    let [root, manifest_pin, commit, lock, sdist_pin, wheel_pin] = pins else {
+        return Err(concat!(
+            "usage: candidate [--source-modules DIR] DIR MANIFEST_SHA256 COMMIT ",
+            "UV_LOCK_SHA256 SDIST_SHA256 WHEEL_SHA256"
+        )
+        .into());
     };
     let root = Path::new(root);
     let raw = pinned(root, "manifest.json", manifest_pin)?;
@@ -223,11 +242,17 @@ fn run() -> Result<Value, String> {
     }
     pinned(root, SDIST, sdist_pin)?;
     pinned(root, WHEEL, wheel_pin)?;
-    Ok(json!({
+    let mut result = json!({
         "schema": "candidate-identity-v1", "identity": "MATCH", "qualification": "UNMEASURED",
         "manifest_sha256": manifest_pin, "commit": commit, "uv_lock_sha256": lock,
         "sdist_sha256": sdist_pin, "wheel_sha256": wheel_pin
-    }))
+    });
+    if let Some(dir) = source {
+        // validate() has checked both complete maps and we already required equality.
+        check_source(dir, &sdist.module_sha256)?;
+        result["source_modules_checked"] = json!(MODULES.len());
+    }
+    Ok(result)
 }
 
 fn main() -> ExitCode {
