@@ -33,7 +33,6 @@ fn python() -> Result {
         for suite in [
             "-V",
             "adapters/odaq/test_stage.py",
-            "adapters/reference/test_repeat.py",
             "adapters/reference/test_dispatch.py",
         ] {
             checked(Command::new(&interpreter).args(["-I", "-B", suite]))?;

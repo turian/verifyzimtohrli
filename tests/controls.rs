@@ -1,9 +1,71 @@
 mod support;
 
+#[allow(dead_code)]
+#[path = "../adapters/reference/repeat.rs"]
+mod native_repeat;
+
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{fs, process::Command};
 use support::Scratch;
+
+fn dummy_receipts(path: &std::path::Path) -> (Value, Value) {
+    use native_repeat as adapter;
+    let (mut native, digest) = adapter::load_hashed(path).unwrap();
+    let mut inputs = native["profiles"]["google_latest"]["rows"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let mut challenge = Vec::new();
+    for row in &mut inputs {
+        let distance = row.as_object_mut().unwrap().remove("distance").unwrap();
+        let mut observed = row.clone();
+        if row["samples"].as_u64().unwrap() <= 3948 {
+            observed["unsupported"] = json!(adapter::UNSUPPORTED);
+        } else {
+            observed["distance"] = distance;
+        }
+        challenge.push(observed);
+    }
+    native["profiles"]["challenge_era"] = json!({"exit_status":0,"rows":challenge});
+    let mut header = native.clone();
+    header["profiles"] =
+        json!({"google_latest":{"exit_status":0},"challenge_era":{"exit_status":0}});
+    let comparison = adapter::compare(&native, &native, &header, &inputs).unwrap();
+    let mut report =
+        adapter::finish(comparison, [&digest, &digest], adapter::BASELINE_PINS, true).unwrap();
+    assert_eq!(report["result"], "BLOCKED");
+    let candidate = report["profiles"]["google_latest"]["score_sha256"].clone();
+    // Forge just the success claims. The CLI must still reject the dummy words.
+    for (profile, hash) in adapter::baseline_scores().as_object().unwrap() {
+        report["profiles"][profile]["score_sha256"] = hash.clone();
+    }
+    report["result"] = json!("PASS");
+    report["cross_run"] = json!({"status":"MATCH","changed_profiles":[]});
+
+    let inventory = adapter::inventory("fixtures/synthetic/v1.json").unwrap();
+    let mut groups: Vec<(Value, Vec<usize>)> = Vec::new();
+    for (index, case) in inventory.iter().enumerate() {
+        let shape = &case["shape"];
+        if let Some((_, indices)) = groups.iter_mut().find(|(s, _)| s == shape) {
+            indices.push(index);
+        } else {
+            groups.push((shape.clone(), vec![index]));
+        }
+    }
+    let calls: Vec<_> = groups
+        .into_iter()
+        .map(|(shape, mut indices)| {
+            indices.rotate_left(1);
+            json!({"shape":[indices.len(),shape[0],shape[1]],"indices":indices})
+        })
+        .collect();
+    (
+        report,
+        json!({"schema":"torch-cpu-batch-order-v1","inventory_sha256":adapter::INVENTORY_SHA256,
+        "candidate_score_sha256":candidate,"calls":calls}),
+    )
+}
 
 #[test]
 fn cli_requires_bound_repeat_and_frozen_inputs_before_reporting_scores() {
@@ -42,44 +104,7 @@ fn cli_requires_bound_repeat_and_frozen_inputs_before_reporting_scores() {
     fs::write(root.join("native"), &native).unwrap();
     // Exercise the native adapter's actual profile encoding, including integer
     // zero maxima and absent coordinates. The dummy scores must still fail.
-    let encoded = Command::new("python3")
-        .args(["-I", "-B", "-c", r#"
-import json, runpy, sys
-from pathlib import Path
-r = runpy.run_path("adapters/reference/repeat.py")
-native, digest = r["load_hashed"](Path(sys.argv[1]))
-google = native["profiles"]["google_latest"]["rows"]
-inputs = [dict(row) for row in google]
-for row in inputs:
-    del row["distance"]
-challenge = [{**row, "unsupported":"cannot ensure eight frames"}
-             if row["samples"] <= 3948 else google[i] for i, row in enumerate(inputs)]
-native["profiles"]["challenge_era"] = {"exit_status":0, "rows":challenge}
-header = {**native, "profiles":{key:{"exit_status":0} for key in r["PROFILES"]}}
-report = r["compare"](native, native, header, inputs)
-r["check_coverage"](report["profiles"])
-for key, stats in report["profiles"].items():
-    stats["score_sha256"] = r["BASELINE_SCORES"][key]
-report.update(result="PASS", pins_sha256=r["BASELINE_PINS"], inventory_sha256=r["INVENTORY_SHA256"],
-              receipt_sha256=[digest, digest], score_version=r["SCORE_VERSION"],
-              baseline_revision=r["BASELINE_REVISION"], cross_run=r["cross_run"](r["BASELINE_SCORES"], True))
-groups = {}
-for i, case in enumerate(r["load"](r["INVENTORY"], r["INVENTORY_SHA256"])):
-    groups.setdefault(tuple(case["shape"]), []).append(i)
-order = dict(schema="torch-cpu-batch-order-v1", inventory_sha256=r["INVENTORY_SHA256"],
-             candidate_score_sha256=r["score_digest"]("google_latest", google),
-             calls=[dict(shape=[len(group), *shape], indices=group[1:] + group[:1])
-                    for shape, group in groups.items()])
-print(json.dumps([report, order]))
-"#])
-        .arg(root.join("native"))
-        .output().unwrap();
-    assert!(
-        encoded.status.success(),
-        "{}",
-        String::from_utf8_lossy(&encoded.stderr)
-    );
-    let [repeat, order]: [Value; 2] = serde_json::from_slice(&encoded.stdout).unwrap();
+    let (repeat, order) = dummy_receipts(&root.join("native"));
     let cpu = json!({
         "schema":"torch-cpu-controls-v1","inventory_sha256":sha(inventory),
         "sample_rate":48000,"dtype":"f32le","pairs":129,"channels":154,"benchmark_pairs":0,
@@ -274,7 +299,11 @@ fn challenge_batch_order(root: &std::path::Path, mut cpu: Value, order: &Value) 
             json!([[5, 1, 1], [1, 2, 3, 40, 0]]),
             "batch order format",
         ),
-        ("/inventory_sha256", json!("private"), "batch order identity"),
+        (
+            "/inventory_sha256",
+            json!("private"),
+            "batch order identity",
+        ),
         (
             "/candidate_score_sha256",
             json!("private"),

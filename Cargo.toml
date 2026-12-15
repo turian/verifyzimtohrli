@@ -95,3 +95,7 @@ path = "scripts/check_adapters.rs"
 [[bin]]
 name = "build_reference"
 path = "adapters/reference/build.rs"
+
+[[bin]]
+name = "native_repeat"
+path = "adapters/reference/repeat.rs"

@@ -26,19 +26,19 @@ The replay uses an already trusted stage and local image. The build manifest
 detects accidental substitution, and provides no signature for untrusted stages.
 
 ```sh
+cargo build --locked --bin build_reference --bin native_repeat
 python3 -I adapters/reference/stage.py "$RUNNER_TEMP/zimt"
-cargo fetch --locked
 cargo run --locked --offline --bin synthetic -- export "$RUNNER_TEMP/inputs"
 python3 -I adapters/reference/stage.py "$RUNNER_TEMP/zimt" --replay \
   --fixtures "$RUNNER_TEMP/inputs"
-python3 -I adapters/reference/test_repeat.py
+cargo test --locked --offline --bin native_repeat
 mv "$RUNNER_TEMP/zimt/fixtures.json" "$RUNNER_TEMP/zimt/first.json"
 python3 -I adapters/reference/stage.py "$RUNNER_TEMP/zimt" --replay \
   --fixtures "$RUNNER_TEMP/inputs"
-python3 -I adapters/reference/repeat.py "$RUNNER_TEMP/zimt" "$RUNNER_TEMP/inputs"
+target/debug/native_repeat "$RUNNER_TEMP/zimt" "$RUNNER_TEMP/inputs"
 ```
 
-The first command builds and runs the smoke checks. We then replay the
+We build the tools and run the smoke checks. We then replay the
 same exported inputs in two separate processes and check the
 [repeatability records](../../docs/repeatability.md) in CI order. For a
 standalone smoke replay on an existing stage, we use
