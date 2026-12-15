@@ -113,6 +113,27 @@ will accept portable results from other implementations as well.
 
 [Research guide](docs/omnibus.md) · [All issues](https://github.com/turian/verifyzimtohrli/issues) · [PyTorch roadmap](https://github.com/turian/torchzimtohrli/issues/1)
 
+## Read the sources together
+
+We use [`./context`](context) for a private audit. It prints one text stream
+with source headings and file names. We can combine flags or pipe the result
+to `pbcopy` on macOS.
+
+```sh
+./context --latex             # Read arXiv v1 before looking at Google
+./context --paper --core      # PDF text, zimtohrli.h and zimtohrli.cc
+./context --reference         # Google C++, Go, Python, build scripts and tests
+./context --all               # Both paper formats and the reference
+```
+
+We check equations in the TeX when PDF extraction loses an exponent. We
+omit figures, notebooks, audio and external dependencies.
+
+We need Python 3, curl and, for PDF text, Poppler’s `pdftotext`. We check
+SHA-256 on every read and cache downloads in `$XDG_CACHE_HOME/verifyzimtohrli`
+(default `~/.cache/verifyzimtohrli`). We keep the output local and
+respect each source’s terms.
+
 ## Citation and license
 
 We cite the [verification suite](CITATION.cff) separately from the scorer we evaluate.
