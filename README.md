@@ -6,8 +6,8 @@ alignment choice.
 
 **Research in progress.** The [roadmap](https://github.com/turian/verifyzimtohrli/issues/1)
 and [0.9.0 milestone](https://github.com/turian/verifyzimtohrli/milestone/1)
-define planned checks. We have no qualified implementation or published
-verification results yet.
+define the remaining release checks. We have published development measurements.
+The exact 0.9.0 Torch wheel still awaits independent qualification.
 
 ## How we check implementations
 
@@ -18,6 +18,47 @@ only as diagnostic controls. They contribute zero benchmark pairs. An
 [isolated adapter](adapters/reference/README.md) stages two native builds
 and checks the inputs and loaded libraries. Use `make help` for the hosted
 checks. [The research guide](docs/omnibus.md) links the evidence and open work.
+
+## What we have tested
+
+| Profile | Test and result | Qualification limit |
+| --- | --- | --- |
+| Original forward on CPU | We replayed pinned Google C++ and the historical challenge wheel in isolated CPython 3.13.9 processes on hosted Ubuntu 24.04. [Native job](https://github.com/turian/verifyzimtohrli/actions/runs/49514288377/job/152436770534) | The challenge wheel is a proxy for the historical submission. |
+| Development Torch forward on CPU | Against Google, 87 of 420 channel distances differed over 210 full stereo ODAQ trials. The largest absolute difference was 8.34465 × 10⁻⁷ (rounded). [Paired CPU receipt](https://github.com/turian/verifyzimtohrli/issues/6#issuecomment-7728879522) | The 194 distinct pairs cover 22 references. They do not qualify as independent confirmation. |
+| Development Torch forward on CUDA | On one NVIDIA L4, float32, all 28 synthetic channel paths matched CPU and 18 raw distances differed, with a maximum difference of 2.98023 × 10⁻⁷ (rounded). [CUDA 13.0 and Torch 2.14.1 receipt](https://github.com/turian/torchzimtohrli/issues/22#issuecomment-7727599518) | These controls contribute zero real benchmark pairs. Full-corpus CUDA parity remains unmeasured. |
+| Development Torch backward on CPU and L4 | A 96-sample directional derivative agreed with finite differences on both devices. Both 1,137-sample directions remained unresolved on each. [Case, environment and step results](https://github.com/turian/torchzimtohrli/issues/8#issuecomment-7730292674) | The verifier's [gradient reader](docs/gradient.md) still needs independently exported wheel operands. Training utility is unmeasured. |
+| Rust and Lean | We compared complete routes on 689 grids and checked one extracted Rust alignment step against its Lean specification. [Grid replay](https://github.com/turian/verifyzimtohrli/issues/10#issuecomment-7729415397) · [Pinned extraction run](https://github.com/turian/verifyzimtohrli/actions/runs/49514288474) | The proof covers the step under its ordering assumptions. Floating-point front ends and framework gradients remain outside it. |
+| Exact release wheel, CPU and CUDA | The [development archive check](https://github.com/turian/verifyzimtohrli/actions/runs/49507475923) accepts matching bytes and rejects a swapped archive. | Forward and backward qualification on the privately frozen release bytes remains open. [Release runbook](docs/release.md) · [V20 criteria](https://github.com/turian/verifyzimtohrli/issues/9) |
+
+## Profiling against Google CPU
+
+We [time the same stereo batch](docs/profiling.md) through Google’s C++
+binding with one and four CPU workers and through PyTorch on CUDA.
+We include transfers in the GPU timing and distinguish the portable SSE2
+build from one compiled for the worker’s CPU. These synthetic timings
+measure execution cost. We evaluate [numerical agreement](docs/controls.md)
+and [listening trials](docs/odaq.md) separately.
+
+| Measurement | Elapsed time | Audio seconds per second |
+| --- | ---: | ---: |
+| [Google README](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/README.md#L87), one 2.5 GHz core | Unspecified | ≈70 |
+| [Paper, Table 2](https://arxiv.org/pdf/2509.26133#page=4), Python, 10 s, i9-9900K | 1.01 s | 9.9 |
+| Our runs of Google C++, 2 s mono tones, one thread | 24.803–24.924 ms | 80.2–80.6 |
+| Google C++ on one pinned Xeon vCPU, portable / v3 / v4 | 27.83 / 20.37 / 25.74 ms | 71.9 / 98.2 / 77.7 |
+| Google Python binding, 10 s mono, one worker | 0.166 s | 60.4 |
+| Google Python binding, 14 × 8 s stereo, one / four workers | 3.645 / 1.098 s | 30.7 / 102.0 |
+| PyTorch on NVIDIA L4, same stereo batch | 85.279 s | 1.31 |
+
+We report warm wall-time medians. We compiled Google’s code for the worker
+CPU. The first two C++ runs and the Python single-pair tests exposed
+Intel family 6 model 85 and a 2.20 GHz snapshot. E2B exposed an Intel
+Xeon (family 6 model 106) reporting 2.60 GHz. We used separate static
+builds for its three [compiler targets](docs/profiling.md#the-same-workload-on-one-logical-cpu).
+The batch worker exposed four x86-64 virtual CPUs. Exact physical
+models and sustained clocks remain unknown. Comparing the host-tuned
+Google binding with PyTorch on the L4, two of 28 channel distances differed.
+The largest gap was 5.96 × 10⁻⁸. The published workloads
+and build settings are incomplete, so we cannot infer a speedup over either.
 
 ## Three sources, three questions
 

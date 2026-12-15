@@ -22,7 +22,7 @@ behavior and unresolved ambiguities in the [V05 · profile ledger](https://githu
 | Would the comparison catch a wrong implementation? | [V13 · Independent checker](https://github.com/turian/verifyzimtohrli/issues/19) and [V14 · Mutation controls](https://github.com/turian/verifyzimtohrli/issues/20) |
 | Do the integrated results preserve channel semantics? | [V15 · Application replay](https://github.com/turian/verifyzimtohrli/issues/21) |
 | Which local derivatives did we check? | [V18 · Gradient protocol](https://github.com/turian/verifyzimtohrli/issues/8) |
-| What may we report for the release? | [V20 · Exact-wheel qualification](https://github.com/turian/verifyzimtohrli/issues/9) |
+| What may we report for the release? | [Prerelease runbook](release.md) and [V20 · Exact-wheel qualification](https://github.com/turian/verifyzimtohrli/issues/9) |
 
 ## Separate research work
 
@@ -117,3 +117,9 @@ Until we set `date-released` in the citation file, the entry describes a
 development snapshot. Include a top-level `doi` only for that release.
 
 [Back to the project](../README.md)
+
+## Does the installed scorer preserve the alignment tie?
+
+We [replay an observed wrong move](installed-tie.md) that leaves the
+distance unchanged. We check the observed path against the Rust model
+and compare the original and restored reports.

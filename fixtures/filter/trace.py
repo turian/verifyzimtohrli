@@ -6,8 +6,10 @@ import json
 import math
 import os
 import re
+import struct
 import subprocess
 import sys
+from fractions import Fraction
 from pathlib import Path
 
 SOURCE = "83ece07c8702ca7a0fe9f645a46a4d86953a107d91812eb52183a277299a698d"
@@ -86,6 +88,60 @@ CAPTURE_BOUNDARY = (
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def tap_word(token):
+    """Round a normal, nonzero FIR decimal directly to nearest binary32, ties to even."""
+    x = Fraction(token)
+    magnitude = abs(x)
+    if not Fraction(1, 1 << 126) <= magnitude < 2:
+        raise ValueError("V07: outside the FIR coefficient domain")
+    exponent = magnitude.numerator.bit_length() - magnitude.denominator.bit_length()
+    if magnitude < Fraction(2) ** exponent:
+        exponent -= 1
+    significand = round(magnitude * (1 << (23 - exponent)))
+    # Include the leading bit in the sum so rounding up can carry into the exponent.
+    return ((x < 0) << 31) + ((exponent + 126) << 23) + significand
+
+
+def via_binary64(token):
+    return struct.unpack("<I", struct.pack("<f", float(token)))[0]
+
+
+def tap_kernels(header):
+    if digest(header) != HEADER:
+        raise ValueError("V07: changed Google header")
+    # At 1 + 2^-24 the lower neighbor is even. An increment of 10^-24
+    # changes the exact answer but disappears when rounded to binary64.
+    for token, direct, indirect in (
+        ("1.000000059604644775390625", 0x3F800000, 0x3F800000),
+        ("1.000000059604644775390626", 0x3F800001, 0x3F800000),
+        ("-1.000000178813934326171875", 0xBF800002, 0xBF800002),
+        ("-1.000000178813934326171874", 0xBF800001, 0xBF800002),
+        ("0.9999999701976776123046875", 0x3F800000, 0x3F800000),
+    ):
+        if (tap_word(token), via_binary64(token)) != (direct, indirect):
+            raise ValueError("V07: failed FIR rounding control")
+
+    kernels, report = {}, {}
+    for field, name in (("reso_fir", "reso_kernel"), ("linear_fir", "linear_kernel")):
+        block = (
+            header.decode().split(name + "[kKernelSize] = {", 1)[1].split("};", 1)[0]
+        )
+        tokens = re.findall(r"(-?\d+\.\d+)f", block)
+        if len(tokens) != 32:
+            raise ValueError(f"V07: operand {field}: incomplete FIR")
+        direct = struct.pack("<32I", *map(tap_word, tokens))
+        indirect = struct.pack("<32I", *map(via_binary64, tokens))
+        if direct != indirect:
+            raise ValueError(f"V07: operand {field}: unexpected double rounding")
+        kernels[field] = direct
+        report[field] = {
+            "count": len(tokens),
+            "direct_sha256": digest(direct),
+            "via_binary64_sha256": digest(indirect),
+        }
+    return kernels, report
 
 
 def instrument(source, target):
@@ -410,20 +466,14 @@ def check(target):
     import pyohrli
 
     header = Path("cpp/zimt/zimtohrli.h").read_bytes()
-    if digest(header) != HEADER:
-        raise ValueError("V07: changed Google header")
+    taps, tap_report = tap_kernels(header)
+    kernels = [np.frombuffer(raw, dtype="<f4") for raw in taps.values()]
     table = header.decode().split("kFreq[130] = {", 1)[1].split("};", 1)[0]
     frequencies = np.fromstring(table.rstrip().rstrip(","), sep=",", dtype="<f4")
     if frequencies.shape != (BANDS + 2,):
         raise ValueError("V07: incomplete frequency table")
     prediction = phasor_expectations(np, frequencies)
     parameters = loudness_parameters(np, Path("cpp/zimt/zimtohrli.cc").read_bytes())
-    kernels = []
-    for field in ("reso_kernel", "linear_kernel"):
-        block = (
-            header.decode().split(field + "[kKernelSize] = {", 1)[1].split("};", 1)[0]
-        )
-        kernels.append(np.asarray(re.findall(r"(-?\d+\.\d+)f", block), dtype="<f4"))
     model = pyohrli.Pyohrli()
     cases = []
     carry_control = reset_control = None
@@ -477,6 +527,11 @@ def check(target):
         ):
             raise ValueError(f"{name}: split changed frames or transitions")
         if name == "delayed":
+            for field, raw_taps in taps.items():
+                observed_taps = rows[:32, FIELDS.index(field)][::-1].tobytes()
+                if observed_taps != raw_taps:
+                    raise ValueError(f"V07: operand {field}: native tap words differ")
+                tap_report[field]["observed_sha256"] = digest(observed_taps)
             swapped = rows.copy()
             swapped[[281, 282], FIELDS.index("weight")] = swapped[
                 [282, 281], FIELDS.index("weight")
@@ -583,6 +638,7 @@ def check(target):
                 "rate": 48000,
                 "source_sha256": SOURCE,
                 "header_sha256": HEADER,
+                "fir": tap_report,
                 "instrumented_sha256": digest(Path("/tmp/filter.cc").read_bytes()),
                 "adapter_sha256": digest(Path(__file__).read_bytes()),
                 "probe_sha256": digest(
@@ -598,7 +654,9 @@ def check(target):
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "--check":
+    if sys.argv[1] == "--taps":
+        print(json.dumps(tap_kernels(Path(sys.argv[2]).read_bytes())[1], indent=2))
+    elif sys.argv[1] == "--check":
         check(Path(sys.argv[2]))
     else:
         instrument(Path(sys.argv[1]), Path(sys.argv[2]))

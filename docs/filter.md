@@ -28,6 +28,41 @@ contribution in one run of the unit impulse at 31. The first drive must
 differ at sample 0, the completed frames must change, and restoring the
 original calculation must reproduce the full trace and frames.
 
+### Does an intermediate binary64 conversion change a tap?
+
+We read both 32-tap arrays from the [Google header](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.h#L335-L368)
+after checking its [pinned digest](../provenance/source.json). Each
+`f`-suffixed decimal gives an exact fraction. We find its binary exponent
+with integer comparisons and round the scaled significand to the nearest
+integer, choosing the even integer on ties. We compare these words with
+conversion through binary64. We can repeat this check without a native build.
+
+```sh
+python3 -I -B fixtures/filter/trace.py --taps "$RUNNER_TEMP/zimt/source/cpp/zimt/zimtohrli.h"
+```
+
+We found **zero differences in 64 taps**. These are SHA-256 digests of the
+32 little-endian binary32 words in header order for each path.
+
+| Path | Direct and via binary64 |
+| --- | --- |
+| Resonator | `d195a8464bb8e0ed2d4a6a69ad4506ca869ddda0ce6479cabf6b95d81cd21f4d` |
+| Linear | `4fcbf95db61ea7e0d053e86e0844e97546eee0ab7b516480122e1d6c91f7bed6` |
+
+The [Rust study](../src/bin/resonator.rs) uses transcribed resonator words.
+Its [tap-swap test](../src/bin/resonator.rs#L185-L195) preserves the magnitude
+sum while changing the digest. We derive both arrays independently of Rust.
+In the hosted trace we reverse the first 32 FIR outputs of the unit impulse
+at 31 and compare their bytes with the direct conversion. The private
+`fir` record keeps the direct, binary64 and observed digests separately.
+
+For a distinguishing control we add $10^{-24}$ to the midpoint $1+2^{-24}$.
+Rounding directly gives `3f800001`. Binary64 loses the increment and the
+tie then rounds to `3f800000`. We also check the opposite tie direction
+with a negative literal and a carry across the boundary at one. Our direct
+converter covers normal magnitudes below two. This check gives no result
+for subnormals, other coefficient tables or multi-term SIMD reductions.
+
 ### Does the sign of zero matter?
 
 We compare the drive equations by exact numerical equality. For silence,

@@ -1,4 +1,4 @@
-//! Exercise the offline reader on constructed observations, without installing Torch.
+//! Exercise the offline reader on constructed observations and a pinned wheel run.
 mod support;
 
 use serde_json::{Value, json};
@@ -43,12 +43,16 @@ fn observation() -> Value {
 }
 
 fn check_bytes(input: &[u8], code: i32, verdict: &str) -> Value {
+    check_module(input, PIN, code, verdict)
+}
+
+fn check_module(input: &[u8], module: &str, code: i32, verdict: &str) -> Value {
     let dir = Scratch::new();
     let file = dir.0.join("observation.json");
     fs::write(&file, input).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_tie"))
         .current_dir(&dir.0)
-        .arg(PIN)
+        .arg(module)
         .arg(file)
         .output()
         .unwrap();
@@ -58,7 +62,7 @@ fn check_bytes(input: &[u8], code: i32, verdict: &str) -> Value {
     assert_eq!(report["qualified"], false, "{report}");
     assert_eq!(report["benchmark_pairs"], 0);
     if verdict != "BLOCKED" {
-        assert_eq!(report["module_sha256"], PIN);
+        assert_eq!(report["module_sha256"], module);
         assert_eq!(
             report["observation_sha256"],
             format!("{:x}", Sha256::digest(input))
@@ -219,4 +223,74 @@ fn absent_or_unbound_evidence_blocks_even_a_plausible_tie_failure() {
         let duplicate_or_unknown = format!("{{{extra},{}", &encoded[1..]);
         check_bytes(duplicate_or_unknown.as_bytes(), 2, "BLOCKED");
     }
+}
+
+#[test]
+fn installed_wheel_wrong_move_and_restoration() {
+    // Pin the public log excerpt separately from the Rust model's predictions.
+    let data = include_str!("../fixtures/installed-tie.jsonl");
+    assert_eq!(
+        format!("{:x}", Sha256::digest(data.as_bytes())),
+        "967607b99d34224e638ad11ad50e9ebb1d7f955c4e653907de1a9f4d2753f6c4"
+    );
+    let records: Vec<Value> = data
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let [original, changed, restored] = records.as_slice() else {
+        panic!("expected exactly three runs")
+    };
+    let mut reports = Vec::new();
+    for (record, run, archive, module, code, verdict) in [
+        (
+            original,
+            "original",
+            "1dce24da11d7160866fc3a113a036914d10523717c1a7b417d8cfc25b0db2d3f",
+            "909fb2a0edb8cb3c1168d70e925fb0448741fbaf3845134546056e8fad0e1f99",
+            0,
+            "PASS",
+        ),
+        (
+            changed,
+            "changed",
+            "f52eec0b4b0815f83ad11a4748ff70181e2abaa908c086502db555ac04a5ced0",
+            "7d73432e8e457ee1c92a645a9111ca845b28f2b71680f3aaf90270b01399f3ad",
+            1,
+            "FAIL",
+        ),
+        (
+            restored,
+            "restored",
+            "1dce24da11d7160866fc3a113a036914d10523717c1a7b417d8cfc25b0db2d3f",
+            "909fb2a0edb8cb3c1168d70e925fb0448741fbaf3845134546056e8fad0e1f99",
+            0,
+            "PASS",
+        ),
+    ] {
+        assert_eq!(record["run"], run);
+        assert_eq!(record["archive_sha256"], archive);
+        assert_eq!(record["commit"], "28d4adfa007c2724af8b46ee39d71267cd45f1c0");
+        assert_eq!(
+            record["archive_name"],
+            "torchzimtohrli-0.9.0-py3-none-any.whl"
+        );
+        let obs = &record["observation"];
+        assert_eq!(obs["python"], "3.13.18");
+        assert_eq!(obs["torch"], "2.14.1+cpu");
+        reports.push(check_module(
+            &serde_json::to_vec(obs).unwrap(),
+            module,
+            code,
+            verdict,
+        ));
+    }
+    assert_eq!(reports[0], reports[2]);
+    let wrong = &reports[1];
+    assert_eq!(wrong["only_tie_change"], true);
+    assert_eq!(wrong["case"], "zero-features-3x128");
+    assert_eq!(wrong["field"], "path");
+    assert_eq!(wrong["index"], 2);
+    assert_eq!(wrong["expected"], json!([2, 2]));
+    assert_eq!(wrong["actual"], json!([2, 1]));
+    assert_eq!(wrong["public_distance"], reports[0]["public_distance"]);
 }
