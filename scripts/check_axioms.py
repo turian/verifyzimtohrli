@@ -1,4 +1,4 @@
-"""Check the complete Lean 4.25.2 axiom report for the alignment and channel models."""
+"""Check the complete Lean axiom report for the alignment and channel models."""
 
 import json
 from pathlib import Path
