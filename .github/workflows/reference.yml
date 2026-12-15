@@ -100,6 +100,11 @@ jobs:
             --no-new-privs env -i HOME="$HOME" PATH="$PATH" OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 \
             "$GITHUB_WORKSPACE/candidate/.venv/bin/python" -I "$GITHUB_WORKSPACE/candidate/tools/replay_controls.py" \
             "$GITHUB_WORKSPACE/fixtures/synthetic/v1.json" inputs candidate-controls.json --native zimt/fixtures.json
+      - name: Recompute the regression differences and first witness in Rust
+        if: inputs.torch_controls
+        run: |
+          cargo run --locked --offline --bin controls -- "$RUNNER_TEMP/zimt/fixtures.json" \
+            "$RUNNER_TEMP/zimt/repeat.json" "$RUNNER_TEMP/candidate-controls.json"
       - name: Stage both original archives on this worker only
         if: inputs.full_odaq
         run: |
