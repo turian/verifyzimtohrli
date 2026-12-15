@@ -44,13 +44,25 @@ We keep the files and results private.
 
 ## Check a development build
 
-We run the [candidate workflow](../.github/workflows/candidate.yml) on
-relevant changes or by manual dispatch to exercise the reader against a real
+We run the [candidate workflow](../.github/workflows/candidate.yml) when the
+reader, its tests, Cargo inputs, Rust toolchain, producer installer configuration
+or workflow changes. We can also dispatch it manually. We exercise the reader
+against a real
 [Torch development revision](https://github.com/turian/torchzimtohrli/tree/0ed04d951085d0f38f6e164b141d6e3a575ec831).
 We pin its [dependency lock](https://github.com/turian/torchzimtohrli/blob/0ed04d951085d0f38f6e164b141d6e3a575ec831/uv.lock)
 to SHA-256 `1c62ca4502f25f3abd8d5dddcf7d78ff280a15a34584fe9cdf1704aa12f2301b`.
-We build the sdist and its wheel, run the producer’s installation checks,
-and hash the three original files before testing the staged copy. We expect
-`MATCH`, then `BLOCKED` when the sdist replaces the wheel, then the original
-result after restoration. These temporary hashes test compatibility between
-the producer and reader. They confer no authority to freeze release bytes.
+We record the Rust toolchain, build the sdist and its wheel, and check that
+both digests survive the producer’s installation tests. We require the manifest
+to identify the selected Python patch release. We compare the reader’s entire
+`MATCH` report with the five original values.
+
+We exercise two substitutions on private copies. First, the sdist under the
+wheel name must fail the wheel hash check. Second, we add a ZIP comment to
+the wheel and update its digest in the manifest. The package files stay the
+same. The original manifest digest must block the change. Even if we supply
+the replacement manifest digest, the original wheel pin must still block it.
+We require the specific reason for each rejection and restore the original
+files after each substitution. The restored report must match byte for byte.
+
+These temporary hashes test compatibility between the producer and reader.
+They confer no authority to freeze release bytes.

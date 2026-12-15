@@ -24,6 +24,10 @@ sandbox=(
     --mount "type=bind,src=$venv,dst=$venv,readonly"
 )
 
+# Read the installed source on the host without importing the package.
+cargo run --quiet --locked --offline --bin controls -- check-installed \
+    "$venv/lib/python3.13/site-packages/torchzimtohrli"
+
 # The controls-only job also runs this auxiliary probe. It needs just
 # two native files. Keep its optional failure witness on the host.
 if [[ ${1:-} == resonator ]]; then
@@ -80,3 +84,6 @@ for run in first second; do
             exit 2
         }
 done
+
+# Exercise the production CLI on these two files before the normal recount.
+cargo test --locked --offline --test controls -- --ignored
