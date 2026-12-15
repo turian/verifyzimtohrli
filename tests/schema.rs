@@ -66,6 +66,22 @@ fn portable_invalid_submissions() {
 }
 
 #[test]
+fn waveform_validation_distinguishes_one_silent_sample_from_none() {
+    let mut fixture = Fixture::new("silence".into(), 1, &[0.0], &[0.0]).unwrap();
+    fixture.validate().unwrap();
+
+    // Keep both shapes and hashes valid so only the waveform rule can reject them.
+    for wave in [&mut fixture.reference, &mut fixture.estimate] {
+        wave.shape[1] = 0;
+        wave.valid[1] = 0;
+        wave.words.clear();
+        wave.rehash().unwrap();
+        wave.validate().unwrap();
+    }
+    assert!(fixture.validate().unwrap_err().contains("expected f32 waveform"));
+}
+
+#[test]
 fn empty_path_zero_and_missing_are_distinct() {
     let mut b = example();
     let path = b.cases[0].trace[3].data.as_mut().unwrap();

@@ -139,11 +139,19 @@ int main(int argc, char** argv) {
   }
   if (argc != 1) return 2;
 
+  // Distance guards empty inputs before DTW. A frame of zeros has data.
   Spectrogram empty(0, 1);
-  // Distance short-circuits empty inputs before any DTW call.
-  if (model.Distance(empty, b) != 1 || model.Distance(b, empty) != 1 ||
-      DTW(b, b) != diagonal) {
-    std::cerr << "empty-distance guard or zero-cost tie order changed\n";
+  Spectrogram other_empty(0, 1);
+  Spectrogram silent_a(1);
+  Spectrogram silent_b(1);
+  if (model.Distance(empty, other_empty) != 1 ||
+      model.Distance(empty, b) != 1 || model.Distance(b, empty) != 1 ||
+      model.Distance(silent_a, silent_b) != 0) {
+    std::cerr << "empty or silent spectrogram distance changed\n";
+    return 1;
+  }
+  if (DTW(b, b) != diagonal) {
+    std::cerr << "zero-cost tie order changed\n";
     return 1;
   }
   // The origin already touches an edge for either singleton. A 2x3

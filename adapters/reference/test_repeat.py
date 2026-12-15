@@ -40,6 +40,18 @@ class RepeatTest(unittest.TestCase):
     def check(self):
         return repeat.compare(self.first, self.second, self.header, self.inputs)
 
+    def test_missing_audio_is_distinct_from_silence(self):
+        observed = {
+            "shapes": {"0": [0, 128], "1": [1, 128], "564": [1, 128], "565": [2, 128]},
+            "distances": {"0,0": 1.0, "0,1": 1.0, "1,0": 1.0, "1,1": 0.0},
+        }
+        repeat.check_clip_boundaries(observed)
+        for group, key, wrong in (("shapes", "0", [1, 128]), ("distances", "0,0", 0.0)):
+            changed = copy.deepcopy(observed)
+            changed[group][key] = wrong
+            with self.assertRaisesRegex(ValueError, "empty-clip"):
+                repeat.check_clip_boundaries(changed)
+
     def test_repeat_change_and_restore(self):
         good = self.check()
         self.assertIsNone(good["first_difference"])

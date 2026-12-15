@@ -57,8 +57,39 @@ exclusive offsets strictly below the length, then at the length itself. We
 flush once at the end. The interior offsets are 1, 7, 31, 32, 63, 557, 563,
 564, 565, 901, 1127, 1129, 3967 and 4097. We chose cuts around the
 [32-sample lookahead and 564-sample clock](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L460-L530)
-and the sample-buffer compaction threshold. A zero-length validation error
-and supplied-intermediate probes are outside the 129 pairs.
+and the sample-buffer compaction threshold. We keep empty-input and
+supplied-intermediate probes outside the 129 scored pairs.
+
+## Is an empty clip silent?
+
+We distinguish an absent frame from a frame whose values are zero.
+In [§§3.2–3.3 of the preprint](https://arxiv.org/pdf/2509.26133v1#page=3)
+the noise floor acts on existing energy values. It cannot create a frame.
+If either side has no frames, it has no real maximum and there is no pair of indices from which to start alignment.
+We therefore cannot derive a score from the published operations alone.
+
+We compare the [frozen predictions](publication/predictions.md) with the
+[pinned Google waveform calls](../adapters/reference/observe.py) on mono
+float32 zeros at 48 kHz. The comparison below follows the source audit.
+
+| Probe | Prediction before inspecting code | What we check in Google |
+| --- | --- | --- |
+| P2.1 · No samples against one zero | Reject the input or pad it to one zero | Neither prediction anticipated the fallback. We get zero frames on the empty side and distance 1 in either order. |
+| R1.4 · One sample | Drop an incomplete block or pad it to produce one frame | We get one frame. This rules out dropping the block. Frame count alone cannot establish padding. |
+
+We also check that two empty clips give distance 1, while two one-sample
+silent clips give 0. We check one frame at 564 samples and two at 565,
+each with 128 bands. The [Google guard](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L659-L669)
+returns before normalization, alignment and patch comparison. Its 1 is
+a fallback. Interpreting it as evidence of audible dissimilarity would be
+unjustified. The [publication](publication/specification.md) leaves this
+case open, so we find no contradiction with the paper.
+
+We preserve that result for Google compatibility. For [Torch](https://github.com/turian/torchzimtohrli/issues/2)
+and [scored fixtures](../tests/schema.rs) we reject missing audio so a
+missing clip cannot change an average. We do score nonempty silence.
+We leave the historical challenge proxy unmeasured for these short clips
+because its eight-frame window may exceed the available data.
 
 ## Recipes and distinctions
 

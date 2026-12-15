@@ -8,7 +8,7 @@ open.
 
 ## Predictions to freeze before collecting observations
 
-We extend the [zero-frame witness](../tests/mutations.rs) to 128 bands. Each
+We extend the [all-zero grid witness](../tests/mutations.rs) to 128 bands. Each
 side contains three frames of 128 positive binary32 zeros. For the second
 case only, we set band 0 of frame 2 to 1 on both sides. We hash each side
 in frame-major order as 384 little-endian words without a header. The

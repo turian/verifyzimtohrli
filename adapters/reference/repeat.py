@@ -122,6 +122,15 @@ def inputs(directory):
     return rows
 
 
+def check_clip_boundaries(observed):
+    # Google profile expectations only. The publication leaves this case open.
+    expected = {
+        "shapes": {"0": [0, 128], "1": [1, 128], "564": [1, 128], "565": [2, 128]},
+        "distances": {"0,0": 1.0, "0,1": 1.0, "1,0": 1.0, "1,1": 0.0},
+    }
+    exact(observed, expected, "Google empty-clip control")
+
+
 def metadata(stage):
     smoke = load(stage / "smoke.json")
     built = load(stage / "built.json")
@@ -168,6 +177,9 @@ def metadata(stage):
         exact(smoke["profiles"][profile]["numpy"], "2.5.5", profile + " numpy")
         exact(smoke["profiles"][profile]["exit_status"], 0, profile + " exit")
         del smoke["profiles"][profile]["rows"]
+    boundaries = smoke["profiles"]["google_latest"].pop("clip_boundaries", None)
+    print("Google empty-clip control", json.dumps(boundaries, sort_keys=True))
+    check_clip_boundaries(boundaries)
     return smoke, pins_sha256
 
 

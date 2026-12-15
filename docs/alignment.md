@@ -301,8 +301,10 @@ for the predicted matrix, costs, choices, margins, samples, moments and
 similarities. We use `cargo test --locked --offline --test alignment` for
 the enumeration and controls. We restrict each probe grid to 4,096 cells,
 supplied costs to [0, 10¹⁰⁰] and aligned NSIM samples to [0, 10¹⁵].
-The scalar probe rejects empty grids. The native wrapper checks both
-empty-input orders at the public distance guard before entering DTW.
+The scalar probe rejects empty grids. The native wrapper checks that the
+public distance guard returns 1 when one or both inputs have no frames.
+Two single frames filled with zeros give 0. We also [test the waveform
+boundary](synthetic.md#is-an-empty-clip-silent) before alignment.
 
 For rectangular one-band inputs we supply zeros. We require 1×3 and 3×1
 paths to contain only the origin. On 2×3 and 3×2 we require exactly one

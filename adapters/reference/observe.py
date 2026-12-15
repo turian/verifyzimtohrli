@@ -242,14 +242,25 @@ def worker(profile, fixtures):
                 "estimate_sha256": digest(b.tobytes()),
             }
             # The challenge sdist copies a complete eight-frame NSIM window.
-            if profile == "challenge_era" and len(a) <= 7 * 564:
+            if profile == "challenge_era" and min(len(a), len(b)) <= 7 * 564:
                 row["unsupported"] = "cannot ensure eight frames"
             else:
                 row["distance"] = float(metric.distance(a, b))
             rows.append(row)
     if not fixtures and (len(rows) != 6 or rows[-1]["distance"] == rows[-2]["distance"]):
         raise ValueError(f"{profile}: asymmetric stereo did not distinguish channels")
-    return {"loaded": loaded, "numpy": np.__version__, "rows": rows}
+    result = {"loaded": loaded, "numpy": np.__version__, "rows": rows}
+    if profile == "google_latest" and not fixtures:
+        # Probe the public waveform boundary separately from scored fixtures.
+        clips = {n: np.zeros(n, dtype="<f4") for n in (0, 1, 564, 565)}
+        result["clip_boundaries"] = {
+            "shapes": {str(n): list(metric.analyze(x).shape) for n, x in clips.items()},
+            "distances": {
+                f"{a},{b}": float(metric.distance(clips[a], clips[b]))
+                for a in (0, 1) for b in (0, 1)
+            },
+        }
+    return result
 
 
 def measure(fixtures):
