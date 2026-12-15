@@ -8,8 +8,11 @@ use std::path::Path;
 use std::process::Command;
 use support::Scratch;
 use verifyzimtohrli::holdout::{
-    Counts, Multiplicity, Shortfall, check_bundle, check_stage, read_pinned, shortfall,
+    Counts, DevelopmentCounts, Multiplicity, Shortfall, check_bundle, check_stage, read_pinned,
+    shortfall,
 };
+
+const ODAQ_ARCHIVE: &str = "ef9004e2bce5876c6c8b1f44e211d9d9f9400fb736b17ddc7a649b40a50cd025";
 
 fn sha(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
@@ -109,6 +112,9 @@ fn check_counts_grants_and_leakage() {
             pairs: 192,
             clear_development_sources: 31,
             clear_development_pairs: 187,
+            documented_archive: DevelopmentCounts::default(),
+            known_tuning_overlap: DevelopmentCounts::default(),
+            unknown_tuning_overlap: DevelopmentCounts::default(),
             held_groups: 1,
             held_sources: 1,
             held_pairs: 5,
@@ -347,6 +353,11 @@ fn an_unselected_grant_can_link_exposure_and_splits() {
     assert_eq!((linked.active_groups, linked.pairs), (31, 192));
 
     // Both development sources have seven changes plus an identity.
+    let affected = DevelopmentCounts {
+        groups: 1,
+        sources: 2,
+        pairs: 14,
+    };
     for exposure in ["known", "unknown"] {
         grants[3]["tuning_overlap"] = json!(exposure);
         let counts = check(&dir.0, &plan, &grants).unwrap();
@@ -362,6 +373,13 @@ fn an_unselected_grant_can_link_exposure_and_splits() {
             (29, 173)
         );
         assert_eq!((counts.held_sources, counts.held_pairs), (1, 5));
+        let (present, absent) = if exposure == "known" {
+            (counts.known_tuning_overlap, counts.unknown_tuning_overlap)
+        } else {
+            (counts.unknown_tuning_overlap, counts.known_tuning_overlap)
+        };
+        assert_eq!(present, affected);
+        assert_eq!(absent, DevelopmentCounts::default());
 
         // Redirect the alias to the sealed source. Exposure reaches it
         // transitively even though the seal and the file pins did not change.
@@ -377,6 +395,23 @@ fn an_unselected_grant_can_link_exposure_and_splits() {
         grants[32]["source"] = grants[1]["source"].clone();
         assert_eq!(check(&dir.0, &plan, &grants).unwrap(), linked);
     }
+
+    // The unselected alias supplies two reasons. Repeated declarations in
+    // the same connected group must neither hide a reason nor add a source.
+    let saved = grants.clone();
+    grants[32]["reference"]["archive_sha256"] = json!(ODAQ_ARCHIVE);
+    grants[32]["tuning_overlap"] = json!("unknown");
+    grants[1]["tuning_overlap"] = json!("known");
+    grants[3]["tuning_overlap"] = json!("known");
+    let counts = check(&dir.0, &plan, &grants).unwrap();
+    assert_eq!(counts.documented_archive, affected);
+    assert_eq!(counts.known_tuning_overlap, affected);
+    assert_eq!(counts.unknown_tuning_overlap, affected);
+    assert_eq!((counts.pairs, counts.clear_development_pairs), (192, 173));
+    grants.as_array_mut().unwrap().reverse();
+    assert_eq!(check(&dir.0, &plan, &grants).unwrap(), counts);
+    grants = saved;
+    assert_eq!(check(&dir.0, &plan, &grants).unwrap(), linked);
     grants.as_array_mut().unwrap().pop();
     assert_eq!(check(&dir.0, &plan, &grants).unwrap(), baseline);
 }
@@ -413,10 +448,9 @@ fn development_archive_pins_override_a_clear_label_on_either_side() {
     let (plan, mut grants) = controls(&dir.0);
     let baseline = check(&dir.0, &plan, &grants).unwrap();
     // Change only a provenance field. No study files enter these controls.
-    let odaq = "ef9004e2bce5876c6c8b1f44e211d9d9f9400fb736b17ddc7a649b40a50cd025";
     let sassec = "775de730c19f325043748a87db518d4385433238a5d5a9fd3b017efbc957d865";
     let pilot = "badf4f6fc7a18904efe305892fd8303efea4e2d7ce31a0e21cfe10b1cc8da186";
-    for archive in [odaq, sassec, pilot] {
+    for archive in [ODAQ_ARCHIVE, sassec, pilot] {
         for field in [
             "/0/reference/archive_sha256",
             "/0/variants/1/estimate/archive_sha256",
@@ -434,7 +468,7 @@ fn development_archive_pins_override_a_clear_label_on_either_side() {
     }
 
     // The same archive remains eligible for development, outside the clear subset.
-    grants[1]["reference"]["archive_sha256"] = json!(odaq);
+    grants[1]["reference"]["archive_sha256"] = json!(ODAQ_ARCHIVE);
     let counts = check(&dir.0, &plan, &grants).unwrap();
     assert_eq!((counts.sources, counts.pairs), (32, 192));
     assert_eq!(
@@ -445,6 +479,16 @@ fn development_archive_pins_override_a_clear_label_on_either_side() {
         (30, 180)
     );
     assert_eq!((counts.held_groups, counts.held_pairs), (1, 5));
+    assert_eq!(
+        counts.documented_archive,
+        DevelopmentCounts {
+            groups: 1,
+            sources: 1,
+            pairs: 7
+        }
+    );
+    assert_eq!(counts.known_tuning_overlap, DevelopmentCounts::default());
+    assert_eq!(counts.unknown_tuning_overlap, DevelopmentCounts::default());
 }
 
 #[test]

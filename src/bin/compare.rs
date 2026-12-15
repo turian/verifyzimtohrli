@@ -33,6 +33,16 @@ fn main() -> ExitCode {
         eprintln!("index {:?}, expected {} (0x{}), got {} (0x{}), allowed error {}, path margin {:?}",
             diff.index, diff.expected, diff.expected_word, diff.actual, diff.actual_word,
             diff.allowed_error, diff.path_margin);
+        if !diff.axes.is_empty() {
+            let named = diff
+                .axes
+                .iter()
+                .zip(&diff.coordinate)
+                .map(|(axis, value)| format!("{}={value}", axis.escape_debug()))
+                .collect::<Vec<_>>()
+                .join(", ");
+            eprintln!("coordinate [{named}]");
+        }
     }
     if let Some(path) = report.path_difference {
         let operand = |pair: Option<[u32; 2]>, margin: Option<f64>| match pair {

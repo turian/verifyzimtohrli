@@ -5,7 +5,9 @@ import hashlib
 import json
 import re
 import struct
+import subprocess
 import sys
+import tempfile
 from fractions import Fraction
 from pathlib import Path
 
@@ -34,16 +36,28 @@ def direct_tap(token):
     return float(round(value / step) * step)  # Fraction rounds ties to even.
 
 
-def rounding_envelope(a, b, limit):
+def fir_roundoff(limit):
+    """32 products and 31 binary additions, in any reduction order."""
+    limit = Fraction(limit)
+    c = 1 + Fraction(1, 1 << 24)
+    # At most 32 roundings on one leaf-to-root path. Each absolute
+    # underflow term passes through at most 31 later rounding factors.
+    error = (c**32 - 1) * limit + 63 * Fraction(1, 1 << 150) * c**31
+    if not 0 <= limit <= limit + error < 1:
+        raise ValueError("FIR intermediate range not established")
+    return error
+
+
+def rounding_envelope(a, b, limit, *, input_error=0):
     """Bound the Q-norm error for separate binary32 operations, starting at zero."""
-    a, b, limit = map(Fraction, (a, b, limit))
+    a, b, limit, input_error = map(Fraction, (a, b, limit, input_error))
     radius, x, y = 9, 10, 61
     decay, gain = Fraction(197, 200), Fraction(3, 20)
     det = -a * b - (1 + b - a) ** 2 / 4
     if not (
         0 < a <= decay**2 and 0 < -b <= gain**2 and det > 0
         and x**2 * det >= -b * radius**2 and y**2 * det >= a * radius**2
-        and limit >= 0
+        and limit >= 0 and input_error >= 0
     ):
         raise ValueError("invalid resonator norm enclosure")
 
@@ -53,6 +67,7 @@ def rounding_envelope(a, b, limit):
         return magnitude / (1 << 24) + Fraction(1, 1 << 150)
 
     # Two products, their sum, addition of u, then addition of the computed x.
+    limit += input_error  # Magnitude of the rounded input to the recurrence.
     products = a * x - b * y
     eta = rounding(a * x) + rounding(-b * y)
     eta += rounding(products + eta)
@@ -61,7 +76,7 @@ def rounding_envelope(a, b, limit):
     local = eta + gain * zeta
     if decay * radius + limit + local > radius:
         raise ValueError("rounding exceeds resonator enclosure")
-    return local / (1 - decay)
+    return (local + input_error) / (1 - decay)
 
 
 def trajectory(name, a, b, inputs, capture=None):
@@ -108,21 +123,28 @@ def trajectory(name, a, b, inputs, capture=None):
     }
 
 
-def predictions(header, leading=None):
-    if hashlib.sha256(header).hexdigest() != GOOGLE["files"]["cpp/zimt/zimtohrli.h"]:
-        raise ValueError("unexpected Google header digest")
-    text = header.decode()
-    a, b = (f32(float(text.split(f"kMul{i} = ")[1].split(";")[0])) for i in (0, 1))
-    block = text.split("reso_kernel[kKernelSize] = {")[1].split("};")[0]
+def kernel(text, name):
+    block = text.split(name + "[kKernelSize] = {")[1].split("};")[0]
     tokens = re.findall(r"(-?\d+\.\d+)f", block)
     taps = [direct_tap(token) for token in tokens]
     for i, (token, tap) in enumerate(zip(tokens, taps, strict=True)):
         if tap != f32(float(token)):
             raise ValueError(f"binary64 intermediate changes tap {i}")
+    return taps
+
+
+def predictions(header, leading=None):
+    if hashlib.sha256(header).hexdigest() != GOOGLE["files"]["cpp/zimt/zimtohrli.h"]:
+        raise ValueError("unexpected Google header digest")
+    text = header.decode()
+    a, b = (f32(float(text.split(f"kMul{i} = ")[1].split(";")[0])) for i in (0, 1))
+    taps = kernel(text, "reso_kernel")
     raw = struct.pack("<32f", *taps)
     bound = sum(Fraction(abs(tap)) for tap in taps)
     if rounding_envelope(a, b, bound) >= Fraction(1, 5000):
         raise ValueError("resonator error bound not established")
+    if rounding_envelope(a, b, bound, input_error=fir_roundoff(bound)) >= Fraction(1, 5000):
+        raise ValueError("FIR and resonator error bound not established")
     impulse = [0.125] + [0.0] * 1023
     return {
         "authority": "predicted",
@@ -145,7 +167,33 @@ def predictions(header, leading=None):
     }
 
 
-def check_native(stage, predicted):
+def check_tap_command(header, resonator_digest):
+    linear = struct.pack("<32f", *kernel(header.decode(), "linear_kernel"))
+    digests = {"reso_fir": resonator_digest, "linear_fir": hashlib.sha256(linear).hexdigest()}
+    expected = {
+        field: {"count": 32, "direct_sha256": digest, "via_binary64_sha256": digest}
+        for field, digest in digests.items()
+    }
+    probe = Path(__file__).resolve().parents[1] / "fixtures/filter/trace.py"
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "zimtohrli.h"
+        command = [sys.executable, "-I", "-B", probe, "--taps", path]
+        # The constants still parse unchanged. Only the file digest distinguishes this copy.
+        path.write_bytes(header + b" ")
+        bad = subprocess.run(command, capture_output=True)
+        if (
+            bad.returncode != 1 or bad.stdout
+            or not bad.stderr.rstrip().endswith(b"ValueError: V07: changed Google header")
+        ):
+            raise ValueError("unexpected taps command result for a changed header")
+        path.write_bytes(header)
+        good = subprocess.run(command, capture_output=True)
+        if good.returncode or json.loads(good.stdout) != expected:
+            raise ValueError("taps command failed to reproduce both FIR digests")
+    return expected
+
+
+def check_native(stage, predicted, kernels):
     smoke = json.loads((stage / "smoke.json").read_bytes())
     raw = (stage / "v07-v08.json").read_bytes()
     trace = json.loads(raw)
@@ -163,6 +211,27 @@ def check_native(stage, predicted):
         or trace["fields"] != fields.split()
     ):
         raise ValueError("native resonator trace provenance")
+    (delayed,) = (case for case in trace["cases"] if case["id"] == "delayed")
+    rows = delayed["rows"][:32]
+    impulse = bytes(31 * 4) + struct.pack("<f", 1.0) + bytes(533 * 4)
+    if (
+        delayed["impulse"] != [31, 1]
+        or delayed["input_sha256"] != hashlib.sha256(impulse).hexdigest()
+        or len(rows) != 32
+        or any(type(row[0]) is not int or row[0] != i for i, row in enumerate(rows))
+    ):
+        raise ValueError("native tap impulse or sample order")
+    for field, record in kernels.items():
+        column = trace["fields"].index(field)
+        words = [row[column] for row in reversed(rows)]
+        if not all(re.fullmatch("[0-9a-f]{8}", value) for value in words):
+            raise ValueError(f"native {field} tap word encoding")
+        raw = struct.pack("<32I", *(int(value, 16) for value in words))
+        digest = hashlib.sha256(raw).hexdigest()
+        if digest != record["direct_sha256"] or trace["fir"][field] != {
+            **record, "observed_sha256": digest
+        }:
+            raise ValueError(f"native {field} tap digest mismatch")
     (leading,) = (case for case in trace["cases"] if case["id"] == "leading")
     impulse = struct.pack("<f", 1.0) + bytes(564 * 4)
     if (
@@ -216,15 +285,17 @@ def check(report, expected):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("header", type=Path, help="pinned cpp/zimt/zimtohrli.h")
-    parser.add_argument("--stage", type=Path, help="also check the staged leading impulse")
+    parser.add_argument("--stage", type=Path, help="also check both staged FIRs and leading states")
     parser.add_argument(
         "--check", action="store_true", help="compare the Rust report on stdin"
     )
     args = parser.parse_args()
     leading = []
-    expected = predictions(args.header.read_bytes(), leading)
+    header = args.header.read_bytes()
+    expected = predictions(header, leading)
     if args.stage:
-        check_native(args.stage, leading)
+        kernels = check_tap_command(header, expected["fir"]["taps_sha256"])
+        check_native(args.stage, leading, kernels)
     if args.check:
         check(json.load(sys.stdin), expected)
     else:

@@ -35,8 +35,9 @@ taps. In the [tap-swap control](../src/bin/resonator.rs#L184-L195) we swap the l
 taps, require the same first word and bound but a different digest, then
 restore the original order and repeat the check.
 
-This bound allows arbitrary windows individually. Overlapping windows constrain which sequences we
-can realize. We have not bounded the rounded SIMD reduction.
+This bound allows arbitrary windows individually. Overlapping windows
+constrain which sequences we can realize. We account for rounding in
+the [reduction tree](#including-the-resonator-fir) separately.
 [The caller](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L479-L496)
 adds the direct FIR result to the returned $x_{n+1}$ outside the feedback
 loop. We exclude the rotators, energy, loudness and pair scaling.
@@ -130,9 +131,35 @@ In the [control](../tests/resonator.rs) we replace $U$ by $9(1-c)$.
 The real enclosure still fits exactly, but the positive rounding term
 invalidates this certificate. Restoring $U$ restores the bound.
 
-We have not shown that a rounded SIMD dot product always delivers
-$|u_n|\le U$. Fused operations and flushing subnormals to zero remain
-outside this calculation.
+### Including the resonator FIR
+
+We compare the rounded state to the real recurrence driven by the exact
+dot product on the **same binary32 waveform**. We assume 32 separately
+rounded products and a binary reduction tree with 31 additions, using
+each term once. An initial addition of a rounded product to zero is exact.
+This covers the arithmetic model of the [non-fused dot product](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L91-L101)
+without depending on the lane order.
+
+Put $C=1+2^{-24}$. Each term passes through at most 32 roundings.
+Each of the 63 operations can add an absolute error of $2^{-150}$,
+amplified by at most 31 subsequent factors of $C$. Expanding the tree
+and using the sum of absolute products, we bound the input error by
+
+$$
+F=(C^{32}-1)U+63\cdot 2^{-150} C^{31}.
+$$
+
+The same estimate bounds every subtree, and we check $U+F<1$ to exclude
+overflow. We substitute $U+F$ for $U$ when bounding the rounded state
+and its local error $L$. The difference between the two inputs contributes
+another $F$ per step since $\|d\|_Q=1$. We check with exact fractions that
+$(L+F)/(1-c)<1/5000$. The [test](../tests/resonator.rs) expands the
+geometric sum independently and constructs an input bound for which
+the same-input enclosure holds but the FIR term exhausts the remaining
+margin. We then restore the pinned input bound.
+
+Fused operations and flushing subnormals to zero remain outside this
+calculation. We have not verified compiler lowering from this tree model.
 We have no Lean proof or axiom audit for this study. The missing formal
 step is to derive the norm inequality for the forced transition from
 positive definiteness and the quadratic identity, then iterate it over
@@ -178,8 +205,14 @@ binary32. For each coordinate we also find the first zero-based index
 attaining its maximum absolute difference from the binary64 predictor.
 
 We finish the predictions before reading any [native operands](filter.md).
-With `--stage` we check the trace against the smoke receipt, source and
-unit impulse hashes. We compare both post-update state words at each
+With `--stage` we challenge the [taps command](filter.md#does-an-intermediate-binary64-conversion-change-a-tap)
+with a copy of the header containing one extra space. We require a header
+digest failure with no result, restore the exact bytes and compare both
+reported FIR digests with our independent conversion. We check the trace
+against the smoke receipt, source and unit impulse hashes. For the impulse
+at sample 31 we reconstruct both ordered tap digests from the first 32
+native rows, checking them against the recorded and predicted digests.
+We compare both post-update state words at each
 of the 565 samples in the shared leading impulse. We flip the low bit of
 the captured second state at sample 564 in memory, require that exact
 coordinate to fail, then restore the word and check again. The other

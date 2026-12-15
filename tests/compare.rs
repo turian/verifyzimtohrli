@@ -356,6 +356,7 @@ enum Fault {
     Reset,
     Inclusive,
     Floor,
+    StaleSuccessor,
     Axial,
     ShiftMargin,
 }
@@ -391,6 +392,10 @@ fn staged(fault: Fault) -> Bundle {
     }
 
     let mut trace = align(&frames, &frames).unwrap();
+    if fault == Fault::StaleSuccessor {
+        // Record the previous reference-only cost at the last decision.
+        trace.walk[2].costs[1] = trace.walk[1].costs[1];
+    }
     let [d, r, e] = trace.walk[2].costs;
     if fault == Fault::Axial && r <= d && r <= e {
         let (i, j) = trace.walk[2].at;
@@ -403,6 +408,14 @@ fn staged(fault: Fault) -> Bundle {
     }
     let score = nsim(&frames, &frames, &trace.path).unwrap();
     assert_eq!(score.distance, 0., "{fault:?}");
+    // For this four-step, one-band window each causal sum has divisor four.
+    let mut sums = [0.0_f32; 2];
+    assert_eq!(score.cells.len(), 4);
+    for (&(i, j), cell) in trace.path.iter().zip(&score.cells) {
+        sums[0] += frames[i][0];
+        sums[1] += frames[j][0];
+        assert_eq!(cell.mean, sums.map(|sum| sum / 4.0), "{fault:?}");
+    }
     let mut clock: Vec<_> = (1..samples.len()).map(|n| n as f64).collect();
     if fault == Fault::Late {
         *clock.last_mut().unwrap() += 1.;
@@ -466,6 +479,11 @@ fn staged_cli_stops_at_the_first_changed_operand_with_equal_outputs() {
             Some(i32::from(fault != Clean)),
             "{output:?}"
         );
+        if fault == StaleSuccessor {
+            let text = String::from_utf8(output.stderr).unwrap();
+            assert!(text.contains("index [2, 1]"));
+            assert!(text.contains("coordinate [step=3, candidate=1]"));
+        }
         serde_json::from_slice::<Value>(&output.stdout).unwrap()
     };
     let baseline = run(Clean);
@@ -476,6 +494,15 @@ fn staged_cli_stops_at_the_first_changed_operand_with_equal_outputs() {
         (Reset, "sum.before", json!([2]), json!([3]), 17, 1., 0.),
         (Inclusive, "positive", json!([0]), json!([1]), 23, 0., 1.),
         (Floor, "feature", json!([0, 0]), json!([0, 0]), 27, 0., 0.5),
+        (
+            StaleSuccessor,
+            "successors",
+            json!([2, 1]),
+            json!([3, 1]),
+            38,
+            0.,
+            1.,
+        ),
         (Axial, "path", json!([3, 1]), json!([3, 1]), 47, 3., 2.),
         (
             ShiftMargin,
@@ -500,10 +527,70 @@ fn staged_cli_stops_at_the_first_changed_operand_with_equal_outputs() {
         if fault == Reset {
             assert_eq!(first["axes"], json!(["sample"]));
         }
+        if fault == StaleSuccessor {
+            assert_eq!(first["axes"], json!(["step", "candidate"]));
+        }
         if fault == Axial {
             assert_eq!(first["path_margin"], 0.);
             assert_eq!(report["path_difference"]["actual_margin"], 0.);
         }
         assert_eq!(run(Clean), baseline);
     }
+}
+
+#[test]
+fn staged_cli_preserves_negative_frame_coordinates() {
+    use serde_json::json;
+    use std::fs;
+
+    let scratch = support::Scratch::new();
+    let mut reference: Bundle =
+        serde_json::from_slice(include_bytes!("../fixtures/comparison/staged.json")).unwrap();
+    let feature = reference.cases[0]
+        .trace
+        .iter()
+        .position(|f| f.name == "feature")
+        .unwrap();
+    let array = reference.cases[0].trace[feature].data.as_mut().unwrap();
+    array.origin = vec![-4, 7];
+    let bytes = serde_json::to_vec(&reference).unwrap();
+    let pin = format!("{:x}", Sha256::digest(&bytes));
+    fs::write(scratch.0.join("expected.json"), bytes).unwrap();
+    fs::write(
+        scratch.0.join("policy.json"),
+        include_bytes!("../fixtures/comparison/staged-policy.json"),
+    )
+    .unwrap();
+
+    let run = |bundle: &Bundle, code| {
+        let bytes = serde_json::to_vec(bundle).unwrap();
+        fs::write(scratch.0.join("actual.json"), bytes).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_compare"))
+            .current_dir(&scratch.0)
+            .args([pin.as_str(), "expected.json", "policy.json", "actual.json"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(code));
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        (report, String::from_utf8(output.stderr).unwrap())
+    };
+    let baseline = run(&reference, 0);
+    assert_eq!(baseline.0["verdict"], "PASS");
+    let mut changed = reference.clone();
+    let data = changed.cases[0].trace[feature].data.as_mut().unwrap();
+    data.words[2] = "3f800000".into();
+    data.rehash().unwrap();
+    let (report, text) = run(&changed, 1);
+    assert_eq!(report["verdict"], "FAIL");
+    let first = &report["first"];
+    assert_eq!(first["field"], "feature");
+    assert_eq!(first["expected_word"], "00000000");
+    assert_eq!(first["actual_word"], "3f800000");
+    assert_eq!(first["index"], json!([2, 0]));
+    assert_eq!(first["axes"], json!(["frame", "band"]));
+    assert_eq!(first["coordinate"], json!([-2, 7]));
+    assert!(text.contains("index [2, 0]"));
+    assert!(text.contains("coordinate [frame=-2, band=7]"));
+    assert!(!text.contains(reference.execution.as_str()));
+    assert_eq!(run(&reference, 0), baseline);
 }

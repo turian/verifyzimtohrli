@@ -92,6 +92,18 @@ int main(int argc, char** argv) {
     std::cout << R"(,"similarity":)" << similarity << "}\n";
     return 0;
   }
+  if (argc == 2 && std::string_view(argv[1]) == "--near-tie") {
+    Spectrogram ref(3, 1, std::vector<float>{0, 1, 0x1p-56f});
+    Spectrogram est(3, 1, std::vector<float>{0, 0, 1});
+    const auto route = DTW(ref, est);
+    const float similarity = NSIM(ref, est, route, 1, 1);
+    if (!std::isfinite(similarity)) return 1;
+    std::cout << std::setprecision(std::numeric_limits<double>::max_digits10)
+              << R"({"path":)";
+    PrintPath(route);
+    std::cout << R"(,"similarity":)" << similarity << "}\n";
+    return 0;
+  }
   if (argc == 2 && (std::string_view(argv[1]) == "--axial" ||
                     std::string_view(argv[1]) == "--zip-a")) {
     zimtohrli::v09_axial = true;
