@@ -6,7 +6,7 @@ We run each profile in its own Python process on each replay.
 ## Offline controls
 
 We exercise the [receipt tests](../adapters/reference/test_repeat.py) with
-`python3 -I adapters/reference/test_repeat.py`. These offline controls include
+`python3 -I -B adapters/reference/test_repeat.py`. These offline controls include
 a signed-zero score change. They need only the standard library. The Python
 matrix checks portable parsing, and the system interpreter exercises the
 environment that actually reads the hosted receipts.
@@ -23,7 +23,7 @@ we preserve the receipt and start a second container.
 
 ```sh
 stage="$RUNNER_TEMP/zimt"
-python3 -I adapters/reference/test_repeat.py
+python3 -I -B adapters/reference/test_repeat.py
 mv "$stage/fixtures.json" "$stage/first.json"
 python3 -I adapters/reference/stage.py "$stage" --replay --fixtures "$RUNNER_TEMP/inputs"
 python3 -I adapters/reference/repeat.py "$stage" "$RUNNER_TEMP/inputs"
@@ -43,7 +43,10 @@ profile only with its own previous run.
 We require bitwise equality of finite binary32 outputs, including zero signs.
 In the private `repeat.json` we record the inventory hash, the two receipt
 hashes, the first differing words, changed counts and maximum absolute and
-ULP differences with their locations. The `pins_sha256` field is the SHA-256
+ULP differences. For each positive maximum we record the first channel
+that attained it. We omit `max_abs_at` or `max_ulp_at` when the corresponding
+maximum is zero, including a change only in the sign of zero.
+The `pins_sha256` field is the SHA-256
 of the exact [build configuration bytes](../adapters/reference/pins.json),
 including whitespace and the final newline. We check the parsed settings
 against the sealed build and use this digest to determine whether the
@@ -52,7 +55,10 @@ historical baseline applies.
 We count signed zeros as zero ULPs apart and flag a sign change separately
 through the bit comparison. Invalid evidence or any changed
 word makes the command fail. We log counts, digests and the first affected channel.
-We keep individual distances and operands in the private receipts.
+The native repeat check keeps the individual words in private receipts.
+In the separate [Torch recount](controls.md) we log the first differing
+pair of words for each comparison of **public synthetic controls**.
+We keep listening-study operands and per-trial scores private.
 
 ## Can a change repeat exactly?
 

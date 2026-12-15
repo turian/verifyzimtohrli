@@ -4,13 +4,15 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value, json};
 use sha2::{Digest, Sha256};
-use std::{env, fs, process::ExitCode};
+use std::{collections::BTreeMap, env, fs, path::Path, process::ExitCode};
 use verifyzimtohrli::synthetic;
 
 const INVENTORY: &str = "bfb6fba02f9cb89e24056236aeb1bb56ff3b5e3b26c291d0da29339f16042bee";
 const PINS: &str = "7f12c0fd3b9bf14eaaae0ff978efc3b729d3a170fb9456ca1970e4314c42cc9e";
 // https://github.com/turian/verifyzimtohrli/issues/18#issuecomment-7727507983
 const GOOGLE: &str = "570a4b78aec9c0845194a13c75705f237cf953e69531d3c2b7e9f1d15e0974be";
+// Compact sorted module_sha256 map for the pinned Torch revision. See docs/controls.md.
+const MODULES: &str = "ebc4accdd0ba5a1f7bd4fef1a78da277f12cbe8e5875de0c6037063172bdf69f";
 const PROFILE: &str = "google_latest";
 const VERSION: &str = "synthetic-scores-v1";
 type Check<T> = Result<T, &'static str>;
@@ -60,6 +62,7 @@ struct Repeat {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Candidate {
     schema: String,
     inventory_sha256: String,
@@ -74,11 +77,14 @@ struct Candidate {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Environment {
     machine: String,
     threads: usize,
     python: String,
     torch: String,
+    cpu_dispatch: String,
+    module_sha256: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -156,11 +162,12 @@ fn check_native(raw: &[u8], native: &Native, repeat: &Repeat) -> Check<()> {
     Ok(())
 }
 
-fn check_inputs(native: &[Row], candidate: &[Row]) -> Check<()> {
+fn check_inputs(native: &[Row], first: &[Row], second: &[Row]) -> Check<()> {
     if sha(include_bytes!("../../fixtures/synthetic/v1.json")) != INVENTORY {
         return Err("inventory digest");
     }
-    if native.len() != 154 || candidate.len() != 154 {
+    let runs = [native, first, second];
+    if runs.iter().any(|rows| rows.len() != 154) {
         return Err("control coverage");
     }
     let pairs = synthetic::generate().map_err(|_| "cannot regenerate controls")?;
@@ -184,7 +191,7 @@ fn check_inputs(native: &[Row], candidate: &[Row]) -> Check<()> {
             };
             let reference = digest(&x.words)?;
             let estimate = digest(&y.words)?;
-            for rows in [native, candidate] {
+            for rows in runs {
                 let row = rows.get(i).ok_or("missing channel")?;
                 if row.id != pair.id
                     || row.channel != channel
@@ -250,18 +257,11 @@ fn recount(native: &[Row], candidate: &[Row], pin: &str) -> Check<Comparison> {
     })
 }
 
-fn run() -> Check<(Value, bool)> {
-    let args: Vec<_> = env::args_os().skip(1).collect();
-    let [native, repeat, candidate] = args.as_slice() else {
-        return Err("usage: controls NATIVE REPEAT CANDIDATE");
-    };
-    let raw = fs::read(native).map_err(|_| "missing native rows")?;
-    let native: Native = serde_json::from_slice(&raw).map_err(|_| "native format")?;
-    let receipt = fs::read(repeat).map_err(|_| "missing repeatability receipt")?;
-    let repeat: Repeat = serde_json::from_slice(&receipt).map_err(|_| "repeatability format")?;
-    check_native(&raw, &native, &repeat)?;
-    let data = fs::read(candidate).map_err(|_| "missing candidate rows")?;
+fn read_candidate(path: &Path) -> Check<(Candidate, Vec<u8>)> {
+    let data = fs::read(path).map_err(|_| "missing candidate rows")?;
     let cpu: Candidate = serde_json::from_slice(&data).map_err(|_| "candidate format")?;
+    let modules =
+        serde_json::to_vec(&cpu.environment.module_sha256).map_err(|_| "module hashes")?;
     if cpu.schema != "torch-cpu-controls-v1"
         || cpu.inventory_sha256 != INVENTORY
         || cpu.sample_rate != 48000
@@ -271,13 +271,119 @@ fn run() -> Check<(Value, bool)> {
         || cpu.environment.threads != 1
         || cpu.environment.python != "3.13.18"
         || cpu.environment.torch != "2.14.1+cpu"
+        || !matches!(
+            cpu.environment.cpu_dispatch.as_str(),
+            "NO AVX" | "DEFAULT" | "AVX" | "AVX2" | "AVX512"
+        )
+        || sha(&modules) != MODULES
     {
         return Err("candidate profile or coverage");
     }
+    Ok((cpu, data))
+}
+
+fn run() -> Check<(Value, bool)> {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    let [native, repeat, first, second] = args.as_slice() else {
+        return Err("usage: controls NATIVE REPEAT CANDIDATE_FIRST CANDIDATE_SECOND");
+    };
+    let raw = fs::read(native).map_err(|_| "missing native rows")?;
+    let native: Native = serde_json::from_slice(&raw).map_err(|_| "native format")?;
+    let receipt = fs::read(repeat).map_err(|_| "missing repeatability receipt")?;
+    let repeat: Repeat = serde_json::from_slice(&receipt).map_err(|_| "repeatability format")?;
+    check_native(&raw, &native, &repeat)?;
+    let file = |path: &std::ffi::OsString| {
+        fs::symlink_metadata(path)
+            .ok()
+            .filter(|info| info.is_file())
+            .ok_or("expected regular candidate receipts")
+    };
+    let (left, right) = (file(first)?, file(second)?);
+    #[cfg(unix)]
+    let same = {
+        use std::os::unix::fs::MetadataExt;
+        (left.dev(), left.ino()) == (right.dev(), right.ino())
+    };
+    #[cfg(not(unix))]
+    let same = first == second;
+    if same {
+        return Err("expected two candidate receipts");
+    }
+    let (a, first_bytes) = read_candidate(Path::new(first))?;
+    let (b, second_bytes) = read_candidate(Path::new(second))?;
+    if a.environment.cpu_dispatch != b.environment.cpu_dispatch {
+        return Err("candidate dispatch changed");
+    }
     let google = &native.profiles.google_latest.rows;
-    check_inputs(google, &cpu.rows)?;
-    let actual = recount(google, &cpu.rows, GOOGLE)?;
-    Ok(report(&actual, &cpu.comparison, &receipt, &data))
+    check_inputs(google, &a.rows, &b.rows)?;
+    let first_actual = recount(google, &a.rows, GOOGLE)?;
+    let second_actual = recount(google, &b.rows, GOOGLE)?;
+    let (mut summary, valid) = report(&first_actual, &a.comparison, &receipt, &first_bytes);
+    summary["cpu_dispatch"] = json!(a.environment.cpu_dispatch);
+    let (repeat, repeated) = compare_runs(
+        &a.rows,
+        &b.rows,
+        &second_actual,
+        &b.comparison,
+        &second_bytes,
+    )?;
+    summary["candidate_repeat"] = repeat;
+    Ok((summary, valid && repeated))
+}
+
+fn compare_runs(
+    first: &[Row],
+    second: &[Row],
+    actual: &Comparison,
+    claim: &Comparison,
+    data: &[u8],
+) -> Check<(Value, bool)> {
+    if first.len() != second.len() {
+        return Err("control coverage");
+    }
+    let mut changed = 0;
+    let mut witness = None;
+    let (mut max_abs, mut max_abs_at) = (0.0_f64, None);
+    let (mut max_ulp, mut max_ulp_at) = (0_u64, None);
+    let rank = |bits: u32| {
+        let magnitude = i64::from(bits & 0x7fff_ffff);
+        if bits >> 31 == 0 {
+            magnitude
+        } else {
+            -magnitude
+        }
+    };
+    for (a, b) in first.iter().zip(second) {
+        let (x, y) = (a.word()?, b.word()?);
+        if x != y {
+            changed += 1;
+            witness.get_or_insert_with(|| {
+                json!({
+                    "id":a.id, "channel":a.channel,
+                    "first_word":format!("{x:08x}"), "second_word":format!("{y:08x}"),
+                })
+            });
+            let abs = (f64::from(f32::from_bits(x)) - f64::from(f32::from_bits(y))).abs();
+            let ulp = rank(x).abs_diff(rank(y));
+            if abs > max_abs {
+                (max_abs, max_abs_at) = (abs, Some((&a.id, a.channel)));
+            }
+            if ulp > max_ulp {
+                (max_ulp, max_ulp_at) = (ulp, Some((&a.id, a.channel)));
+            }
+        }
+    }
+    let consistent = actual == claim;
+    Ok((
+        json!({
+            "candidate_sha256":sha(data), "candidate_score_sha256":actual.candidate_score_sha256,
+            "candidate_report":if consistent { "MATCH" } else { "MISMATCH" },
+            "different_channels":changed, "first_difference":witness,
+            "max_abs":max_abs, "max_abs_at":max_abs_at,
+            "max_ulp":max_ulp, "max_ulp_at":max_ulp_at,
+        }),
+        consistent && changed == 0,
+    ))
 }
 
 fn report(actual: &Comparison, claim: &Comparison, receipt: &[u8], data: &[u8]) -> (Value, bool) {
@@ -342,6 +448,28 @@ mod tests {
         assert!(restored.exact_digest_match && restored.channel_differences.is_empty());
         let changed = rows(0., 0.);
         let actual = recount(&native, &changed, pin).unwrap();
+        // Two individually truthful reports still fail if their words differ.
+        let (repeat, valid) = compare_runs(&native, &changed, &actual, &actual, &[]).unwrap();
+        assert!(!valid);
+        assert_eq!(repeat["candidate_report"], "MATCH");
+        assert_eq!(repeat["different_channels"], 1);
+        assert_eq!(
+            repeat["first_difference"],
+            json!({
+                "id":"final-1", "channel":0, "first_word":"80000000", "second_word":"00000000"
+            })
+        );
+        assert_eq!(repeat["max_abs"], 0.0);
+        assert_eq!(repeat["max_ulp"], 0);
+        assert!(repeat["max_abs_at"].is_null() && repeat["max_ulp_at"].is_null());
+        // Grafting the first report onto a repeat cannot certify a false claim.
+        let (graft, valid) = compare_runs(&changed, &changed, &actual, &restored, &[]).unwrap();
+        assert!(!valid);
+        assert_eq!(graft["candidate_report"], "MISMATCH");
+        assert_eq!(graft["different_channels"], 0);
+        let (same, valid) = compare_runs(&changed, &changed, &actual, &actual, &[]).unwrap();
+        assert!(valid);
+        assert!(same["first_difference"].is_null());
         assert_eq!(
             actual.candidate_score_sha256,
             "330604bd5387d8577ca6f731599853c139fdf02ee53c751eaf09ac6e86d3b7f3"
@@ -373,7 +501,16 @@ mod tests {
         assert!(valid);
         assert_eq!(summary["candidate_report"], "MATCH");
         assert!(recount(&changed, &native, pin).is_err());
-        let both = recount(&native, &rows(f64::from(f32::from_bits(1)), 0.), pin).unwrap();
+        let adjacent = rows(f64::from(f32::from_bits(1)), 0.);
+        let both = recount(&native, &adjacent, pin).unwrap();
+        let (repeat, valid) = compare_runs(&native, &adjacent, &both, &both, &[]).unwrap();
+        assert!(!valid);
+        assert_eq!(repeat["different_channels"], 2);
+        assert_eq!(repeat["first_difference"]["id"], "first-1");
+        assert_eq!(repeat["max_abs"], f64::from(f32::from_bits(1)));
+        assert_eq!(repeat["max_ulp"], 1);
+        assert_eq!(repeat["max_abs_at"], json!(["first-1", 0]));
+        assert_eq!(repeat["max_ulp_at"], json!(["first-1", 0]));
         assert_eq!(both.channel_differences.len(), 2);
         assert_eq!(both.channel_differences[0].id, "first-1");
         assert_eq!(both.channel_differences[0].candidate_word, "00000001");

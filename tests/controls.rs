@@ -38,29 +38,66 @@ fn cli_requires_bound_repeat_and_frozen_inputs_before_reporting_scores() {
         "profiles":{"google_latest":{"rows":rows,"exit_status":0}},
     });
     let native = serde_json::to_vec(&native).unwrap();
-    let repeat = json!({
-        "schema":"native-repeat-v1","result":"PASS","pins_sha256":sha(pins),
-        "inventory_sha256":sha(inventory), "receipt_sha256":[sha(&native),sha(&native)],
-        "score_version":"synthetic-scores-v1",
-        "baseline_revision":"217f45e2ec3a92c26873258f1630d1dab09da94d",
-        "cross_run":{"status":"MATCH","changed_profiles":[]}, "first_difference":null,
-        "profiles":{"google_latest":{"scored":154,"unsupported":0,"changed":0,
-            "max_abs":0,"max_ulp":0,"score_sha256":google}},
-    });
+    let root = &scratch.0;
+    fs::write(root.join("native"), &native).unwrap();
+    // Exercise the native adapter's actual profile encoding, including integer
+    // zero maxima and absent coordinates. The dummy scores must still fail.
+    let encoded = Command::new("python3")
+        .args(["-I", "-B", "-c", r#"
+import json, runpy, sys
+from pathlib import Path
+r = runpy.run_path("adapters/reference/repeat.py")
+native, digest = r["load_hashed"](Path(sys.argv[1]))
+google = native["profiles"]["google_latest"]["rows"]
+inputs = [dict(row) for row in google]
+for row in inputs:
+    del row["distance"]
+challenge = [{**row, "unsupported":"cannot ensure eight frames"}
+             if row["samples"] <= 3948 else google[i] for i, row in enumerate(inputs)]
+native["profiles"]["challenge_era"] = {"exit_status":0, "rows":challenge}
+header = {**native, "profiles":{key:{"exit_status":0} for key in r["PROFILES"]}}
+report = r["compare"](native, native, header, inputs)
+r["check_coverage"](report["profiles"])
+for key, stats in report["profiles"].items():
+    stats["score_sha256"] = r["BASELINE_SCORES"][key]
+report.update(result="PASS", pins_sha256=r["BASELINE_PINS"], inventory_sha256=r["INVENTORY_SHA256"],
+              receipt_sha256=[digest, digest], score_version=r["SCORE_VERSION"],
+              baseline_revision=r["BASELINE_REVISION"], cross_run=r["cross_run"](r["BASELINE_SCORES"], True))
+print(json.dumps(report))
+"#])
+        .arg(root.join("native"))
+        .output().unwrap();
+    assert!(
+        encoded.status.success(),
+        "{}",
+        String::from_utf8_lossy(&encoded.stderr)
+    );
+    let repeat: Value = serde_json::from_slice(&encoded.stdout).unwrap();
     let cpu = json!({
         "schema":"torch-cpu-controls-v1","inventory_sha256":sha(inventory),
         "sample_rate":48000,"dtype":"f32le","pairs":129,"channels":154,"benchmark_pairs":0,
-        "environment":{"machine":"x86_64","threads":1,"python":"3.13.18","torch":"2.14.1+cpu"},
+        "environment":{"machine":"x86_64","threads":1,"python":"3.13.18","torch":"2.14.1+cpu",
+            "cpu_dispatch":"AVX2", "module_sha256":{
+                "__init__.py":"d61f10470ea3f1494bb8a7339da38991ad4f5788dc85eb36231e48c564419a0f",
+                "_alignment.py":"909fb2a0edb8cb3c1168d70e925fb0448741fbaf3845134546056e8fad0e1f99",
+                "_api.py":"7356afae02c5363dceca2dad06bdfc2a7402c6487f34313452d6f60efe9b4207",
+                "_filterbank.py":"436a69b503f0489171a2f497ff797130141094beea74112cbfbd308fe0a54f27",
+                "_inputs.py":"8e8423eed78624a911050bcaae1f7adc2e77a408980b2a6a819661bf8fdea9b5",
+                "_nsim.py":"bb4124e05221a0398df8bdf316a16a0beed4d2ef95c9576233291529f59790f2",
+                "_perceptual.py":"150a95d77fbbf58985314dd0101ac3bf333e8029cf204510189c4d4be7e6c45b",
+                "_resonator.py":"9d66ab6aa9410a9da01e08b67a927ba49d8b180265a37af23b66de02f7a5ba7b",
+                "functional.py":"37fbc41c09b539d84cdf32eac8c5ad8f302bce771326e4746e8ffb83db879d05",
+                "metric.py":"24ff8ae6911414ae9563a28bb7a7596e5bbf16d859447fced00a7571e9c72a63"
+            }},
         "rows":rows, "comparison":{"target_profile":"google_latest","target_score_sha256":google,
             "candidate_score_sha256":google,"exact_digest_match":true,"channel_differences":[]},
     });
-    let root = &scratch.0;
-    fs::write(root.join("native"), &native).unwrap();
+    fs::write(root.join("first"), cpu.to_string()).unwrap();
     let reject = |proof: &Value, candidate: &Value, reason: &str| {
         fs::write(root.join("repeat"), proof.to_string()).unwrap();
         fs::write(root.join("candidate"), candidate.to_string()).unwrap();
         let out = Command::new(env!("CARGO_BIN_EXE_controls"))
-            .args(["native", "repeat", "candidate"])
+            .args(["native", "repeat", "first", "candidate"])
             .current_dir(root)
             .output()
             .unwrap();
@@ -71,10 +108,24 @@ fn cli_requires_bound_repeat_and_frozen_inputs_before_reporting_scores() {
             format!("BLOCKED {reason}")
         );
     };
+    #[cfg(unix)]
+    {
+        fs::hard_link(root.join("first"), root.join("candidate")).unwrap();
+        reject(&repeat, &cpu, "expected two candidate receipts");
+        fs::remove_file(root.join("candidate")).unwrap();
+    }
     let mut stale = repeat.clone();
     stale["receipt_sha256"][1] = json!("private/path");
     reject(&stale, &cpu, "native repeatability receipt");
     let mut wrong = cpu.clone();
+    wrong["environment"]["cpu_dispatch"] = json!("private/path");
+    reject(&repeat, &wrong, "candidate profile or coverage");
+    wrong["environment"]["cpu_dispatch"] = json!("AVX512");
+    reject(&repeat, &wrong, "candidate dispatch changed");
+    wrong = cpu.clone();
+    wrong["environment"]["module_sha256"]["metric.py"] = json!("0".repeat(64));
+    reject(&repeat, &wrong, "candidate profile or coverage");
+    wrong = cpu.clone();
     wrong["rows"][0]["id"] = json!("private/path");
     reject(&repeat, &wrong, "control identity, order or samples");
     wrong = cpu.clone();
