@@ -64,7 +64,9 @@ will accept portable results from other implementations as well.
 
 [Research guide](docs/omnibus.md) · [All issues](https://github.com/turian/verifyzimtohrli/issues) · [PyTorch roadmap](https://github.com/turian/torchzimtohrli/issues/1)
 
-## License
+## Citation and license
+
+Cite [Joseph Turian’s verifyzimtohrli](CITATION.cff) and the revision used in your work.
 
 Our original code uses [Apache-2.0](LICENSE). Vendored verification code retains
 its own license. See [third-party notices](THIRD_PARTY_NOTICES.md).
