@@ -25,11 +25,13 @@ For the [32-tap window](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2
 we take $u_n=\sum_{j=0}^{31} h_j w_{n+j}$ with $|w_k|\le 1$ and
 zero extension. The real dot product satisfies
 $|u_n|\le U=\sum_j |h_j|=8857943235/2^{36}$.
-In [Rust](../src/bin/resonator.rs) we scale each of the 32 stored binary32
+In [Rust](../src/bin/resonator.rs) we transcribe the 32 binary32 words
+as hexadecimal integers. We scale their
 magnitudes by $2^{36}$, check integrality and sum the integers. We use the
 first word of that same array for the leading impulse. The [regression
-test](../tests/resonator.rs) checks the first word, the fraction and the
-SHA-256 digest of the ordered little-endian taps. We swap the last two
+test](../tests/resonator.rs) checks the first word, the exact fraction
+regardless of denominator and the SHA-256 digest of the ordered little-endian
+taps. In the [tap-swap control](../src/bin/resonator.rs#L184-L195) we swap the last two
 taps, require the same first word and bound but a different digest, then
 restore the original order and repeat the check.
 
@@ -110,16 +112,23 @@ coefficient choices only.
 We use the header from the [staged Google source](../adapters/reference/README.md#reproduce-on-a-linux-x86-64-build-worker).
 The [independent calculation](../scripts/resonator.py) checks its digest
 against the [source manifest](../provenance/source.json), reads the two
-coefficients and the complete resonator FIR, then sums the tap magnitudes
-as exact fractions. We can generate all six predictions with the Python
+coefficients and the complete resonator FIR. We read each `f`-suffixed
+decimal tap as an exact fraction, round to 24 significant binary digits
+with ties to even and sum the magnitudes exactly. For these 32 normal
+taps we obtain the same words through binary64. The [rounding control](../tests/resonator.rs)
+checks a decimal just above a midpoint where the two methods differ.
+We can generate all six predictions with the Python
 standard library alone. On a build worker with locked crates staged we can
-also compare them with the Rust report.
+also compare them with the Rust report. We use Bash with `pipefail` so
+either a failed Rust producer or a failed Python comparison stops the run.
 
-```sh
+```bash
+set -eo pipefail
 header="$RUNNER_TEMP/zimt/source/cpp/zimt/zimtohrli.h"
 python3 -I -B scripts/resonator.py "$header"
 cargo test --locked --offline --bin resonator --test resonator
-cargo run --locked --offline --bin resonator | python3 -I -B scripts/resonator.py "$header" --check
+cargo run --locked --offline --bin resonator |
+  python3 -I -B scripts/resonator.py "$header" --check --stage "$RUNNER_TEMP/zimt"
 ```
 
 We use 565 samples for `leading` and 1024 for each direct-input control.
@@ -136,7 +145,10 @@ the first numerical difference after rounding the scalar prediction to
 binary32. For each coordinate we also find the first zero-based index
 attaining its maximum absolute difference from the binary64 predictor.
 
-Both calculations predict states from the header and the six input recipes.
-Neither reads a captured trajectory. We keep [native operands](filter.md)
-from paired pristine and instrumented runs separate, including for the
-leading impulse shared by the two studies.
+We finish the predictions before reading any [native operands](filter.md).
+With `--stage` we check the trace against the smoke receipt, source and
+unit impulse hashes. We compare both post-update state words at each
+of the 565 samples in the shared leading impulse. We flip the low bit of
+the captured second state at sample 564 in memory, require that exact
+coordinate to fail, then restore the word and check again. The other
+five direct-input trajectories remain predictions.

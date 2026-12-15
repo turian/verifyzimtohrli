@@ -32,7 +32,7 @@ checks. [The research guide](docs/omnibus.md) links the evidence and open work.
 
 ## Profiling against Google CPU
 
-We [time the same stereo batch](docs/profiling.md) through Google’s C++
+We [time the same stereo batch](docs/profiling.md) through Google’s Python
 binding with one and four CPU workers and through PyTorch on CUDA.
 We include transfers in the GPU timing and distinguish the portable SSE2
 build from one compiled for the worker’s CPU. These synthetic timings
@@ -45,7 +45,7 @@ and [listening trials](docs/odaq.md) separately.
 | [Paper, Table 2](https://arxiv.org/pdf/2509.26133#page=4), Python, 10 s, i9-9900K | 1.01 s | 9.9 |
 | Our runs of Google C++, 2 s mono tones, one thread | 24.803–24.924 ms | 80.2–80.6 |
 | Google C++ on one pinned Xeon vCPU, portable / v3 / v4 | 27.83 / 20.37 / 25.74 ms | 71.9 / 98.2 / 77.7 |
-| Google Python binding, 10 s mono, one worker | 0.166 s | 60.4 |
+| Google Python binding, 10 s mono, one worker | 0.165636 s | 60.4 |
 | Google Python binding, 14 × 8 s stereo, one / four workers | 3.645 / 1.098 s | 30.7 / 102.0 |
 | PyTorch on NVIDIA L4, same stereo batch | 85.279 s | 1.31 |
 

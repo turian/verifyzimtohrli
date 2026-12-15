@@ -94,6 +94,10 @@ python3 -I -B scripts/profile_cpu.py -- ./profile_google > samples.json 2> cpu.j
 We retain the timing program’s stdout. The CPU record goes to stderr.
 We distinguish [nominal frequencies and snapshots](https://docs.kernel.org/admin-guide/pm/cpufreq.html)
 from an estimate using [perf stat](https://man7.org/linux/man-pages/man1/perf-stat.1.html).
+The wrapper keeps child stderr private. If the child fails, we return its
+exit code and record it in `CPU_PROFILE`. We run the command directly in
+a private workspace for detailed diagnostics.
+
 We divide counted cycles by scheduled task time across the entire invocation,
 including staging and inherited workers. Missing access, unsupported events
 or partial counter coverage leave the estimate unmeasured. A virtual CPU

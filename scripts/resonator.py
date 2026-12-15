@@ -9,6 +9,10 @@ import sys
 from fractions import Fraction
 from pathlib import Path
 
+GOOGLE = json.loads(
+    (Path(__file__).resolve().parents[1] / "provenance/source.json").read_bytes()
+)["google"]
+
 
 def f32(value):
     return struct.unpack("<f", struct.pack("<f", value))[0]
@@ -18,7 +22,19 @@ def word(value):
     return struct.pack(">f", value).hex()
 
 
-def trajectory(name, a, b, inputs):
+def direct_tap(token):
+    """Round a normal FIR literal to 24 significant bits before using float."""
+    value = Fraction(token)
+    exponent = value.numerator.bit_length() - value.denominator.bit_length()
+    if abs(value) < Fraction(2) ** exponent:
+        exponent -= 1
+    if not -126 <= exponent < 0:
+        raise ValueError("expected a normal tap with magnitude below one")
+    step = Fraction(2) ** (exponent - 23)
+    return float(round(value / step) * step)  # Fraction rounds ties to even.
+
+
+def trajectory(name, a, b, inputs, capture=None):
     x = y = older = prev = 0.0
     first = None
     errors = ([], [])
@@ -29,6 +45,8 @@ def trajectory(name, a, b, inputs):
         x = f32(f32(ax + by) + u)
         y = f32(y + x)
         states.update(struct.pack("<ff", x, y))
+        if capture is not None:
+            capture.append([word(x), word(y)])
 
         # This second-order predictor stays in binary64, including its history.
         next_y = (1 + a + b) * prev - a * older + u
@@ -60,21 +78,23 @@ def trajectory(name, a, b, inputs):
     }
 
 
-def predictions(header):
-    path = Path(__file__).resolve().parents[1] / "provenance/source.json"
-    google = json.loads(path.read_bytes())["google"]
-    if hashlib.sha256(header).hexdigest() != google["files"]["cpp/zimt/zimtohrli.h"]:
+def predictions(header, leading=None):
+    if hashlib.sha256(header).hexdigest() != GOOGLE["files"]["cpp/zimt/zimtohrli.h"]:
         raise ValueError("unexpected Google header digest")
     text = header.decode()
     a, b = (f32(float(text.split(f"kMul{i} = ")[1].split(";")[0])) for i in (0, 1))
     block = text.split("reso_kernel[kKernelSize] = {")[1].split("};")[0]
-    taps = [f32(float(token)) for token in re.findall(r"(-?\d+\.\d+)f", block)]
+    tokens = re.findall(r"(-?\d+\.\d+)f", block)
+    taps = [direct_tap(token) for token in tokens]
+    for i, (token, tap) in enumerate(zip(tokens, taps, strict=True)):
+        if tap != f32(float(token)):
+            raise ValueError(f"binary64 intermediate changes tap {i}")
     raw = struct.pack("<32f", *taps)
     bound = sum(Fraction(abs(tap)) for tap in taps)
     impulse = [0.125] + [0.0] * 1023
     return {
         "authority": "predicted",
-        "source_revision": google["revision"],
+        "source_revision": GOOGLE["revision"],
         "fir": {
             "taps": len(taps),
             "first_tap_word": word(taps[0]),
@@ -83,7 +103,7 @@ def predictions(header):
             "bound_denominator": bound.denominator,
         },
         "cases": [
-            trajectory("leading", a, b, [taps[0]] + [0.0] * 564),
+            trajectory("leading", a, b, [taps[0]] + [0.0] * 564, leading),
             trajectory("sustained", a, b, [0.125] * 1024),
             trajectory("alternating", a, b, [0.125, -0.125] * 512),
             trajectory("decay", a, b, [0.125] * 128 + [0.0] * 896),
@@ -93,8 +113,66 @@ def predictions(header):
     }
 
 
+def check_native(stage, predicted):
+    smoke = json.loads((stage / "smoke.json").read_bytes())
+    raw = (stage / "v07-v08.json").read_bytes()
+    trace = json.loads(raw)
+    fields = "sample first last reso_fir linear_fir x_before y_before x_after y_after drive weight"
+    if (
+        smoke["schema"] != "native-smoke-v1"
+        or smoke["filter_sha256"] != hashlib.sha256(raw).hexdigest()
+        or smoke["build"]["google_dispatch"] != "Highway static SSE2"
+        or trace["schema"] != "filter-drive/1"
+        or trace["profile"] != "google_latest"
+        or trace["rate"] != 48000
+        or trace["revision"] != GOOGLE["revision"]
+        or trace["source_sha256"] != GOOGLE["files"]["cpp/zimt/zimtohrli.cc"]
+        or trace["header_sha256"] != GOOGLE["files"]["cpp/zimt/zimtohrli.h"]
+        or trace["fields"] != fields.split()
+    ):
+        raise ValueError("native resonator trace provenance")
+    (leading,) = (case for case in trace["cases"] if case["id"] == "leading")
+    impulse = struct.pack("<f", 1.0) + bytes(564 * 4)
+    if (
+        leading["impulse"] != [0, 1]
+        or leading["input_sha256"] != hashlib.sha256(impulse).hexdigest()
+    ):
+        raise ValueError("native leading impulse")
+
+    def first_difference():
+        for i, row, state in zip(range(565), leading["rows"], predicted, strict=True):
+            if len(row) != len(trace["fields"]) or type(row[0]) is not int or row[0] != i:
+                raise ValueError("native resonator sample order")
+            for j, expected in enumerate(state, start=7):
+                if row[j] != expected:
+                    return i, trace["fields"][j]
+        return None
+
+    if fault := first_difference():
+        raise ValueError(f"native resonator mismatch at {fault}")
+    # Distinguish a truncated comparison that misses the last physical sample.
+    last = leading["rows"][-1]
+    saved = last[8]
+    last[8] = f"{int(saved, 16) ^ 1:08x}"
+    if first_difference() != (564, "y_after"):
+        raise ValueError("missed changed last resonator state")
+    last[8] = saved
+    if first_difference() is not None:
+        raise ValueError("failed to restore leading impulse")
+
+
+def fir_evidence(record):
+    fields = record.copy()
+    n, d = fields.pop("bound_numerator"), fields.pop("bound_denominator")
+    if type(n) is not int or type(d) is not int or d <= 0:
+        raise ValueError("invalid FIR fraction")
+    return fields, Fraction(n, d)
+
+
 def check(report, expected):
-    for field in ("authority", "source_revision", "fir"):
+    if fir_evidence(report["fir"]) != fir_evidence(expected["fir"]):
+        raise ValueError("resonator mismatch in fir")
+    for field in ("authority", "source_revision"):
         if report[field] != expected[field]:
             raise ValueError(f"resonator mismatch in {field}")
     for case, prediction in zip(report["cases"], expected["cases"], strict=True):
@@ -106,11 +184,15 @@ def check(report, expected):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("header", type=Path, help="pinned cpp/zimt/zimtohrli.h")
+    parser.add_argument("--stage", type=Path, help="also check the staged leading impulse")
     parser.add_argument(
         "--check", action="store_true", help="compare the Rust report on stdin"
     )
     args = parser.parse_args()
-    expected = predictions(args.header.read_bytes())
+    leading = []
+    expected = predictions(args.header.read_bytes(), leading)
+    if args.stage:
+        check_native(args.stage, leading)
     if args.check:
         check(json.load(sys.stdin), expected)
     else:

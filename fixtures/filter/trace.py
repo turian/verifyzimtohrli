@@ -123,6 +123,10 @@ def tap_kernels(header):
         if (tap_word(token), via_binary64(token)) != (direct, indirect):
             raise ValueError("V07: failed FIR rounding control")
 
+    expected = {
+        "reso_fir": "d195a8464bb8e0ed2d4a6a69ad4506ca869ddda0ce6479cabf6b95d81cd21f4d",
+        "linear_fir": "4fcbf95db61ea7e0d053e86e0844e97546eee0ab7b516480122e1d6c91f7bed6",
+    }
     kernels, report = {}, {}
     for field, name in (("reso_fir", "reso_kernel"), ("linear_fir", "linear_kernel")):
         block = (
@@ -135,6 +139,8 @@ def tap_kernels(header):
         indirect = struct.pack("<32I", *map(via_binary64, tokens))
         if direct != indirect:
             raise ValueError(f"V07: operand {field}: unexpected double rounding")
+        if digest(direct) != expected[field]:
+            raise ValueError(f"V07: operand {field}: changed coefficient digest")
         kernels[field] = direct
         report[field] = {
             "count": len(tokens),
@@ -390,6 +396,40 @@ def require_frames(name, actual, expected):
         raise ValueError(f"V07: operand frames: {name} frame bytes differ")
 
 
+def check_tail_reset(np, signal, rows, silence_tail, kernels, prediction, energy):
+    # At this boundary both inputs have an all-zero FIR window. Splice in
+    # the measured silent transition to reset the resonator alone.
+    altered = rows.copy()
+    altered[BLOCK] = silence_tail
+    x, drive, weight = map(FIELDS.index, ("x_before", "drive", "weight"))
+    if altered[BLOCK, drive] == rows[BLOCK, drive]:
+        raise ValueError("V07: operand drive: reset did not alter the tail")
+    replay = replay_energy(np, altered[:, drive], altered[:, weight], prediction)
+    if replay.tobytes() != energy.tobytes():
+        raise ValueError("V07: operand drive: final drive leaked into energy")
+    try:
+        validate(np, "delayed", signal, altered.tobytes(), kernels)
+    except ValueError as error:
+        if not str(error).startswith(f"delayed x_before[{BLOCK}]:"):
+            raise
+    else:
+        raise ValueError("V07: operand x_before: accepted a boundary reset")
+    witness = {
+        "case": "delayed",
+        "fault": "reset_resonator",
+        "sample": BLOCK,
+        "field": "x_before",
+        "expected": f"{rows.view('<u4')[BLOCK, x]:08x}",
+        "observed": f"{altered.view('<u4')[BLOCK, x]:08x}",
+        "energy_sha256": digest(replay.tobytes()),
+    }
+    altered[BLOCK] = rows[BLOCK]
+    restored = validate(np, "delayed", signal, altered.tobytes(), kernels)
+    if restored.tobytes() != rows.tobytes():
+        raise ValueError("V07: operand x_before: failed to restore the tail")
+    return witness
+
+
 def check_signed_zero(np, signal, rows, kernels, frames):
     # Change only the sign of the first silent drive sample. The numerical
     # check accepts it while keeping its original bits available to readers.
@@ -432,6 +472,13 @@ def check(target):
     import pyohrli
 
     header = Path("cpp/zimt/zimtohrli.h").read_bytes()
+    try:
+        tap_kernels(header + b" ")
+    except ValueError as error:
+        if str(error) != "V07: changed Google header":
+            raise
+    else:
+        raise ValueError("V07: accepted a changed Google header")
     taps, tap_report = tap_kernels(header)
     kernels = [np.frombuffer(raw, dtype="<f4") for raw in taps.values()]
     table = header.decode().split("kFreq[130] = {", 1)[1].split("};", 1)[0]
@@ -442,7 +489,7 @@ def check(target):
     parameters = loudness_parameters(np, Path("cpp/zimt/zimtohrli.cc").read_bytes())
     model = pyohrli.Pyohrli()
     cases = []
-    carry_control = None
+    carry_control = reset_control = None
     control = phasors = renorm_control = constant_controls = None
     for name, index, gain in [
         ("silence", 0, 0),
@@ -466,6 +513,7 @@ def check(target):
         rows = validate(np, name, signal, drive, kernels)
         if name == "silence":
             check_signed_zero(np, signal, rows, kernels, frames)
+            silence_tail = rows[BLOCK].copy()
         if error := phasor_error(np, state, prediction):
             raise ValueError(
                 f"V07: operand {error['field']}: {name} phasor mismatch: {error}"
@@ -509,6 +557,9 @@ def check(target):
             else:
                 raise ValueError("V07: operand weight: swapped midpoint weights passed")
             validate(np, name, signal, drive, kernels)
+            reset_control = check_tail_reset(
+                np, signal, rows, silence_tail, kernels, prediction, energy
+            )
             dropped = replay_energy(*inputs, drop_carry=True)
             error = frame_error(np, frames, dropped, parameters)
             if not error or error["step"] != 1:
@@ -589,6 +640,7 @@ def check(target):
                 "cxxflags": os.environ["CXXFLAGS"],
                 "control": control,
                 "carry_control": carry_control,
+                "reset_control": reset_control,
                 "phasors": {
                     "after_samples": BLOCK,
                     "fields": PHASOR_FIELDS,

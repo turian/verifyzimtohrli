@@ -10,6 +10,12 @@
 #include <utility>
 #include <vector>
 
+// Only the separately instrumented translation unit reads these switches.
+namespace zimtohrli {
+bool v09_axial = false;
+bool v09_zip_a = false;
+}  // namespace zimtohrli
+
 using zimtohrli::DTW;
 using zimtohrli::NSIM;
 using zimtohrli::Spectrogram;
@@ -84,6 +90,25 @@ int main(int argc, char** argv) {
               << R"({"path":)";
     PrintPath(route);
     std::cout << R"(,"similarity":)" << similarity << "}\n";
+    return 0;
+  }
+  if (argc == 2 && (std::string_view(argv[1]) == "--axial" ||
+                    std::string_view(argv[1]) == "--zip-a")) {
+    zimtohrli::v09_axial = true;
+    zimtohrli::v09_zip_a = std::string_view(argv[1]) == "--zip-a";
+    Spectrogram ref(3, 128, std::vector<float>(3 * 128, 0));
+    Spectrogram est(3, 128, std::vector<float>(3 * 128, 0));
+    ref[2][0] = 1;
+    const auto route = DTW(ref, est);
+    const float similarity = NSIM(ref, est, route, 8, 5);
+    const float distance = model.Distance(ref, est);
+    if (route != expected || !std::isfinite(similarity) ||
+        distance != 1.0f - similarity) return 1;
+    std::cout << std::setprecision(std::numeric_limits<double>::max_digits10)
+              << R"({"path":)";
+    PrintPath(route);
+    std::cout << R"(,"similarity":)" << similarity
+              << R"(,"distance":)" << distance << "}\n";
     return 0;
   }
   if (argc == 2 && std::string_view(argv[1]) == "--structure-floor") {
