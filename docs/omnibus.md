@@ -33,8 +33,10 @@ frozen results without changing the package release criteria.
 
 ## Working in this checkout
 
-We use `make help` for the front door. On a pushed revision, `make test`
-waits for the Rust, Go and Lean checks. `make verify` also waits for the
+We use `make help` for the front door. We use the [pinned Rust toolchain](../rust-toolchain.toml)
+to compile just the [receipt reader](../src/bin/suite.rs) in a temporary
+directory. Local checks need `rustc`, Git, `bakery ci-wait` and GitHub read
+access. On a pushed revision, `make test` waits for the Rust and Lean checks. `make verify` also waits for the
 [native replay](../adapters/reference/README.md). We run expensive checks
 on hosted workers. We leave deployment disabled.
 

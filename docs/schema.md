@@ -86,17 +86,23 @@ We use it only to exercise the codec. We include the sign bit of zero, state
 on both sides of the update, a positive-value flag, an identity path, an
 unavailable field and a binary64 difference of 0.75. No metric was run.
 
+On a staged build worker we run the [independent Rust producer](../src/bin/wire_example.rs).
+It constructs the JSON directly without importing the verification codec.
+
 ```sh
-go run schemas/example.go | cmp - schemas/example.json
-go run schemas/example.go -fault transpose > /tmp/transposed.json
-go run schemas/example.go -fault hash > /tmp/corrupt.json
-go run schemas/example.go -fault duplicate > /tmp/duplicate.json
+cargo run --locked --offline --bin wire_example | cmp - schemas/example.json
+cargo run --locked --offline --bin wire_example -- -fault transpose > transposed.json
+cargo run --locked --offline --bin wire_example -- -fault hash > corrupt.json
+cargo run --locked --offline --bin wire_example -- -fault duplicate > duplicate.json
 ```
 
-The [offline integration test](../tests/schema.rs) decodes the independent
-Go output, reconstructs the fixture and trace words in Rust, serializes the
-record again and checks all three rejection reasons. We use Go only as a
-second producer in the test. We reject unknown versions and unknown fields.
+The [offline integration test](../tests/schema.rs) compares the complete
+example bytes and the three malformed output digests against the
+[original producer](https://github.com/turian/verifyzimtohrli/blob/4e921bd4a6b37671b20fc52cac9ddf9712dae309/schemas/example.go).
+We also decode and reconstruct the fixture and trace words, serialize the
+record again and check all three rejection reasons.
+
+We reject unknown versions and unknown fields.
 For any incompatible change we assign a new version, preserve the old bytes
 and pin, and generate a separately pinned conversion with explicit provenance.
 A converter must mark unavailable observations and retain the original
