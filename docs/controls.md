@@ -14,9 +14,12 @@ check](repeatability.md) on the Linux x86-64 worker. We use Google's
 with [the pinned build](../adapters/reference/pins.json) and static SSE2.
 We use one Torch CPU thread, Python 3.13.18 and Torch 2.14.1+cpu.
 Before starting the scorer, the [launcher](../scripts/run_controls.sh)
-runs the following independent check on the host. We read the installed
-top-level Python files without importing the candidate. We reject a
-symlink in place of the package directory or a module file.
+runs the following independent check on the host. We require the pinned
+package directory to contain only regular Python source files. We reject
+a linked package root, linked modules, subdirectories, cached bytecode and
+compiled extensions before import. Python’s `-B` prevents cache writes
+but still permits reads. This check covers the package directory. We rely
+on the launcher for the interpreter and surrounding environment.
 
 ```sh
 cargo run --locked --offline --bin controls -- check-installed \
@@ -90,10 +93,13 @@ scores. We run these with
 `cargo test --locked --offline --bin controls --test controls`.
 
 The launcher additionally runs `cargo test --locked --offline --test controls -- --ignored`
-after both fresh replays. This test requires the real native digest.
-We first require a successful recount. In a scratch copy of the second
-receipt we flip the low bit of the binary32 distance for `first-1`, channel
-zero, leaving its comparison stale. We require exit 1, both predicted
+after both fresh replays. On a scratch copy of the installation we add
+`metric.abi3.so` and `metric.pyc` separately. We require a blocked host
+check each time and the same successful digest after removing each file.
+
+The receipt test requires the real native digest and a successful recount.
+In a scratch copy of the second receipt we flip the low bit of the binary32
+distance for `first-1`, channel zero, leaving its comparison stale. We require exit 1, both predicted
 words at that channel, exactly one changed channel and a maximum of one
 ULP. Separately we invert just the reported digest agreement and require
 exit 1 with zero changed channels. In both cases the first report must

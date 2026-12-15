@@ -2,7 +2,8 @@
 
 use crate::schema::Fixture;
 use serde::Deserialize;
-use std::collections::HashSet;
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
 
 const BLOCK: usize = 564;
 const INVENTORY: &str = include_str!("../fixtures/synthetic/v1.json");
@@ -20,6 +21,26 @@ struct Record {
     shape: [usize; 2],
     reference_sha256: String,
     estimate_sha256: String,
+}
+
+fn inventory() -> Result<Vec<Record>, String> {
+    const SHA256: &str = "bfb6fba02f9cb89e24056236aeb1bb56ff3b5e3b26c291d0da29339f16042bee";
+    if format!("{:x}", Sha256::digest(INVENTORY.as_bytes())) != SHA256 {
+        return Err("synthetic-v1 inventory digest mismatch".into());
+    }
+    serde_json::from_str(INVENTORY).map_err(|e| e.to_string())
+}
+
+/// Exclude complete diagnostic pairs from real-audio counts even if relabelled
+/// or reversed. A single matching side alone does not identify a pair.
+pub(crate) fn regression_pairs() -> Result<HashMap<String, HashSet<String>>, String> {
+    let mut pairs = HashMap::<_, HashSet<_>>::new();
+    for entry in inventory()? {
+        let (a, b) = (entry.reference_sha256, entry.estimate_sha256);
+        pairs.entry(a.clone()).or_default().insert(b.clone());
+        pairs.entry(b).or_default().insert(a);
+    }
+    Ok(pairs)
 }
 
 /// Sample offsets at which we can end a chunk, excluding the one final flush.
@@ -154,7 +175,7 @@ pub fn generate() -> Result<Vec<Pair>, String> {
 
 /// Check both independently encoded input hashes and uniqueness before export.
 pub fn validate(cases: &[Pair]) -> Result<(), String> {
-    let pinned: Vec<Record> = serde_json::from_str(INVENTORY).map_err(|e| e.to_string())?;
+    let pinned = inventory()?;
     if cases.len() != pinned.len() || cases.len() < 64 {
         return Err(format!("expected {} pairs, got {}", pinned.len(), cases.len()));
     }

@@ -110,6 +110,13 @@ one run. For a repeat of that build we reuse the previously frozen decoder
 pin. Omitting `--decoder-sha256` on the original three-argument command
 checks consistency only within that staging run.
 
+We check the original bytes of both `_detailed_license.csv` and
+`_license_disclaimer.txt` against their [reviewed SHA-256 values](https://github.com/turian/verifyzimtohrli/issues/6#issuecomment-7725892925)
+before decoding and again with every receipt check. A missing or altered
+notice or a symbolic link invalidates the stage even if the manifest and
+decoder receipt still match. These checks preserve the reviewed evidence.
+Reviewers must still establish permission for the intended use.
+
 The private `odaq/decoder.json` receipt (`odaq-receipt-v1`) binds the decoder
 record to the unchanged `odaq-v1-bsu` manifest format. Before returning the
 manifest pin we measure the decoder again and check the receipt. The

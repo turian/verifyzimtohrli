@@ -292,6 +292,8 @@ fn check_modules(modules: &BTreeMap<String, String>) -> Check<()> {
 
 fn check_installed(dir: &Path) -> Check<()> {
     let unreadable = "installed module files";
+    // Strip a final separator or /. before inspecting the package root itself.
+    let dir = dir.components().as_path();
     if !fs::symlink_metadata(dir).map_err(|_| unreadable)?.is_dir() {
         return Err(unreadable);
     }
@@ -299,10 +301,9 @@ fn check_installed(dir: &Path) -> Check<()> {
     for entry in fs::read_dir(dir).map_err(|_| unreadable)? {
         let entry = entry.map_err(|_| unreadable)?;
         let name = entry.file_name().into_string().map_err(|_| unreadable)?;
-        if !name.ends_with(".py") {
-            continue;
-        }
-        if !entry.file_type().map_err(|_| unreadable)?.is_file() {
+        // This pinned package is flat and source-only. Even with -B, Python
+        // can load existing bytecode or an extension instead of a checked module.
+        if !name.ends_with(".py") || !entry.file_type().map_err(|_| unreadable)?.is_file() {
             return Err(unreadable);
         }
         modules.insert(name, sha(&fs::read(entry.path()).map_err(|_| unreadable)?));
