@@ -1,26 +1,30 @@
 # verifyzimtohrli
 
-**What does a Zimtohrli implementation compute?** We compare the published algorithm, Google’s implementation and independent
-ports. We want a disagreement to lead to a particular sample, state update or
-alignment choice.
+We show that Zimtohrli can assign zero distance to distinct waveforms
+when its alignment skips the final reference frame.
 
-**Research in progress.** The [roadmap](https://github.com/turian/verifyzimtohrli/issues/1)
-and [0.9.0 milestone](https://github.com/turian/verifyzimtohrli/milestone/1)
-define the remaining release checks. We have published development measurements.
-The exact 0.9.0 Torch wheel still awaits independent qualification.
+- [Zimtohrli](https://arxiv.org/abs/2509.26133v1) estimates perceptual distance
+  by comparing aligned frames of an auditory representation.
+- In [a pair differing by one sample](https://github.com/turian/verifyzimtohrli/issues/187#issuecomment-7749223502),
+  we measured zero with Google’s implementation and 0.0031 when we forced
+  frame-by-frame alignment.
+- We [compare alignment paths in Rust](docs/comparison.md#replay-a-tie)
+  and [prove in Lean](docs/lean.md) how the alignment model resolves ties
+  and when it stops for a given grid of costs.
+
+**Development preview.** We still need to [qualify the exact Torch wheel](https://github.com/turian/verifyzimtohrli/issues/9)
+for [0.9.0](https://github.com/turian/verifyzimtohrli/milestone/1).
 
 ## Try the verifier
 
 For audio scoring, use [torchzimtohrli](https://github.com/turian/torchzimtohrli#score-a-batch).
-Here we check the inputs, decisions and scores independently.
 
 With Git and Rust 1.100.1, we can check the [synthetic inputs](docs/synthetic.md)
 from a clean directory without a local checkout.
 
 ```sh
-cargo install --locked --git https://github.com/turian/verifyzimtohrli.git \
-  --rev facf0614cd75501973aae43019e12c6a0846a05f --bin synthetic --root ./install
-./install/bin/synthetic check
+cargo install --locked --git https://github.com/turian/verifyzimtohrli.git --bin synthetic
+synthetic check
 ```
 
 We expect `129 distinct synthetic inputs verified, scores UNMEASURED`.
@@ -47,7 +51,7 @@ Maintainers use [`make verify`](docs/omnibus.md#working-in-this-checkout) with
 ## What we have tested
 
 In a [development replay](https://github.com/turian/verifyzimtohrli/issues/199#issuecomment-7749713438)
-with the [updated rotations](https://github.com/turian/torchzimtohrli/commit/bb2a01a44ea295bb8271d6e726771c8064f2f8d5),
+with the [updated rotations](https://github.com/turian/torchzimtohrli/pull/169),
 we recorded the 420 paths that Torch passed to its similarity calculation
 on each device. Each matched the path we recomputed from Google’s rescaled
 features on the same worker. Against that static SSE2 build, 60 CPU and 67 A100 channel

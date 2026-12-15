@@ -37,11 +37,12 @@ operands. Neither check qualifies the [release wheel](candidate.md).
 We can check or export the inputs without keeping a checkout. On a build
 worker with the [pinned Rust toolchain](../rust-toolchain.toml), we select
 only the fixture generator and install it into a fresh directory. This
-example pins the Git revision that contains the v1 inventory.
+example uses the current development version. For an exact replay we add
+`--rev` with the revision from the measurement record.
 
 ```sh
 prefix=$(mktemp -d)
-cargo install --git https://github.com/turian/verifyzimtohrli --rev facf0614cd75501973aae43019e12c6a0846a05f --locked --bin synthetic --root "$prefix"
+cargo install --git https://github.com/turian/verifyzimtohrli.git --locked --bin synthetic --root "$prefix"
 "$prefix/bin/synthetic" check
 ```
 

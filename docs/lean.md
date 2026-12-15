@@ -156,27 +156,30 @@ We then recheck the unchanged reports.
 
 ## Use the model in another project
 
-We tested this preview from an empty directory with Lean 4.36.0, Lake and Git.
-We pin the consumer toolchain before resolving the dependency.
+In an existing Lean 4.36.0 project we add one line to `lakefile.lean`.
 
-```sh
-echo leanprover/lean4:v4.36.0 > lean-toolchain
-cat > lakefile.toml <<'EOF'
-name = "consumer"
+```lean
+require verifyzimtohrli from git "https://github.com/turian/verifyzimtohrli.git" @ "main"
+```
 
+For `lakefile.toml` we use this table instead.
+
+```toml
 [[require]]
 name = "verifyzimtohrli"
 git = "https://github.com/turian/verifyzimtohrli.git"
-rev = "facf0614cd75501973aae43019e12c6a0846a05f"
-
-[[lean_lib]]
-name = "Consumer"
-EOF
-printf '%s\n' 'import VerifyZimtohrli' '#check VerifyZimtohrli.choose' > Consumer.lean
-lake update
-lake build Consumer
+rev = "main"
 ```
 
-We expect Lean to print the type of `VerifyZimtohrli.choose`. This checks the
-import. The [proof review](proof-review.md) separately checks the statements
-and their assumptions.
+With the matching `lean-toolchain` in place, we run
+`lake update verifyzimtohrli` and `lake build VerifyZimtohrli`.
+In our Lean file we can now inspect the choice between three moves.
+
+```lean
+import VerifyZimtohrli
+#check VerifyZimtohrli.choose
+```
+
+Lake records the resolved revision in `lake-manifest.json`. We commit that
+file to reproduce the build. The [proof review](proof-review.md) explains
+which statements and assumptions we check.
