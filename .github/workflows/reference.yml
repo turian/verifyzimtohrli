@@ -9,6 +9,10 @@ on:
         description: "Compare the pinned Torch package with the native regression controls"
         type: boolean
         default: false
+      google_variation:
+        description: "Repeat full ODAQ and compare Google SSE2 and SSSE3 for permitted noncommercial research"
+        type: boolean
+        default: false
       full_odaq:
         description: "Run the full ODAQ study for permitted noncommercial research"
         type: boolean
@@ -24,7 +28,7 @@ jobs:
     env:
       PRODUCER: ab993d7fcab82636fcd91c2506a2b3d87a6e8cda
       LOCK: 44aa79f28ceae093f5d10318bb05586e2ddc165008da9fa206a26cb4bba02076
-    timeout-minutes: ${{ inputs.full_odaq && 75 || 15 }}
+    timeout-minutes: ${{ (inputs.full_odaq || inputs.google_variation) && 75 || 15 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -77,6 +81,7 @@ jobs:
         run: |
           set -o pipefail
           bash -n scripts/run_controls.sh
+          bash -n scripts/reference_ssse3.sh
           bash -n scripts/stage_candidate.sh
           bash -n scripts/replay_candidate.sh
           python3 -I -m py_compile scripts/verify_wheel.py scripts/challenge_walk.py
@@ -136,7 +141,7 @@ jobs:
             "$RUNNER_TEMP/zimt/repeat.json" "$RUNNER_TEMP/candidate-controls-first.json" \
             "$RUNNER_TEMP/candidate-controls-batched.json"
       - name: Stage both original archives on this worker only
-        if: inputs.full_odaq
+        if: inputs.full_odaq || inputs.google_variation
         run: |
           umask 077
           cd "$RUNNER_TEMP"
@@ -149,13 +154,27 @@ jobs:
           python3 -I "$importer" --verify-receipt odaq \
             --decoder-sha256 "$(cat decoder.sha256)" --manifest-sha256 "$(cat manifest.sha256)"
       - name: Check all full-length Google observations
-        if: inputs.full_odaq
+        if: inputs.full_odaq || inputs.google_variation
         run: |
           pin=$(cat "$RUNNER_TEMP/manifest.sha256")
           python3 -I adapters/reference/stage.py "$RUNNER_TEMP/zimt" --replay \
             --odaq "$RUNNER_TEMP/odaq" --manifest-sha256 "$pin"
           cargo run --locked --offline --bin odaq -- "$RUNNER_TEMP/odaq/manifest.json" "$pin" \
             "$RUNNER_TEMP/zimt/odaq.json" > "$RUNNER_TEMP/google-summary.json"
+      - name: Repeat the sealed reference and change only the static vector target
+        if: inputs.google_variation
+        run: |
+          umask 077
+          pin=$(cat "$RUNNER_TEMP/manifest.sha256")
+          stage="$RUNNER_TEMP/zimt"
+          cp "$stage/odaq.json" "$RUNNER_TEMP/first.json"
+          python3 -I adapters/reference/stage.py "$stage" --replay \
+            --odaq "$RUNNER_TEMP/odaq" --manifest-sha256 "$pin"
+          cmp -s "$RUNNER_TEMP/first.json" "$stage/odaq.json"
+          echo "Identical Google SSE2 replay on 210 stereo trials"
+          bash scripts/reference_ssse3.sh "$stage" "$RUNNER_TEMP/odaq" "$pin" "$RUNNER_TEMP/ssse3.json"
+          cargo run --locked --offline --bin odaq -- variation \
+            "$RUNNER_TEMP/odaq/manifest.json" "$pin" "$stage/odaq.json" "$RUNNER_TEMP/ssse3.json"
       - name: Check the same full trials on CPU and cross-check both rank statistics
         if: inputs.full_odaq
         env:

@@ -150,8 +150,10 @@ def verified_build():
 
 
 def load_metric(profile, built):
-    directory = STAGE / profile
-    hashes = built["files"][profile]
+    return load_from(profile, STAGE / profile, built["files"][profile])
+
+
+def load_from(profile, directory, hashes):
     verify(profile, directory, hashes)
     sys.path.insert(0, str(directory))
     wrapper = importlib.import_module(MODULES[profile])
@@ -209,6 +211,10 @@ def odaq_pairs(np, directory, expected):
 
 def measure_odaq(directory, expected):
     metric, _, np = load_metric("google_latest", verified_build())
+    return score_odaq(metric, np, directory, expected)
+
+
+def score_odaq(metric, np, directory, expected):
     rows = []
     for key, ref, est in odaq_pairs(np, directory, expected):
         distances = [float(metric.distance(a, b)) for a, b in zip(ref, est, strict=True)]

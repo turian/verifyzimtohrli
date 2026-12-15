@@ -167,3 +167,30 @@ Two copied receipts alone cannot establish process independence. This check
 contributes zero real-audio pairs. It leaves compiler, dispatch and thread
 variation, intermediate operands and candidate tolerances open under
 [V10](https://github.com/turian/verifyzimtohrli/issues/17).
+
+## How much can the reference move on ODAQ?
+
+For permitted noncommercial research we run the Native references
+workflow with only `google_variation` selected. We keep the [ODAQ
+inputs](odaq.md), pinned source archives, GCC image, wrapper, worker and
+floating-point contraction setting fixed. We repeat all 210 trials in
+fresh processes and require identical SSE2 score files. Then we build
+a separate extension with `-mssse3`. We check the linked scoring object,
+its preprocessed Highway calls and the imported extension. We keep
+the sealed SSE2 stage read-only during this alternate build.
+
+We compare the two private score files in Rust with
+`odaq variation MANIFEST SHA256 SSE2_SCORES SSSE3_SCORES`.
+We join on trial and filename before counting different binary64
+channel words, including zero signs. We report maximum absolute
+differences, the smallest positive gaps and adjacent equalities in
+each sorted series. A tie of size *k* contributes *k* − 1 equalities.
+We count the trials whose stereo RMS midrank changed. Only stereo
+RMS enters the benchmark ranking. We keep the raw observations
+and identifiers off the public log.
+
+A zero difference on these two builds leaves other targets, compilers
+and devices unmeasured. Even a small nonzero gap cannot protect an
+exact tie against independent perturbations. We use the result as
+[input to the numerical study](budgets.md), with no release tolerance
+or claim about unseen sources.
