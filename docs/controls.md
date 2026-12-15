@@ -1,7 +1,7 @@
 # Which public channel differs first?
 
 We use the [Rust recount](../src/bin/controls.rs) to check the
-[installed CPU scorer’s report](https://github.com/turian/torchzimtohrli/blob/d0fabf4f609ef8d325a47cc6dd6e5201d790069b/tools/replay_controls.py).
+[installed CPU scorer’s report](https://github.com/turian/torchzimtohrli/blob/ab993d7fcab82636fcd91c2506a2b3d87a6e8cda/tools/replay_controls.py).
 We compare raw channel distances for [129 regression pairs](synthetic.md).
 These contribute zero pairs to the listening benchmark.
 
@@ -25,7 +25,7 @@ on the launcher for the interpreter and surrounding environment.
 
 ```sh
 cargo run --locked --offline --bin controls -- check-installed \
-  candidate/.venv/lib/python3.13/site-packages/torchzimtohrli
+  "$RUNNER_TEMP"/candidate-wheel/lib/python3.13/site-packages/torchzimtohrli
 ```
 
 We then start three fresh Torch containers from the same digest-pinned
@@ -74,7 +74,7 @@ digests and require the [observed Google digest](https://github.com/turian/verif
 We require matching Torch CPU dispatch labels from the x86 list in the
 [reader](../src/bin/controls.rs). We reject duplicate module names before
 hashing. We bind the host observation and both reported module maps to
-the [eleven Python files](https://github.com/turian/torchzimtohrli/tree/d0fabf4f609ef8d325a47cc6dd6e5201d790069b/src/torchzimtohrli)
+the [eleven Python files](https://github.com/turian/torchzimtohrli/tree/ab993d7fcab82636fcd91c2506a2b3d87a6e8cda/src/torchzimtohrli)
 by hashing the compact JSON object of base names and lowercase file
 SHA-256 digests in sorted key order, without a trailing newline. We
 omit arbitrary environment strings from the public report.

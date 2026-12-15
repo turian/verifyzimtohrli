@@ -2,9 +2,10 @@
 
 We verify the **existing** reference and processed files that a provider
 pairs. We keep the [benchmark and confirmation](holdout.md) inventories
-separate. This check implements the staging part of
-[V12](https://github.com/turian/verifyzimtohrli/issues/6). It produces
-counts, without scoring audio or approving any material for distribution.
+separate. We use `real-v2` for [follow-up research](https://github.com/turian/verifyzimtohrli/issues/6)
+after 0.9.0. For release we stage the [ODAQ manifest](odaq.md) directly.
+The confirmation checker counts pairs without scoring audio or approving
+any material for distribution.
 
 ## Freeze the provider evidence
 

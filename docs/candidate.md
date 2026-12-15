@@ -50,7 +50,7 @@ We run the [candidate workflow](../.github/workflows/candidate.yml) on
 changes to the reader, its tests, Cargo inputs, Rust toolchain or workflow.
 We can also dispatch it manually. The workflow pins the producer commit
 and lock digest in `PRODUCER` and `LOCK`. We use
-[the pinned Torch source](https://github.com/turian/torchzimtohrli/tree/2e3c6877d30f416f13edb465ca9b5ca0592b4a1c)
+[the pinned Torch source](https://github.com/turian/torchzimtohrli/tree/ab993d7fcab82636fcd91c2506a2b3d87a6e8cda)
 with lock SHA-256 `44aa79f28ceae093f5d10318bb05586e2ddc165008da9fa206a26cb4bba02076`. We use that
 revision’s `tools/check_dist.py` and Linux CPU matrix. We record the Rust
 toolchain, build the sdist and its wheel and check that both digests survive
@@ -90,12 +90,18 @@ a replacement manifest pin, the original wheel pin must still block it.
 After each change we restore the original files and require a byte-for-byte
 match with the first successful report.
 
-The [installed CPU controls](controls.md) use the separate producer pin
-in [Native references](../.github/workflows/reference.yml). There we hash
-the installed modules before replaying public audio controls. Each workflow
-uses its own immutable revision and inventory. Checking source bytes on CPU
-leaves [CUDA behavior](https://github.com/turian/torchzimtohrli/issues/22)
-to a separate device run.
+[Native references](../.github/workflows/reference.yml) uses the same
+producer and lock pins. With either Torch input enabled we run the
+[same archive challenges](../scripts/stage_candidate.sh), then
+[install the restored wheel](../scripts/replay_candidate.sh) outside
+both checkouts. We compare the installed files to the reviewed source
+and check the wheel digest, local installation URL and module origins
+inside each scoring process. We bind the two scalar reports, batch report
+and order receipt to the archive identity by SHA-256 on the private worker.
+We recount the [controls](controls.md) in Rust. With `full_odaq` we score
+the [listening trials](odaq.md) using that same installation.
+[CUDA behavior](https://github.com/turian/torchzimtohrli/issues/22)
+requires a separate device run.
 
 These temporary hashes test compatibility between the producer and reader.
 They confer no authority to freeze release bytes.
