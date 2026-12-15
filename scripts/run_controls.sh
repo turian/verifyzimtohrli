@@ -5,7 +5,7 @@ set -euo pipefail
 set -o noclobber
 umask 077
 case ${1:-} in
-    ""|resonator|batch-order) ;;
+    resonator|batch-order) ;;
     *) echo "BLOCKED unknown CPU replay mode" >&2; exit 2 ;;
 esac
 cd "${GITHUB_WORKSPACE:?}"
@@ -71,6 +71,18 @@ if [[ ${1:-} == resonator ]]; then
     exit 0
 fi
 
+# Keep candidate output private and require completion of all three walks.
+"${sandbox[@]}" \
+    --mount "type=bind,src=$PWD/scripts/challenge_walk.py,dst=/challenge_walk.py,readonly" \
+    --mount "type=bind,src=$stage/near-tie.jsonl,dst=/near-tie.jsonl,readonly" \
+    "$image" "$venv/bin/python" -I -B "$venv/verify-wheel.py" \
+        /challenge_walk.py /near-tie.jsonl --device cpu 2>"$RUNNER_TEMP/near-tie.stderr" |
+    cmp -s - <(printf 'near-tie passed\n') || {
+        echo "BLOCKED isolated CPU near-tie challenge" >&2
+        exit 2
+    }
+echo "CPU near-tie path, prefixes, tie control and restoration passed"
+
 # Report only the two numeric x86 fields. Do not print brand strings or flags.
 LC_ALL=C awk -F: '
     /^cpu family[[:space:]]*:/ { family = $2 }
@@ -100,7 +112,7 @@ for run in first second batched; do
     receipt=scalar
     if [[ $run == batched ]]; then
         flag=--native-batches
-        receipt=${1:-legacy}
+        receipt=batch-order
     fi
     # Check the actual mounts before each replay. Opening for append must
     # fail even for files the runner owns. Creating a scratch file must work.
@@ -133,11 +145,9 @@ for run in first second batched; do
         }
 done
 
-if [[ ${1:-} == batch-order ]]; then
-    batched="$RUNNER_TEMP/candidate-controls-batched.json"
-    cargo run --quiet --locked --offline --bin controls -- check-batches \
-        "$batched" "$batched.batch-order.json"
-fi
+batched="$RUNNER_TEMP/candidate-controls-batched.json"
+cargo run --quiet --locked --offline --bin controls -- check-batches \
+    "$batched" "$batched.batch-order.json"
 
 # Exercise the production CLI on both scalar files before the normal recount.
 ZIMT_CONTROL_MODULES="$modules" cargo test --locked --offline --test controls -- --ignored

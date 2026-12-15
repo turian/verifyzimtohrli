@@ -129,7 +129,7 @@ We freeze the manifest digest separately before handing the same read-only
 stage to the [installed Torch runner](https://github.com/turian/torchzimtohrli/blob/ab993d7fcab82636fcd91c2506a2b3d87a6e8cda/docs/benchmark.md#replay-googles-odaq-listening-test-pairs).
 We run the same Rust command with its output in place of `odaq.json`.
 The optional `full_odaq` dispatch in [Native references](../.github/workflows/reference.yml)
-checks a pinned Torch checkout and the native reference on one ephemeral
+checks the installed Torch wheel and the native reference on one ephemeral
 worker. We cross-check both correlations against SciPy and discard private
 results after the job. This is a development check. We qualify an exact
 wheel and evaluate numerical error separately.

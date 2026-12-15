@@ -54,7 +54,10 @@ signed-zero changes in the word counts. We also [recount the private
 binary32 words](energy.md) against the native trace and check the digest
 and summary. We set no energy threshold here.
 
-We can repeat the comparison offline on that worker.
+Before the Rust recounts we compare the replay’s archive identity with
+the verified match and recompute the hashes of both scalar reports,
+the batched report and its call order. We can repeat the comparison
+offline on that worker.
 
 ```sh
 cargo run --locked --offline --bin controls -- \
@@ -81,13 +84,10 @@ omit arbitrary environment strings from the public report.
 
 ## Did the batched scorer use the intended order?
 
-A scalar replay could return the same ordered scores. With a producer
-that records the calls, we use `bash scripts/run_controls.sh batch-order`.
-In this mode we require a separate `torch-cpu-batch-order-v1` receipt
+A scalar replay could return the same ordered scores. We run
+`bash scripts/run_controls.sh batch-order` and require a separate `torch-cpu-batch-order-v1` receipt
 from the third Torch container. The host separates the two JSON files
 at a literal NUL byte and checks them before the usual score recounts.
-For an earlier producer without that receipt, the default launcher
-checks scores only. We leave its call order unmeasured.
 
 ```sh
 batched="$RUNNER_TEMP/candidate-controls-batched.json"
@@ -142,8 +142,14 @@ reordered or duplicated channels, changed samples and fabricated native
 scores. We run these with
 `cargo test --locked --offline --bin controls --test controls`.
 
-The launcher additionally runs `cargo test --locked --offline --test controls -- --ignored`
-after all three fresh replays. On a scratch copy of the installation we add
+After all three fresh replays the launcher runs the following tests.
+
+```sh
+ZIMT_CONTROL_MODULES="$RUNNER_TEMP/candidate-wheel/lib/python3.13/site-packages/torchzimtohrli" \
+  cargo test --locked --offline --test controls -- --ignored
+```
+
+On a scratch copy of the installation we add
 `metric.abi3.so` and `metric.pyc` separately. We require a blocked host
 check each time and the same successful digest after removing each file.
 

@@ -373,9 +373,9 @@ def check_near_tie():
 
     # The mismatched middle pair contributes the only non-unit intensity.
     c1, c3 = binary32(26.426389124321354), binary32(1.9522719384622791)
-    intensity = rows[11][3]
-    if not 0 < intensity < 1:
-        raise ValueError("V09: expected reduced intensity for the middle pair")
+    # Means (1, 0) zero the geometric mean. Round the ratio before the power.
+    ratio = binary32(c1 / (c1 + 1))
+    intensity = binary32(float(Decimal(ratio) ** Decimal(binary32(1.0500187278772866))))
     expected = [
         ["border", 0, m, m, m, m],
         ["cost", 1, 1, 1, 0, 1, d, m, m, d],
@@ -427,6 +427,7 @@ def check_near_tie():
     restored = probe("--near-tie")
     if restored.stdout != baseline.stdout or restored.stderr != baseline.stderr:
         raise ValueError("V09: restoring binary64 comparisons changed the result or trace")
+    Path("/stage/near-tie.jsonl").write_bytes(baseline.stderr)
     print(first, "(binary32 comparison, unchanged similarity, restored)")
 
 

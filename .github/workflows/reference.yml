@@ -77,6 +77,9 @@ jobs:
         run: |
           set -o pipefail
           bash -n scripts/run_controls.sh
+          bash -n scripts/stage_candidate.sh
+          bash -n scripts/replay_candidate.sh
+          python3 -I -m py_compile scripts/verify_wheel.py scripts/challenge_walk.py
           cargo fetch --locked
           cargo run --locked --offline --bin resonator | python3 -I -B scripts/resonator.py \
             "$RUNNER_TEMP/zimt/source/cpp/zimt/zimtohrli.h" --check --stage "$RUNNER_TEMP/zimt"
@@ -107,6 +110,22 @@ jobs:
       - name: Recompute both CPU score digests and regression differences in Rust
         if: inputs.full_odaq || inputs.torch_controls
         run: |
+          set -eo pipefail
+          digest() { sha256sum "$1" | cut -d' ' -f1; }
+          controls="$RUNNER_TEMP/candidate-controls"
+          first=$(digest "$controls-first.json")
+          second=$(digest "$controls-second.json")
+          batched=$(digest "$controls-batched.json")
+          order=$(digest "$controls-batched.json.batch-order.json")
+          jq -es --slurpfile archive "$RUNNER_TEMP/match.json" \
+            --arg first "$first" --arg second "$second" --arg batched "$batched" --arg order "$order" '
+            length == 1 and .[0].schema == "installed-wheel-replay-v1" and
+            $archive == [.[0].archive] and .[0].archive.identity == "MATCH" and
+            .[0].receipts_sha256 == {first:$first, second:$second, batched:$batched, batch_order:$order}
+          ' "$RUNNER_TEMP/candidate-wheel-replay.json" >/dev/null || {
+            echo "BLOCKED CPU replay archive or receipt mismatch" >&2
+            exit 2
+          }
           cargo run --locked --offline --bin controls -- "$RUNNER_TEMP/zimt/fixtures.json" \
             "$RUNNER_TEMP/zimt/repeat.json" "$RUNNER_TEMP/candidate-controls-first.json" \
             "$RUNNER_TEMP/candidate-controls-second.json"

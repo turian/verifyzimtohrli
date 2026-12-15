@@ -11,6 +11,7 @@ test "$(git rev-parse HEAD)" = "$PRODUCER"
 echo "$LOCK  uv.lock" | sha256sum --check -
 mkdir "$RUNNER_TEMP/reviewed"
 git archive "$PRODUCER" src/torchzimtohrli | tar -x -C "$RUNNER_TEMP/reviewed"
+chmod -R a-w "$RUNNER_TEMP/reviewed"
 uv python install "$UV_PYTHON"
 uv lock --check
 uv sync --locked

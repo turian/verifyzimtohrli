@@ -29,13 +29,20 @@ timing excerpts can replace the full study.
 We retrieve the [retained manifest, sdist and wheel](candidate.md) into a
 private stage on an approved worker and check the independently reviewed
 [freeze](https://github.com/turian/torchzimtohrli/issues/25). A rebuild
-creates a different candidate.
+creates a different candidate. We [export a read-only snapshot](candidate.md)
+from the frozen producer commit into a separate directory and use its
+`src/torchzimtohrli` as `MODULE_DIR`.
 
 ```sh
-cargo run --locked --offline --bin candidate -- "$STAGE" "$MANIFEST_SHA256" "$SOURCE_COMMIT" "$UV_LOCK_SHA256" "$SDIST_SHA256" "$WHEEL_SHA256"
+cargo run --locked --offline --bin candidate -- --source-modules "$MODULE_DIR" \
+  "$STAGE" "$MANIFEST_SHA256" "$SOURCE_COMMIT" "$UV_LOCK_SHA256" \
+  "$SDIST_SHA256" "$WHEEL_SHA256"
 ```
 
-After an identity match we install that wheel outside both checkouts in
+We require `identity: MATCH` and `source_modules_checked: 11`. We retain
+the producer’s archive and installed-file checks for both formats and
+record exact tested dependency versions for each environment.
+We install that wheel outside both checkouts in
 clean CPU and CUDA environments. We verify the imported modules against
 the archive and bind every result to the same wheel digest.
 

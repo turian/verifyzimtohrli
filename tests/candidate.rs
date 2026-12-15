@@ -120,7 +120,11 @@ fn probe(dir: &Path, pin: &str, source: Option<&Path>, failure: Option<&str>) ->
         assert_eq!(out.status.code(), Some(2), "{report}");
         assert_eq!(report["identity"], "BLOCKED");
         let detail = report["detail"].as_str().unwrap();
-        assert!(detail.contains(reason), "{report}");
+        if source.is_some() {
+            assert_eq!(detail, reason);
+        } else {
+            assert!(detail.contains(reason), "{report}");
+        }
         assert_eq!(
             String::from_utf8_lossy(&out.stderr),
             format!("BLOCKED {detail}\n")
@@ -154,7 +158,7 @@ fn two_matching_declarations_can_still_disagree_with_reviewed_source() {
     let run = |digest: &str, reason: Option<&str>| probe(root, digest, Some(&source), reason);
     let clean = run(&pin, None);
     for (wrong, reason) in [
-        (false, "invalid module digests"),
+        (false, "torchzimtohrli-0.9.0.tar.gz: invalid module digests"),
         (true, "_cuda_fused.py: SHA-256 mismatch"),
     ] {
         let mut changed = original.clone();
@@ -183,7 +187,7 @@ fn two_matching_declarations_can_still_disagree_with_reviewed_source() {
     for name in MODULES {
         let path = source.join(format!("{name}.py"));
         fs::write(&path, b"private-marker").unwrap();
-        run(&pin, Some("SHA-256 mismatch"));
+        run(&pin, Some(&format!("{name}.py: SHA-256 mismatch")));
         fs::write(path, name).unwrap();
     }
     let extra = source.join("private-marker.py");
@@ -191,27 +195,28 @@ fn two_matching_declarations_can_still_disagree_with_reviewed_source() {
     run(&pin, Some("unexpected source module inventory"));
     fs::remove_file(extra).unwrap();
     let module = source.join("_cuda_fused.py");
+    fs::write(&module, b"").unwrap();
+    let invalid = "_cuda_fused.py: expected a regular nonempty file";
+    run(&pin, Some(invalid));
     fs::remove_file(&module).unwrap();
-    run(&pin, Some("missing or inaccessible file"));
+    run(&pin, Some("_cuda_fused.py: missing or inaccessible file"));
     #[cfg(unix)]
     {
         let copy = root.join("copy");
         fs::write(&copy, b"_cuda_fused").unwrap();
         std::os::unix::fs::symlink(copy, &module).unwrap();
-        run(&pin, Some("regular nonempty file"));
+        run(&pin, Some(invalid));
         fs::remove_file(&module).unwrap();
     }
     fs::write(module, b"_cuda_fused").unwrap();
+    let missing = "expected the reviewed source module directory";
+    let absent = root.join("private-marker-absent");
+    probe(root, &pin, Some(&absent), Some(missing));
     #[cfg(unix)]
     {
         let link = root.join("private-marker-link");
         std::os::unix::fs::symlink(&source, &link).unwrap();
-        probe(
-            root,
-            &pin,
-            Some(&link.join("")),
-            Some("source module directory"),
-        );
+        probe(root, &pin, Some(&link.join("")), Some(missing));
     }
     assert_eq!(run(&pin, None), clean);
 }
