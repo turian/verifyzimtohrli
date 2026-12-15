@@ -34,6 +34,21 @@ operands. Neither check qualifies the [release wheel](candidate.md).
 
 ## Reproduction
 
+We can check or export the inputs without keeping a checkout. On a build
+worker with the [pinned Rust toolchain](../rust-toolchain.toml), we select
+only the fixture generator and install it into a fresh directory. This
+example pins the Git revision that contains the v1 inventory.
+
+```sh
+prefix=$(mktemp -d)
+cargo install --git https://github.com/turian/verifyzimtohrli --rev 04f5aab9aaff19466d2b8d73171417bda2398503 --locked --bin synthetic --root "$prefix"
+"$prefix/bin/synthetic" check
+```
+
+The binary embeds the inventory. A passing check covers the generated
+inputs only. In CI we install from the revision under test with
+`--path .` and run the check from the temporary installation directory.
+
 On a build worker with the locked dependencies staged, we run
 
 ```sh

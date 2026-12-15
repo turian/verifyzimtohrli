@@ -51,7 +51,8 @@ jobs:
           make help
           python3 -B -m unittest discover -s scripts -p test_release.py
           cargo test --workspace --locked --offline
-          cargo run --locked --offline --bin synthetic -- check
+          cargo install --locked --offline --debug --path . --bin synthetic --root "$RUNNER_TEMP/fixtures"
+          (cd "$RUNNER_TEMP/fixtures" && ./bin/synthetic check)
           lean --version
           lake build
           python3 -I -B scripts/check_axioms.py
