@@ -24,8 +24,8 @@ jobs:
     timeout-minutes: 15
     env:
       UV_PYTHON: 3.13.18
-      PRODUCER: 770a19d0d45307d0fde6694e6e17ca5b12c48219
-      LOCK: 345b9f0befc642ba7237b7ecf8c64837363c9efce3d571b10ec223def58f46fa
+      PRODUCER: 2e3c6877d30f416f13edb465ca9b5ca0592b4a1c
+      LOCK: 44aa79f28ceae093f5d10318bb05586e2ddc165008da9fa206a26cb4bba02076
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -51,6 +51,8 @@ jobs:
           cd torch-source
           test "$(git rev-parse HEAD)" = "$PRODUCER"
           echo "$LOCK  uv.lock" | sha256sum --check -
+          mkdir "$RUNNER_TEMP/reviewed"
+          git archive "$PRODUCER" src/torchzimtohrli | tar -x -C "$RUNNER_TEMP/reviewed"
           uv python install "$UV_PYTHON"
           uv lock --check
           uv sync --locked
@@ -82,7 +84,10 @@ jobs:
           manifest=$(digest "$original/manifest.json")
           sdist_sha=$(digest "$original/$source_file")
           wheel_sha=$(digest "$original/$wheel")
-          probe() { target/debug/candidate "$stage" "$1" "$PRODUCER" "$LOCK" "$sdist_sha" "$wheel_sha"; }
+          probe() {
+            target/debug/candidate --source-modules "$RUNNER_TEMP/reviewed/src/torchzimtohrli" \
+              "$stage" "$1" "$PRODUCER" "$LOCK" "$sdist_sha" "$wheel_sha"
+          }
           blocked() {
             local rc=0
             probe "$1" > "$RUNNER_TEMP/blocked.json" || rc=$?
@@ -98,11 +103,18 @@ jobs:
             --arg source "$sdist_sha" --arg wheel "$wheel_sha" '
             . == [{schema:"candidate-identity-v1", identity:"MATCH", qualification:"UNMEASURED",
                    manifest_sha256:$manifest, commit:$commit, uv_lock_sha256:$lock,
-                   sdist_sha256:$source, wheel_sha256:$wheel}]' "$RUNNER_TEMP/match.json"
+                   source_modules_checked:11, sdist_sha256:$source, wheel_sha256:$wheel}]' "$RUNNER_TEMP/match.json"
           # Both archives can agree with each other and still omit required evidence.
           jq -S 'del(.artifacts[].module_sha256["_cuda_fused.py"])' \
             "$original/manifest.json" > "$stage/manifest.json"
           blocked "$(digest "$stage/manifest.json")" "$source_file: invalid module digests"
+          cp "$original/manifest.json" "$stage/"
+          probe "$manifest" | cmp - "$RUNNER_TEMP/match.json"
+
+          # The two declarations can agree on the wrong CUDA module hash.
+          jq -S '.artifacts[].module_sha256["_cuda_fused.py"] = ("0" * 64)' \
+            "$original/manifest.json" > "$stage/manifest.json"
+          blocked "$(digest "$stage/manifest.json")" "_cuda_fused.py: SHA-256 mismatch"
           cp "$original/manifest.json" "$stage/"
           probe "$manifest" | cmp - "$RUNNER_TEMP/match.json"
 
