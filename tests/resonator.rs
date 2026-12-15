@@ -42,20 +42,53 @@ fn pinned_quadratic_contracts_and_a_single_changed_coefficient_expands() {
 fn leading_input_and_bound_use_the_complete_pinned_kernel() {
     let report = study();
     assert_eq!(report["authority"], "predicted");
+    let mut fir = report["fir"].clone();
+    let fields = fir.as_object_mut().unwrap();
+    let n = fields.remove("bound_numerator").unwrap().as_u64().unwrap();
+    let d = fields
+        .remove("bound_denominator")
+        .unwrap()
+        .as_u64()
+        .unwrap();
+    assert!(d > 0);
+    assert_eq!(u128::from(n) << 36, 8_857_943_235 * u128::from(d));
     assert_eq!(
-        report["fir"],
+        fir,
         json!({
             "taps": 32,
             "first_tap_word": "bbf9d8ad",
             "taps_sha256": "d195a8464bb8e0ed2d4a6a69ad4506ca869ddda0ce6479cabf6b95d81cd21f4d",
-            "bound_numerator": 8_857_943_235_u64,
-            "bound_denominator": 1_u64 << 36,
         })
     );
     assert_eq!(
         report["cases"][0]["first_rounded_difference"]["before"][0],
         report["fir"]["first_tap_word"]
     );
+}
+
+#[test]
+fn header_reader_distinguishes_double_rounding_and_compares_exact_fractions() {
+    let status = Command::new("python3")
+        .args([
+            "-I",
+            "-B",
+            "-c",
+            r#"
+import runpy
+r = runpy.run_path("scripts/resonator.py")
+# Just above the midpoint between 0.5 and the next higher binary32 value.
+token = "0.5000000298023223876953125000001"
+assert r["word"](r["direct_tap"](token)) == "3f000001"
+assert r["word"](float(token)) == "3f000000"
+def evidence(n, d):
+    return r["fir_evidence"]({"bound_numerator":n, "bound_denominator":d})
+assert evidence(3, 4) == evidence(6, 8)
+assert evidence(3, 4) != evidence(7, 8)
+"#,
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success());
 }
 
 #[test]

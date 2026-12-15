@@ -71,7 +71,7 @@ jobs:
           bash -n scripts/run_controls.sh
           cargo fetch --locked
           cargo run --locked --offline --bin resonator | python3 -I -B scripts/resonator.py \
-            "$RUNNER_TEMP/zimt/source/cpp/zimt/zimtohrli.h" --check
+            "$RUNNER_TEMP/zimt/source/cpp/zimt/zimtohrli.h" --check --stage "$RUNNER_TEMP/zimt"
           cargo run --locked --offline --bin synthetic -- export "$RUNNER_TEMP/inputs"
           python3 -I adapters/reference/stage.py "$RUNNER_TEMP/zimt" --replay --fixtures "$RUNNER_TEMP/inputs"
       - name: Check exact repeatability in fresh native processes

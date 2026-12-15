@@ -95,6 +95,21 @@ the pristine output. For the delayed impulse we discard the carry in
 one replay. The first frame must still match and the second must differ.
 Restoring the carry must reproduce both frames.
 
+### Can a resonator reset escape the frame comparison?
+
+At sample 564 the delayed impulse and silence have the same zero input
+window and overlap weight. We replace just this row of a copy of the
+delayed impulse trace with the corresponding native silence row. This
+models a resonator restart with a locally consistent update. We require
+a different drive and byte-identical replayed energies for both frames.
+The last drive enters the first accumulator too late to affect either
+energy. Only the continuity check connects the new state to sample 563.
+
+We require the first mismatch at `x_before[564]`, restore the row and
+recheck the entire trace byte for byte. We retain both state words and
+the shared replay energy digest in `reset_control`. This control uses a
+splice of two observed traces. We infer the effect on energy by replay.
+
 ## Reproduction and limits
 
 We follow the [offline reference build](../adapters/reference/README.md#reproduce-on-a-linux-x86-64-build-worker).

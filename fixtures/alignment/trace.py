@@ -49,8 +49,11 @@ void V09Trace(const char* tag, Values... values) {
     if code.count(strict) != 1:
         raise ValueError("V09: expected a single strict successor comparison")
     code = code.replace(strict, "if (last_tie ? cost <= min_cost : cost < min_cost) {")
+    after("namespace zimtohrli {", "extern bool v09_axial, v09_zip_a;")
+    after("  auto step_a = [&](size_t step) {", "    if (v09_zip_a) return step;")
     after("CostMatrix cost_matrix(spec_a.num_steps, spec_b.num_steps);", """
-  const bool tiny = spec_a.num_dims == 1 && spec_a.num_steps <= 3 && spec_b.num_steps <= 3;
+  const bool tiny = (spec_a.num_dims == 1 || v09_axial) &&
+                    spec_a.num_steps <= 3 && spec_b.num_steps <= 3;
   const bool last_tie = tiny && std::getenv("V09_LAST_TIE") != nullptr;
   if (tiny && spec_a.num_steps == 3 && spec_b.num_steps == 3) {
     V09Trace("border", cost_matrix.get(0,0), cost_matrix.get(0,1),
@@ -85,10 +88,10 @@ void V09Trace(const char* tag, Values... values) {
         raise ValueError("V09: expected full-vector and tail structure floors")
     code = code.replace(clamp, "skip_floor ? structure_base : " + clamp)
     after("double nsim_sum = 0.0;", """
-  const bool tiny = num_steps == 3 && num_channels == 1;
+  const bool tiny = num_steps == 3 && (num_channels == 1 || v09_axial);
   const bool skip_floor = tiny && std::getenv("V09_NO_FLOOR") != nullptr;""")
     after("const Vf structure = hn::Pow(df, structure_clamped, P1);", """
-      if (tiny) {
+      if (tiny && channel_index == 0) {
         V09Trace("window", step_index, step_a(step_index), step_b(step_index),
                  step_window, channel_window,
                  a[step_a(step_index)][0], b[step_b(step_index)][0],
@@ -458,6 +461,78 @@ def check_structure_floor():
     print("V09: structure_clamped (step, expected, observed)", first, "restored")
 
 
+def axial_mismatch(rows, result, *, zip_a=False):
+    # Direct DTW + NSIM and the public Distance call must give the same
+    # complete trace. Scaling leaves the zero estimate untouched.
+    if len(rows) != 32 or rows[16:] != rows[:16]:
+        raise ValueError("V09: incomplete or inconsistent axial replay")
+    m, d = sys.float_info.max, 0.90394786214451761
+    expected = [
+        ["border", 0, m, m, m, m],
+        ["cost", 1, 1, 0, 0, 0, 0, m, m, 0],
+        ["cost", 1, 2, 0, 0, 0, m, m, 0, 0],
+        ["cost", 2, 1, 1, 0, 1, m, 1, m, 1],
+        ["cost", 2, 2, 1, 0, 1, d, 1, 2, d],
+        ["walk", 0, 0, 0, m, m, 1, 1, m],
+        ["walk", 1, 1, d, 1, 0, 1, 2, d],
+    ]
+    path = [[0, 0], [1, 1], [1, 2]]
+    if result["path"] != path or rows[:7] != expected:
+        raise ValueError("V09: expected a unique B-only winner at (1,1)")
+    for i, pair in enumerate(path):
+        window, terms, running = rows[7 + 3 * i : 10 + 3 * i]
+        target = [i, i] if zip_a else pair
+        if window[:2] != ["window", i] or window[4:6] != [3, 5]:
+            raise ValueError(f"V09: wrong axial window at step {i}")
+        if window[2:4] != target:
+            return i, target, window[2:4]
+        # At band 0 a single nonzero sample contributes to a 3x5 window.
+        sample = int(zip_a and i == 2)
+        mean = binary32(sample / 15)
+        delta = binary32(sample - mean)
+        variance = binary32(binary32(delta * delta) * binary32(1 / 15))
+        if window[6:] != [sample, 0, mean, 0, variance, 0, 0]:
+            raise ValueError(f"V09: wrong axial band-0 operands at step {i}")
+        if (
+            len(terms) != 8 or terms[:2] != ["terms", i]
+            or len(running) != 3 or running[:2] != ["sum", i]
+            or not all(map(math.isfinite, terms[2:] + running[2:]))
+        ):
+            raise ValueError(f"V09: missing axial terms at step {i}")
+        c1, c3 = binary32(26.426389124321354), binary32(1.9522719384622791)
+        if terms[2] != binary32(c1 + mean) or terms[4:] != [c3, 1, 1, 1]:
+            raise ValueError(f"V09: wrong axial divisor or structure at step {i}")
+        # Exactly five trailing band windows contain band 0. All other
+        # terms are one, so this binary64 sum is exact in any order.
+        if sample:
+            if not 0 < terms[3] < 1 or running[2] != 379 + 5 * terms[3]:
+                raise ValueError("V09: expected five reduced intensity terms")
+        elif terms[3] != 1 or running[2] != 128 * (i + 1):
+            raise ValueError(f"V09: wrong axial intensity or sum at step {i}")
+    similarity = binary32(rows[15][2] / 384)
+    if result["similarity"] != similarity or result["distance"] != binary32(1 - similarity):
+        raise ValueError("V09: axial result differs from the captured sum")
+
+
+def check_axial():
+    baseline = pristine_control("--axial")
+    rows = [json.loads(line) for line in baseline.stderr.splitlines()]
+    if mismatch := axial_mismatch(rows, json.loads(baseline.stdout)):
+        raise ValueError(f"V09: expected repeated A coordinate, got {mismatch}")
+    mutant = probe("--zip-a")
+    altered = [json.loads(line) for line in mutant.stderr.splitlines()]
+    result = json.loads(mutant.stdout)
+    first = axial_mismatch(altered, result)
+    if first != (2, [1, 2], [2, 2]) or rows[:13] != altered[:13]:
+        raise ValueError("V09: missed the first changed NSIM coordinate")
+    if axial_mismatch(altered, result, zip_a=True) or result["distance"] <= 0:
+        raise ValueError("V09: unexpected zipped NSIM result")
+    restored = probe("--axial")
+    if restored.stdout != baseline.stdout or restored.stderr != baseline.stderr:
+        raise ValueError("V09: restoring repeated A changed the result or trace")
+    print("V09: NSIM (step, expected, observed)", first, "restored")
+
+
 def check(path):
     rows = [json.loads(line) for line in path.read_text().splitlines()]
     supplied, first, second = validate(rows)
@@ -480,6 +555,7 @@ if __name__ == "__main__":
     if sys.argv[1] == "--check":
         check(Path(sys.argv[2]))
         check_zero_tie()
+        check_axial()
         check_structure_floor()
         check_peaks()
     else:

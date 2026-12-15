@@ -80,6 +80,31 @@ predicts distance zero on the forward path and about 0.032 on the reverse
 path. This distinction tests the traversal. We make no optimality claim
 about the forward path.
 
+## Does NSIM use a repeated frame?
+
+We supply three frames of 128 binary32 zeros on each side, with one
+exception. We set reference frame 2, band 0 to one. The estimate stays
+zero. At (1,1) the diagonal, A-only and B-only successors cost $d$, 1
+and 0. B alone advances with margin $d$. We require (0,0), (1,1), (1,2),
+similarity one and raw distance zero. The final pair repeats A frame 1.
+
+We compare the pristine and instrumented `--axial` runs. The probe calls
+DTW and NSIM directly, then calls
+[`Distance`](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L659-L670).
+We require both traces to match. We capture band 0 operands and the
+running sum over all bands. In the instrumented `--zip-a` run we replace
+only the [NSIM lookup of A](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L254-L299)
+with the path index. We require the complete DTW trace to stay unchanged.
+
+The first different NSIM pair must be (2,2) at step 2. The newly included
+one gives a band 0 mean of 1/15 in a 3 × 5 window. Exactly five band
+windows include it. B stays zero, so structure stays one. If $I$ is the
+captured band 0 intensity, we require $0<I<1$, a sum of $379+5I$ across
+all 384 terms and a positive raw distance. We restore the lookup in a
+fresh process and require byte-identical output and trace. This test
+covers supplied features in the native library. The [installed scorer
+probe](installed-tie.md) checks the wheel separately.
+
 ## Which axis advances on a tie?
 
 We supply (0,1,0) and (0,0,1) as one-band frames in **both argument
