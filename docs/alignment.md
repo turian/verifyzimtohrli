@@ -1,7 +1,7 @@
 # When a traceback changes the comparison
 
 We ask which frame pairs reach the similarity calculation. We use the
-[Google DTW loop](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L546-L618)
+[Google DTW loop](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L567-L618)
 as the behavioral specification for this probe. The [Rust model](../src/alignment.rs)
 predicts its decisions on small supplied inputs. The [C++ probe](../fixtures/alignment/native.cc)
 calls the pinned implementation separately.
@@ -40,6 +40,23 @@ predicts distance zero on the forward path and about 0.032 on the reverse
 path. This distinction tests the traversal. We make no optimality claim
 about the forward path.
 
+## Which axis advances on a tie?
+
+We supply (0,1,0) and (0,0,1) as one-band frames in **both argument
+orders**. The four interior local costs in row-major order are 1, 0, 0, 1.
+At (1,1) the diagonal costs $2d$ and both axial successors cost $d$.
+The first argument advances because the second axial candidate must be
+strictly cheaper to replace the first. We predict (0,0), (1,1), (2,1)
+in both orders. Exchanging the inputs changes the operands recorded at
+(1,1), so a repeated run in the original order cannot stand in for both.
+
+We check the complete path in the pristine and instrumented C++ probes.
+The trace check also requires the supplied values, the three successor
+costs and a zero winning margin. In each order we replace (2,1) with
+(1,2) in a separate copy of the trace. Both routes are structurally valid.
+We require rejection at the first different pair, path index 2, and
+recheck the original observations.
+
 ## Which other substitutions can we detect?
 
 We enumerate 689 binary interior grids with each dimension from one
@@ -52,7 +69,6 @@ The [tests](../tests/alignment.rs) include these distinguishing cases.
 | --- | --- |
 | Complete a trailing edge | On 1×2 the correct path contains only (0,0). Appending (0,1) violates termination. |
 | Change tie priority | On the 3×3 zero grid all three choices at (1,1) cost zero. Diagonal wins. Selecting (2,1) instead preserves the scalar on zero frames. |
-| Swap the two axial candidates | For A = (0,1,0), B = (0,0,1), both axial costs tie below diagonal at (1,1). A advances first. |
 | Backtrack on a square | The first disagreement is the 3×3 grid with only the last interior cost set to one. Forward ends at (2,1), reverse at (2,2). |
 | Remove the diagonal discount | Interior costs (0, 0.95, 0.95, 1) switch the last choice from diagonal to A-only. |
 | Change the window denominator | A leading 4 in a 2×2 window gives initial mean 1. Dividing by the observed count gives 4. |

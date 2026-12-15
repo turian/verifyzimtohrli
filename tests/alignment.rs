@@ -94,14 +94,25 @@ fn enumerate_binary_interiors_and_check_every_step() {
 }
 
 #[test]
-fn axial_priority_discount_and_power_are_distinguishable() {
+fn axial_tie_advances_the_first_argument_in_both_orders() {
     let a = [vec![0.0], vec![1.0], vec![0.0]];
     let b = [vec![0.0], vec![0.0], vec![1.0]];
-    let tie = align(&a, &b).unwrap();
-    assert_eq!(tie.path, AXIAL_A);
-    assert_eq!(tie.walk[1].margin, 0.0);
-    assert_eq!(tie.walk[1].costs[1], tie.walk[1].costs[2]);
-    assert_ne!(tie.path, AXIAL_B);
+    let d = 0.90394786214451761;
+    for (first, second) in [(&a, &b), (&b, &a)] {
+        let tie = align(first, second).unwrap();
+        assert_eq!(tie.path, AXIAL_A);
+        assert_eq!(tie.walk[1].at, (1, 1));
+        assert_eq!(tie.walk[1].costs, [2.0 * d, d, d]);
+        assert_eq!(tie.walk[1].margin, 0.0);
+        // Preferring the second axis would pass the structural predicate.
+        assert!(valid_path(3, 3, &AXIAL_B));
+        let mismatch = tie.path.iter().zip(AXIAL_B).position(|(&p, q)| p != q);
+        assert_eq!(mismatch, Some(2));
+    }
+}
+
+#[test]
+fn discount_and_power_are_distinguishable() {
     // A unit diagonal multiplier would have selected A-only at 0.95.
     let grid = from_costs(3, 3, &[0.0, 0.95, 0.95, 1.0]).unwrap();
     assert_eq!(grid.path, DIAGONAL);

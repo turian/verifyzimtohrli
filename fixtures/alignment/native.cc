@@ -1,6 +1,7 @@
 // Independent public-API probe. Compile against the unmodified pinned library.
 #include "zimt/zimtohrli.h"
 
+#include <algorithm>
 #include <cmath>
 #include <iomanip>
 #include <iostream>
@@ -21,6 +22,24 @@ void PrintPath(const Path& path) {
     std::cout << (i ? ",[" : "[") << a << "," << b << "]";
   }
   std::cout << "]";
+}
+
+bool CheckAxialTie(const Spectrogram& a, const Spectrogram& b, const char* order) {
+  const Path expected{{0, 0}, {1, 1}, {2, 1}};
+  const auto actual = DTW(a, b);
+  if (actual == expected) return true;
+  const auto [want, got] =
+      std::mismatch(expected.begin(), expected.end(), actual.begin(), actual.end());
+  std::cerr << "axial tie " << order << " at path index "
+            << (want - expected.begin());
+  if (want != expected.end()) {
+    std::cerr << " expected (" << want->first << "," << want->second << ")";
+  }
+  if (got != actual.end()) {
+    std::cerr << " got (" << got->first << "," << got->second << ")";
+  }
+  std::cerr << "\n";
+  return false;
 }
 
 int main() {
@@ -44,6 +63,14 @@ int main() {
       !std::isfinite(alternative) || observed <= alternative ||
       distance != 1.0f - observed) {
     std::cerr << "supplied spectrogram path or NSIM mismatch\n";
+    return 1;
+  }
+  // At (1,1) the two axial costs tie strictly below the diagonal. The
+  // first argument advances even when the supplied frames are exchanged.
+  const Spectrogram early(3, 1, std::vector<float>{0, 1, 0});
+  const Spectrogram late(3, 1, std::vector<float>{0, 0, 1});
+  if (!CheckAxialTie(early, late, "early/late") ||
+      !CheckAxialTie(late, early, "late/early")) {
     return 1;
   }
   std::cout << std::setprecision(std::numeric_limits<float>::max_digits10)

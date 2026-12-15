@@ -72,6 +72,15 @@ void V09Trace(const char* tag, Values... values) {
     print("V09 instrumented source SHA-256", hashlib.sha256(target.read_bytes()).hexdigest())
 
 
+class WalkMismatch(ValueError):
+    def __init__(self, row, index, expected, observed):
+        self.row = row
+        super().__init__(
+            f"V09: unexpected walk coordinate at row {row}, path index {index}: "
+            f"expected {expected}, got {observed}"
+        )
+
+
 def validate(rows):
     # Preserve invocation order. The public wrapper repeats the supplied path.
     pos = 0
@@ -86,16 +95,30 @@ def validate(rows):
             raise ValueError(f"V09: malformed {name} at row {pos - 1}")
         return row[1:]
 
-    def dtw(endpoint):
+    def dtw(endpoint, operands=None):
         if take("border", 5) != [0] + [sys.float_info.max] * 4:
             raise ValueError("V09: unexpected border")
         for coord in ([1, 1], [1, 2], [2, 1], [2, 2]):
-            if take("cost", 9)[:2] != coord:
+            cell = take("cost", 9)
+            if cell[:2] != coord:
                 raise ValueError("V09: unexpected cost coordinate")
-        for origin, target in (([0, 0], [1, 1]), ([1, 1], endpoint)):
+            if operands is not None:
+                a, b = operands
+                x, y = a[coord[0]], b[coord[1]]
+                # The squared differences here are zero or one, unchanged by the power.
+                if cell[2:5] != [x, y, abs(x - y)]:
+                    raise ValueError(f"V09: wrong axial operands at row {pos - 1}")
+        for index, (origin, target) in enumerate((([0, 0], [1, 1]), ([1, 1], endpoint)), 1):
             step = take("walk", 8)
-            if step[:2] != origin or step[5:7] != target:
-                raise ValueError("V09: unexpected walk coordinate")
+            if step[:2] != origin:
+                raise ValueError(f"V09: wrong walk origin at row {pos - 1}")
+            if operands is not None and index == 2:
+                d = 0.90394786214451761
+                if step[2:5] != [2 * d, d, d] or step[7] != 0:
+                    raise ValueError(f"V09: missing strict axial tie at row {pos - 1}")
+            if step[5:7] != target:
+                raise WalkMismatch(pos - 1, index, target, step[5:7])
+        return pos - 1
 
     def nsim(endpoint):
         for index, coord in enumerate(([0, 0], [1, 1], endpoint)):
@@ -105,28 +128,34 @@ def validate(rows):
                 raise ValueError("V09: unexpected NSIM order")
 
     dtw([2, 2])  # zero tie
-    dtw([1, 2])
+    supplied = dtw([1, 2])
     nsim([1, 2])
     nsim([2, 2])  # counterfactual
     dtw([1, 2])
     nsim([1, 2])
+    early, late = [0, 1, 0], [0, 0, 1]
+    first = dtw([2, 1], (early, late))
+    second = dtw([2, 1], (late, early))
     if pos != len(rows):
         raise ValueError("V09: trailing observations")
+    return supplied, first, second
 
 
 def check(path):
     rows = [json.loads(line) for line in path.read_text().splitlines()]
-    validate(rows)
-    # Alter the selected coordinate only. Reject this even when the score survives.
-    altered = [row.copy() for row in rows]
-    altered[13][6] = 2
-    try:
-        validate(altered)
-    except ValueError as error:
-        if str(error) != "V09: unexpected walk coordinate":
-            raise
-    else:
-        raise ValueError("V09: undetected walk mutation")
+    supplied, first, second = validate(rows)
+    # Alter only the selected pair. Both axial alternatives are structurally
+    # valid, so the rejection must identify the first changed choice.
+    for row, replacement in ((supplied, [2, 2]), (first, [1, 2]), (second, [1, 2])):
+        altered = [entry.copy() for entry in rows]
+        altered[row][6:8] = replacement
+        try:
+            validate(altered)
+        except WalkMismatch as error:
+            if error.row != row:
+                raise
+        else:
+            raise ValueError(f"V09: undetected walk mutation at row {row}")
     validate(rows)
 
 

@@ -1,6 +1,7 @@
 //! Independent, binary32 directional checks. See docs/gradient.md for the
 //! scope of these diagnostic thresholds and the trace producer's obligations.
 
+use crate::alignment::valid_path;
 use std::ops::Range;
 
 pub const STEPS: [f32; 4] = [1.0 / 256.0, 1.0 / 512.0, 1.0 / 1024.0, 1.0 / 2048.0];
@@ -17,6 +18,10 @@ pub enum Scale {
 /// the two distances are identical. The terminal pair is path.last().
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Branch {
+    /// Reference and estimate frame counts before any path padding.
+    pub frames: [usize; 2],
+    pub bands: usize,
+    /// Flat frame-major indices, one per spectrogram.
     pub maxima: [usize; 2],
     pub scale: Scale,
     pub path: Vec<(usize, usize)>,
@@ -41,8 +46,14 @@ impl Observation {
         if !(0.0..=1.0).contains(&self.distance) {
             return Err(Error::InvalidDistance);
         }
-        if self.branch.path.first() != Some(&(0, 0))
-            || self.branch.nonlinear.is_empty()
+        let branch = &self.branch;
+        if !valid_path(branch.frames[0], branch.frames[1], &branch.path)
+            || branch
+                .frames
+                .into_iter()
+                .zip(branch.maxima)
+                .any(|(frames, peak)| frames.checked_mul(branch.bands).is_none_or(|len| peak >= len))
+            || branch.nonlinear.is_empty()
             || !self.margin.is_finite()
             || self.margin < 0.0
         {
