@@ -50,7 +50,7 @@ fn missing_audio_is_distinct_from_silence() {
 #[test]
 fn repeat_change_and_restore() {
     let (inputs, header, first) = sample();
-    let check = |second| compare(&first, second, &header, &inputs).unwrap();
+    let check = |second: &Value| compare(&first, second, &header, &inputs).unwrap();
     let good = check(&first);
     assert!(good["first_difference"].is_null());
     assert_eq!(good["profiles"][OLD]["unsupported"], 1);
@@ -79,7 +79,7 @@ fn repeat_change_and_restore() {
 fn private_channel_replay_after_unsupported_and_signed_zero() {
     let (inputs, header, mut first) = sample();
     first["profiles"][OLD]["rows"][2]["distance"] = json!(0.0);
-    let check = |second| compare(&first, second, &header, &inputs).unwrap();
+    let check = |second: &Value| compare(&first, second, &header, &inputs).unwrap();
     let good = check(&first);
     let mut second = first.clone();
     second["profiles"][OLD]["rows"][1]["distance"] = json!(0.5 + 2f64.powi(-24));

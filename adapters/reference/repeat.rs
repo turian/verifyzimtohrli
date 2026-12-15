@@ -114,7 +114,7 @@ fn take(object: &mut Value, key: &str) -> Check<Value> {
         .ok_or_else(|| "missing JSON field".into())
 }
 
-fn input_channels(case: &Value, mut fixture: Value) -> Check<Vec<Value>> {
+pub(crate) fn input_channels(case: &Value, mut fixture: Value) -> Check<Vec<Value>> {
     let name = case["id"].as_str().ok_or("case id")?;
     let [channels, n]: [usize; 2] = serde_json::from_value(case["shape"].clone())?;
     let reference = take(&mut fixture, "reference")?;
@@ -336,12 +336,14 @@ pub(crate) fn compare(
     expected: &Value,
     rows: &[Value],
 ) -> Check<Value> {
-    for (index, report) in [first, second].iter().enumerate() {
-        let mut header = (**report).clone();
+    for (index, report) in [first, second].into_iter().enumerate() {
+        let label = format!("run {} metadata", index + 1);
+        require(profiles(&report["profiles"]), &label)?;
+        let mut header = report.clone();
         for profile in PROFILES {
             take(&mut header["profiles"][profile], "rows")?;
         }
-        exact(&header, expected, &format!("run {} metadata", index + 1))?;
+        exact(&header, expected, &label)?;
     }
     let mut result = json!({"schema":"native-repeat-v1","profiles":{},"first_difference":null,"channel_scores":{}});
     for profile in PROFILES {

@@ -36,6 +36,15 @@ fn dummy_receipts(path: &std::path::Path) -> (Value, Value) {
         adapter::finish(comparison, [&digest, &digest], adapter::BASELINE_PINS, true).unwrap();
     assert_eq!(report["result"], "BLOCKED");
     let candidate = report["profiles"]["google_latest"]["score_sha256"].clone();
+    // Known answers for the inventory in channel order with all scored words zero.
+    assert_eq!(
+        candidate,
+        "304d5f98bd7d34bf9a847cd1ce923eb188a168d654f58ac7534bae14f4758763"
+    );
+    assert_eq!(
+        report["profiles"]["challenge_era"]["score_sha256"],
+        "03b1a1070a859382bac8afc03071ad5494bcb90af7c01d6531df853f76e2b896"
+    );
     // Forge just the success claims. The CLI must still reject the dummy words.
     for (profile, hash) in adapter::baseline_scores().as_object().unwrap() {
         report["profiles"][profile]["score_sha256"] = hash.clone();
@@ -75,7 +84,10 @@ fn cli_requires_bound_repeat_and_frozen_inputs_before_reporting_scores() {
     let google = "570a4b78aec9c0845194a13c75705f237cf953e69531d3c2b7e9f1d15e0974be";
     let sha = |b: &[u8]| format!("{:x}", Sha256::digest(b));
     let mut rows = Vec::new();
-    for pair in verifyzimtohrli::synthetic::generate().unwrap() {
+    let cases = native_repeat::inventory("fixtures/synthetic/v1.json").unwrap();
+    let pairs = verifyzimtohrli::synthetic::generate().unwrap();
+    assert_eq!(cases.len(), pairs.len());
+    for (case, pair) in cases.iter().zip(pairs) {
         let fixture = &pair.fixture;
         let n = fixture.reference.shape[1];
         let samples = |a: &verifyzimtohrli::schema::Array| {
@@ -87,11 +99,16 @@ fn cli_requires_bound_repeat_and_frozen_inputs_before_reporting_scores() {
         };
         let x = samples(&fixture.reference);
         let y = samples(&fixture.estimate);
+        let exported = native_repeat::input_channels(case, json!(fixture)).unwrap();
+        assert_eq!(exported.len(), fixture.reference.shape[0]);
         for (i, (a, b)) in x.chunks(4 * n).zip(y.chunks(4 * n)).enumerate() {
-            rows.push(json!({
+            let mut row = json!({
                 "id":pair.id, "channel":i, "samples":n,
-                "reference_sha256":sha(a), "estimate_sha256":sha(b), "distance":0.0,
-            }));
+                "reference_sha256":sha(a), "estimate_sha256":sha(b),
+            });
+            assert_eq!(exported[i], row);
+            row["distance"] = json!(0.0);
+            rows.push(row);
         }
     }
     let native = json!({
