@@ -226,3 +226,47 @@ fn cli_attributes_a_malformed_bundle_to_the_correct_side() {
         assert!(String::from_utf8_lossy(&out.stderr).starts_with(verdict));
     }
 }
+
+#[test]
+fn first_difference_preserves_later_gaps_and_failed_controls() {
+    let mut expected: Bundle = serde_json::from_slice(EXPECTED).unwrap();
+    let mut second = expected.cases[0].clone();
+    second.id = "second".into();
+    expected.cases.push(second);
+    let bytes = serde_json::to_vec(&expected).unwrap();
+    let pin = format!("{:x}", Sha256::digest(&bytes));
+    let mut actual = expected.clone();
+    let run = |b: &Bundle, explore| {
+        compare(&pin, &bytes, POLICY, &serde_json::to_vec(b).unwrap(), explore)
+    };
+    assert_eq!(run(&actual, false).verdict, Verdict::Pass);
+
+    let changed: Bundle = serde_json::from_slice(
+        include_bytes!("../fixtures/comparison/changed-path.json"),
+    ).unwrap();
+    actual.cases[0] = changed.cases[0].clone();
+    let mismatch = run(&actual, false);
+    assert_eq!(mismatch.verdict, Verdict::Fail);
+    assert_eq!(mismatch.first.as_ref().unwrap().index, [1, 1]);
+    assert_eq!(mismatch.compared_words, 6 + 9 + 4); // samples, costs, then path
+
+    for (i, authority) in [Authority::Unavailable, Authority::Failed].into_iter().enumerate() {
+        let result = &mut actual.cases[i].result[0];
+        result.data = None;
+        result.authority = authority;
+        result.reason = Some("control".into());
+    }
+    for explore in [false, true] {
+        let report = run(&actual, explore);
+        assert_eq!(report.verdict, Verdict::Fail);
+        assert_eq!(report.compared_words, mismatch.compared_words);
+        let first = report.first.unwrap();
+        assert_eq!(first.field, "path");
+        assert_eq!(first.index, [1, 1]);
+        assert_eq!(report.gaps.len(), 2);
+        assert_eq!(report.gaps[0].status, Verdict::Unmeasured);
+        assert_eq!(report.gaps[1].case, "second");
+        assert_eq!(report.gaps[1].status, Verdict::Fail);
+    }
+    assert_eq!(run(&expected, false).verdict, Verdict::Pass);
+}

@@ -69,3 +69,30 @@ and multiple observed condition labels. We report gaps in domain and
 processing coverage separately. Label diversity alone cannot establish that
 two processes differ. The [test inputs](../tests/holdout.rs) are mechanical
 controls and contribute zero benchmark pairs.
+
+## Which duplicates affect the count?
+
+We require a unique variant ID across the **entire grants file**, including
+rows outside the plan. We count only the selected rows. For references,
+ordered pairs and changed estimates, the preflight reports the submitted
+row count, distinct original file hashes and distinct decoded PCM hashes.
+For pairs we group by both hashes in reference-first order. On a duplicate
+we report the conflicting entry and the relevant counts from the declared
+plan. We stop before qualification, so these counts can include unverified
+pins.
+
+The [duplicate controls](../tests/holdout.rs) illustrate the policy on
+mechanical inputs. The baseline has 224 ordered rows including 32 identity
+controls. We use the remaining 192 changed pairs to check the minimum.
+
+| Change | Quantity | Rows | Distinct originals | Distinct PCM | Outcome |
+| --- | --- | ---: | ---: | ---: | --- |
+| Two references encode the same samples as PCM16 and PCM32 | References | 32 | 32 | 31 | Reject the duplicate reference |
+| Two supplied B files decode identically for the same A | Ordered pairs | 224 | 224 | 223 | Reject the duplicate pair |
+| Two different A recordings in one split share a reviewed B file | Changed estimates | 192 | 191 | 191 | Retain all 192 distinct changed pairs |
+| We move one of the two recordings across the split boundary | Changed estimates | 192 | 191 | 191 | Reject leakage |
+
+A shared B supplies one estimate waveform. Each separately documented
+pairing with a different A contributes a distinct comparison. We do not
+infer statistical independence from the number of comparisons. We keep
+the [listening trial counts](odaq.md) separate from this inventory.

@@ -115,6 +115,48 @@ struct Plan {
     recordings: Vec<Recording>,
 }
 
+/// Count the submitted rows before and after grouping by original and staged bytes.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Multiplicity {
+    pub rows: usize,
+    pub originals: usize,
+    pub decoded: usize,
+}
+
+fn multiplicity<T: Eq + std::hash::Hash>(items: impl Iterator<Item = (T, T)>) -> Multiplicity {
+    let mut originals = HashSet::new();
+    let mut decoded = HashSet::new();
+    let mut rows = 0;
+    for (raw, pcm) in items {
+        rows += 1;
+        originals.insert(raw);
+        decoded.insert(pcm);
+    }
+    Multiplicity { rows, originals: originals.len(), decoded: decoded.len() }
+}
+
+impl Plan {
+    fn references(&self) -> Multiplicity {
+        multiplicity(self.recordings.iter().map(|r| (&r.original_sha256, &r.reference_sha256)))
+    }
+
+    fn ordered_pairs(&self) -> Multiplicity {
+        multiplicity(self.recordings.iter().flat_map(|r| {
+            r.pairs.iter().map(move |p| {
+                ((&r.original_sha256, &p.original_sha256), (&r.reference_sha256, &p.estimate_sha256))
+            })
+        }))
+    }
+
+    fn changed_estimates(&self) -> Multiplicity {
+        multiplicity(self.recordings.iter().flat_map(|r| {
+            r.pairs.iter()
+                .filter(move |p| p.estimate_sha256 != r.reference_sha256)
+                .map(|p| (&p.original_sha256, &p.estimate_sha256))
+        }))
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Counts {
     pub sources: usize,
@@ -123,6 +165,9 @@ pub struct Counts {
     pub held_pairs: usize,
     pub identities: usize,
     pub conditions: usize,
+    pub references: Multiplicity,
+    pub ordered_pairs: Multiplicity,
+    pub changed_estimates: Multiplicity,
 }
 
 // Hash each supplied file as well as the exact samples that will be scored.
@@ -179,8 +224,8 @@ pub fn check_stage(root: &Path, plan: &[u8], grants: &[u8]) -> Result<Counts, St
     let grants: Vec<Grant> = serde_json::from_slice(grants).map_err(|e| format!("grants: {e}"))?;
     let mut approved = HashMap::new();
     let mut exposed_groups = HashSet::new();
+    let mut variant_ids = HashSet::new();
     for g in &grants {
-        let mut variant_ids = HashSet::new();
         if !g.reference.reviewed()
             || !present(&g.source)
             || !present(&g.group)
@@ -192,12 +237,17 @@ pub fn check_stage(root: &Path, plan: &[u8], grants: &[u8]) -> Result<Counts, St
             || g.samples_per_channel == 0
             || !matches!(g.tuning_overlap.as_str(), "clear" | "known" | "unknown")
             || g.variants.iter().any(|v| {
-                !present(&v.id) || !variant_ids.insert(&v.id) || !present(&v.condition)
+                !present(&v.id) || !present(&v.condition)
                     || !present(&v.evidence) || !v.estimate.reviewed()
             })
             || approved.insert(&g.reference.original_sha256, g).is_some()
         {
             return Err(format!("invalid or duplicate grant for {}", g.source));
+        }
+        for v in &g.variants {
+            if !variant_ids.insert(&v.id) {
+                return Err(format!("duplicate grant variant ID: {}", v.id));
+            }
         }
         if g.tuning_overlap != "clear" {
             exposed_groups.insert(&g.group);
@@ -225,7 +275,10 @@ pub fn check_stage(root: &Path, plan: &[u8], grants: &[u8]) -> Result<Counts, St
             .get(&r.original_sha256)
             .ok_or_else(|| format!("no reviewed grant for {}", r.original_sha256))?;
         if !sources.insert(&g.source) || !references.insert(&r.reference_sha256) {
-            return Err(format!("duplicate source or reference: {}", g.source));
+            return Err(format!(
+                "duplicate source or reference: {}, declared references {:?}",
+                g.source, plan.references()
+            ));
         }
         if g.reference.staged_sha256 != r.reference_sha256 {
             return Err(format!("unreviewed reference bytes: {}", g.source));
@@ -251,7 +304,10 @@ pub fn check_stage(root: &Path, plan: &[u8], grants: &[u8]) -> Result<Counts, St
         let mut changed = 0;
         for p in &r.pairs {
             if !ids.insert(&p.id) || !pairs.insert((&r.reference_sha256, &p.estimate_sha256)) {
-                return Err(format!("invalid or duplicate pair: {}", p.id));
+                return Err(format!(
+                    "invalid or duplicate pair: {}, declared ordered pairs {:?}",
+                    p.id, plan.ordered_pairs()
+                ));
             }
             let v = g.variants.iter().find(|v| v.id == p.id)
                 .ok_or_else(|| format!("no supplied pair mapping: {}", p.id))?;
@@ -269,7 +325,10 @@ pub fn check_stage(root: &Path, plan: &[u8], grants: &[u8]) -> Result<Counts, St
                     return Err(format!("inconsistent decoding of supplied bytes: {}", p.id));
                 }
                 if split_by_audio.insert(staged, &r.split).is_some_and(|prev| prev != &r.split) {
-                    return Err(format!("audio crosses splits: {}", p.id));
+                    return Err(format!(
+                        "audio crosses splits: {}, declared changed estimates {:?}",
+                        p.id, plan.changed_estimates()
+                    ));
                 }
             }
             check_audio(root, b, g)?;
@@ -299,6 +358,9 @@ pub fn check_stage(root: &Path, plan: &[u8], grants: &[u8]) -> Result<Counts, St
         held_pairs,
         identities,
         conditions: conditions.len(),
+        references: plan.references(),
+        ordered_pairs: plan.ordered_pairs(),
+        changed_estimates: plan.changed_estimates(),
     };
     if counts.sources < 32 || counts.pairs < 192 || counts.held_groups == 0 {
         return Err(format!("insufficient inventory: {counts:?}"));

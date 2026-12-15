@@ -12,7 +12,7 @@ verification results yet.
 ## How we check implementations
 
 We use Rust to [compare portable observations](docs/comparison.md) and
-Lean to [check a discrete choice rule](VerifyZimtohrli.lean). We follow [Google’s ODAQ protocol](docs/odaq.md) on 210 rated trial pairs.
+Lean to [check progress, tie order and first-edge stopping](docs/lean.md). We follow [Google’s ODAQ protocol](docs/odaq.md) on 210 rated trial pairs.
 We plan [independent confirmation](docs/holdout.md) on a separate inventory. We use the [129 synthetic pairs](docs/synthetic.md)
 only as diagnostic controls. They contribute zero benchmark pairs. An
 [isolated adapter](adapters/reference/README.md) stages two native builds
@@ -37,7 +37,7 @@ separately. The historical wheel remains a proxy.
 
 ## A distinction the final number can hide
 
-Google’s [alignment code](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L567-L622) fills a cost matrix, then
+Google’s [alignment code](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L567-L618) fills a cost matrix, then
 walks forward from the origin. It considers the diagonal first, keeps the
 first candidate on a tie and stops when it reaches either edge. A conventional
 reverse traceback need not choose the same frames.

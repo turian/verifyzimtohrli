@@ -81,7 +81,7 @@ fn notice_and_fixture_inventories_match_their_reviewed_pins() {
 }
 
 #[test]
-fn publication_inventory_rejects_an_unlisted_file_and_a_missing_file() {
+fn publication_inventory_requires_each_listed_regular_file_exactly_once() {
     let scratch = Scratch::new();
     let dir = &scratch.0;
     let manifest = include_str!("../docs/publication/SHA256SUMS");
@@ -89,13 +89,36 @@ fn publication_inventory_rejects_an_unlisted_file_and_a_missing_file() {
         fs::write(dir.join(entry.unwrap().file_name()), b"").unwrap();
     }
     check_entries(dir, manifest).unwrap();
+    let duplicate = format!("{}\n{manifest}", manifest.lines().next().unwrap());
+    let error = check_entries(dir, &duplicate).unwrap_err();
+    assert_eq!(error, "duplicate publication entry: specification.md");
+
     let extra = dir.join("unlisted.md");
     fs::write(&extra, b"").unwrap();
     let error = check_entries(dir, manifest).unwrap_err();
     assert!(error.contains("unexpected") && error.contains("unlisted.md"), "{error}");
     fs::remove_file(extra).unwrap();
     check_entries(dir, manifest).unwrap();
-    fs::remove_file(dir.join("specification.md")).unwrap();
+    let listed = dir.join("specification.md");
+    fs::remove_file(&listed).unwrap();
     let error = check_entries(dir, manifest).unwrap_err();
     assert!(error.contains("missing") && error.contains("specification.md"), "{error}");
+
+    // Use a listed name so that rejecting an extra entry cannot mask a type error.
+    let reject_nonfile = || {
+        let error = check_entries(dir, manifest).unwrap_err();
+        assert!(error.contains("unexpected") && error.contains("specification.md"), "{error}");
+    };
+    fs::create_dir(&listed).unwrap();
+    reject_nonfile();
+    fs::remove_dir(&listed).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("predictions.md", &listed).unwrap();
+        assert!(listed.is_file(), "the link must resolve to a regular file");
+        reject_nonfile();
+        fs::remove_file(&listed).unwrap();
+    }
+    fs::write(listed, b"").unwrap();
+    check_entries(dir, manifest).unwrap();
 }

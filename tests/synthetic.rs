@@ -1,6 +1,8 @@
 mod support;
 
+use sha2::{Digest, Sha256};
 use std::fs;
+use std::path::Path;
 use std::process::Command;
 use support::Scratch;
 use verifyzimtohrli::schema::Fixture;
@@ -65,11 +67,33 @@ fn export_preserves_words_and_refuses_an_existing_directory() {
     };
     let output = export();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    assert_eq!(fs::read_dir(&dir).unwrap().count(), 129);
     let case: Fixture = serde_json::from_slice(&fs::read(dir.join("final-32.json")).unwrap()).unwrap();
     case.validate().unwrap();
     assert_eq!(case.estimate.words[31], "bf400000");
     assert_eq!(case.recipe, "synthetic-v1/final-32");
-    assert!(!export().status.success());
-    assert_eq!(fs::read_dir(&dir).unwrap().count(), 129);
+
+    // A legal trailing newline makes even a deterministic rewrite observable.
+    let first = dir.join("first-1.json");
+    let mut bytes = fs::read(&first).unwrap();
+    bytes.push(b'\n');
+    fs::write(first, bytes).unwrap();
+    let digest = |path: &Path| Sha256::digest(fs::read(path).unwrap());
+    let before: Vec<_> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| {
+            let path = entry.unwrap().path();
+            let hash = digest(&path);
+            (path, hash)
+        })
+        .collect();
+    assert_eq!(before.len(), 129);
+
+    let refused = export();
+    let reason = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success(), "existing directory accepted");
+    assert!(reason.contains("AlreadyExists"), "{reason}");
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), before.len());
+    for (path, hash) in before {
+        assert_eq!(digest(&path), hash, "changed export: {}", path.display());
+    }
 }
