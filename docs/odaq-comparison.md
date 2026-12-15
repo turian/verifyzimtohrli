@@ -34,7 +34,6 @@ zero-based index) and `rms` (ID). Ties use manifest order, then channel
 order. A null entry means every corresponding difference was zero.
 We keep this file off the logs and discard it with the predictions.
 
-
 ## Do different distances change the ranking?
 
 We compare all 21,945 unordered pairs of trial rows. For each scorer
@@ -44,8 +43,8 @@ partitions coincide. We count repeated row pairs, so a group of three
 identical recordings contributes three comparisons.
 
 We count splits of Google ties, new Torch ties and reversals of strict
-order separately. We then count individual trials whose average rank
+order separately. We then count trial rows whose average rank
 changed. We report Torch minus Google for signed Spearman and for the
-magnitudes of the two correlations. If a ranking is constant the delta
+magnitudes of the two correlations. If either scorer or the listener means have constant rank the delta
 is undefined and we write `null`. We give these diagnostics no numerical
 pass threshold. A stable ranking alone cannot establish path agreement.

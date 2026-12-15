@@ -101,6 +101,8 @@ fn private_comparison_aligns_channels_and_rejects_incomplete_or_misbound_inputs(
     altered["rows"][208]["distances"] = json!([0.75, 0.75]);
     let (mut report, private) = read(&altered);
     let ranks = report.as_object_mut().unwrap().remove("ranks").unwrap();
+    assert_eq!(ranks["google_tie_pcm_disagreements"], 21722);
+    assert_eq!(ranks["torch_tie_pcm_disagreements"], 21516);
     assert_eq!(ranks["split_ties"], 208);
     assert_eq!(ranks["new_ties"], 0);
     assert_eq!(ranks["reversals"], 1);

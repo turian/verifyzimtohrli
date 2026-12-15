@@ -67,7 +67,7 @@ We run the [candidate workflow](../.github/workflows/candidate.yml) on
 changes to the reader, its tests, Cargo inputs, Rust toolchain or workflow.
 We can also dispatch it manually. The workflow pins the producer commit
 and lock digest in `PRODUCER` and `LOCK`. We use
-[the pinned Torch source](https://github.com/turian/torchzimtohrli/tree/ab993d7fcab82636fcd91c2506a2b3d87a6e8cda)
+[the pinned Torch source](https://github.com/turian/torchzimtohrli/tree/d8cf2b99bd017868a6d7acdd6bc486817e02a8d0)
 with lock SHA-256 `44aa79f28ceae093f5d10318bb05586e2ddc165008da9fa206a26cb4bba02076`.
 We follow the producer’s [packaging guide](https://github.com/turian/torchzimtohrli/blob/2e3c6877d30f416f13edb465ca9b5ca0592b4a1c/docs/packaging.md)
 and [distribution auditor](https://github.com/turian/torchzimtohrli/blob/2e3c6877d30f416f13edb465ca9b5ca0592b4a1c/tools/check_dist.py)
