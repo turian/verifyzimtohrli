@@ -1,4 +1,4 @@
-"""Check the complete Lean 4.25.2 axiom report for the alignment model."""
+"""Check the complete Lean 4.25.2 axiom report for the alignment and channel models."""
 
 import json
 from pathlib import Path
@@ -8,6 +8,12 @@ import tempfile
 
 
 MODEL = Path("VerifyZimtohrli.lean")
+CHANNELS = Path("PaperChannels.lean")
+CHANNEL_CLAIMS = {
+    "PaperChannels.rms_mean_gap",
+    "PaperChannels.duplicated_channel",
+    "PaperChannels.unequal_channels",
+}
 ALLOWED = {"propext", "Classical.choice", "Quot.sound"}
 # Keep this list independent of the #print commands. Deleting a theorem and its
 # report together must still fail the audit.
@@ -58,7 +64,7 @@ def inventory(text, required):
     # Keep primes and multiplicity, including a repeated short name.
     declared = re.findall(r"(?<![\w'])theorem(?![\w'])\s*([\w.']*)", code)
     if sorted(declared) != sorted(name.rsplit(".", 1)[-1] for name in required):
-        raise ValueError("review changed alignment theorem inventory")
+        raise ValueError("review changed theorem inventory")
     return {
         (number, command.start(1)): command[2]
         for number, row in enumerate(code.split("\n"), 1)
@@ -137,7 +143,7 @@ private theorem hidden : True := trivial
         try:
             inventory(altered, REQUIRED)
         except ValueError as error:
-            if str(error) != "review changed alignment theorem inventory":
+            if str(error) != "review changed theorem inventory":
                 raise
         else:
             raise ValueError("a changed theorem inventory passed unexpectedly")
@@ -148,7 +154,9 @@ def main():
     check_inventory()
     messages = lean(MODEL)
     check(MODEL, messages, REQUIRED)
-    for message in messages:
+    channel_messages = lean(CHANNELS)
+    check(CHANNELS, channel_messages, CHANNEL_CLAIMS)
+    for message in messages + channel_messages:
         print(message["data"])
     missing = "VerifyZimtohrli.from_origin"
     incomplete = [m for m in messages if not m["data"].startswith(f"'{missing}' ")]
@@ -179,7 +187,7 @@ end Audit
             "Audit.probe: report outside its #print axioms command",
         )
     check(MODEL, messages, REQUIRED)
-    print(f"Audited {len(messages)} Lean theorems. Rejected extra axiom, missing and fake reports.")
+    print(f"Audited {len(messages) + len(channel_messages)} Lean theorems. Rejected extra axiom, missing and fake reports.")
 
 
 if __name__ == "__main__":

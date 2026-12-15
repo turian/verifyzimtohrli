@@ -282,6 +282,49 @@ mod tests {
         )
     }
 
+    // The independent predictions are frozen in docs/publication/predictions.md.
+    #[test]
+    fn c4_3_distinguishes_paper_l2_from_the_study_reduction() {
+        let (manifest, mut scores) = control();
+        // control() reverses the score rows. The reader restores manifest order.
+        for (row, channels) in scores
+            .rows
+            .iter_mut()
+            .rev()
+            .zip([[3., 4.], [4., 3.], [3., 3.]])
+        {
+            row.distances = channels;
+        }
+        let rows = validated(&manifest, &"a".repeat(64), &scores).unwrap();
+        let paper_l2 = 5.0; // 3² + 4² = 25
+        let study_rms = 12.5_f64.sqrt();
+        let arithmetic_mean = 3.5;
+        assert_eq!(rows[0].channels, [3., 4.]);
+        assert_eq!(rows[1].channels, [4., 3.]);
+        for row in &rows[..2] {
+            assert_eq!(row.rms, study_rms);
+            assert_ne!(row.rms, paper_l2);
+            assert_ne!(row.rms, arithmetic_mean);
+        }
+        assert_eq!(rows[2].rms, 3.0); // Duplicating mono preserves RMS.
+    }
+
+    #[test]
+    fn e1_e2_ties_distinguish_midrank_correlation_from_equation_two() {
+        let x = [1., 1., 2.];
+        let y = [1., 2., 3.];
+        assert_eq!(centered_ranks(&x), [-0.5, -0.5, 1.0]);
+        assert_eq!(centered_ranks(&y), [-1.0, 0.0, 1.0]);
+        // The average ranks differ by (1/2, -1/2, 0). The shortcut gives 7/8.
+        let shortcut = 1.0 - 6.0 * 0.5 / (3.0 * (9.0 - 1.0));
+        assert_eq!(shortcut, 7.0 / 8.0);
+        // The centered dot product is 3/2, with squared norms 3/2 and 2.
+        let observed = spearman(&x, &y).unwrap();
+        assert_eq!(observed, 1.5 / 3.0_f64.sqrt());
+        assert_ne!(observed, shortcut);
+        assert_eq!(spearman(&[1., 2., 3.], &[1., 4., 9.]).unwrap(), 1.0);
+    }
+
     #[test]
     fn joins_by_id_and_uses_stereo_rms() {
         let (manifest, scores) = control();

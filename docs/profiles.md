@@ -91,3 +91,39 @@ explicitly unsupported. Missing intermediates and opaque wheel internals
 remain unmeasured. We treat changes in stride, endpoint or branch as
 discrete differences and investigate floating-point spread separately
 under [V10](https://github.com/turian/verifyzimtohrli/issues/17).
+
+## Which published predictions can we test directly?
+
+We take two examples from the [frozen predictions](publication/predictions.md)
+and run them through the [Rust study reader](../src/bin/odaq.rs). We chose
+these cases after seeing the implementations. The predictions predate that
+comparison. We keep the original reading and its [qualifications](publication/review.md)
+unchanged.
+
+**C4.3.** [Section 3.3](https://arxiv.org/pdf/2509.26133v1#page=3) describes
+an L2 option. On supplied distances 3 and 4 it gives 5. The [Google study
+protocol](odaq.md#what-we-measure) uses RMS, giving $\sqrt{12.5}$. An
+arithmetic mean gives 3.5. We check the raw channels in both orders and
+the RMS returned by the study reader. On any collection of stereo pairs,
+L2 and RMS differ by the same positive factor, so a rank correlation alone
+cannot tell them apart.
+
+In [Lean](../PaperChannels.lean) we use integers on a common scale.
+Four times the difference between squared RMS and squared mean is the
+squared channel difference. Duplicating one channel doubles the squared
+L2 norm and leaves RMS unchanged. We check the exact ordering of all
+three reductions for 3 and 4. These statements concern the arithmetic.
+They establish no link to compiled Rust, waveform reachability or a
+default command-line mode.
+
+**E1–E2.** For scores $[1,1,2]$ against $[1,2,3]$, the first two ranks
+tie. Substituting average ranks in the paper’s equation 2 gives $7/8$.
+The correlation of the average ranks gives $\sqrt{3}/2$. We check both
+the centered ranks and the study reader’s second result. With strictly
+increasing inputs both calculations give 1. The paper leaves tie handling
+unspecified.
+
+On a staged worker we run `cargo test --locked --offline --bin odaq`
+and `python3 -I -B scripts/check_axioms.py` after `lake build`. The
+[axiom audit](lean.md#how-we-audit-the-proof) checks the three channel
+claims separately from the alignment model.
