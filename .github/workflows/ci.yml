@@ -40,5 +40,5 @@ jobs:
           cargo run --locked --offline --bin synthetic -- check
           lean --version
           lake build
-          lake env lean -DwarningAsError=true VerifyZimtohrli.lean
+          python3 -I -B scripts/check_axioms.py
           git diff --exit-code -- Cargo.lock lake-manifest.json
