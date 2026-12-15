@@ -88,7 +88,7 @@ def diagnostic(log):
     return ", ".join(labels + types[-2:] + profiles[-1:]) or "no adapter traceback"
 
 
-def container(directory, build, fixtures=None):
+def container(directory, build, fixtures=None, *, odaq=None, manifest_sha256=None):
     # Only the host has a checkout. In the container this module lives at /adapter.
     root = HERE.parents[1]
     # Expose only inputs to the job, never the checkout's .git or host credentials.
@@ -131,6 +131,8 @@ def container(directory, build, fixtures=None):
             "-v",
             f"{fixtures}:/fixtures:ro",
         ]
+    if odaq:
+        command += ["-v", f"{odaq}:/odaq:ro"]
     command += [PINS["image"]]
     if build:
         command += ["bash", "/adapter/build.sh"]
@@ -138,6 +140,8 @@ def container(directory, build, fixtures=None):
         command += [PYTHON, "-I", "-B", "/adapter/observe.py"]
         if fixtures:
             command += ["/fixtures"]
+        elif odaq:
+            command += ["--odaq", manifest_sha256]
     return command
 
 
@@ -147,10 +151,18 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path, help="new stage, or an existing one with --replay")
     parser.add_argument("--replay", action="store_true", help="reuse the local image and stage")
-    parser.add_argument(
+    inputs = parser.add_mutually_exclusive_group()
+    inputs.add_argument(
         "--fixtures", type=Path, help="V06 JSON fixture directory for offline replay"
     )
+    inputs.add_argument("--odaq", type=Path, help="staged ODAQ v1 BSU manifest and PCM directory")
+    parser.add_argument("--manifest-sha256", help="independently pinned ODAQ manifest digest")
     args = parser.parse_args()
+    if args.odaq:
+        if not args.replay or not re.fullmatch(r"[0-9a-f]{64}", args.manifest_sha256 or ""):
+            parser.error("--odaq requires --replay and a lowercase --manifest-sha256")
+    elif args.manifest_sha256 is not None:
+        parser.error("--manifest-sha256 requires --odaq")
     root = args.directory.resolve()
     if not args.replay:
         stage(root)
@@ -167,9 +179,13 @@ if __name__ == "__main__":
             raise SystemExit(f"Native build failed at {step} ({detail}), see private build.log")
         print("Native build and alignment controls passed")
     cases = args.fixtures.resolve(strict=True) if args.fixtures else None
+    odaq = args.odaq.resolve(strict=True) if args.odaq else None
+    command = container(
+        root, build=False, fixtures=cases, odaq=odaq, manifest_sha256=args.manifest_sha256
+    )
     with (root / "observe.log").open("wb") as log:
         result = subprocess.run(
-            container(root, build=False, fixtures=cases),
+            command,
             stdout=subprocess.PIPE,
             stderr=log,
             check=False,
@@ -177,11 +193,17 @@ if __name__ == "__main__":
     if result.returncode:
         detail = diagnostic(root / "observe.log")
         raise SystemExit(f"Offline scoring failed ({detail}), see private observe.log")
-    output = root / ("fixtures.json" if cases else "smoke.json")
     report = json.loads(result.stdout)
+    if odaq:
+        output = root / "odaq.json"
+    else:
+        output = root / ("fixtures.json" if cases else "smoke.json")
+        print("V09 trace SHA-256", report["v09_sha256"])
     output.write_bytes(result.stdout)
-    print("V09 trace SHA-256", report["v09_sha256"])
     print(output.name, "SHA-256", hashlib.sha256(result.stdout).hexdigest())
+    if odaq:
+        print("google", len(report["rows"]), "stereo pairs measured")
+        raise SystemExit(0)
     for profile, evidence in report["profiles"].items():
         rows = evidence["rows"]
         scored = sum("distance" in row for row in rows)

@@ -1,0 +1,248 @@
+//! Google ODAQ v1 + BSU study replay. The independent manifest binds the
+//! provider's trial/file keys and listener means, not a count of unique sources.
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{collections::HashMap, env, fs, path::Path, process::ExitCode};
+use verifyzimtohrli::holdout::read_pinned;
+
+const VERSION: &str = "odaq-v1-bsu";
+const TRIALS: usize = 30;
+const PER_TRIAL: usize = 7;
+
+#[derive(Deserialize)]
+struct Manifest {
+    version: String,
+    sample_rate: u32,
+    pairs: Vec<Pair>,
+}
+
+#[derive(Deserialize)]
+struct Pair {
+    id: String,
+    reference_sha256: String,
+    estimate_sha256: String,
+    channels: u32,
+    samples_per_channel: u64,
+    mos: f64,
+    ratings: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Scores {
+    version: String,
+    manifest_sha256: String,
+    profile: String,
+    rows: Vec<Row>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Row {
+    id: String,
+    distances: [f64; 2],
+}
+
+// Midranks centered on (n+1)/2. Tied observations occupy [start, end).
+fn centered_ranks(values: &[f64]) -> Vec<f64> {
+    let mut order: Vec<_> = (0..values.len()).collect();
+    order.sort_unstable_by(|&i, &j| values[i].total_cmp(&values[j]));
+    let mut ranks = vec![0.0; values.len()];
+    let mut start = 0;
+    while start < order.len() {
+        let mut end = start + 1;
+        while end < order.len() && values[order[start]] == values[order[end]] {
+            end += 1;
+        }
+        for &i in &order[start..end] {
+            ranks[i] = ((start + end) as f64 - values.len() as f64) / 2.0;
+        }
+        start = end;
+    }
+    ranks
+}
+
+fn spearman(distances: &[f64], mos: &[f64]) -> Result<f64, String> {
+    let (mut xy, mut xx, mut yy) = (0.0, 0.0, 0.0);
+    for (x, y) in centered_ranks(distances).into_iter().zip(centered_ranks(mos)) {
+        xy += x * y;
+        xx += x * x;
+        yy += y * y;
+    }
+    if xx == 0.0 || yy == 0.0 {
+        return Err("Spearman is undefined for constant distances or MOS".into());
+    }
+    Ok(xy / (xx * yy).sqrt())
+}
+
+fn digest(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+}
+
+fn trial_id(id: &str) -> Option<&str> {
+    let (trial, file) = id.split_once('/')?;
+    let stem = file.strip_suffix(".wav")?;
+    let valid = |s: &str| {
+        !s.is_empty() && !s.starts_with('.')
+            && s.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+    };
+    (valid(trial) && valid(stem) && !stem.eq_ignore_ascii_case("reference")).then_some(trial)
+}
+
+fn evaluate(manifest: Manifest, pin: &str, scores: Scores) -> Result<Value, String> {
+    if manifest.version != VERSION || manifest.sample_rate != 48_000 || scores.version != VERSION
+        || scores.manifest_sha256 != pin || !matches!(scores.profile.as_str(), "torch" | "google")
+    {
+        return Err("wrong study, sample rate, manifest pin or scoring profile".into());
+    }
+    if manifest.pairs.len() != TRIALS * PER_TRIAL || scores.rows.len() != manifest.pairs.len() {
+        return Err("expected 210 manifest pairs and 210 score rows".into());
+    }
+    let mut by_id = HashMap::new();
+    for row in scores.rows {
+        let [a, b] = row.distances;
+        // Match Goohrli.NormalizedAudioDistance's binary64 accumulation and final square root.
+        let rms = ((a * a + b * b) / 2.0).sqrt();
+        if !rms.is_finite() || by_id.insert(row.id.clone(), rms).is_some() {
+            return Err(format!("{}: nonfinite RMS or duplicate score", row.id));
+        }
+    }
+
+    let mut trials = HashMap::new();
+    let mut distances = Vec::new();
+    let mut means = Vec::new();
+    for pair in &manifest.pairs {
+        let id = &pair.id;
+        let trial = trial_id(id).ok_or_else(|| format!("invalid trial/file ID {id}"))?;
+        if pair.channels != 2 || pair.samples_per_channel == 0 || pair.ratings != 42
+            || !(0.0..=100.0).contains(&pair.mos)
+            || !digest(&pair.reference_sha256) || !digest(&pair.estimate_sha256)
+        {
+            return Err(format!("{id}: invalid stereo metadata, digest or ratings"));
+        }
+        let (count, reference, samples) = trials.entry(trial)
+            .or_insert((0usize, &pair.reference_sha256, pair.samples_per_channel));
+        if *reference != &pair.reference_sha256 || *samples != pair.samples_per_channel {
+            return Err(format!("{id}: inconsistent trial reference or length"));
+        }
+        *count += 1;
+        distances.push(by_id.remove(id).ok_or_else(|| format!("{id}: missing score or duplicate pair"))?);
+        means.push(pair.mos);
+    }
+    if trials.len() != TRIALS || trials.values().any(|(n, _, _)| *n != PER_TRIAL) {
+        return Err("expected 30 trials with 7 non-reference files each".into());
+    }
+    let rho = spearman(&distances, &means)?;
+    Ok(json!({
+        "version": VERSION, "manifest_sha256": pin, "profile": scores.profile,
+        "trials": trials.len(), "pairs": distances.len(),
+        "spearman_signed": rho, "spearman_abs": rho.abs()
+    }))
+}
+
+fn run() -> Result<Value, String> {
+    let args: Vec<_> = env::args().skip(1).collect();
+    let [path, pin, scores] = args.as_slice() else {
+        return Err("usage: odaq STAGE/manifest.json MANIFEST_SHA256 SCORES.json".into());
+    };
+    let manifest = read_pinned(Path::new(path), pin)?;
+    let rows = fs::read(scores).map_err(|e| format!("{scores}: {e}"))?;
+    evaluate(
+        serde_json::from_slice(&manifest).map_err(|e| format!("{path}: {e}"))?,
+        pin,
+        serde_json::from_slice(&rows).map_err(|e| format!("{scores}: {e}"))?,
+    )
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(report) => {
+            println!("{report}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("ODAQ comparison failed: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ranks_ties_on_both_axes_and_rejects_zero_variance() {
+        let rho = spearman(&[1., 1., 2., 3.], &[4., 3., 3., 1.]).unwrap();
+        assert!((rho + 5.0 / 6.0).abs() < 1e-15);
+        assert!(spearman(&[0., 0.], &[1., 2.]).is_err());
+        assert!(spearman(&[1., 2.], &[0., 0.]).is_err());
+    }
+
+    fn control() -> (Manifest, Scores) {
+        let mut pairs = Vec::new();
+        let mut rows = Vec::new();
+        for i in 0..210 {
+            let id = format!("trial{}/file{}.wav", i / 7, i % 7);
+            pairs.push(Pair {
+                id: id.clone(), reference_sha256: "a".repeat(64),
+                estimate_sha256: format!("{i:064x}"), channels: 2,
+                samples_per_channel: 48000, ratings: 42,
+                mos: if i % 2 == 0 { 10. } else { 90. },
+            });
+            // The arithmetic mean reverses this ranking.
+            rows.push(Row { id, distances: if i % 2 == 0 { [0., 4.] } else { [2.5, 2.5] } });
+        }
+        rows.reverse();
+        (
+            Manifest { version: VERSION.into(), sample_rate: 48000, pairs },
+            Scores { version: VERSION.into(), manifest_sha256: "a".repeat(64), profile: "google".into(), rows },
+        )
+    }
+
+    #[test]
+    fn joins_by_id_and_uses_stereo_rms() {
+        let (manifest, scores) = control();
+        let report = evaluate(manifest, &"a".repeat(64), scores).unwrap();
+        assert_eq!(report["spearman_signed"], -1.0);
+        assert_eq!(report["spearman_abs"], 1.0);
+    }
+
+    #[test]
+    fn ranks_the_whole_study_once() {
+        let (mut manifest, mut scores) = control();
+        scores.rows.reverse();
+        for (i, (pair, row)) in manifest.pairs.iter_mut().zip(&mut scores.rows).enumerate() {
+            row.distances = [i as f64; 2];
+            pair.mos = (7 * (i / 7) + 6 - i % 7) as f64 / 3.0;
+        }
+        // Inside every trial the ranking reverses, but across trials it increases.
+        // Squared rank displacements sum to 112 per trial, with no ties.
+        let expected = 1.0 - 6.0 * 30.0 * 112.0 / (210.0 * (210.0 * 210.0 - 1.0));
+        let report = evaluate(manifest, &"a".repeat(64), scores).unwrap();
+        assert!((report["spearman_signed"].as_f64().unwrap() - expected).abs() < 1e-15);
+    }
+
+    #[test]
+    fn rejects_bad_keys_incomplete_trials_and_stale_or_invalid_scores() {
+        for fault in 0..9 {
+            let (mut manifest, mut scores) = control();
+            match fault {
+                0 => { scores.rows.pop(); }
+                1 => scores.rows[0].id = scores.rows[1].id.clone(),
+                2 => scores.rows[0].distances[0] = f64::NAN,
+                3 => scores.manifest_sha256 = "b".repeat(64),
+                4 => manifest.pairs[0].id = manifest.pairs[1].id.clone(),
+                5 => scores.rows[0].id = "unknown/file.wav".into(),
+                8 => manifest.pairs[0].ratings = 26,
+                _ => {
+                    let id = if fault == 6 { "extra/name.wav" } else { "trial0/reference.wav" };
+                    manifest.pairs[0].id = id.into();
+                    scores.rows[209].id = id.into();
+                }
+            }
+            assert!(evaluate(manifest, &"a".repeat(64), scores).is_err(), "fault {fault}");
+        }
+        assert!(serde_json::from_str::<Row>(r#"{"id":"bad","distances":[1]}"#).is_err());
+    }
+}
