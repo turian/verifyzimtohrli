@@ -13,7 +13,7 @@ and the [12 and 2 example](publication/walkthrough.md#can-we-turn-the-columns-in
 We chose these cases after reading the implementation. The paper describes
 bringing maxima 82% closer and leaves the coordinates and the allocation
 of that adjustment open. We test one linear reading against the
-[pinned Google helper](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L636-L657).
+[pinned Google helper](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L636-L658).
 
 For positive unequal peaks $H>L$, we predict gains $(L/H)^{0.58282842}$
 for the higher input and $(H/L)^{0.63102391}$ for the lower one. We
@@ -26,13 +26,32 @@ These are predictions for supplied one-frame, two-band spectrograms.
 | 12, 2 and the swapped pair | 4.223307, 6.195295 and the swapped outputs | The order reverses. The gap is about 1.972. Closing 82% of a linear gap leaves 1.8. |
 | 5, 5 with different peak bands | 5, 5 | Neither array changes. |
 | 10, 0 and the swapped pair | 10, 0 and the swapped outputs | The positive-peak guard excludes both orders. |
-| 0, 0 | 0, 0 | We expect no ratio or scaling call. |
+| 0, 0 | 0, 0 | We expect no scaling call. The source guard skips the ratio expressions. |
 | 10, 5 | 6.676536, 7.743319 | The second B bin moves from 1 to about 1.548664. |
 | 100, 1 | 6.828781, 18.283012 | Holding A fixed would already disagree on A. |
+| 1, 10 | 4.275864, 2.613194 | This pair distinguishes the rounding orders below. |
+
+For positive unequal peaks, we derive the signed fraction of the original
+log gap from the two snapshots, $r=\log(a'/b')/\log(a/b)$. Before rounding
+the gains and products, the two exponents give
+$r\approx 1-0.58282842-0.63102391\approx-0.214$. The correction spans
+about 121.4% of the original signed gap, so the peaks reverse order.
+Their absolute log gap shrinks by about 78.6%. Closing 82% without
+crossing would leave $r=+0.18$. We check $-1<r<-0.18$ for each such
+pair and compare the binary32 values exactly. The table rounds them
+for display.
 
 We capture both maxima before mutation and the actual arguments to
-`Spectrogram::rescale` in call order, B then A. We require no calls on
-the guarded cases. The pristine wrapper records each pair of snapshots
+[`Spectrogram::rescale`](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L459-L462)
+in call order, B then A. We require no calls on the guarded cases.
+The Google trace does not observe the peak divisions. We infer from
+the guard that two zero peaks bypass both ratios. We test the call
+observer by setting
+`V05_ZERO_GAIN=1` in a separate process. This inserts a unit-gain
+call on B only for the all-zero pair. We require the checker to reject
+that extra call even though all snapshots stay byte-identical.
+
+The pristine wrapper records each pair of snapshots
 in `alignment.peak_pairs` of the private native report. Each snapshot
 lists the two maxima, both A bins and both B bins, in that order.
 We require identical pristine and instrumented output.
@@ -42,15 +61,23 @@ We preserve the guard and hold A fixed. We multiply B by
 $(0.18b + 0.82a)/b$ for initial peaks $a,b$. The first difference must
 be the first B gain, about 5.1 in place of 3.097648. For the supplied
 B column (5, 1) we require (9.1, 1.82) to binary32 precision.
-An additive shift to the same peak would give (9.1, 5.1). We restore
-the two powers and require byte-identical output and trace. We infer
-neither waveform reachability nor behavior of the historical wheel.
+An additive shift to the same peak would give (9.1, 5.1).
+
+We repeat this control with `V05_FIXED_A=fma-a` and `fma-b`. The first
+fuses the multiplication of A with the addition. The second fuses B
+instead. We predict the intermediate binary64 gains using exact fractions
+of the binary64 constants and round only at the specified operations.
+For (100, 1) fusing A changes the gain by one binary64 step. For (1, 10)
+fusing B does so. We require all three orders to pass the same binary32
+gain to the scaling call and produce identical outputs on these inputs.
+We restore the two powers and require byte-identical output and trace.
+We infer neither waveform reachability nor behavior of the historical wheel.
 
 ## A three-frame witness
 
 We supply one band per frame. In [the fixture](../fixtures/alignment/supplied.json),
 A has values 0, 0, 8 and B has values 0, 0, 0. B's maximum is zero so
-[the scaling branch](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L636-L669)
+[the scaling branch](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L636-L658)
 leaves both arrays unchanged. We have no evidence that an analyzer can emit
 these particular arrays.
 
@@ -224,6 +251,7 @@ each private trace. Only the peak probe uses two bands.
 | sum | path index, running binary64 sum |
 | peaks | initial A and B maxima |
 | gain | actual binary32 multiplier, one row per scaling call |
+| fixed64 | binary64 gain before narrowing, logged after the call in the fixed-A controls only |
 
 We reconstruct incoming totals and nonlinear divisors from their native
 operands in the observer. The wrapper records the final similarities

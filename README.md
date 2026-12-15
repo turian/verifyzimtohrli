@@ -19,6 +19,35 @@ only as diagnostic controls. They contribute zero benchmark pairs. An
 and checks the inputs and loaded libraries. Use `make help` for the hosted
 checks. [The research guide](docs/omnibus.md) links the evidence and open work.
 
+## Profiling against Google CPU
+
+We [time the same stereo batch](docs/profiling.md) through Google’s C++
+binding with one and four CPU workers and through PyTorch on CUDA.
+We include transfers in the GPU timing and distinguish the portable SSE2
+build from one compiled for the worker’s CPU. These synthetic timings
+measure execution cost. We evaluate [numerical agreement](docs/controls.md)
+and [listening trials](docs/odaq.md) separately.
+
+| Measurement | Elapsed time | Audio seconds per second |
+| --- | ---: | ---: |
+| [Google README](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/README.md#L87), one 2.5 GHz core | Unspecified | ≈70 |
+| [Paper, Table 2](https://arxiv.org/pdf/2509.26133#page=4), Python, 10 s, i9-9900K | 1.01 s | 9.9 |
+| Our runs of Google C++, 2 s mono tones, one thread | 24.80–24.92 ms | 80.2–80.6 |
+| Google C++ on one pinned Xeon vCPU, portable / v3 / v4 | 27.83 / 20.37 / 25.74 ms | 71.9 / 98.2 / 77.7 |
+| Google Python binding, 10 s mono, one worker | 0.167 s | 59.8 |
+| Google Python binding, 14 × 8 s stereo, one / four workers | 3.645 / 1.098 s | 30.7 / 102.0 |
+| PyTorch on NVIDIA L4, same stereo batch | 85.279 s | 1.31 |
+
+We report warm wall-time medians. We compiled Google’s code for the worker
+CPU. The first two C++ runs and the Python single-pair tests exposed
+Intel family 6 model 85 and a 2.20 GHz snapshot. E2B exposed an Intel
+Xeon (family 6 model 106) reporting 2.60 GHz. We used separate static
+builds for its three [compiler targets](docs/profiling.md#the-same-workload-on-one-logical-cpu).
+The batch worker exposed four x86-64 virtual CPUs. Exact physical
+models and sustained clocks remain unknown. Across the batch, two of 28
+channel distances differed by at most 5.96 × 10⁻⁸. The published workloads
+and build settings are incomplete, so we cannot infer a speedup over either.
+
 ## Three sources, three questions
 
 | Source | What we can learn |
