@@ -3,6 +3,7 @@
 import hashlib
 import json
 import runpy
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -17,7 +18,8 @@ class DispatchTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(tmp.name) / "stage"
+        self.provenance = Path(tmp.name) / "source.json"
         self.library = self.root / "google_latest/_pyohrli.cpython-313-x86_64-linux-gnu.so"
         self.native = self.root / "native"
         obj = self.root / "source/build/temp.linux-x86_64-cpython-313/cpp/zimt/zimtohrli.o"
@@ -34,6 +36,10 @@ class DispatchTest(unittest.TestCase):
             payload = path.name.encode()
             path.write_bytes(payload)
             hashes[path.name] = hashlib.sha256(payload).hexdigest()
+        self.source = self.root / "source" / dispatch.SOURCE
+        self.provenance.write_text(
+            json.dumps({"google": {"files": {"cpp/zimt/zimtohrli.cc": hashes["zimtohrli.cc"]}}})
+        )
         self.receipt = {
             "version": "highway-dispatch-v1",
             "extension": "SSE2",
@@ -50,7 +56,42 @@ class DispatchTest(unittest.TestCase):
     def check(self):
         for name, values in (("built", self.built), ("dispatch", self.receipt)):
             (self.root / f"{name}.json").write_text(json.dumps(values))
-        dispatch.check_sealed(self.root)
+        dispatch.check_sealed(self.root, provenance=self.provenance)
+
+    def test_source_and_matching_receipt_substitution(self):
+        original = self.source.read_bytes()
+        self.source.write_bytes(original + b"// changed")
+        hashes = self.receipt["sha256"]
+        hashes[self.source.name] = hashlib.sha256(self.source.read_bytes()).hexdigest()
+        # Even a matching inventory placed in the writable stage is not an authority.
+        (self.root / "source.json").write_text(
+            json.dumps({"google": {"files": {"cpp/zimt/zimtohrli.cc": hashes["zimtohrli.cc"]}}})
+        )
+        with self.assertRaisesRegex(
+            ValueError, "google_latest: zimtohrli.cc differs from upstream"
+        ):
+            self.check()
+        self.source.write_bytes(original)
+        hashes[self.source.name] = hashlib.sha256(original).hexdigest()
+        self.check()
+
+    def test_replay_checks_checkout_pin_before_starting_container(self):
+        # This tiny stage has internally consistent receipts but no upstream code.
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", stage.__file__, self.root, "--replay"],
+            cwd=self.root,
+            check=False,
+            env={"PATH": ""},
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Retained build check failed", result.stderr)
+        self.assertIn("google_latest", result.stderr)
+        self.assertNotIn(str(self.root), result.stderr)
+        self.assertIn(
+            "zimtohrli.cc differs from upstream pin", (self.root / "observe.log").read_text()
+        )
 
     def test_one_field_substitutions_and_restoration(self):
         for path in self.paths:

@@ -1,7 +1,21 @@
 # Do native distances repeat in fresh processes?
 
 We compare two synthetic replays of the same staged binaries on one worker.
-We run each profile in its own Python process on each replay. After the
+We run each profile in its own Python process on each replay.
+
+## Offline controls and hosted observations
+
+We exercise the [receipt tests](../adapters/reference/test_repeat.py) with
+`python3 -I adapters/reference/test_repeat.py`. These offline controls include
+a signed-zero score change. They need only the standard library. The Python
+matrix checks portable parsing, and the system interpreter exercises the
+environment that actually reads the hosted receipts.
+
+The [hosted build](../adapters/reference/build.sh) separately checks
+[filter transitions and complete frame bytes](filter.md) and
+[alignment decisions](alignment.md) against the native implementation.
+
+After the
 [first fixture run](../adapters/reference/README.md#reproduce-on-a-linux-x86-64-build-worker),
 we preserve the receipt and start a second container.
 
@@ -16,6 +30,9 @@ python3 -I adapters/reference/repeat.py "$stage" "$RUNNER_TEMP/inputs"
 We use the trusted build and smoke records for the execution environment.
 We check pins, staged files, loaded paths, controls and both receipt headers.
 We reconstruct each channel hash from the [pinned inputs](synthetic.md).
+Before splitting channels we require the exact recipe, rate, normalized
+units, axis order, shape, valid lengths, origins and binary32 word encoding.
+A transposed singleton waveform has identical samples and still fails.
 We require all 154 ordered channels in each profile. Google must score all
 154. The challenge wheel must score 88 and explicitly exclude the remaining
 66 because we cannot guarantee an eight-frame NSIM window. We compare each
@@ -58,8 +75,11 @@ or reconstruct individual reference outputs.
 
 We compare the recorded digests on Linux x86-64 Actions workers with the
 [same build inputs](../adapters/reference/pins.json) and verified runtime
-metadata. The baseline identifies the worker class, with no recorded CPU
-model for the earlier jobs. We retain the current CPU model privately.
+metadata. We hash the exact bytes we decode for each run and the build
+configuration. We check that the sealed build used those settings and compare
+the configuration digest with the recorded pin. The earlier jobs recorded
+the worker class but omitted the CPU model. We retain the current CPU model
+privately.
 Identical hashes establish equality for these observations only.
 
 The private receipt records `cross_run.status`. A `MATCH` exits 0.

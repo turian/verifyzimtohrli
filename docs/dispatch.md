@@ -23,14 +23,23 @@ binaries untouched.
 
 At seal time we also recompute the hashes of `source/cpp/zimt/zimtohrli.cc`,
 the single `zimtohrli.o` in the setuptools build tree and its adjacent
-`zimtohrli.ii`. Only the dispatch receipt records these three hashes.
-The direct probe's separate preprocessing streams to the checker, so we
-retain its command and target but cannot rehash that stream.
+`zimtohrli.ii`. We compare all three with the dispatch receipt. For
+[`zimtohrli.cc`](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc)
+we also require the digest in the checkout's [source inventory](../provenance/source.json).
+The build mounts that inventory read-only. On each `stage.py --replay`
+we repeat these checks from the checkout before starting the scoring container.
+
+We have no independent upstream digests for locally compiled objects or the
+preprocessed file. The direct probe's separate preprocessing streams to the
+checker, so we retain its command and target but cannot rehash that stream.
+These checks do not authenticate a build from an untrusted worker.
 
 We run `python3 -I -B adapters/reference/test_dispatch.py` without downloads
 or a compiler. We independently substitute the five files, their recorded
 digests, the build's binary digests and the selected target, then restore
-each input. These small controls exercise the checker. We measure the actual
+each input. We also change the source and its receipt together. We require
+the independent pin to reject this substitution, then restore both and check
+again. These small controls exercise the checker. We measure the actual
 compiler inputs and link maps in the hosted build.
 
 We can repeat the digest and target comparisons on a retained stage with
