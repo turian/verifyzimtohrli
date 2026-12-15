@@ -21,6 +21,9 @@ jobs:
   smoke:
     name: Native reference smoke
     runs-on: ubuntu-24.04
+    env:
+      PRODUCER: ab993d7fcab82636fcd91c2506a2b3d87a6e8cda
+      LOCK: 44aa79f28ceae093f5d10318bb05586e2ddc165008da9fa206a26cb4bba02076
     timeout-minutes: ${{ inputs.full_odaq && 75 || 15 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -90,31 +93,25 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: turian/torchzimtohrli
-          ref: d0fabf4f609ef8d325a47cc6dd6e5201d790069b
+          ref: ${{ env.PRODUCER }}
           path: candidate
           persist-credentials: false
-      - name: Install the locked CPU package without editable imports
+      - name: Build and challenge the pinned development archives
         if: inputs.full_odaq || inputs.torch_controls
-        working-directory: candidate
         env:
           UV_PYTHON: 3.13.18
-        # Keep the pinned scorer's 14-day cutoff and CPU wheel source.
-        # The historical producer override hides these lockfile inputs.
-        run: |
-          echo "345b9f0befc642ba7237b7ecf8c64837363c9efce3d571b10ec223def58f46fa  uv.lock" | sha256sum --check -
-          uv lock --check
-          uv sync --locked --no-editable
+        run: bash scripts/stage_candidate.sh
       - name: Replay scalar and permuted CPU controls in three isolated processes
-        if: inputs.torch_controls
-        run: bash scripts/run_controls.sh batch-order
+        if: inputs.full_odaq || inputs.torch_controls
+        run: bash scripts/replay_candidate.sh "$RUNNER_TEMP/staged-archives" "$RUNNER_TEMP/match.json"
       - name: Recompute both CPU score digests and regression differences in Rust
-        if: inputs.torch_controls
+        if: inputs.full_odaq || inputs.torch_controls
         run: |
           cargo run --locked --offline --bin controls -- "$RUNNER_TEMP/zimt/fixtures.json" \
             "$RUNNER_TEMP/zimt/repeat.json" "$RUNNER_TEMP/candidate-controls-first.json" \
             "$RUNNER_TEMP/candidate-controls-second.json"
       - name: Recount the permuted batches against the scalar and native controls
-        if: inputs.torch_controls
+        if: inputs.full_odaq || inputs.torch_controls
         run: |
           cargo run --locked --offline --bin controls -- "$RUNNER_TEMP/zimt/fixtures.json" \
             "$RUNNER_TEMP/zimt/repeat.json" "$RUNNER_TEMP/candidate-controls-first.json" \
@@ -152,7 +149,9 @@ jobs:
           # Neither successful output nor an unexpected traceback goes to the job log.
           sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups \
             --no-new-privs env -i HOME="$HOME" PATH="$PATH" OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 \
-            candidate/.venv/bin/python -I candidate/benchmarks/odaq.py \
+            VIRTUAL_ENV="$RUNNER_TEMP/candidate-wheel" ZIMT_WHEEL_SHA256="$(jq -er .wheel_sha256 "$RUNNER_TEMP/match.json")" \
+            "$RUNNER_TEMP/candidate-wheel/bin/python" -IB "$RUNNER_TEMP/candidate-wheel/verify-wheel.py" \
+            candidate/benchmarks/odaq.py \
             "$RUNNER_TEMP/odaq" "$pin" "$RUNNER_TEMP/torch.json" \
             > "$RUNNER_TEMP/torch-stdout" 2> "$RUNNER_TEMP/torch-stderr" || {
               echo "Private Torch replay failed"
@@ -169,19 +168,8 @@ jobs:
             "$RUNNER_TEMP/odaq/manifest.json" "$pin" "$RUNNER_TEMP/zimt/odaq.json" \
             "$RUNNER_TEMP/torch.json" "$RUNNER_TEMP/odaq-worst.json"
       - name: Compare isolated CPU resonator controls with the native trace
-        if: inputs.torch_controls && !inputs.full_odaq
+        if: inputs.full_odaq || inputs.torch_controls
         run: bash scripts/run_controls.sh resonator
-      - name: Compare CPU resonator operands with the independent native trace
-        if: inputs.full_odaq
-        run: |
-          umask 077
-          sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups \
-            --no-new-privs env -i HOME="$HOME" PATH="$PATH" OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 \
-            candidate/.venv/bin/python -I candidate/tools/probe_resonator.py "$RUNNER_TEMP/zimt" \
-            --difference "$RUNNER_TEMP/resonator-difference.json" \
-            --energy-words "$RUNNER_TEMP/energy.json" > "$RUNNER_TEMP/resonator-observation.txt"
-          cargo run --quiet --locked --offline --bin controls -- check-energy \
-            "$RUNNER_TEMP/resonator-observation.txt"
       - name: Recount the private CPU energy words and reject changed evidence
         if: inputs.full_odaq || inputs.torch_controls
         run: |

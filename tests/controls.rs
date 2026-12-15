@@ -86,9 +86,9 @@ print(json.dumps([report, order]))
         "environment":{"machine":"x86_64","threads":1,"python":"3.13.18","torch":"2.14.1+cpu",
             "cpu_dispatch":"AVX2", "module_sha256":{
                 "__init__.py":"d61f10470ea3f1494bb8a7339da38991ad4f5788dc85eb36231e48c564419a0f",
-                "_alignment.py":"909fb2a0edb8cb3c1168d70e925fb0448741fbaf3845134546056e8fad0e1f99",
-                "_api.py":"c443a86c59cd61c6344441b40b0531e4ed88d448951aef8c14f8f17c706ece8e",
-                "_cuda_fused.py":"01ddad52d8889b51c7cc14e1fa1802688eb18671d24ab23a6af4323559dca0ab",
+                "_alignment.py":"a45fc629f64c9d65771a23aeb6a913cd3f0bb23f994d6c4e345659661cd564ba",
+                "_api.py":"dbea482b825f2c22c04764e63a30ef014e1747c3b82f40614aa729601808f3b4",
+                "_cuda_fused.py":"36f3b3ef07e48fe30c688b70395033704c41594243d780ed7e5e505f6cb440ec",
                 "_filterbank.py":"78265f3cf0a248a9ce5f7b8d3db97f7618effe261b976ec07abeaf9c7f44eb69",
                 "_inputs.py":"8e8423eed78624a911050bcaae1f7adc2e77a408980b2a6a819661bf8fdea9b5",
                 "_nsim.py":"bb4124e05221a0398df8bdf316a16a0beed4d2ef95c9576233291529f59790f2",
@@ -343,7 +343,7 @@ fn installed_check_reads_regular_python_files_without_importing_them() {
 #[test]
 #[ignore = "requires the pinned CPU installation"]
 fn challenge_installed_import_and_restore() {
-    let source = "candidate/.venv/lib/python3.13/site-packages/torchzimtohrli";
+    let source = std::env::var_os("ZIMT_CONTROL_MODULES").unwrap();
     let scratch = Scratch::new();
     for entry in fs::read_dir(source).unwrap() {
         let entry = entry.unwrap();

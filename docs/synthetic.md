@@ -20,10 +20,10 @@ to the [listening benchmark](odaq.md).
 We can run [Native references](../.github/workflows/reference.yml) with
 `torch_controls` enabled and `full_odaq` disabled. We rebuild the native
 observations and check their repeatability before staging the
-[pinned Torch package](https://github.com/turian/torchzimtohrli/tree/d0fabf4f609ef8d325a47cc6dd6e5201d790069b).
+[pinned Torch package](https://github.com/turian/torchzimtohrli/tree/ab993d7fcab82636fcd91c2506a2b3d87a6e8cda).
 We run the installed public scorer offline from the worker’s temporary
 directory. We pass the inventory and the observed native rows so the
-[reader](https://github.com/turian/torchzimtohrli/blob/d0fabf4f609ef8d325a47cc6dd6e5201d790069b/tools/replay_controls.py)
+[reader](https://github.com/turian/torchzimtohrli/blob/ab993d7fcab82636fcd91c2506a2b3d87a6e8cda/tools/replay_controls.py)
 must reproduce the native digest before comparing channel words.
 
 We report the number of different channel words and the candidate digest.
