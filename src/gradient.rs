@@ -161,6 +161,8 @@ pub struct Difference {
     /// Forward minus backward slope, both anchored at the original score.
     pub one_sided_gap: f64,
     pub projection: f64,
+    /// Predicted distance changes on the two rounded displacements, minus then plus.
+    pub projected_changes: [f64; 2],
     pub budget: f64,
 }
 
@@ -234,6 +236,14 @@ pub fn probe(
             .map(|(&v, (&l, &r))| f64::from(v) * (f64::from(r) - f64::from(l)))
             .sum::<f64>()
             / span;
+        // Rounding at x can give unequal displacements on the two sides.
+        let projected_changes = [&a, &b].map(|shifted| {
+            g.iter()
+                .zip(x)
+                .zip(shifted)
+                .map(|((&v, &base), &y)| f64::from(v) * (f64::from(y) - f64::from(base)))
+                .sum()
+        });
         differences.push(Difference {
             h,
             minus,
@@ -241,6 +251,7 @@ pub fn probe(
             slope,
             one_sided_gap,
             projection,
+            projected_changes,
             budget: 2.0 * EPS / f64::from(h) + 0.005 * slope.abs(),
         });
     }
