@@ -73,7 +73,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: turian/torchzimtohrli
-          ref: cb88cb09ea83e860e2965bc28b923a1b89082898
+          ref: 5bdb346a5f54fe7755ea9b7db76ae4a2011ac104
           path: observers
           sparse-checkout: tools/verification
           persist-credentials: false
@@ -135,6 +135,8 @@ jobs:
           cd "$RUNNER_TEMP"
           curl --proto '=https' -fsSL -o ODAQ.zip https://zenodo.org/api/records/10405774/files/ODAQ.zip/content
           curl --proto '=https' -fsSL -o BSU.zip https://zenodo.org/api/records/13377284/files/ODAQ_v1_BSU.zip/content
+          # Decoder and archive errors can contain private member names.
+          exec >stage.stdout 2>stage.stderr
           importer="$GITHUB_WORKSPACE/adapters/odaq/stage.py"
           python3 -I "$importer" --decoder-pin > decoder.sha256
           python3 -I "$importer" ODAQ.zip BSU.zip odaq --decoder-sha256 "$(cat decoder.sha256)" > manifest.sha256
@@ -142,20 +144,23 @@ jobs:
       - name: Check all full-length Google observations
         if: inputs.full_odaq || inputs.google_variation
         run: |
+          umask 077
+          exec 2>"$RUNNER_TEMP/google.stderr"
           pin=$(cat "$RUNNER_TEMP/manifest.sha256")
-          python3 -I adapters/reference/stage.py "$RUNNER_TEMP/zimt" --replay --odaq "$RUNNER_TEMP/odaq" --manifest-sha256 "$pin"
+          python3 -I adapters/reference/stage.py "$RUNNER_TEMP/zimt" --replay --odaq "$RUNNER_TEMP/odaq" --manifest-sha256 "$pin" >> "$RUNNER_TEMP/native-study.stdout"
           target/debug/odaq "$RUNNER_TEMP/odaq/manifest.json" "$pin" "$RUNNER_TEMP/zimt/odaq.json" > "$RUNNER_TEMP/google-summary.json"
       - name: Repeat the sealed reference and change only the static vector target
         if: inputs.google_variation
         run: |
           umask 077
+          exec 2>"$RUNNER_TEMP/variation.stderr"
           pin=$(cat "$RUNNER_TEMP/manifest.sha256")
           stage="$RUNNER_TEMP/zimt"
           cp "$stage/odaq.json" "$RUNNER_TEMP/first.json"
-          python3 -I adapters/reference/stage.py "$stage" --replay --odaq "$RUNNER_TEMP/odaq" --manifest-sha256 "$pin"
+          python3 -I adapters/reference/stage.py "$stage" --replay --odaq "$RUNNER_TEMP/odaq" --manifest-sha256 "$pin" >> "$RUNNER_TEMP/native-study.stdout"
           cmp -s "$RUNNER_TEMP/first.json" "$stage/odaq.json"
           echo "Identical Google SSE2 replay on 210 stereo trials"
-          target/debug/reference_ssse3 "$stage" "$RUNNER_TEMP/odaq" "$pin" "$RUNNER_TEMP/ssse3.json"
+          target/debug/reference_ssse3 "$stage" "$RUNNER_TEMP/odaq" "$pin" "$RUNNER_TEMP/ssse3.json" > "$RUNNER_TEMP/variation.stdout"
           target/debug/odaq variation "$RUNNER_TEMP/odaq/manifest.json" "$pin" "$stage/odaq.json" "$RUNNER_TEMP/ssse3.json"
       - name: Check the same full trials on CPU and cross-check both rank statistics
         if: inputs.full_odaq

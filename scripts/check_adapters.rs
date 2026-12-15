@@ -1,6 +1,7 @@
 //! Hosted checks for the Python adapters and installed CPU wheel.
 #[path = "../adapters/odaq/crosscheck.rs"]
 mod crosscheck;
+mod odaq_calls;
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -123,6 +124,7 @@ fn torch(root: &Path) -> Result {
         .arg(format!("VIRTUAL_ENV={}", venv.display()))
         .arg(format!("ZIMT_WHEEL_SHA256={wheel}"))
         .arg("ZIMT_ODAQ_DEVICE=cpu")
+        .arg("ZIMT_OBSERVE_CALLS=1")
         .arg(venv.join("bin/python"))
         .arg("-IB")
         .arg(venv.join("verify-wheel.py"))
@@ -132,6 +134,13 @@ fn torch(root: &Path) -> Result {
         .arg(&pending);
     silent(&mut replay, root)?;
 
+    // The launcher observed the calls. Independently check the operands
+    // and exact returned channels before accepting its pending predictions.
+    odaq_calls::check(
+        &root.join("odaq"),
+        &pending,
+        &root.join("torch.pending.calls.json"),
+    )?;
     let receipt = root.join("torch.pending.installed.json");
     let proof = digest(&receipt)?;
     let score = root.join("torch.json");

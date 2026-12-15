@@ -151,7 +151,17 @@ public call against the expected device and manifest-derived batch sizes.
 We require all 420 channels. A complete CPU forward copied to CUDA would
 expose CPU tensors at NSIM. These checks do not establish where opaque
 kernel internals execute. The synthetic controls use short CPU inputs and
-deliberately misplaced tensors. Actual CUDA execution remains unmeasured.
+deliberately misplaced tensors.
+
+With `ZIMT_OBSERVE_CALLS=1` we also keep a private `OUTPUT.calls.json`.
+We reconstruct the first-seen duration groups and batches of at most 14
+from the checked manifest. For each public call we check 48 kHz, binary32,
+the channel-major stereo sample digest for each estimate and reference,
+and both returned values against the row for that input. A swapped
+equal-length recording can pass a shape check and fail this comparison.
+We run this check before accepting the pending scores on the hosted
+worker. We disable the observation for timing. The observer and scorer
+share a process, so a match alone cannot establish isolation.
 
 We write the private `OUTPUT.installed.json` receipt after the checks.
 For offline replay we take the receipt and wheel digests from the reviewed
