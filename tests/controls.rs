@@ -343,7 +343,9 @@ fn installed_check_reads_regular_python_files_without_importing_them() {
 #[test]
 #[ignore = "requires the pinned CPU installation"]
 fn challenge_installed_import_and_restore() {
-    let source = "candidate/.venv/lib/python3.13/site-packages/torchzimtohrli";
+    let source = std::env::var_os("ZIMT_CONTROL_MODULES").unwrap_or_else(|| {
+        "candidate/.venv/lib/python3.13/site-packages/torchzimtohrli".into()
+    });
     let scratch = Scratch::new();
     for entry in fs::read_dir(source).unwrap() {
         let entry = entry.unwrap();

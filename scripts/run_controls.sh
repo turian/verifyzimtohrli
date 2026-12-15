@@ -11,6 +11,10 @@ esac
 cd "${GITHUB_WORKSPACE:?}"
 stage="${RUNNER_TEMP:?}/zimt"
 venv="$PWD/candidate/.venv"
+if [[ -n ${ZIMT_WHEEL_SHA256:-} ]]; then
+    [[ $ZIMT_WHEEL_SHA256 =~ ^[0-9a-f]{64}$ ]] || exit 2
+    venv="$RUNNER_TEMP/candidate-wheel"
+fi
 runtime=$(uv python dir --offline)
 image=$(jq -er '.image | select(test("@sha256:[0-9a-f]{64}$"))' adapters/reference/pins.json)
 
@@ -28,9 +32,13 @@ sandbox=(
     --mount "type=bind,src=$venv,dst=$venv,readonly"
 )
 
+if [[ -n ${ZIMT_WHEEL_SHA256:-} ]]; then
+    sandbox+=(-e "ZIMT_WHEEL_SHA256=$ZIMT_WHEEL_SHA256")
+fi
+
 # Read the installed source on the host without importing the package.
-cargo run --quiet --locked --offline --bin controls -- check-installed \
-    "$venv/lib/python3.13/site-packages/torchzimtohrli"
+modules="$venv/lib/python3.13/site-packages/torchzimtohrli"
+cargo run --quiet --locked --offline --bin controls -- check-installed "$modules"
 
 # The controls-only job also runs this auxiliary probe. It needs just
 # two native files. Keep its optional failure witness on the host.
@@ -46,7 +54,8 @@ if [[ ${1:-} == resonator ]]; then
         --mount "type=bind,src=$stage/smoke.json,dst=/stage/smoke.json,readonly" \
         --mount "type=bind,src=$stage/v07-v08.json,dst=/stage/v07-v08.json,readonly" \
         "$image" bash -euc '
-            "$VIRTUAL_ENV/bin/python" -I -B /probe.py /stage --difference /tmp/difference.json \
+            "$VIRTUAL_ENV/bin/python" -I -B ${ZIMT_WHEEL_SHA256:+"$VIRTUAL_ENV/verify-wheel.py"} \
+                /probe.py /stage --difference /tmp/difference.json \
                 --energy-words /tmp/energy.json > /tmp/summary || {
                 status=$?
                 if test -f /tmp/difference.json; then cat /tmp/difference.json; fi
@@ -111,7 +120,8 @@ for run in first second batched; do
                 test -r "$file"
                 if ( : >> "$file" ) 2>/dev/null; then exit 1; fi
             done
-            "$VIRTUAL_ENV/bin/python" -I -B /replay.py /inventory.json /inputs /tmp/result.json \
+            "$VIRTUAL_ENV/bin/python" -I -B ${ZIMT_WHEEL_SHA256:+"$VIRTUAL_ENV/verify-wheel.py"} \
+                /replay.py /inventory.json /inputs /tmp/result.json \
                 "$1" /native.json >/dev/null
             test -f /tmp/result.json && test ! -L /tmp/result.json || exit 1
             cat /tmp/result.json
@@ -135,4 +145,4 @@ if [[ ${1:-} == batch-order ]]; then
 fi
 
 # Exercise the production CLI on both scalar files before the normal recount.
-cargo test --locked --offline --test controls -- --ignored
+ZIMT_CONTROL_MODULES="$modules" cargo test --locked --offline --test controls -- --ignored
