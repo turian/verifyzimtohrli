@@ -1,4 +1,5 @@
 //! Shared validation for the full ODAQ study before reading any scores.
+use crate::compare::Budget;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 
@@ -70,4 +71,49 @@ pub fn validate_manifest(manifest: &Manifest) -> Result<(), String> {
         return Err("expected 30 trials with 7 non-reference files each".into());
     }
     Ok(())
+}
+
+// The v1 comparison envelope. Here we can check the score rules before
+// independently measured reference operands exist.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Policy {
+    version: u32,
+    id: String,
+    budgets: Vec<Budget>,
+}
+
+pub struct ScorePolicy {
+    pub id: String,
+    pub channel: Budget,
+    pub rms: Option<Budget>,
+}
+
+pub fn score_policy(raw: &[u8]) -> Result<ScorePolicy, &'static str> {
+    let p: Policy = serde_json::from_slice(raw).map_err(|_| "invalid score policy")?;
+    if p.version != 1 || p.id.trim().is_empty() {
+        return Err("invalid score policy version or ID");
+    }
+    let mut channel = None;
+    let mut reduced = None;
+    for b in p.budgets {
+        if b.units != "dimensionless"
+            || !b.absolute.is_finite()
+            || !b.relative.is_finite()
+            || b.absolute < 0.0
+            || b.relative < 0.0
+        {
+            return Err("invalid score units or allowance");
+        }
+        match b.field.as_str() {
+            "channel_distance" if channel.is_none() => channel = Some(b),
+            "distance" if reduced.is_none() => reduced = Some(b),
+            _ => return Err("unexpected or duplicate score rule"),
+        }
+    }
+    Ok(ScorePolicy {
+        id: p.id,
+        channel: channel.ok_or("missing channel_distance rule")?,
+        rms: reduced,
+    })
 }

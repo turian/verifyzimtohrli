@@ -93,7 +93,7 @@ fn private_comparison_aligns_channels_and_rejects_incomplete_or_misbound_inputs(
     );
 
     let policy = json!({"version": 1, "id": "fixture", "budgets": [
-        {"field": "distance", "units": "dimensionless", "absolute": 0., "relative": 0.},
+        {"field": "distance", "units": "dimensionless", "absolute": 0.5, "relative": 0.},
         {"field": "channel_distance", "units": "dimensionless", "absolute": 0.125, "relative": 0.5}
     ]}).to_string();
     let hash = format!("{:x}", Sha256::digest(policy.as_bytes()));
@@ -111,7 +111,13 @@ fn private_comparison_aligns_channels_and_rejects_incomplete_or_misbound_inputs(
     assert!(!failure.status.success() && failure.stdout.is_empty());
     assert!(String::from_utf8_lossy(&failure.stderr).contains("channels over budget: 1"));
     assert!(!locator.exists());
-    fs::write(root.join("cpu.json"), format!("{policy}\n")).unwrap();
+    let strict = policy.replacen(r#""absolute":0.5"#, r#""absolute":0.0"#, 1);
+    let strict_hash = format!("{:x}", Sha256::digest(strict.as_bytes()));
+    fs::write(root.join("cpu.json"), strict).unwrap();
+    edge["rows"][0]["distances"][1] = json!(0.25);
+    let failure = compare(&google, &edge, &pin, &["cpu.json", &strict_hash]);
+    assert!(String::from_utf8_lossy(&failure.stderr).contains("RMS over budget: 1"));
+    assert!(!locator.exists());
     assert!(!checked(&torch).status.success());
 
     for fault in 0..9 {

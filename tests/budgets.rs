@@ -51,11 +51,13 @@ fn a_replacement_policy_and_registration_cannot_supply_their_own_pin() {
         "policy_sha256": pin,
     });
     let cpu = decision(write(dir, "cpu.json", &policy));
+    let cpu_id = policy["id"].clone();
     policy["id"] = json!("analytical-grid-cuda-v1");
     let cuda = decision(write(dir, "cuda.json", &policy));
     let pairs: Vec<_> = (0..210).map(|i| json!({
         "id": format!("private-marker{}/file{}.wav", i / 7, i % 7),
-        "reference_sha256": "a".repeat(64), "estimate_sha256": format!("{i:064x}"),
+        "reference_sha256": format!("{:064x}", 1000 + (i / 7) % 22),
+        "estimate_sha256": format!("{:064x}", if i >= 154 && i % 7 < 2 { i - 154 } else { i }),
         "channels": 2, "samples_per_channel": 48_000, "ratings": 42, "mos": i % 100,
     })).collect();
     let mut manifest = json!({"version": "odaq-v1-bsu", "sample_rate": 48_000, "pairs": pairs});
@@ -80,6 +82,10 @@ fn a_replacement_policy_and_registration_cannot_supply_their_own_pin() {
     run(dir, &pin, Some("missing or changed score policy"));
     write(dir, "registration.json", &replacement);
     run(dir, &pin, Some("missing or changed registration"));
+    changed["id"] = cpu_id;
+    replacement["cuda_vs_google"]["policy_sha256"] = json!(write(dir, "cuda.json", &changed));
+    let reused_pin = write(dir, "registration.json", &replacement);
+    run(dir, &reused_pin, Some("different policies reuse an ID"));
     write(dir, "cuda.json", &policy);
 
     let mut wrong_build = registration.clone();
@@ -91,10 +97,18 @@ fn a_replacement_policy_and_registration_cannot_supply_their_own_pin() {
         draft.as_object_mut().unwrap().remove(device);
         let missing_pin = write(dir, "registration.json", &draft);
         run(dir, &missing_pin, Some("invalid registration"));
-        draft[device] = registration[device].clone();
-        draft[device]["status"] = json!("provisional");
-        let draft_pin = write(dir, "registration.json", &draft);
-        run(dir, &draft_pin, Some("missing approved device decision"));
+        for (field, value) in [
+            ("status", "provisional"),
+            ("environment", ""),
+            ("environment", " \t"),
+            ("justification", ""),
+            ("justification", " \t"),
+        ] {
+            draft[device] = registration[device].clone();
+            draft[device][field] = json!(value);
+            let draft_pin = write(dir, "registration.json", &draft);
+            run(dir, &draft_pin, Some("missing approved device decision"));
+        }
     }
     for (field, value, error) in [
         ("absolute", json!(-1), "invalid score units or allowance"),
@@ -108,15 +122,51 @@ fn a_replacement_policy_and_registration_cannot_supply_their_own_pin() {
         let bad_pin = write(dir, "registration.json", &replacement);
         run(dir, &bad_pin, Some(error));
     }
+    let channel = &policy["budgets"][0];
+    let mut distance = channel.clone();
+    distance["field"] = json!("distance");
+    for rules in [json!([channel, channel]), json!([channel, distance, distance])] {
+        let mut bad = policy.clone();
+        bad["budgets"] = rules;
+        replacement["cuda_vs_google"]["policy_sha256"] = json!(write(dir, "cuda.json", &bad));
+        let bad_pin = write(dir, "registration.json", &replacement);
+        run(dir, &bad_pin, Some("unexpected or duplicate score rule"));
+    }
     write(dir, "cuda.json", &policy);
     write(dir, "registration.json", &registration);
-    for file in ["grants.json", "variability"] {
+    for (file, field) in [
+        ("grants.json", "grants_sha256"),
+        ("variability", "variability_sha256"),
+    ] {
         let evidence = fs::read(dir.join(file)).unwrap();
         fs::remove_file(dir.join(file)).unwrap();
         run(dir, &pin, Some("missing or changed registration input"));
+        let blank = b" \t\n";
+        fs::write(dir.join(file), blank).unwrap();
+        let mut empty = registration.clone();
+        empty[field] = json!(hash(blank));
+        let empty_pin = write(dir, "registration.json", &empty);
+        run(dir, &empty_pin, Some("empty registration input"));
         fs::write(dir.join(file), evidence).unwrap();
+        write(dir, "registration.json", &registration);
     }
 
+    assert_eq!(baseline["distinct_pcm_references"], 22);
+    assert_eq!(baseline["distinct_pcm_pairs"], 194);
+    for (field, reason) in [
+        ("reference_sha256", "expected 22 distinct ODAQ PCM references"),
+        ("estimate_sha256", "expected 194 distinct ordered ODAQ PCM pairs"),
+    ] {
+        let mut wrong = manifest.clone();
+        for i in 154..161 {
+            wrong["pairs"][i][field] = json!("f".repeat(64));
+        }
+        let mut changed = registration.clone();
+        changed["manifest_sha256"] = json!(write(dir, "manifest.json", &wrong));
+        let bad_pin = write(dir, "registration.json", &changed);
+        run(dir, &bad_pin, Some(reason));
+    }
+    write(dir, "registration.json", &registration);
     let original = manifest["pairs"][0]["id"].clone();
     manifest["pairs"][0]["id"] = manifest["pairs"][1]["id"].clone();
     let mut duplicate = registration.clone();

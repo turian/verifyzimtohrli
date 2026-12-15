@@ -4,8 +4,8 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{env, path::Path, process::ExitCode};
-use verifyzimtohrli::{compare::Budget, holdout::read_pinned, odaq::validate_manifest};
+use std::{collections::HashSet, env, path::Path, process::ExitCode};
+use verifyzimtohrli::{holdout::read_pinned, odaq::{score_policy, validate_manifest}};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -29,16 +29,6 @@ struct Decision {
     policy_sha256: String,
 }
 
-// The v1 comparison envelope. Here we can check the score rules before
-// independently measured reference operands exist.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Policy {
-    version: u32,
-    id: String,
-    budgets: Vec<Budget>,
-}
-
 fn policy(dir: &Path, file: &str, decision: &Decision) -> Result<String, &'static str> {
     if decision.status != "approved"
         || decision.environment.trim().is_empty()
@@ -48,31 +38,7 @@ fn policy(dir: &Path, file: &str, decision: &Decision) -> Result<String, &'stati
     }
     let raw = read_pinned(&dir.join(file), &decision.policy_sha256)
         .map_err(|_| "missing or changed score policy")?;
-    let p: Policy = serde_json::from_slice(&raw).map_err(|_| "invalid score policy")?;
-    if p.version != 1 || p.id.trim().is_empty() {
-        return Err("invalid score policy version or ID");
-    }
-    let mut channel = false;
-    let mut reduced = false;
-    for b in p.budgets {
-        match b.field.as_str() {
-            "channel_distance" if !channel => channel = true,
-            "distance" if !reduced => reduced = true,
-            _ => return Err("unexpected or duplicate score rule"),
-        }
-        if b.units != "dimensionless"
-            || !b.absolute.is_finite()
-            || !b.relative.is_finite()
-            || b.absolute < 0.0
-            || b.relative < 0.0
-        {
-            return Err("invalid score units or allowance");
-        }
-    }
-    if !channel {
-        return Err("missing channel_distance rule");
-    }
-    Ok(p.id)
+    Ok(score_policy(&raw)?.id)
 }
 
 fn check(dir: &Path, pin: &str) -> Result<Value, &'static str> {
@@ -90,6 +56,18 @@ fn check(dir: &Path, pin: &str) -> Result<Value, &'static str> {
         .map_err(|_| "missing or changed ODAQ manifest")?;
     let manifest = serde_json::from_slice(&bytes).map_err(|_| "invalid ODAQ manifest")?;
     validate_manifest(&manifest).map_err(|_| "invalid ODAQ manifest")?;
+    let mut references = HashSet::new();
+    let mut pairs = HashSet::new();
+    for pair in &manifest.pairs {
+        references.insert(&pair.reference_sha256);
+        pairs.insert((&pair.reference_sha256, &pair.estimate_sha256));
+    }
+    if references.len() != 22 {
+        return Err("expected 22 distinct ODAQ PCM references");
+    }
+    if pairs.len() != 194 {
+        return Err("expected 194 distinct ordered ODAQ PCM pairs");
+    }
     for (name, hash) in [
         ("grants.json", &r.grants_sha256),
         ("variability", &r.variability_sha256),
@@ -108,6 +86,8 @@ fn check(dir: &Path, pin: &str) -> Result<Value, &'static str> {
     Ok(json!({
         "registration": "MATCH", "qualification": "UNMEASURED", "registration_sha256": pin,
         "manifest_sha256": r.manifest_sha256,
+        "distinct_pcm_references": references.len(),
+        "distinct_pcm_pairs": pairs.len(),
         "cpu_policy_sha256": r.cpu_vs_google.policy_sha256,
         "cuda_policy_sha256": r.cuda_vs_google.policy_sha256,
     }))
