@@ -7,6 +7,8 @@ products give the resonator input $u$ and the direct contribution $v$.
 Starting with $x=y=0$, the [resonator](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.h#L67-L81)
 updates $x'=ax+by+u$ and then $y'=y+x'$. We expect drive $x'+v$.
 
+We examine [the linear state transition and its rounding witness](resonator-stability.md) separately.
+
 ## Which observations would catch a change?
 
 We send the same 565 normalized binary32 samples to pristine Python,
@@ -69,6 +71,30 @@ have been computed. We therefore require both frames and the drive to
 remain identical, while the phasor check must detect a changed component.
 We restore the call and require identical frames and trace bytes.
 
+## Do the drive and weights predict both output frames?
+
+We check every [overlap weight](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.h#L268-L278)
+against the logistic window evaluated at sample centers in binary32 with
+`expf`. In a copy of the delayed impulse trace we swap the weights at
+samples 281 and 282. Both remain in range and the clock still restarts
+at 564. We require the comparison to fail at sample 281.
+
+We replay the [three complex accumulators](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L157-L181)
+in all 128 bands from the checked drive and independently derived phasors.
+Each accumulator decays before receiving the preceding accumulator's
+updated value. We inject the new drive into the first accumulator only
+after computing the other two. We split the third accumulator's squared
+magnitude between the current and pending frames with weights $w$ and $1-w$.
+
+We carry the pending energy across the full block and [flush](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.h#L288-L325)
+the last sample's pending contribution into the partial frame. We read the
+[noise slopes and multipliers](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L687-L725)
+from the pinned source. We add each band's noise floor, evaluate `logf`
+and multiply by the band's coefficient. Every resulting word must match
+the pristine output. For the delayed impulse we discard the carry in
+one replay. The first frame must still match and the second must differ.
+Restoring the carry must reproduce both frames.
+
 ## Reproduction and limits
 
 We follow the [offline reference build](../adapters/reference/README.md#reproduce-on-a-linux-x86-64-build-worker).
@@ -88,8 +114,14 @@ components bracket the call between samples 563 and 564. The control
 records the first differing field and band, both words and the frame hash.
 
 We record the three changed constructor words and their predictions in
-`phasors.constant_controls`. Per-update phasors, accumulator states, energy
-partitions, later boundaries, pair scaling and the opaque challenge extension
-remain unmeasured by this probe. [V07](https://github.com/turian/verifyzimtohrli/issues/5)
+`phasors.constant_controls`. Each case stores `observed_frames` from the
+pristine analyzer and `derived_energy` from the replay, both as two rows
+of 128 binary32 words in band order. We retain the first differing step,
+band and words in `carry_control`.
+
+The logarithm and rounding can hide an energy difference. We infer the
+intermediate accumulators and energy partitions from the replay. Direct
+native observations of those states, per-update phasors, later boundaries,
+pair scaling and the opaque challenge extension remain unavailable here. [V07](https://github.com/turian/verifyzimtohrli/issues/5)
 and [V08](https://github.com/turian/verifyzimtohrli/issues/16) track the
 remaining inputs and observations.
