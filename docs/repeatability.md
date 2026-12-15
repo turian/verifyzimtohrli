@@ -3,13 +3,15 @@
 We compare two synthetic replays of the same staged binaries on one worker.
 We run each profile in its own Python process on each replay.
 
-## Offline controls and hosted observations
+## Offline controls
 
 We exercise the [receipt tests](../adapters/reference/test_repeat.py) with
 `python3 -I adapters/reference/test_repeat.py`. These offline controls include
 a signed-zero score change. They need only the standard library. The Python
 matrix checks portable parsing, and the system interpreter exercises the
 environment that actually reads the hosted receipts.
+
+## Hosted procedure
 
 The [hosted build](../adapters/reference/build.sh) separately checks
 [filter transitions and complete frame bytes](filter.md) and
@@ -39,10 +41,16 @@ We require all 154 ordered channels in each profile. Google must score all
 profile only with its own previous run.
 
 We require bitwise equality of finite binary32 outputs, including zero signs.
-The private `repeat.json` records the input inventory and receipt hashes,
-first differing words, changed counts and maximum absolute and ULP differences
-with their locations. We count signed zeros as zero ULPs apart and flag a sign
-change separately through the bit comparison. Invalid evidence or any changed
+In the private `repeat.json` we record the inventory hash, the two receipt
+hashes, the first differing words, changed counts and maximum absolute and
+ULP differences with their locations. The `pins_sha256` field is the SHA-256
+of the exact [build configuration bytes](../adapters/reference/pins.json),
+including whitespace and the final newline. We check the parsed settings
+against the sealed build and use this digest to determine whether the
+historical baseline applies.
+
+We count signed zeros as zero ULPs apart and flag a sign change separately
+through the bit comparison. Invalid evidence or any changed
 word makes the command fail. We log counts, digests and the first affected channel.
 We keep individual distances and operands in the private receipts.
 
@@ -75,12 +83,11 @@ or reconstruct individual reference outputs.
 
 We compare the recorded digests on Linux x86-64 Actions workers with the
 [same build inputs](../adapters/reference/pins.json) and verified runtime
-metadata. We hash the exact bytes we decode for each run and the build
-configuration. We check that the sealed build used those settings and compare
-the configuration digest with the recorded pin. The earlier jobs recorded
-the worker class but omitted the CPU model. We retain the current CPU model
-privately.
-Identical hashes establish equality for these observations only.
+metadata. We require `pins_sha256` to match the [baseline pin](../adapters/reference/repeat.py)
+`7f12c0fd3b9bf14eaaae0ff978efc3b729d3a170fb9456ca1970e4314c42cc9e`.
+The earlier jobs recorded the worker class but omitted the CPU model.
+We retain the current CPU model privately. Identical hashes establish
+equality for these observations only.
 
 The private receipt records `cross_run.status`. A `MATCH` exits 0.
 A `MISMATCH` names the affected profiles and blocks the comparison with

@@ -81,6 +81,8 @@ python3 -I adapters/reference/stage.py "$NATIVE" --replay --odaq "$OUT/odaq" --m
 cargo run --locked --offline --bin odaq -- "$OUT/odaq/manifest.json" "$pin" "$NATIVE/odaq.json"
 ```
 
+## Hosted decoder controls
+
 In [hosted CI](../.github/workflows/reference.yml) we install the
 [Ubuntu 24.04 amd64 decoder](https://packages.ubuntu.com/noble/amd64/ffmpeg/download)
 from the authenticated package index at `7:6.1.1-3ubuntu5`. We verify the
@@ -88,6 +90,16 @@ package and executable SHA-256 before running the two-pass controls on
 every supported interpreter. We check which executable the importer
 will resolve. We clear supplementary groups in the offline scoring steps.
 The runtime library versions remain observations in the private receipt.
+
+We run the [offline controls](../adapters/odaq/test_stage.py) with
+`python3 -I -B adapters/odaq/test_stage.py`. With `GITHUB_ACTIONS=true`,
+a skipped decoder test fails the command. We verify that behavior by hiding
+FFmpeg from a separate test process. A local run without FFmpeg reports
+the skip. On a small float WAV, direct PCM16 conversion and conversion
+through FLAC must produce different samples. We check the staged bytes
+against the two-pass result. This diagnostic contributes zero study pairs.
+
+## Verify the decoder receipt
 
 We keep both pins outside the stage. We use the resolved FFmpeg executable
 for both passes. The decoder pin covers its SHA-256, the full `-version`
@@ -105,8 +117,6 @@ separate verification command repeats those checks against both supplied
 pins and exits silently on success. A different executable, dependency
 report, importer, Python version, manifest or receipt invalidates the
 check. We leave PCM verification to the two readers of the shared manifest.
-We run the [offline controls](../adapters/odaq/test_stage.py) with
-`python3 -I adapters/odaq/test_stage.py`.
 
 We freeze the manifest digest separately before handing the same read-only
 stage to the [installed Torch runner](https://github.com/turian/torchzimtohrli/blob/2c9413c9c4509fd9ac7cf3a4c2fdb70988a77c00/docs/benchmark.md#replay-googles-odaq-listening-test-pairs).
@@ -116,7 +126,6 @@ checks a pinned Torch checkout and the native reference on one ephemeral
 worker. We cross-check both correlations against SciPy and discard private
 results after the job. This is a development check. We qualify an exact
 wheel and evaluate numerical error separately.
-
 
 ## Compare the installed implementations
 
