@@ -74,21 +74,20 @@ fn private_comparison_aligns_channels_and_rejects_incomplete_or_misbound_inputs(
         fs::remove_file(&locator).unwrap();
         (report, private)
     };
-    let mut original = read(&torch);
-    let ranks = original.0.as_object_mut().unwrap().remove("ranks").unwrap();
+    let original = read(&torch);
     // 209 equal scores, of which 15 pairs are repeated PCM. One repeated
     // PCM pair has different scores. The Google and Torch partitions agree.
-    assert_eq!(ranks, json!({
+    let expected_ranks = json!({
         "same_pcm_pairs": 16, "google_tie_pcm_disagreements": 21722,
         "torch_tie_pcm_disagreements": 21722, "split_ties": 0, "new_ties": 0,
         "reversals": 0, "changed_midranks": 0,
         "spearman_delta": {"signed": 0., "absolute": 0.},
-    }));
+    });
     assert_eq!(
         original.0,
         json!({
             "pairs": 210, "channels": 420, "different_channels": 0, "different_rms": 0,
-            "max_abs_channel": 0.0, "max_abs_rms": 0.0,
+            "max_abs_channel": 0.0, "max_abs_rms": 0.0, "ranks": expected_ranks,
         })
     );
     assert_eq!(
