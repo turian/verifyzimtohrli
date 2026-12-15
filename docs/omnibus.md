@@ -22,7 +22,7 @@ behavior and unresolved ambiguities in the [V05 · profile ledger](https://githu
 | Would the comparison catch a wrong implementation? | [V13 · Independent checker](https://github.com/turian/verifyzimtohrli/issues/19) and [V14 · Mutation controls](https://github.com/turian/verifyzimtohrli/issues/20) |
 | Do the integrated results preserve channel semantics? | [V15 · Application replay](https://github.com/turian/verifyzimtohrli/issues/21) |
 | Which local derivatives did we check? | [V18 · Gradient protocol](https://github.com/turian/verifyzimtohrli/issues/8) |
-| What may we report for the release? | [V20 · Exact-wheel qualification](https://github.com/turian/verifyzimtohrli/issues/9) |
+| What may we report for the release? | [Prerelease runbook](release.md) and [V20 · Exact-wheel qualification](https://github.com/turian/verifyzimtohrli/issues/9) |
 
 ## Separate research work
 
