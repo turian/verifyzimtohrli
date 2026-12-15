@@ -1,7 +1,7 @@
 # Which public channel differs first?
 
 We use the [Rust recount](../src/bin/controls.rs) to check the
-[installed CPU scorer’s report](https://github.com/turian/torchzimtohrli/blob/2c9413c9c4509fd9ac7cf3a4c2fdb70988a77c00/tools/replay_controls.py).
+[installed CPU scorer’s report](https://github.com/turian/torchzimtohrli/blob/b1899b01faadcea336937f47dee7e74344257743/tools/replay_controls.py).
 We compare raw channel distances for [129 regression pairs](synthetic.md).
 These contribute zero pairs to the listening benchmark.
 
@@ -26,7 +26,7 @@ cargo run --locked --offline --bin controls -- check-installed \
   candidate/.venv/lib/python3.13/site-packages/torchzimtohrli
 ```
 
-We then start two fresh containers
+We then start three fresh scorer containers
 from the same digest-pinned `gcc:14.2.0-bookworm` image as the native
 stage. The interpreter, installed package and inputs are read-only. Each
 run has temporary storage, no network and no writable host mount.
@@ -36,6 +36,19 @@ writable. The host saves each receipt separately. The launcher records numeric C
 family and model. The changed user space, including glibc, prevents us
 from attributing a difference from [earlier Ubuntu runs](https://github.com/turian/verifyzimtohrli/issues/17#issuecomment-7729565718)
 to CPU family alone.
+
+We score every pair separately in two processes, then rotate the rows
+within each of 20 groups of identical shape in a third. We restore inventory
+order before comparing the 154 channel scores with both the scalar run and
+the native records. The second comparison uses the same reader with
+`candidate-controls-batched.json` in the last argument. For these controls
+we check exact replay on a fixed CPU. This sets no CPU-to-CUDA tolerance.
+
+The isolated filter probe starts from five native drives. We require its
+existing resonator checks and record 1,280 frame energies and 640 carry
+values in aggregate. We check coverage and the numeric fields before
+printing the counts and maximum absolute differences. We preserve
+signed-zero changes in the word counts. We set no energy threshold here.
 
 We can repeat the comparison offline on that worker.
 
@@ -57,7 +70,7 @@ digests and require the [observed Google digest](https://github.com/turian/verif
 We require matching Torch CPU dispatch labels from the x86 list in the
 [reader](../src/bin/controls.rs). We reject duplicate module names before
 hashing. We bind the host observation and both reported module maps to
-the [ten Python files](https://github.com/turian/torchzimtohrli/tree/2c9413c9c4509fd9ac7cf3a4c2fdb70988a77c00/src/torchzimtohrli)
+the [ten Python files](https://github.com/turian/torchzimtohrli/tree/b1899b01faadcea336937f47dee7e74344257743/src/torchzimtohrli)
 by hashing the compact JSON object of base names and lowercase file
 SHA-256 digests in sorted key order, without a trailing newline. We
 omit arbitrary environment strings from the public report.
@@ -93,17 +106,18 @@ scores. We run these with
 `cargo test --locked --offline --bin controls --test controls`.
 
 The launcher additionally runs `cargo test --locked --offline --test controls -- --ignored`
-after both fresh replays. On a scratch copy of the installation we add
+after all three fresh replays. On a scratch copy of the installation we add
 `metric.abi3.so` and `metric.pyc` separately. We require a blocked host
 check each time and the same successful digest after removing each file.
 
 The receipt test requires the real native digest and a successful recount.
-In a scratch copy of the second receipt we flip the low bit of the binary32
-distance for `first-1`, channel zero, leaving its comparison stale. We require exit 1, both predicted
+In a scratch copy of each scalar receipt in turn we flip the low bit of the
+binary32 distance for `first-1`, channel zero, leaving its comparison stale.
+We require exit 1, both predicted
 words at that channel, exactly one changed channel and a maximum of one
 ULP. Separately we invert just the reported digest agreement and require
-exit 1 with zero changed channels. In both cases the first report must
-still match. Restoring the original second file bytes must reproduce the
+exit 1 with zero changed channels. In both cases the unchanged report must
+still match. Restoring the original file bytes must reproduce the
 entire successful recount, including its file hashes.
 
 We rely on the workflow for process isolation, source selection and package

@@ -86,6 +86,22 @@ CAPTURE_BOUNDARY = (
 )
 
 
+LOUDNESS = "void LoudnessDb(float* channels) {"
+CAPTURE_ENERGY = LOUDNESS + """
+  std::cerr.write(reinterpret_cast<const char*>(channels),
+                  kNumRotators * sizeof(float));"""
+SWAP = "      std::swap(current_frame_energy_, pending_next_frame_energy_);"
+CAPTURE_CARRY = """
+      if (std::getenv("V07_DROP_CARRY")) {
+        std::fill(pending_next_frame_energy_.begin(),
+                  pending_next_frame_energy_.end(), 0.0f);
+      }
+      std::cerr.write(
+          reinterpret_cast<const char*>(pending_next_frame_energy_.data()),
+          kNumRotators * sizeof(float));
+""" + SWAP
+
+
 def digest(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -158,6 +174,8 @@ def instrument(source, target):
         (ORIGINAL, OBSERVED),
         (INITIAL, CAPTURE_INITIAL),
         (RENORMALIZE, CAPTURE_BOUNDARY),
+        (LOUDNESS, CAPTURE_ENERGY),
+        (SWAP, CAPTURE_CARRY),
     ]:
         if raw.count(old.encode()) != 1:
             raise ValueError("V07: missing or ambiguous observer site")
@@ -172,6 +190,7 @@ def run(executable, samples, *, split=False, fault=None):
     env = os.environ.copy()
     env.pop("V07_DROP_LINEAR", None)
     env.pop("V07_SKIP_RENORM", None)
+    env.pop("V07_DROP_CARRY", None)
     if fault:
         env[fault] = "1"
     result = subprocess.run(
@@ -181,15 +200,19 @@ def run(executable, samples, *, split=False, fault=None):
 
 
 def unpack(np, raw):
-    # Constructor, 564 drive rows, one renormalization, final drive row.
+    # After 564 drive rows we see the first emission, its carry and the
+    # phasors bracketing renormalization. One drive and the tail emission follow.
     init_end = 8 * BANDS * 4
     start = init_end + BLOCK * len(FIELDS) * 4
-    end = start + 4 * BANDS * 4
-    if len(raw) != end + len(FIELDS) * 4:
+    end = start + 6 * BANDS * 4
+    tail = end + len(FIELDS) * 4
+    if len(raw) != tail + BANDS * 4:
         raise ValueError("V07: incomplete or extra rotator observations")
     init = np.frombuffer(raw[:init_end], "<f4").reshape(BANDS, 8)
-    boundary = np.frombuffer(raw[start:end], "<f4").reshape(4, BANDS)
-    return raw[init_end:start] + raw[end:], np.vstack((init.T, boundary))
+    block = np.frombuffer(raw[start:end], "<f4").reshape(6, BANDS)
+    state = np.vstack((init.T, block[2:]))
+    energies = np.vstack((block[0], np.frombuffer(raw[tail:], "<f4")))
+    return raw[init_end:start] + raw[end:tail], state, energies, block[1]
 
 
 def libm_f32(np, function, values):
@@ -347,6 +370,8 @@ def loudness_parameters(np, source):
 def replay_energy(np, drive, weights, phasors, *, drop_carry=False):
     # One full block and a one-sample tail. Keep the three complex states
     # separate so the new drive cannot affect this sample's squared magnitude.
+    if len(drive) != BLOCK + 1:
+        raise ValueError("V07: operand drive: expected one block and one tail sample")
     first, second, third = np.zeros((3, 2, BANDS), dtype="<f4")
     energy = np.zeros((3, BANDS), dtype="<f4")
     decay = phasors["decay"]
@@ -366,15 +391,20 @@ def replay_energy(np, drive, weights, phasors, *, drop_carry=False):
             re, im = phasors["after_re"], phasors["after_im"]
             if drop_carry:
                 energy[1].fill(0)
+            carry = energy[1].copy()
         else:
             re, im = c * re - s * im, c * im + s * re
     energy[1] += energy[2]  # Flush merges pending energy into the partial frame.
-    return energy[:2]
+    return energy[:2], carry
 
 
 def frame_error(np, frames, energy, parameters):
     noise, multiplier = parameters
     predicted = libm_f32(np, "logf", energy + noise) * multiplier
+    return word_error(np, frames, predicted)
+
+
+def word_error(np, frames, predicted):
     bad = np.argwhere(frames.view("<u4") != predicted.view("<u4"))
     if bad.size:
         step, band = map(int, bad[0])
@@ -404,7 +434,7 @@ def check_tail_reset(np, signal, rows, silence_tail, kernels, prediction, energy
     x, drive, weight = map(FIELDS.index, ("x_before", "drive", "weight"))
     if altered[BLOCK, drive] == rows[BLOCK, drive]:
         raise ValueError("V07: operand drive: reset did not alter the tail")
-    replay = replay_energy(np, altered[:, drive], altered[:, weight], prediction)
+    replay, _ = replay_energy(np, altered[:, drive], altered[:, weight], prediction)
     if replay.tobytes() != energy.tobytes():
         raise ValueError("V07: operand drive: final drive leaked into energy")
     try:
@@ -489,7 +519,7 @@ def check(target):
     parameters = loudness_parameters(np, Path("cpp/zimt/zimtohrli.cc").read_bytes())
     model = pyohrli.Pyohrli()
     cases = []
-    carry_control = reset_control = None
+    carry_control = reset_control = native_carry_control = None
     control = phasors = renorm_control = constant_controls = None
     for name, index, gain in [
         ("silence", 0, 0),
@@ -509,7 +539,7 @@ def check(target):
         observed, raw = run("observed", samples)
         require_frames(f"{name} pristine", pristine, expected)
         require_frames(f"{name} observed", observed, expected)
-        drive, state = unpack(np, raw)
+        drive, state, observed_energy, observed_carry = unpack(np, raw)
         rows = validate(np, name, signal, drive, kernels)
         if name == "silence":
             check_signed_zero(np, signal, rows, kernels, frames)
@@ -529,7 +559,11 @@ def check(target):
             rows[:, FIELDS.index("weight")],
             prediction,
         )
-        energy = replay_energy(*inputs)
+        energy, carry = replay_energy(*inputs)
+        if error := word_error(np, observed_energy, energy):
+            raise ValueError(f"V07: operand frames: {name} energy mismatch: {error}")
+        if error := word_error(np, observed_carry[None], carry[None]):
+            raise ValueError(f"V07: operand frames: {name} carry mismatch: {error}")
         if error := frame_error(np, frames, energy, parameters):
             raise ValueError(f"V07: operand frames: {name} replay mismatch: {error}")
         split, split_raw = run("observed", samples, split=True)
@@ -560,17 +594,44 @@ def check(target):
             reset_control = check_tail_reset(
                 np, signal, rows, silence_tail, kernels, prediction, energy
             )
-            dropped = replay_energy(*inputs, drop_carry=True)
+            dropped, cleared = replay_energy(*inputs, drop_carry=True)
             error = frame_error(np, frames, dropped, parameters)
             if not error or error["step"] != 1:
                 raise ValueError(
                     "V07: operand frames: missing carry was not isolated to the tail"
                 )
             carry_control = {"case": name, "fault": "drop_carry", **error}
-            if frame_error(np, frames, replay_energy(*inputs), parameters):
+            if frame_error(np, frames, replay_energy(*inputs)[0], parameters):
                 raise ValueError("V07: operand frames: failed to restore carry")
+            lost, lost_raw = run("observed", samples, fault="V07_DROP_CARRY")
+            lost_drive, lost_state, lost_energy, lost_carry = unpack(np, lost_raw)
+            lost_frames = np.frombuffer(lost, "<f4").reshape(frames.shape)
+            mismatch = word_error(np, lost_carry[None], carry[None])
+            changed_energy = word_error(np, lost_energy, energy)
+            if (
+                not mismatch
+                or mismatch["band"] != 0
+                or not changed_energy
+                or changed_energy["step"] != 1
+                or lost_drive != drive
+                or lost_state.tobytes() != state.tobytes()
+                or lost_carry.tobytes() != cleared.tobytes()
+                or lost_energy.tobytes() != dropped.tobytes()
+                or frame_error(np, lost_frames, dropped, parameters)
+            ):
+                raise ValueError("V07: operand frames: unexpected native carry effect")
+            native_carry_control = {
+                "case": name,
+                "fault": "drop_carry",
+                "field": "observed_carry",
+                "energy": changed_energy,
+                "altered_frames_sha256": digest(lost),
+                **mismatch,
+            }
+            if run("observed", samples) != (expected, raw):
+                raise ValueError("V07: operand frames: failed to restore native carry")
             altered, altered_raw = run("observed", samples, fault="V07_DROP_LINEAR")
-            altered_drive, _ = unpack(np, altered_raw)
+            altered_drive, *_ = unpack(np, altered_raw)
             if altered == expected or len(altered) != len(expected):
                 raise ValueError(
                     "V07: perturbation did not change the completed frames"
@@ -593,9 +654,11 @@ def check(target):
                 "altered_frames_sha256": digest(altered),
             }
             skipped, skipped_raw = run("observed", samples, fault="V07_SKIP_RENORM")
-            same_drive, mutant = unpack(np, skipped_raw)
+            same_drive, mutant, same_energy, same_carry = unpack(np, skipped_raw)
             if (
                 skipped != expected
+                or same_energy.tobytes() != observed_energy.tobytes()
+                or same_carry.tobytes() != observed_carry.tobytes()
                 or same_drive != drive
                 or mutant[:-2].tobytes() != state[:-2].tobytes()
                 or mutant[-2:].tobytes() != state[-4:-2].tobytes()
@@ -622,6 +685,8 @@ def check(target):
                 "frames_sha256": digest(expected),
                 "observed_frames": words(frames),
                 "derived_energy": words(energy),
+                "observed_energy": words(observed_energy),
+                "observed_carry": words(observed_carry[None])[0],
                 "rows": [
                     [i, *[f"{word:08x}" for word in row[1:]]]
                     for i, row in enumerate(rows.view("<u4"))
@@ -640,6 +705,7 @@ def check(target):
                 "cxxflags": os.environ["CXXFLAGS"],
                 "control": control,
                 "carry_control": carry_control,
+                "native_carry_control": native_carry_control,
                 "reset_control": reset_control,
                 "phasors": {
                     "after_samples": BLOCK,

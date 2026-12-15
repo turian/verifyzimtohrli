@@ -36,16 +36,19 @@ if [[ ${1:-} == resonator ]]; then
         --mount "type=bind,src=$stage/smoke.json,dst=/stage/smoke.json,readonly" \
         --mount "type=bind,src=$stage/v07-v08.json,dst=/stage/v07-v08.json,readonly" \
         "$image" bash -euc '
-            "$VIRTUAL_ENV/bin/python" -I -B /probe.py /stage --difference /tmp/difference.json >/dev/null || {
+            "$VIRTUAL_ENV/bin/python" -I -B /probe.py /stage --difference /tmp/difference.json > /tmp/summary || {
                 status=$?
                 if test -f /tmp/difference.json; then cat /tmp/difference.json; fi
                 exit "$status"
             }
-        ' 2>/dev/null > "$RUNNER_TEMP/resonator-difference.json" || {
+            cat /tmp/summary
+        ' 2>/dev/null > "$RUNNER_TEMP/resonator-observation.txt" || {
             status=$?
             echo "Isolated CPU resonator probe failed ($status)" >&2
             exit "$status"
         }
+    cargo run --quiet --locked --offline --bin controls -- check-energy \
+        "$RUNNER_TEMP/resonator-observation.txt"
     echo "CPU resonator probe exited successfully"
     exit 0
 fi
@@ -61,8 +64,10 @@ LC_ALL=C awk -F: '
     }
 ' /proc/cpuinfo
 
-for run in first second; do
-    # Test the actual mounts before both replays. Opening for append must
+for run in first second batched; do
+    flag=--native
+    if [[ $run == batched ]]; then flag=--native-batches; fi
+    # Check the actual mounts before each replay. Opening for append must
     # fail even for files the runner owns. Creating a scratch file must work.
     "${sandbox[@]}" \
         --mount "type=bind,src=$PWD/candidate/tools/replay_controls.py,dst=/replay.py,readonly" \
@@ -76,10 +81,10 @@ for run in first second; do
                 if ( : >> "$file" ) 2>/dev/null; then exit 1; fi
             done
             "$VIRTUAL_ENV/bin/python" -I -B /replay.py /inventory.json /inputs /tmp/result.json \
-                --native /native.json >/dev/null
+                "$1" /native.json >/dev/null
             test -f /tmp/result.json && test ! -L /tmp/result.json || exit 1
             cat /tmp/result.json
-        ' 2>/dev/null > "$RUNNER_TEMP/candidate-controls-$run.json" || {
+        ' replay "$flag" 2>/dev/null > "$RUNNER_TEMP/candidate-controls-$run.json" || {
             echo "BLOCKED isolated CPU replay ($run)" >&2
             exit 2
         }

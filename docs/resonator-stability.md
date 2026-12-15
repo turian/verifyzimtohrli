@@ -99,8 +99,40 @@ $$
 \|e_{n+1}\|_Q\le r\|e_n\|_Q+|\eta_n|+\sqrt{-b}\,|\zeta_n|.
 $$
 
-We leave open the uniform bounds on these residuals over reachable
-rounded states, including subnormals and contraction of multiply-adds.
+### A bound for separate binary32 operations
+
+We start both trajectories at zero and supply the same binary32 inputs
+with $|u_n|\le U$. We assume round-to-nearest, ties to even, gradual
+underflow and separate products and sums. For the stored stable coefficients
+the [rational check](../scripts/resonator.py) verifies
+$\sqrt a\le c=197/200$ and $\sqrt{-b}\le g=3/20$. Inside
+$\|s\|_Q\le 9$, the coordinate bounds above give $|x|\le10$ and $|y|\le61$.
+
+For an exact operand result of magnitude at most $t<2^{127}$, half the
+binary32 spacing gives the conservative rounding bound
+$E(t)=2^{-24}t+2^{-150}$. The second term covers subnormals.
+We check the range before applying this bound. With $P=10a-61b$,
+we accumulate the two product errors, then the errors in their sum and
+the addition of the input. The last addition uses the rounded first state.
+
+$$
+\begin{aligned}
+p &= E(10a)+E(-61b), & q &= p+E(P+p),\\
+H &= q+E(P+q+U), & Z &= E(61+P+U+H).
+\end{aligned}
+$$
+
+Thus $|\eta_n|\le H$ and $|\zeta_n|\le Z$. With $L=H+gZ$ we check
+$9c+U+L\le9$, closing the induction on the rounded state. Summing the
+geometric error bound gives $\|e_n\|_Q\le L/(1-c)<1/5000$ for every
+step. This is a bound in the stated norm, with no distance tolerance.
+In the [control](../tests/resonator.rs) we replace $U$ by $9(1-c)$.
+The real enclosure still fits exactly, but the positive rounding term
+invalidates this certificate. Restoring $U$ restores the bound.
+
+We have not shown that a rounded SIMD dot product always delivers
+$|u_n|\le U$. Fused operations and flushing subnormals to zero remain
+outside this calculation.
 We have no Lean proof or axiom audit for this study. The missing formal
 step is to derive the norm inequality for the forced transition from
 positive definiteness and the quadratic identity, then iterate it over

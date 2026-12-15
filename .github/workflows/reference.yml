@@ -90,17 +90,20 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: turian/torchzimtohrli
-          ref: 2c9413c9c4509fd9ac7cf3a4c2fdb70988a77c00
+          ref: b1899b01faadcea336937f47dee7e74344257743
           path: candidate
           persist-credentials: false
       - name: Install the locked CPU package without editable imports
         if: inputs.full_odaq || inputs.torch_controls
         working-directory: candidate
         env:
-          UV_CONFIG_FILE: ${{ github.workspace }}/.github/producer-uv.toml
           UV_PYTHON: 3.13.18
-        run: uv sync --locked --no-editable
-      - name: Replay all ordered CPU controls in two isolated processes
+        # Keep the pinned scorer's 14-day cutoff and CPU wheel source.
+        # The historical producer override hides these lockfile inputs.
+        run: |
+          uv lock --check
+          uv sync --locked --no-editable
+      - name: Replay scalar and permuted CPU controls in three isolated processes
         if: inputs.torch_controls
         run: bash scripts/run_controls.sh
       - name: Recompute both CPU score digests and regression differences in Rust
@@ -109,6 +112,12 @@ jobs:
           cargo run --locked --offline --bin controls -- "$RUNNER_TEMP/zimt/fixtures.json" \
             "$RUNNER_TEMP/zimt/repeat.json" "$RUNNER_TEMP/candidate-controls-first.json" \
             "$RUNNER_TEMP/candidate-controls-second.json"
+      - name: Recount the permuted batches against the scalar and native controls
+        if: inputs.torch_controls
+        run: |
+          cargo run --locked --offline --bin controls -- "$RUNNER_TEMP/zimt/fixtures.json" \
+            "$RUNNER_TEMP/zimt/repeat.json" "$RUNNER_TEMP/candidate-controls-first.json" \
+            "$RUNNER_TEMP/candidate-controls-batched.json"
       - name: Stage both original archives on this worker only
         if: inputs.full_odaq
         run: |
