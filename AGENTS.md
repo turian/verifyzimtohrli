@@ -17,6 +17,7 @@
 
 ## Development and review
 
+- **DO: Match release versions within each pair.** Use the same release version for the PyTorch package and its companion verifier.
 - **DO: Name the authority for each claim.** Freeze the publication reading before comparing
   it with source observations. Keep the reference revision, input hashes and configuration
   with each result. Generate expected values independently of the candidate.
