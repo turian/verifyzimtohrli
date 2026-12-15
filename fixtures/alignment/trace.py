@@ -8,6 +8,7 @@ import struct
 import subprocess
 import sys
 from decimal import Decimal
+from fractions import Fraction
 from pathlib import Path
 
 PIN = "83ece07c8702ca7a0fe9f645a46a4d86953a107d91812eb52183a277299a698d"
@@ -35,10 +36,20 @@ void V09Trace(const char* tag, Values... values) {
 }""")
     after("const double max_b = spectrogram_b.max();", """
   const bool peak_pair = spectrogram_a.num_steps == 1 && spectrogram_a.num_dims == 2;
-  if (peak_pair) V09Trace("peaks", max_a, max_b);""")
+  if (peak_pair) V09Trace("peaks", max_a, max_b);
+  if (peak_pair && max_a == 0 && max_b == 0 && std::getenv("V05_ZERO_GAIN")) {
+    spectrogram_b.rescale(1.0f);
+  }""")
     after("if (max_a != max_b && max_a > 0.0 && max_b > 0.0) {", """
-    if (peak_pair && std::getenv("V05_FIXED_A") != nullptr) {
-      spectrogram_b.rescale((0.18 * max_b + 0.82 * max_a) / max_b);
+    if (const char* order = std::getenv("V05_FIXED_A"); peak_pair && order) {
+      double sum = 0.18 * max_b + 0.82 * max_a;
+      if (std::strcmp(order, "fma-a") == 0)
+        sum = std::fma(0.82, max_a, 0.18 * max_b);
+      if (std::strcmp(order, "fma-b") == 0)
+        sum = std::fma(0.18, max_b, 0.82 * max_a);
+      const double gain = sum / max_b;
+      spectrogram_b.rescale(gain);
+      V09Trace("fixed64", gain);
       return;
     }""")
     after("void Spectrogram::rescale(float f) {", """
@@ -279,12 +290,12 @@ def validate(rows, *, zero_only=False, floor_only=False):
     return supplied, first, second
 
 
-def probe(case, *, binary="/tmp/observed", mutation=None):
+def probe(case, *, binary="/tmp/observed", mutation=None, value="1"):
     env = os.environ.copy()
-    for flag in ("V09_LAST_TIE", "V09_NO_FLOOR", "V05_FIXED_A"):
+    for flag in ("V09_LAST_TIE", "V09_NO_FLOOR", "V05_FIXED_A", "V05_ZERO_GAIN"):
         env.pop(flag, None)
     if mutation:
-        env[mutation] = "1"
+        env[mutation] = value
     return subprocess.run([binary, case], env=env, capture_output=True, check=True)
 
 
@@ -333,12 +344,24 @@ def binary32(value):
     return struct.unpack("<f", struct.pack("<f", value))[0]
 
 
-def peak_predictions(*, fixed_a=False):
+def fixed_gain64(a, b, order):
+    # Represent the binary64 literals exactly. In a fused operation only
+    # the other product rounds before we round the sum.
+    x, y = Fraction(0.82) * a, Fraction(0.18) * b
+    if order != "fma-a":
+        x = Fraction(float(x))
+    if order != "fma-b":
+        y = Fraction(float(y))
+    return float(x + y) / b
+
+
+def peak_predictions(*, fixed_a=False, order="1"):
     # Use independent decimal powers, then round the gain and each product
     # separately to binary32. The second column exposes changes below the peak.
     inputs = (
         (1, 12, 2, 1), (2, 1, 1, 12), (5, 1, 1, 5), (10, 1, 0, 0),
         (0, 0, 10, 1), (0, 0, 0, 0), (10, 1, 5, 1), (100, 1, 1, 1),
+        (1, 1, 10, 1),
     )
 
     def gain(own, other):
@@ -353,7 +376,7 @@ def peak_predictions(*, fixed_a=False):
         if a != b and min(a, b) > 0:
             if fixed_a:
                 gb = binary32((18 * b + 82 * a) / (100 * b))
-                events.append(["gain", gb])
+                events.extend((["gain", gb], ["fixed64", fixed_gain64(a, b, order)]))
             else:
                 ga, gb = gain(a, b), gain(b, a)
                 events.extend((["gain", gb], ["gain", ga]))
@@ -363,8 +386,8 @@ def peak_predictions(*, fixed_a=False):
     return pairs, events
 
 
-def peak_mismatch(pairs, events, *, fixed_a=False):
-    expected, trace = peak_predictions(fixed_a=fixed_a)
+def peak_mismatch(pairs, events, *, fixed_a=False, order="1"):
+    expected, trace = peak_predictions(fixed_a=fixed_a, order=order)
     for field, want, got in (("event", trace, events), ("pair", expected, pairs)):
         for i, (target, value) in enumerate(zip(want, got, strict=True)):
             if target != value:
@@ -379,6 +402,13 @@ def check_peaks():
     pairs, events = capture(baseline)
     if mismatch := peak_mismatch(pairs, events):
         raise ValueError(f"V05: native peak mismatch {mismatch}")
+    for before, after in pairs:
+        a, b = before[:2]
+        if a != b and min(a, b) > 0:
+            residual = math.log(after[0] / after[1]) / math.log(a / b)
+            if not -1 < residual < -0.18:
+                raise ValueError(f"V05: expected log-gap overshoot for peaks {(a, b)}")
+
     # Fixed A and a multiplicative correction to B close 82% of the linear gap.
     mutant = probe("--peaks", mutation="V05_FIXED_A")
     changed, altered = capture(mutant)
@@ -391,6 +421,28 @@ def check_peaks():
     first = peak_mismatch(changed, altered)
     if first != ("event", 1, events[1], altered[1]) or a >= b or fixed_a <= fixed_b:
         raise ValueError("V05: missed first gain or peak-order reversal")
+    for order in ("fma-a", "fma-b"):
+        fused = probe("--peaks", mutation="V05_FIXED_A", value=order)
+        result, calls = capture(fused)
+        if mismatch := peak_mismatch(result, calls, fixed_a=True, order=order):
+            raise ValueError(f"V05: unexpected {order} control {mismatch}")
+        if fused.stdout != mutant.stdout:
+            raise ValueError(f"V05: {order} changed a binary32 output")
+        # (100,1) distinguishes fusing A and (1,10) distinguishes fusing B.
+        if calls == altered:
+            raise ValueError(f"V05: no binary64 gain distinguished {order}")
+
+    # A unit gain on silence changes the call trace alone. Reject exactly
+    # that extra event even though the two zero arrays stay byte-identical.
+    identity = probe("--peaks", mutation="V05_ZERO_GAIN")
+    same, extra = capture(identity)
+    index = events.index(["peaks", 0, 0]) + 1
+    if (
+        identity.stdout != baseline.stdout
+        or extra != events[:index] + [["gain", 1]] + events[index:]
+        or peak_mismatch(same, extra) != ("event", index, events[index], ["gain", 1])
+    ):
+        raise ValueError("V05: missed the extra zero-pair scaling call")
     restored = probe("--peaks")
     if restored.stdout != baseline.stdout or restored.stderr != baseline.stderr:
         raise ValueError("V05: restoring peak scaling changed the result or trace")

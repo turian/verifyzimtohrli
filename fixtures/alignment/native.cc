@@ -30,7 +30,8 @@ void PrintPeakPairs() {
   // every call, since the public Google helper scales them in place.
   constexpr float pairs[][4] = {
       {1, 12, 2, 1}, {2, 1, 1, 12}, {5, 1, 1, 5}, {10, 1, 0, 0},
-      {0, 0, 10, 1}, {0, 0, 0, 0}, {10, 1, 5, 1}, {100, 1, 1, 1}};
+      {0, 0, 10, 1}, {0, 0, 0, 0}, {10, 1, 5, 1}, {100, 1, 1, 1},
+      {1, 1, 10, 1}};
   std::cout << std::setprecision(std::numeric_limits<double>::max_digits10) << "[";
   const char* sep = "";
   for (const auto& [a0, a1, b0, b1] : pairs) {
