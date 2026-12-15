@@ -120,6 +120,18 @@ fn recount_worker_blocks_in_manifest_order_and_preserve_unequal_channels() {
     assert_eq!(swapped[GOOGLE]["channel_distances"]["different"], 2);
     assert_eq!(swapped[GOOGLE]["distance"]["different"], 0);
     assert_eq!(swapped[GOOGLE]["channel_rms"]["different"], 0);
+
+    // A half-step is binary32 but impossible for pinned Google. Exercise
+    // the Google words just inside each endpoint and allow both peers the half-step.
+    let step = 2.0_f64.powi(-24);
+    let half = step / 2.0;
+    let mut neighbors = block(CHALLENGE, [half, 0.5]);
+    neighbors.extend(block(GOOGLE, [step, 1.0 - step]));
+    fs::write(root.join("native"), jsonl(&neighbors)).unwrap();
+    let nearby = compare(&block(TORCH, [half, 0.5]));
+    assert_eq!(nearby[CHALLENGE]["channel_distances"]["different"], 0);
+    assert_eq!(nearby[GOOGLE]["channel_distances"]["different"], 2);
+    fs::write(root.join("native"), jsonl(&native)).unwrap();
     assert_eq!(compare(&torch), clean);
 
     let blocked = |frozen: &str, reason: &str| {
@@ -140,6 +152,19 @@ fn recount_worker_blocks_in_manifest_order_and_preserve_unequal_channels() {
     reject("torch-pairs", b"{}\n", "staged manifest identity");
     reject("a.wav", &outside, "staged WAV identity");
     reject("torch", jsonl(&torch[1..]).as_bytes(), "worker pair coverage");
+    // Negating a channel preserves RMS. Reject it before either reduction.
+    let above_one = f64::from(1.0_f32.next_up());
+    let profiles = [("native", &native, 0), ("native", &native, 3), ("torch", &torch, 0)];
+    for (file, rows, index) in profiles {
+        for value in [-1.0, above_one, 0.5 + half] {
+            let mut changed = rows.clone();
+            changed[index]["outputs"]["channel_distances"][1]["value"] = json!(value);
+            reject(file, jsonl(&changed).as_bytes(), "invalid worker distance");
+        }
+    }
+    let mut off_grid = native.clone();
+    off_grid[3]["outputs"]["channel_distances"][0]["value"] = json!(half);
+    reject("native", jsonl(&off_grid).as_bytes(), "invalid worker distance");
     let repeated = jsonl(&torch).replacen(r#""value":0.0"#, r#""value":1.0,"value":0.0"#, 1);
     reject("torch", repeated.as_bytes(), "invalid score JSONL");
     let mut undefined = native.clone();

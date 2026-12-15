@@ -1,4 +1,4 @@
-//! Shared validation for the full ODAQ study before reading any scores.
+//! Shared validation for the full ODAQ study and raw channel distances.
 use crate::compare::Budget;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
@@ -6,6 +6,28 @@ use std::collections::{HashMap, HashSet};
 pub const VERSION: &str = "odaq-v1-bsu";
 pub const TRIALS: usize = 30;
 const PER_TRIAL: usize = 7;
+const GOOGLE_SCALE: f64 = (1 << 24) as f64;
+
+/// Both profiles promise binary32. Google returns 1 - s for clamped binary32
+/// similarity s. For s >= 1/2, s is a multiple of 2^-24 and subtraction is
+/// exact (Sterbenz). Otherwise rounding to nearest puts the result in
+/// [1/2, 1], where consecutive binary32 values are spaced 2^-24 apart.
+pub fn valid_distance(d: f64, google: bool) -> bool {
+    (0.0..=1.0).contains(&d)
+        && f64::from(d as f32) == d
+        && (!google || (d * GOOGLE_SCALE).fract() == 0.0)
+}
+
+/// Exact stereo RMS order and ties for channels validated with `google = true`.
+/// With q = 2^24 d, RMS² = (q₀² + q₁²) / 2^49. The numerator is at most
+/// 2^49, so binary64 squares, sum and halving are exact. Distinct squared
+/// RMS values differ by at least 2^-49. Dividing by the sum of the roots
+/// (at most 2) leaves a gap of at least 2^-50, wider than a binary64
+/// rounding interval on [0, 1]. Thus rounding the roots preserves order.
+pub fn google_rank_key(channels: [f64; 2]) -> u64 {
+    let [l, r] = channels.map(|d| (d * GOOGLE_SCALE) as u64);
+    l * l + r * r
+}
 
 #[derive(Deserialize)]
 pub struct Manifest {
@@ -116,4 +138,45 @@ pub fn score_policy(raw: &[u8]) -> Result<ScorePolicy, &'static str> {
         channel: channel.ok_or("missing channel_distance rule")?,
         rms: reduced,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{google_rank_key, valid_distance};
+
+    #[test]
+    fn raw_distance_domains() {
+        let step = 2.0_f64.powi(-24);
+        for google in [false, true] {
+            for d in [0.0, step, 0.25, 1.0 - step, 1.0] {
+                assert!(valid_distance(d, google), "{d}");
+            }
+            for d in [
+                -0.25,
+                f64::from(1.0_f32.next_up()),
+                0.5_f64.next_up(),
+                f64::NAN,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+            ] {
+                assert!(!valid_distance(d, google), "{d}");
+            }
+            assert_eq!(valid_distance(step / 2.0, google), !google);
+        }
+    }
+
+    #[test]
+    fn binary32_rms_merges_distinct_google_keys() {
+        let a = [1.0, 0.0];
+        let b = [1.0, 2.0_f64.powi(-24)];
+        let rms = |[l, r]: [f64; 2]| ((l * l + r * r) / 2.0).sqrt();
+        let rms32 = |[l, r]: [f32; 2]| ((l * l + r * r) / 2.0).sqrt();
+        assert!(rms(a) < rms(b));
+        assert_eq!(rms(a) as f32, rms(b) as f32);
+        assert_eq!(rms32(a.map(|d| d as f32)), rms32(b.map(|d| d as f32)));
+        assert_eq!(google_rank_key(a), 1 << 48);
+        assert_eq!(google_rank_key(b), (1 << 48) + 1);
+        assert_eq!(google_rank_key(b), google_rank_key([b[1], b[0]]));
+        assert_eq!(google_rank_key([1.0; 2]), 1 << 49);
+    }
 }

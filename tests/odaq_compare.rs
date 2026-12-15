@@ -44,15 +44,139 @@ fn study(root: &Path) -> (String, Value, Value) {
     (pin, google, torch)
 }
 
+fn odaq(root: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_odaq"))
+        .current_dir(root)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
 fn compare(root: &Path, a: &Value, b: &Value, digest: &str, extra: &[&str]) -> Output {
     fs::write(root.join("a"), a.to_string()).unwrap();
     fs::write(root.join("b"), b.to_string()).unwrap();
-    Command::new(env!("CARGO_BIN_EXE_odaq"))
-        .current_dir(root)
-        .args(["compare", "manifest", digest, "a", "b", "locator"])
-        .args(extra)
-        .output()
-        .unwrap()
+    let mut args = vec!["compare", "manifest", digest, "a", "b", "locator"];
+    args.extend_from_slice(extra);
+    odaq(root, &args)
+}
+
+fn public_report(out: Output) -> Value {
+    assert!(out.status.success() && out.stderr.is_empty());
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("private"));
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+fn private_failure(out: Output) {
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(error.starts_with("ODAQ comparison failed: "));
+    assert!(!error.contains("private"));
+}
+
+#[test]
+fn rejects_impossible_channels_before_reduction_and_restores_reports() {
+    let scratch = Scratch::new();
+    let root = &scratch.0;
+    let (pin, mut google, mut torch) = study(root);
+    let step = 1.0 / (1_u32 << 24) as f64;
+    google["rows"][1]["distances"] = json!([step, 1.0]);
+    torch["rows"][208]["distances"] = json!([step / 2.0, 1.0]);
+    let evaluate = |scores: &Value| {
+        fs::write(root.join("private-scores"), scores.to_string()).unwrap();
+        odaq(root, &["manifest", &pin, "private-scores"])
+    };
+    let baseline = || {
+        let a = public_report(evaluate(&google));
+        let b = public_report(evaluate(&torch));
+        let paired = public_report(compare(root, &google, &torch, &pin, &[]));
+        assert_eq!(paired["different_channels"], 1);
+        assert_eq!(paired["max_abs_channel"], step / 2.0);
+        fs::remove_file(root.join("locator")).unwrap();
+        (a, b, paired)
+    };
+    let original = baseline();
+    // A sign flip preserves RMS. The binary64 neighbor would round back to 0.25.
+    for (channel, bad) in [
+        (0_usize, -0.25),
+        (1, f64::from(1.0_f32.next_up())),
+        (0, 0.25_f64.next_up()),
+        (1, step / 2.0),
+    ] {
+        let mut a = google.clone();
+        a["rows"][2]["distances"][channel] = json!(bad);
+        private_failure(evaluate(&a));
+        private_failure(compare(root, &a, &torch, &pin, &[]));
+        assert!(!root.join("locator").exists());
+        if bad != step / 2.0 {
+            let mut b = torch.clone();
+            b["rows"][207]["distances"][channel] = json!(bad);
+            private_failure(evaluate(&b));
+            private_failure(compare(root, &google, &b, &pin, &[]));
+            assert!(!root.join("locator").exists());
+        }
+    }
+    assert_eq!(baseline(), original);
+}
+
+#[test]
+fn variation_distinguishes_google_numerators_before_binary32_rounding() {
+    let scratch = Scratch::new();
+    let root = &scratch.0;
+    let (pin, mut tied, _) = study(root);
+    // Squared numerators 2^48 and 2^48 + 1 tie if reduced in binary32.
+    let step = 1.0 / (1_u32 << 24) as f64;
+    tied["rows"][1]["distances"] = json!([0.0, 1.0]);
+    fs::write(root.join("private-tied"), tied.to_string()).unwrap();
+    let run = |left: f64| {
+        let mut first = tied.clone();
+        first["rows"][1]["distances"][0] = json!(left);
+        fs::write(root.join("private-first"), first.to_string()).unwrap();
+        odaq(
+            root,
+            &["variation", "manifest", &pin, "private-first", "private-tied"],
+        )
+    };
+    let original = public_report(run(step));
+    assert_eq!(original["first"]["rms"]["adjacent_ties"], 207);
+    assert_eq!(original["second"]["rms"]["adjacent_ties"], 208);
+    assert_eq!(original["changed_rms_midranks"], 2);
+    private_failure(run(step / 2.0));
+    assert_eq!(public_report(run(step)), original);
+}
+
+#[test]
+fn standalone_failures_keep_trial_ids_and_paths_private() {
+    let scratch = Scratch::new();
+    let root = &scratch.0;
+    let (pin, google, _) = study(root);
+    let manifest = fs::read(root.join("manifest")).unwrap();
+    let run = |bytes: &[u8], scores: &Value| {
+        let digest = hash(bytes);
+        let mut bound = scores.clone();
+        bound["manifest_sha256"] = json!(digest);
+        fs::write(root.join("private-manifest"), bytes).unwrap();
+        fs::write(root.join("private-scores"), bound.to_string()).unwrap();
+        odaq(root, &["private-manifest", &digest, "private-scores"])
+    };
+    let original = public_report(run(&manifest, &google));
+    assert_eq!(original["manifest_sha256"], pin);
+    let mut malformed: Value = serde_json::from_slice(&manifest).unwrap();
+    malformed["pairs"][0]["ratings"] = json!(0);
+    private_failure(run(&serde_json::to_vec(&malformed).unwrap(), &google));
+    private_failure(run(b"{", &google));
+    let mut malformed_scores = google.clone();
+    malformed_scores["rows"][0]["distances"][0] = json!("private-canary");
+    private_failure(run(&manifest, &malformed_scores));
+    let mut rows = google.clone();
+    rows["rows"][0]["id"] = rows["rows"][1]["id"].clone();
+    private_failure(run(&manifest, &rows));
+    // Keep the denominator intact so the join reaches the missing trial ID.
+    rows["rows"][0]["id"] = json!("private-unknown/file.wav");
+    private_failure(run(&manifest, &rows));
+    fs::remove_file(root.join("private-scores")).unwrap();
+    private_failure(odaq(root, &["private-manifest", &pin, "private-scores"]));
+    assert_eq!(public_report(run(&manifest, &google)), original);
 }
 
 fn assert_delta(ranks: &Value, signed: f64, absolute: f64) {
@@ -311,8 +435,8 @@ fn retains_first_private_violations_in_manifest_order_and_refuses_overwrite() {
     let locator = root.join("locator");
     let run = |b: &Value, device: &str| compare(root, &google, b, &pin, &[".", &digest, device]);
     edge["device"] = json!("cpu");
-    edge["rows"][209]["distances"] = json!([0.125, 1.5]);
-    edge["rows"][0]["distances"][1] = json!(0.5_f64.next_down());
+    edge["rows"][209]["distances"] = json!([0.125, 0.5]);
+    edge["rows"][0]["distances"][1] = json!(f64::from(0.5_f32.next_down()));
     let check_failure = |out: Output, channels: usize, rms: usize| {
         assert_eq!(out.status.code(), Some(1));
         assert!(out.stdout.is_empty());
@@ -328,7 +452,8 @@ fn retains_first_private_violations_in_manifest_order_and_refuses_overwrite() {
 
     // The largest gap passes at Google 1. A smaller gap exceeds its own limit.
     let mut failed = edge.clone();
-    failed["rows"][0]["distances"][1] = json!(0.5_f64.next_up());
+    let above = f64::from(0.5_f32.next_up());
+    failed["rows"][0]["distances"][1] = json!(above);
     let witness = check_failure(run(&failed, "cpu"), 1, 0);
     let saved = fs::read(&locator).unwrap();
     #[cfg(unix)]
@@ -339,7 +464,7 @@ fn retains_first_private_violations_in_manifest_order_and_refuses_overwrite() {
     assert_eq!(witness["channel"]["id"], "private0/file0.wav");
     assert_eq!(witness["first_channel_over_budget"], json!({
         "id": "private29/file6.wav", "index": 1, "google": 0.25,
-        "torch": 0.5_f64.next_up(), "absolute_difference": 0.5_f64.next_up() - 0.25, "limit": 0.25,
+        "torch": above, "absolute_difference": above - 0.25, "limit": 0.25,
     }));
     assert!(witness["first_rms_over_budget"].is_null());
 

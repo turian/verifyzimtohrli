@@ -6,7 +6,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Number, Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, env, fs, path::Path, process::ExitCode};
-use verifyzimtohrli::synthetic;
+use verifyzimtohrli::{odaq::valid_distance, synthetic};
 
 const INVENTORY: &str = "bfb6fba02f9cb89e24056236aeb1bb56ff3b5e3b26c291d0da29339f16042bee";
 const PINS: &str = "7f12c0fd3b9bf14eaaae0ff978efc3b729d3a170fb9456ca1970e4314c42cc9e";
@@ -124,13 +124,12 @@ struct Row {
 }
 
 impl Row {
-    fn word(&self) -> Check<u32> {
+    fn word(&self, google: bool) -> Check<u32> {
         let x = self.distance.as_f64().ok_or("invalid distance")?;
-        let y = x as f32;
-        if !self.distance.is_f64() || !y.is_finite() || f64::from(y) != x {
-            return Err("expected a finite binary32 distance");
+        if !self.distance.is_f64() || !valid_distance(x, google) {
+            return Err("invalid distance");
         }
-        Ok(y.to_bits())
+        Ok((x as f32).to_bits())
     }
 }
 
@@ -307,7 +306,7 @@ fn check_batches(candidate: &Path, sidecar: &Path) -> Check<Value> {
     }
     let (cpu, data) = read_candidate(candidate)?;
     let raw = fs::read(sidecar).map_err(|_| "unreadable batch order")?;
-    let score = score_digest(&cpu.rows)?;
+    let score = score_digest(&cpu.rows, false)?;
     if cpu.comparison.candidate_score_sha256 != score {
         return Err("batch score digest");
     }
@@ -320,14 +319,14 @@ fn check_batches(candidate: &Path, sidecar: &Path) -> Check<Value> {
     }))
 }
 
-fn score_digest(rows: &[Row]) -> Check<String> {
+fn score_digest(rows: &[Row], google: bool) -> Check<String> {
     let mut observations = Vec::with_capacity(rows.len());
     for row in rows {
         observations.push((
             &row.id,
             row.channel,
             "scored",
-            format!("{:08x}", row.word()?),
+            format!("{:08x}", row.word(google)?),
         ));
     }
     let payload = (VERSION, INVENTORY, PROFILE, observations);
@@ -340,13 +339,13 @@ fn recount(native: &[Row], candidate: &[Row], pin: &str) -> Check<Comparison> {
     if native.len() != candidate.len() {
         return Err("control coverage");
     }
-    if score_digest(native)? != pin {
+    if score_digest(native, true)? != pin {
         return Err("native score digest");
     }
-    let digest = score_digest(candidate)?;
+    let digest = score_digest(candidate, false)?;
     let mut changes = Vec::new();
     for (a, b) in native.iter().zip(candidate) {
-        let (x, y) = (a.word()?, b.word()?);
+        let (x, y) = (a.word(true)?, b.word(false)?);
         if x != y {
             changes.push(Difference {
                 id: a.id.clone(),
@@ -633,7 +632,7 @@ fn compare_runs(
         }
     };
     for (a, b) in first.iter().zip(second) {
-        let (x, y) = (a.word()?, b.word()?);
+        let (x, y) = (a.word(false)?, b.word(false)?);
         if x != y {
             changed += 1;
             witness.get_or_insert_with(|| {
@@ -821,7 +820,13 @@ mod tests {
         assert_eq!(both.channel_differences.len(), 2);
         assert_eq!(both.channel_differences[0].id, "first-1");
         assert_eq!(both.channel_differences[0].candidate_word, "00000001");
-        for bad in [1e100, 1.0 + 2f64.powi(-24)] {
+        let off_grid = rows(2f64.powi(-25), 1.0);
+        assert!(recount(&native, &off_grid, pin).is_ok());
+        assert_eq!(
+            recount(&off_grid, &native, pin).err(),
+            Some("invalid distance")
+        );
+        for bad in [-0.25, f64::from(1.0_f32.next_up()), 1e100, 1.0 + 2f64.powi(-24)] {
             assert!(recount(&native, &rows(0., bad), pin).is_err());
         }
         assert!(recount(&native, &rows(0., -0.), pin).unwrap() == restored);
