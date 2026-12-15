@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""Print selected audit sources together as UTF-8 text for private review."""
+
+import argparse
+from fnmatch import fnmatchcase
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tarfile
+
+
+def fetch(url, digest):
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "verifyzimtohrli"
+    path = cache / digest
+    cached = path.exists()
+    if cached:
+        data = path.read_bytes()
+    else:
+        print(f"Fetching {url}", file=sys.stderr)
+        data = subprocess.check_output([
+            "curl", "-q", "-fsSL", "--proto", "=https", "--max-time", "90", url
+        ])
+    if hashlib.sha256(data).hexdigest() != digest:
+        sys.exit(f"SHA-256 mismatch for {url}. Check {path} before retrying.")
+    if not cached:
+        cache.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    return data
+
+
+def pdf(data):
+    text = subprocess.check_output(["pdftotext", "-enc", "UTF-8", "-", "-"], input=data)
+    if not text.strip():
+        sys.exit("No extractable PDF text")
+    return text.decode().replace("\f", "\n\n")
+
+
+def notebook(text):
+    """Keep cell sources in order, without executing code or copying saved outputs."""
+    cells = []
+    for cell in json.loads(text)["cells"]:
+        source = "".join(cell["source"])
+        if cell["cell_type"] == "code":
+            cells.append("# %%\n" + source)
+        else:
+            cells.append("# %% [" + cell["cell_type"] + "]\n# " + source.replace("\n", "\n# "))
+    return "\n\n".join(cells)
+
+
+def archive(data, *patterns):
+    files = []
+    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+        for item in tar:
+            if not item.isfile():
+                continue
+            if patterns and not any(fnmatchcase(item.name, p) for p in patterns):
+                continue
+            name = item.name
+            text = tar.extractfile(item).read().decode()
+            if patterns and name.endswith(".ipynb"):
+                name += " (Python cells)"
+                text = notebook(text)
+            files.append(f"===== {name} =====\n{text}")
+    return "\n\n".join(files)
+
+
+def section(title, url, digest, render):
+    text = render(fetch(url, digest))
+    if not text.strip():
+        sys.exit(f"No matching files in {url}")
+    return f"===== {title} =====\n{url}\nSHA-256 {digest}\n\n{text}"
+
+
+ROOT = Path(__file__).resolve().parent
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], cwd=ROOT)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--paper", action="store_true", help="arXiv v1 PDF text (needs pdftotext)")
+    parser.add_argument("--latex", action="store_true", help="original TeX and bibliography")
+    parser.add_argument("--core", action="store_true", help="only Google's zimtohrli.h and .cc")
+    parser.add_argument("--reference", "--google", action="store_true", help="Google source and tests")
+    parser.add_argument("--sources", action="store_true", help="both paper formats and full source")
+    parser.add_argument("--repo", action="store_true", help="verifier files at the local Git HEAD")
+    parser.add_argument("--all", action="store_true", help="combine --sources and --repo")
+    args = parser.parse_args()
+    sources = args.sources or args.all
+    revision = None
+    if args.repo or args.all:
+        if Path(git("rev-parse", "--show-toplevel").decode().strip()).resolve() != ROOT:
+            sys.exit("Run context from the verifier checkout")
+        revision = git("rev-parse", "HEAD").decode().strip()
+    parts = []
+    if args.paper or sources:
+        parts.append(section(
+            "Alakuijala et al. · Zimtohrli v1 · CC BY 4.0 · extracted PDF text",
+            "https://arxiv.org/pdf/2509.26133v1",
+            "6c77ff65c63dd5206f4e887531d63b37829e366530332370fef3443802ebe7e5", pdf,
+        ))
+    if args.latex or sources:
+        parts.append(section(
+            "Alakuijala et al. · Zimtohrli v1 · CC BY 4.0 · LaTeX",
+            "https://arxiv.org/src/2509.26133v1",
+            "0facedb054827c86b7fe8a991697c819fb1ce564088f33ae28653421656319f5",
+            lambda data: archive(data, "*.tex", "*.bbl", "refs.bib"),
+        ))
+    if args.core or args.reference or sources:
+        pins = "adapters/reference/pins.json"
+        raw = git("show", f"{revision}:{pins}") if revision else (ROOT / pins).read_bytes()
+        google = json.loads(raw)["downloads"]["google"]
+        patterns = ("*/cpp/zimt/zimtohrli.h", "*/cpp/zimt/zimtohrli.cc")
+        if args.reference or sources:
+            patterns = (
+                "*.cc", "*.h", "*.go", "*.py", "*.sh", "*.cmake", "*.ipynb", "*.md",
+                "*/CMakeLists.txt", "*/LICENSE", "*/pyproject.toml", "*/go.mod", "*/MANIFEST.in",
+            )
+        parts.append(section(
+            "Google Zimtohrli · Apache-2.0", google["url"], google["sha256"],
+            lambda data: archive(data, *patterns),
+        ))
+    sections = []
+    if parts:
+        sections.append(("REFERENCE MATERIAL", "\n\n".join(parts)))
+    if revision:
+        files = archive(git("archive", "--format=tar", revision))
+        sections.append((f"VERIFIER UNDER REVIEW · turian/verifyzimtohrli @ {revision}", files))
+    if not sections:
+        parser.print_help()
+        return
+    output = "\n".join(
+        f"========== BEGIN {label} ==========\n\n{text}\n\n========== END {label} ==========\n"
+        for label, text in sections
+    )
+    print(f"{len(output):,} characters", file=sys.stderr)
+    sys.stdout.buffer.write(output.encode())
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except BrokenPipeError:
+        pass
+    except (OSError, subprocess.CalledProcessError) as error:
+        sys.exit(f"context: {error}")

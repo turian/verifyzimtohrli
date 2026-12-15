@@ -113,6 +113,33 @@ will accept portable results from other implementations as well.
 
 [Research guide](docs/omnibus.md) · [All issues](https://github.com/turian/verifyzimtohrli/issues) · [PyTorch roadmap](https://github.com/turian/torchzimtohrli/issues/1)
 
+## Read the sources together
+
+For a private audit we run [`./context --all`](context). It prints the reference
+material first, then the verifier under review, with explicit boundaries, the
+Git revision and file names. We can pipe stdout to `pbcopy` on macOS. The
+character count goes to stderr.
+
+We use `--repo` for the regular text files in the local HEAD archive, including
+docs, tests and fixtures. We omit symlinks, uncommitted edits and untracked
+files. We can add individual sources or use `--sources` for all of them.
+
+```sh
+./context --latex             # arXiv v1 TeX and bibliography
+./context --paper --core      # PDF text, zimtohrli.h and zimtohrli.cc
+./context --reference         # Google C++, Go, Python, build scripts and tests
+./context --repo --latex --core  # Full verifier and selected sources
+```
+
+We check equations in the TeX when PDF extraction loses an exponent. The
+Google selection includes Markdown and Python cells from both notebooks.
+We omit saved cell outputs, figures, audio and external dependencies.
+
+We use Git, Python 3, curl and, for PDF text, Poppler’s `pdftotext`. We check
+SHA-256 on every read and cache downloads in `$XDG_CACHE_HOME/verifyzimtohrli`
+(default `~/.cache/verifyzimtohrli`). We keep the output local and
+respect each source’s terms.
+
 ## Citation and license
 
 We cite the [verification suite](CITATION.cff) separately from the scorer we evaluate.
