@@ -165,6 +165,7 @@ jobs:
         run: |
           umask 077
           target/debug/check_adapters torch
+          target/debug/check_adapters crosscheck
       - name: Compare isolated CPU resonator controls with the native trace
         if: inputs.full_odaq || inputs.torch_controls
         run: target/debug/run_controls resonator

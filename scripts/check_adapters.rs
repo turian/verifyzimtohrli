@@ -144,11 +144,6 @@ fn torch(root: &Path) -> Result {
             .arg(&score)
             .stdout(private(&root.join("torch-summary.json"))?),
     )?;
-    crosscheck::check(
-        root,
-        Path::new("candidate/.venv/bin/python"),
-        Path::new("observers/tools/verification/observe_ranks.py"),
-    )?;
     checked(
         Command::new("target/debug/odaq")
             .arg("compare")
@@ -176,7 +171,17 @@ fn main() -> Result<ExitCode> {
             }
         }
         Some("torch") => torch(&root)?,
-        _ => return Err("usage: check_adapters python|receipts|torch".into()),
+        Some("crosscheck") => {
+            if let Err(reason) = crosscheck::check(
+                &root,
+                Path::new("candidate/.venv/bin/python"),
+                Path::new("observers/tools/verification/observe_ranks.py"),
+            ) {
+                eprintln!("{reason}");
+                return Ok(ExitCode::FAILURE);
+            }
+        }
+        _ => return Err("usage: check_adapters python|receipts|torch|crosscheck".into()),
     }
     Ok(ExitCode::SUCCESS)
 }

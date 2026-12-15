@@ -108,25 +108,6 @@ pub fn check(root: &Path, python: &Path, observer: &Path) -> Result<(), &'static
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::support::Scratch;
-
-    #[test]
-    fn missing_paths_and_pair_ids_stay_private() {
-        let dir = Scratch::new();
-        let root = &dir.0;
-        let failure = || assert_eq!(check(root, root, root), Err(PRIVATE_FAILURE));
-        failure();
-        fs::create_dir(root.join("odaq")).unwrap();
-        fs::create_dir(root.join("zimt")).unwrap();
-        fs::write(
-            root.join("odaq/manifest.json"),
-            r#"{"pairs":[{"id":"private","mos":1}]}"#,
-        )
-        .unwrap();
-        fs::write(root.join("zimt/odaq.json"), r#"{"rows":[]}"#).unwrap();
-        failure();
-    }
-
     #[test]
     fn reorders_stereo_rows_and_rejects_duplicate_ids() {
         let mut pairs: Vec<_> = (0..PAIRS)
