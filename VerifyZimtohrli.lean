@@ -137,6 +137,30 @@ inductive Route (c : Grid) (a b : Nat) :
   | more {i j k l x y : Nat} {ps : List (Nat × Nat)} (s : Step c a b i j k l)
       (tail : Route c a b k l ps x y) : Route c a b i j ((i, j) :: ps) x y
 
+-- Uniqueness concerns the complete list, including all intermediate cells.
+theorem route_unique {c : Grid} {a b i j x y : Nat} {ps : List (Nat × Nat)}
+    (p : Route c a b i j ps x y) :
+    ∀ {qs : List (Nat × Nat)} {u v : Nat},
+      Route c a b i j qs u v → ps = qs ∧ x = u ∧ y = v := by
+  induction p with
+  | stop _ _ edge =>
+    intro qs u v q
+    cases q with
+    | stop => exact ⟨rfl, rfl, rfl⟩
+    | more t _ =>
+      obtain ⟨hi, hj, _⟩ := t
+      omega
+  | more s _ ih =>
+    intro qs u v q
+    cases q with
+    | stop _ _ edge =>
+      obtain ⟨hi, hj, _⟩ := s
+      omega
+    | more t tail =>
+      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (step_unique s t)
+      obtain ⟨cells, hx, hy⟩ := ih tail
+      exact ⟨by rw [cells], hx, hy⟩
+
 theorem route_walk {c : Grid} {a b i j x y : Nat} {ps : List (Nat × Nat)}
     (r : Route c a b i j ps x y) :
     ∃ n, Walk c a b i j x y n ∧ ps.length = n + 1 := by
@@ -177,6 +201,19 @@ theorem runWalk_spec (c : Grid) (a b : Nat) :
   obtain ⟨hx, hy, edge, count⟩ := walk_bounds w
   exact ⟨x, y, n, r, w, len, edge, by omega⟩
 
+-- A singleton at an interior start cannot be a complete route to any endpoint.
+theorem zero_fuel_rejected (c : Grid) {a b i j : Nat}
+    (hi : i < a) (hj : j < b) (x y : Nat) :
+    ¬ Route c a b i j (runWalk c a b 0 i j) x y := by
+  intro r
+  obtain ⟨n, w, len⟩ := route_walk r
+  have hn : n = 0 := by
+    change 1 = n + 1 at len
+    omega
+  subst n
+  cases w with
+  | stop _ _ edge => omega
+
 theorem fuel_required :
     runWalk (fun _ _ => 0) 1 1 0 0 0 = [(0, 0)] ∧
     runWalk (fun _ _ => 0) 1 1 2 0 0 = [(0, 0), (1, 1)] := by decide
@@ -213,9 +250,11 @@ theorem forced_tail_rejected (c : Grid) :
 #print axioms walk_bounds
 #print axioms walk_exists
 #print axioms from_origin
+#print axioms route_unique
 #print axioms route_walk
 #print axioms runWalk_route
 #print axioms runWalk_spec
+#print axioms zero_fuel_rejected
 #print axioms fuel_required
 #print axioms tie_mutation
 #print axioms forced_tail_rejected
