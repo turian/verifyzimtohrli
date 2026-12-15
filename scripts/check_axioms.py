@@ -73,7 +73,7 @@ def check_config_controls():
             (json.dumps({**config, "permitted_axioms": altered}),
              "expected exactly the three standard axioms")
             for altered in (allowed[:-1], allowed + ["sorryAx"], allowed + [allowed[0]],
-                            dict.fromkeys(allowed))
+                            allowed[:-1] + ["sorryAx"], dict.fromkeys(allowed))
         ]
         # A last-key-wins decoder would see the unchanged policy here.
         duplicate = '{"permitted_axioms":["sorryAx"],' + original.lstrip()[1:]
