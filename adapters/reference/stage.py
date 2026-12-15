@@ -72,7 +72,7 @@ def diagnostic(log):
     """Only disclose known adapter locations, exception types and profile labels."""
     text = log.read_text(errors="replace")
     frames = re.findall(
-        r'File "/(?:adapter|alignment)/(stage|observe|trace)\.py", line ([0-9]{1,4})\b', text
+        r'File "/(?:adapter|alignment|filter)/(stage|observe|trace|dispatch)\.py", line ([0-9]{1,4})\b', text
     )
     types = re.findall(
         r"^(IndexError|KeyError|TypeError|ValueError|FileNotFoundError|PermissionError|"
@@ -119,6 +119,8 @@ def container(directory, build, fixtures=None, *, odaq=None, manifest_sha256=Non
             f"{root / 'provenance/source.json'}:/source.json:ro",
             "-v",
             f"{root / 'fixtures/alignment'}:/alignment:ro",
+            "-v",
+            f"{root / 'fixtures/filter'}:/filter:ro",
             "-e",
             "CXXFLAGS=" + PINS["cxxflags"],
         ]

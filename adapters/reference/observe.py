@@ -265,6 +265,8 @@ def measure(fixtures):
         "sample_rate": 48000,
         "profiles": {},
         "v09_sha256": digest((STAGE / "v09.jsonl").read_bytes()),
+        "filter_sha256": digest((STAGE / "v07-v08.json").read_bytes()),
+        "dispatch_sha256": digest((STAGE / "dispatch.json").read_bytes()),
         "negative_controls": controls(built["files"]),
         "alignment": json.loads(subprocess.check_output([STAGE / "native"])),
     }

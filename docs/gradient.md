@@ -6,7 +6,7 @@ conditioning and a short numerical update as separate questions. None of
 these checks measures listener preference or training effectiveness.
 
 We use [V18](https://github.com/turian/verifyzimtohrli/issues/8) protocol
-`directional-f32-v1` in [the Rust probe](../src/gradient.rs). The thresholds
+`directional-f32-v2` in [the Rust probe](../src/gradient.rs). The thresholds
 below govern the analytic controls and developmental probes. We have no
 calibrated release thresholds, wheel results or qualified devices yet.
 Before confirmation we need the [native observations](https://github.com/turian/verifyzimtohrli/issues/7)
@@ -63,8 +63,12 @@ cannot replace it with the best-looking step.
 For the original and **both** signs at every step, we compare the flattened
 reference and estimate maximum indices, scale branch, ordered frame pairs
 through the terminal pair, and flags for nonlinear choices such as floors,
-clamps and zero guards in execution order. We require the adapter to check
-trace coverage, shape and path validity before supplying these observations.
+clamps and zero guards in execution order. In v2 we include both unpadded
+frame counts and the shared band count in the fingerprint. We check each
+maximum against its own frame-major array and require a [valid path](../src/alignment.rs)
+from the origin to the first edge. A consistently truncated path could
+otherwise match on every perturbation. We still need the adapter to verify
+coverage and dimensions against the original arrays.
 We record the minimum gap between winner and runner-up or to a threshold,
 divided by the larger of one and their absolute magnitudes. We retain
 individual margins and operand locations in the source trace.

@@ -1,0 +1,206 @@
+"""Compare two native synthetic replays against one trusted, sealed stage."""
+
+import hashlib
+import json
+import math
+import struct
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+INVENTORY = ROOT / "fixtures/synthetic/v1.json"
+PROFILES = ("challenge_era", "google_latest")
+CONTROLS = {
+    "corrupt": "google: SHA-256",
+    "missing": "challenge_era: missing",
+    "swapped": "google_latest: SHA-256",
+}
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def load(path):
+    def unique(pairs):
+        data = dict(pairs)
+        if len(data) != len(pairs):
+            raise ValueError("duplicate JSON key")
+        return data
+
+    return json.loads(path.read_bytes(), object_pairs_hook=unique)
+
+
+def require(condition, label):
+    if not condition:
+        raise ValueError(label)
+
+
+def exact(actual, expected, label):
+    # JSON equality distinguishes false from 0, and -0.0 from 0.0.
+    def encode(value):
+        return json.dumps(value, sort_keys=True, allow_nan=False)
+
+    require(encode(actual) == encode(expected), label)
+
+
+def inputs(directory):
+    """Derive channel digests from full planar hashes, including right channels."""
+    inventory = load(INVENTORY)
+    require(len(inventory) == len({c["id"] for c in inventory}) == 129, "synthetic-v1 pair count")
+    require(
+        {p.name for p in directory.iterdir()} == {c["id"] + ".json" for c in inventory},
+        "synthetic-v1 files",
+    )
+    rows = []
+    for case in inventory:
+        name = case["id"]
+        channels, n = case["shape"]
+        fixture = load(directory / (name + ".json"))
+        require(fixture["recipe"] == "synthetic-v1/" + name, name + " recipe")
+        pair = [{"id": name, "channel": i, "samples": n} for i in range(channels)]
+        for role in ("reference", "estimate"):
+            array = fixture[role]
+            raw = b"".join(struct.pack("<I", int(word, 16)) for word in array["words"])
+            key = role + "_sha256"
+            require(
+                len(raw) == 4 * n * channels
+                and array["shape"] == case["shape"]
+                and hashlib.sha256(raw).hexdigest() == case[key] == array["sha256"],
+                f"{name} {role} bytes",
+            )
+            for i, row in enumerate(pair):
+                row[key] = hashlib.sha256(raw[4 * n * i : 4 * n * (i + 1)]).hexdigest()
+        rows.extend(pair)
+    require(len(rows) == 154, "synthetic-v1 channel count")
+    return rows
+
+
+def metadata(stage):
+    smoke = load(stage / "smoke.json")
+    built = load(stage / "built.json")
+    exact(built["inputs"], load(HERE / "pins.json"), "build inputs")
+    exact(built["native"], digest(stage / "native"), "native binary")
+    exact(built["google_dispatch"], "Highway static SSE2", "Google dispatch")
+    exact(built["challenge_dispatch"], "UNMEASURED", "challenge dispatch")
+    require("14.2.0" in built["compiler"], "compiler")
+    exact(smoke["negative_controls"], CONTROLS, "negative controls")
+    exact(smoke["build"], built, "smoke build")
+    exact(smoke["adapter_sha256"], digest(HERE / "observe.py"), "observer")
+    exact(smoke["v09_sha256"], digest(stage / "v09.jsonl"), "alignment trace")
+    exact(smoke["filter_sha256"], digest(stage / "v07-v08.json"), "filter trace")
+    exact(smoke["dispatch_sha256"], digest(stage / "dispatch.json"), "dispatch")
+    require(
+        smoke["schema"] == "native-smoke-v1"
+        and smoke["dtype"] == "f32le"
+        and smoke["sample_rate"] == 48000
+        and smoke["abi"] == "cpython-313-x86_64-linux-gnu"
+        and smoke["python"].startswith("3.13.9 ")
+        and smoke["cpu_model"]
+        and smoke["os"]
+        and smoke["alignment"]["supplied_path"] == [[0, 0], [1, 1], [1, 2]],
+        "smoke metadata",
+    )
+    require(set(smoke["profiles"]) == set(built["files"]) == set(PROFILES), "profile set")
+    source = load(ROOT / "provenance/source.json")
+    exact(built["files"]["challenge_era"], source["challenge"]["wheel"]["files"], "wheel files")
+    exact(
+        built["files"]["google_latest"]["pyohrli.py"],
+        source["google"]["files"]["cpp/zimt/pyohrli.py"],
+        "Google wrapper",
+    )
+    for profile in PROFILES:
+        files = built["files"][profile]
+        extension = "_pyohrli.cpython-313-x86_64-linux-gnu.so"
+        wrapper = "pyohrli.py" if profile == "google_latest" else "zimtohrli.py"
+        require(set(files) == {extension, wrapper}, profile + " file names")
+        for name, sha in files.items():
+            exact(digest(stage / profile / name), sha, profile + " staged hash")
+        loaded = {f"/stage/{profile}/{name}": sha for name, sha in files.items()}
+        exact(smoke["profiles"][profile]["loaded"], loaded, profile + " loaded files")
+        exact(smoke["profiles"][profile]["numpy"], "2.5.5", profile + " numpy")
+        exact(smoke["profiles"][profile]["exit_status"], 0, profile + " exit")
+        del smoke["profiles"][profile]["rows"]
+    return smoke
+
+
+def word(value, location):
+    require(type(value) is float and math.isfinite(value), location + " nonfinite or wrong type")
+    packed = struct.pack(">f", value)
+    require(struct.unpack(">f", packed)[0] == value, location + " not binary32")
+    return int.from_bytes(packed, "big")
+
+
+def rank(bits):
+    return -(bits & 0x7FFFFFFF) if bits >> 31 else bits
+
+
+def compare(first, second, expected, rows):
+    summary = {"schema": "native-repeat-v1", "profiles": {}, "first_difference": None}
+    for run, report in enumerate((first, second), 1):
+        headers = {
+            **report,
+            "profiles": {
+                p: {k: v for k, v in record.items() if k != "rows"}
+                for p, record in report["profiles"].items()
+            },
+        }
+        exact(headers, expected, f"run {run} metadata")
+    for profile in PROFILES:
+        runs = [r["profiles"][profile]["rows"] for r in (first, second)]
+        require(all(len(run) == len(rows) for run in runs), profile + " channel count")
+        stats = {"scored": 0, "unsupported": 0, "changed": 0, "max_abs": 0, "max_ulp": 0}
+        summary["profiles"][profile] = stats
+        for target, a, b in zip(rows, *runs, strict=True):
+            label = f"{profile} {target['id']} channel {target['channel']}"
+            if profile == "challenge_era" and target["samples"] <= 3948:
+                for row in (a, b):
+                    exact(row, {**target, "unsupported": "cannot ensure eight frames"}, label)
+                stats["unsupported"] += 1
+                continue
+            for row in (a, b):
+                exact({k: v for k, v in row.items() if k != "distance"}, target, label)
+            x, y = word(a.get("distance"), label), word(b.get("distance"), label)
+            stats["scored"] += 1
+            if x != y:
+                stats["changed"] += 1
+                if summary["first_difference"] is None:
+                    summary["first_difference"] = [label, f"{x:08x}", f"{y:08x}"]
+                for key, delta in (
+                    ("max_abs", abs(a["distance"] - b["distance"])),
+                    ("max_ulp", abs(rank(x) - rank(y))),
+                ):
+                    if delta > stats[key]:
+                        stats[key], stats[key + "_at"] = delta, label
+    return summary
+
+
+def main(stage, directory):
+    first, second = stage / "first.json", stage / "fixtures.json"
+    (stage / "repeat.json").unlink(missing_ok=True)
+    require(not first.samefile(second), "same receipt file")
+    result = compare(load(first), load(second), metadata(stage), inputs(directory))
+    result["receipt_sha256"] = [digest(first), digest(second)]
+    result["inventory_sha256"] = digest(INVENTORY)
+    result["result"] = "FAIL" if result["first_difference"] else "PASS"
+    (stage / "repeat.json").write_text(json.dumps(result, indent=2) + "\n")
+    print("repeat.json SHA-256", digest(stage / "repeat.json"))
+    for profile, stats in result["profiles"].items():
+        print(
+            f"{profile} {stats['scored']} scored, {stats['unsupported']} unsupported, "
+            f"{stats['changed']} different"
+        )
+    if result["first_difference"]:
+        print("First changed channel", result["first_difference"][0])
+    return int(result["result"] == "FAIL")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3:
+        sys.exit("usage: repeat.py STAGE EXPORTED_FIXTURES")
+    try:
+        sys.exit(main(Path(sys.argv[1]), Path(sys.argv[2])))
+    except (OSError, TypeError, KeyError, ValueError, OverflowError, struct.error) as error:
+        detail = error if type(error) is ValueError else type(error).__name__
+        sys.exit(f"Invalid repeatability evidence ({detail})")

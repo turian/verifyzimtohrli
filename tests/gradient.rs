@@ -15,6 +15,8 @@ fn analytic(x: &[f32]) -> Result<Observation, Error> {
     Ok(Observation {
         distance: m * s * s,
         branch: Branch {
+            frames: [3, 3],
+            bands: 1,
             maxima: [0, x.iter().position(|&v| v == m).unwrap()],
             scale: Scale::EstimateLarger,
             path: vec![(0, 0), (1, 1), (2, 2)],
@@ -49,7 +51,7 @@ fn detects_state_and_scale_detach_then_accepts_restored_gradient() {
 #[test]
 fn checks_both_sides_even_if_the_forward_values_match_the_control() {
     for sign in [-1.0, 1.0] {
-        for fault in 0..5 {
+        for fault in 0..6 {
             let result = probe(&X, &EARLY, &G, true, |x| {
                 let mut y = analytic(x)?;
                 if (x[0] - X[0]) * sign == STEPS[0] {
@@ -58,6 +60,7 @@ fn checks_both_sides_even_if_the_forward_values_match_the_control() {
                         1 => y.branch.scale = Scale::Unscaled,
                         2 => y.branch.path[2] = (2, 1),
                         3 => y.branch.nonlinear[0] = 0,
+                        4 => y.branch.frames[1] += 1,
                         _ => y.margin = 0.0,
                     }
                 }
@@ -67,6 +70,32 @@ fn checks_both_sides_even_if_the_forward_values_match_the_control() {
             assert_eq!(result.verdict, Verdict::BranchUnstable);
         }
     }
+}
+
+#[test]
+fn consistently_malformed_branches_cannot_establish_agreement() {
+    let baseline = probe(&X, &EARLY, &G, true, analytic).unwrap();
+    assert_eq!(baseline.verdict, Verdict::Agreement);
+    for fault in 0..5 {
+        let bad = |x: &[f32]| {
+            let mut y = analytic(x)?;
+            match fault {
+                0 => y.branch.path.truncate(2), // Ends in the interior.
+                1 => y.branch.path[1] = (0, 0), // Repeats a pair.
+                2 => y.branch.path.insert(2, (2, 1)), // Continues past an edge.
+                3 => y.branch.maxima[1] = 3, // Out-of-bounds maximum.
+                _ => y.branch.bands = usize::MAX, // Overflows the flattened size.
+            }
+            Ok(y)
+        };
+        assert_eq!(
+            probe(&X, &EARLY, &G, true, bad).unwrap_err(),
+            Error::InvalidTrace
+        );
+        assert_eq!(descent(&X, &G, bad).unwrap_err(), Error::InvalidTrace);
+    }
+    let restored = probe(&X, &EARLY, &G, true, analytic).unwrap();
+    assert_eq!(restored.verdict, Verdict::Agreement);
 }
 
 #[test]
