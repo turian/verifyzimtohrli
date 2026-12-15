@@ -80,6 +80,8 @@ entries or identify the installed wheel. Those require the private
 and [artifact qualification](https://github.com/turian/verifyzimtohrli/issues/9).
 
 We can append a fresh private output path to the application command.
-The file records both score-file digests and the first unequal channel
-for each native comparison, including the pair index and both values.
-We use the same frozen manifest to interpret that index.
+We record the manifest SHA-256 after verifying both copies against it,
+along with the SHA-256 of each score stream. We hash the exact JSONL
+bytes, including whitespace and line endings. For each native build we record
+the first unequal channel in manifest order, with zero-based pair and
+channel indices and both values, or `null` if all scored channels agree.

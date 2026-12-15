@@ -20,7 +20,8 @@ fn wave(left: f32) -> Vec<u8> {
 }
 
 fn jsonl(rows: &[Value]) -> String {
-    rows.iter().map(|row| format!("{row}\n")).collect()
+    // Leading whitespace distinguishes the input bytes from reserialized rows.
+    rows.iter().map(|row| format!(" {row}\n")).collect()
 }
 
 #[test]
@@ -94,8 +95,17 @@ fn recount_worker_blocks_in_manifest_order_and_preserve_unequal_channels() {
     assert!(out.status.success());
     assert!(out.stderr.is_empty());
     assert_eq!(serde_json::from_slice::<Value>(&out.stdout).unwrap(), clean);
-    assert!(clean[CHALLENGE].get("first_unequal").is_none());
-    assert!(clean.get("manifest_sha256").is_none());
+    for profile in [CHALLENGE, GOOGLE] {
+        assert!(clean[profile].get("first_unequal").is_none());
+    }
+    for field in [
+        "manifest_sha256",
+        "native_scores_sha256",
+        "torch_scores_sha256",
+        "first_unequal",
+    ] {
+        assert!(clean.get(field).is_none());
+    }
     let bytes = fs::read(root.join("private.json")).unwrap();
     let receipt: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(receipt["summary"], clean);

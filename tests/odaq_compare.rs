@@ -13,6 +13,10 @@ fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
+fn estimate_id(i: usize) -> usize {
+    if i >= 154 && i % 7 < 2 { i - 154 } else { i }
+}
+
 fn study(root: &Path) -> (String, Value, Value) {
     let mut pairs = Vec::new();
     let mut rows = Vec::new();
@@ -20,7 +24,7 @@ fn study(root: &Path) -> (String, Value, Value) {
         let id = format!("private{}/file{}.wav", i / 7, i % 7);
         pairs.push(json!({
             "id": id, "reference_sha256": format!("{:064x}", 1000 + (i / 7) % 22),
-            "estimate_sha256": format!("{:064x}", if i >= 154 && i % 7 < 2 { i - 154 } else { i }),
+            "estimate_sha256": format!("{:064x}", estimate_id(i)),
             "channels": 2, "samples_per_channel": 48_000, "ratings": 42, "mos": i % 100,
         }));
         let distances = if i == 0 { [0., 1.] } else { [0.25, 0.25] };
@@ -49,6 +53,42 @@ fn compare(root: &Path, a: &Value, b: &Value, digest: &str, extra: &[&str]) -> O
         .args(extra)
         .output()
         .unwrap()
+}
+
+fn assert_delta(ranks: &Value, signed: f64, absolute: f64) {
+    for (key, expected) in [("signed", signed), ("absolute", absolute)] {
+        let actual = ranks["spearman_delta"][key].as_f64().unwrap();
+        assert!(
+            (actual - expected).abs() < 1e-12,
+            "{key} delta was {actual}, expected {expected}"
+        );
+    }
+}
+
+#[test]
+fn scaled_scores_preserve_the_exact_pcm_partition() {
+    let scratch = Scratch::new();
+    let root = &scratch.0;
+    let (pin, mut google, mut torch) = study(root);
+    // Each estimate uniquely identifies its ordered PCM pair in this fixture.
+    for i in 0..210 {
+        let d = (estimate_id(i) + 1) as f64 / 512.0;
+        google["rows"][i]["distances"] = json!([d, d]);
+        torch["rows"][209 - i]["distances"] = json!([2.0 * d, 2.0 * d]);
+    }
+    let out = compare(root, &google, &torch, &pin, &[]);
+    assert!(out.status.success());
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["different_rms"], 210);
+    assert_eq!(
+        report["ranks"],
+        json!({
+            "same_pcm_pairs": 16, "google_tie_pcm_disagreements": 0,
+            "torch_tie_pcm_disagreements": 0, "split_ties": 0, "new_ties": 0,
+            "reversals": 0, "changed_midranks": 0,
+            "spearman_delta": {"signed": 0., "absolute": 0.},
+        })
+    );
 }
 
 #[test]
@@ -107,12 +147,28 @@ fn private_comparison_aligns_channels_and_rejects_incomplete_or_misbound_inputs(
     assert_eq!(ranks["new_ties"], 0);
     assert_eq!(ranks["reversals"], 1);
     assert_eq!(ranks["changed_midranks"], 210);
-    assert_ne!(ranks["spearman_delta"]["signed"], 0.0);
+    // Centered rank sums of squares are (210³ - 210 - Σ(t³ - t))/12 for tie sizes t.
+    // MOS has 10 triples and 90 doubles. Rows 0, 1 and 80 center at -103.5, -100.5 and 66.
+    let mos_ss = 771_667.5_f64;
+    // Google's maximum sits 105 ranks above the tied 209. Torch places
+    // rows 0 and 1 respectively 104.5 and 105.5 ranks above the tied 208.
+    let single = 105.0 / (10_972.5 * mos_ss).sqrt();
+    let g = -103.5 * single;
+    let t = (-103.5 * 104.5 - 100.5 * 105.5) / (21_840.5 * mos_ss).sqrt();
+    assert_delta(&ranks, t - g, g - t);
+
     let mut flat = torch.clone();
     flat["rows"][209]["distances"] = json!([0.25, 0.25]);
     let ranks = &read(&flat).0["ranks"];
     assert_eq!(ranks["new_ties"], 209);
     assert_eq!(ranks["spearman_delta"], Value::Null);
+
+    // Moving the lone maximum to row 80 flips the sign and reduces the magnitude.
+    let mut flipped = flat;
+    flipped["rows"][209 - 80]["distances"] = json!([0.75, 0.75]);
+    let positive = 66.0 * single;
+    assert_delta(&read(&flipped).0["ranks"], positive - g, positive + g);
+
     assert_eq!(
         report,
         json!({

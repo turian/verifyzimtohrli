@@ -86,6 +86,14 @@ fn a_replacement_policy_and_registration_cannot_supply_their_own_pin() {
     replacement["cuda_vs_google"]["policy_sha256"] = json!(write(dir, "cuda.json", &changed));
     let reused_pin = write(dir, "registration.json", &replacement);
     run(dir, &reused_pin, Some("different policies reuse an ID"));
+
+    // Even a trailing newline changes the registered bytes without changing the rules.
+    let mut padded = fs::read(dir.join("cpu.json")).unwrap();
+    padded.push(b'\n');
+    fs::write(dir.join("cuda.json"), &padded).unwrap();
+    replacement["cuda_vs_google"]["policy_sha256"] = json!(hash(&padded));
+    let padded_pin = write(dir, "registration.json", &replacement);
+    run(dir, &padded_pin, Some("different policies reuse an ID"));
     write(dir, "cuda.json", &policy);
 
     let mut wrong_build = registration.clone();
@@ -103,6 +111,7 @@ fn a_replacement_policy_and_registration_cannot_supply_their_own_pin() {
             ("environment", " \t"),
             ("justification", ""),
             ("justification", " \t"),
+            ("justification", "\u{a0}"),
         ] {
             draft[device] = registration[device].clone();
             draft[device][field] = json!(value);
@@ -125,7 +134,13 @@ fn a_replacement_policy_and_registration_cannot_supply_their_own_pin() {
     let channel = &policy["budgets"][0];
     let mut distance = channel.clone();
     distance["field"] = json!("distance");
-    for rules in [json!([channel, channel]), json!([channel, distance, distance])] {
+    let mut conflicting = distance.clone();
+    conflicting["relative"] = json!(0);
+    for rules in [
+        json!([channel, channel]),
+        json!([channel, distance, distance]),
+        json!([distance, channel, conflicting]),
+    ] {
         let mut bad = policy.clone();
         bad["budgets"] = rules;
         replacement["cuda_vs_google"]["policy_sha256"] = json!(write(dir, "cuda.json", &bad));
@@ -141,12 +156,13 @@ fn a_replacement_policy_and_registration_cannot_supply_their_own_pin() {
         let evidence = fs::read(dir.join(file)).unwrap();
         fs::remove_file(dir.join(file)).unwrap();
         run(dir, &pin, Some("missing or changed registration input"));
-        let blank = b" \t\n";
-        fs::write(dir.join(file), blank).unwrap();
-        let mut empty = registration.clone();
-        empty[field] = json!(hash(blank));
-        let empty_pin = write(dir, "registration.json", &empty);
-        run(dir, &empty_pin, Some("empty registration input"));
+        for blank in [" \t\n", "\u{a0}"] {
+            fs::write(dir.join(file), blank).unwrap();
+            let mut empty = registration.clone();
+            empty[field] = json!(hash(blank.as_bytes()));
+            let empty_pin = write(dir, "registration.json", &empty);
+            run(dir, &empty_pin, Some("empty registration input"));
+        }
         fs::write(dir.join(file), evidence).unwrap();
         write(dir, "registration.json", &registration);
     }
