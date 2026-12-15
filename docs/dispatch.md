@@ -14,7 +14,13 @@ the direct probe's flags. Adding `-mssse3` must change the selection to
 `N_SSSE3` and fail comparison. We repeat the original comparison afterward.
 
 The [check](../adapters/reference/dispatch.py) writes `dispatch.json` in the
-private stage. We can compare the extension and probe digests there with
-the files recorded in `built.json`. This verifies the compiled Highway call
-selection for this build. It establishes no dispatch result for the opaque
-challenge wheel or the deployed application.
+private stage. After sealing the build, we require the extension and probe
+digests to agree across `dispatch.json`, `built.json` and the two binaries.
+We also match the selected target to the build manifest. We change one digit
+of each dispatch digest in turn, require rejection for that file and repeat
+the original comparison. We leave both receipts and binaries untouched.
+
+We can repeat the digest and target comparisons on a retained stage with
+`python3 -I adapters/reference/dispatch.py --check "$STAGE"`.
+Only the build step checks the compiler inputs and linker maps. We establish
+no dispatch result for the opaque challenge wheel or the deployed application.

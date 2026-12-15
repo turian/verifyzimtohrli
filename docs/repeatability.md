@@ -7,10 +7,10 @@ we preserve the receipt and start a second container.
 
 ```sh
 stage="$RUNNER_TEMP/zimt"
+python3 -I adapters/reference/test_repeat.py
 mv "$stage/fixtures.json" "$stage/first.json"
 python3 -I adapters/reference/stage.py "$stage" --replay --fixtures "$RUNNER_TEMP/inputs"
 python3 -I adapters/reference/repeat.py "$stage" "$RUNNER_TEMP/inputs"
-python3 -I adapters/reference/test_repeat.py
 ```
 
 We use the trusted build and smoke records for the execution environment.
@@ -26,8 +26,31 @@ The private `repeat.json` records the input inventory and receipt hashes,
 first differing words, changed counts and maximum absolute and ULP differences
 with their locations. We count signed zeros as zero ULPs apart and flag a sign
 change separately through the bit comparison. Invalid evidence or any changed
-word makes the command fail. Only counts, a digest and the first affected
-channel can appear in the normal job log.
+word makes the command fail. We log counts, digests and the first affected channel.
+We keep individual distances and operands in the private receipts.
+
+## Can a change repeat exactly?
+
+Two runs can repeat the same incorrect output. To detect a change across
+jobs, we first pin the [inventory bytes](../fixtures/synthetic/v1.json)
+to the [v1 SHA-256](synthetic.md) and check both coverage counts per profile.
+Only after both profiles repeat exactly do we print one
+`synthetic-scores-v1` digest per profile. We preserve the corresponding
+receipt and commit when choosing a baseline. We never derive that baseline
+from the candidate.
+
+We hash the compact ASCII JSON array
+`["synthetic-scores-v1",inventory_sha256,profile,observations]` with SHA-256,
+without whitespace or a final newline. We list observations in inventory
+order, then ascending zero-based channel order. Each scored observation is
+`[id,channel,"scored",word]`, where the word is the eight lowercase hex
+digits of the binary32 bits, most significant first. Each excluded observation
+is `[id,channel,"unsupported","cannot ensure eight frames"]`.
+We keep machine metadata in the full receipt so the score digest remains
+comparable across hosts. The [control](../adapters/reference/test_repeat.py)
+changes the same score by one ULP in both runs. The two runs still agree
+and the digest changes. A digest alone cannot locate a difference or
+reconstruct individual reference outputs.
 
 The [workflow](../.github/workflows/reference.yml) establishes separate runs.
 Two copied receipts alone cannot establish process independence. This check

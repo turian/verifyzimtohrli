@@ -81,6 +81,33 @@ its own local mean before we take the windowed moments. The scalar model
 sums the windows directly. Native prefix subtraction, SIMD reduction,
 contraction and powers can round differently.
 
+## Which NSIM operand changes first?
+
+We fix the diagonal path and supply one-band sequences A = (4, 0, 0) and
+B = (0, 4, 0). We call the pinned NSIM with a two-step window, shorten it
+to one step, then restore two steps. The requested five bands reduce to
+one. The [window implementation](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.h#L387-L481)
+divides by two even at the first step. We predict the following exact
+binary32 operands for the two-step call.
+
+| Step | Mean A | Mean B | Variance A | Variance B | Covariance |
+| --- | --- | --- | --- | --- | --- |
+| 0 | 2 | 0 | 2 | 0 | 0 |
+| 1 | 2 | 2 | 4 | 2 | −2 |
+| 2 | 0 | 2 | 2 | 4 | −2 |
+
+We center each sample at its own mean. The residuals are (2, −2, 0) and
+(0, 2, −2). At steps 1 and 2 the covariance plus the structure offset
+is negative, so we require the structure ratio to reach the binary32
+floor before the fractional power. Step 0 gives an unclamped ratio of one.
+
+With a one-step window the first changed operand is mean A at step 0,
+which rises from 2 to 4. Every variance and covariance becomes zero.
+We check the complete restored trace and similarity against the first
+call, and require the shortened window to increase similarity in both
+builds. This control varies a public argument on supplied frames. It
+does not establish that the analyzer can produce these frames.
+
 ## Replay and limits
 
 On a staged build worker we run `cargo run --locked --offline --bin witness`

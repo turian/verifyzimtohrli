@@ -10,7 +10,11 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 INVENTORY = ROOT / "fixtures/synthetic/v1.json"
-PROFILES = ("challenge_era", "google_latest")
+INVENTORY_SHA256 = "bfb6fba02f9cb89e24056236aeb1bb56ff3b5e3b26c291d0da29339f16042bee"
+SCORE_VERSION = "synthetic-scores-v1"
+# (scored channels, unsupported channels)
+COVERAGE = {"challenge_era": (88, 66), "google_latest": (154, 0)}
+PROFILES = tuple(COVERAGE)
 CONTROLS = {
     "corrupt": "google: SHA-256",
     "missing": "challenge_era: missing",
@@ -22,14 +26,19 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def load(path):
+def load(path, expected_sha256=None):
     def unique(pairs):
         data = dict(pairs)
         if len(data) != len(pairs):
             raise ValueError("duplicate JSON key")
         return data
 
-    return json.loads(path.read_bytes(), object_pairs_hook=unique)
+    raw = path.read_bytes()
+    if expected_sha256 is not None:
+        require(
+            hashlib.sha256(raw).hexdigest() == expected_sha256, "synthetic-v1 inventory SHA-256"
+        )
+    return json.loads(raw, object_pairs_hook=unique)
 
 
 def require(condition, label):
@@ -47,7 +56,7 @@ def exact(actual, expected, label):
 
 def inputs(directory):
     """Derive channel digests from full planar hashes, including right channels."""
-    inventory = load(INVENTORY)
+    inventory = load(INVENTORY, INVENTORY_SHA256)
     require(len(inventory) == len({c["id"] for c in inventory}) == 129, "synthetic-v1 pair count")
     require(
         {p.name for p in directory.iterdir()} == {c["id"] + ".json" for c in inventory},
@@ -136,6 +145,24 @@ def rank(bits):
     return -(bits & 0x7FFFFFFF) if bits >> 31 else bits
 
 
+def check_coverage(profiles):
+    actual = {p: (stats["scored"], stats["unsupported"]) for p, stats in profiles.items()}
+    exact(actual, COVERAGE, "synthetic-v1 scored/unsupported counts")
+
+
+def score_digest(profile, rows):
+    """Hash a validated profile in inventory order, independently of the execution host."""
+    observations = []
+    for row in rows:
+        key = [row["id"], row["channel"]]
+        if "unsupported" in row:
+            observations.append([*key, "unsupported", row["unsupported"]])
+        else:
+            observations.append([*key, "scored", struct.pack(">f", row["distance"]).hex()])
+    payload = [SCORE_VERSION, INVENTORY_SHA256, profile, observations]
+    return hashlib.sha256(json.dumps(payload, separators=(",", ":")).encode("ascii")).hexdigest()
+
+
 def compare(first, second, expected, rows):
     summary = {"schema": "native-repeat-v1", "profiles": {}, "first_difference": None}
     for run, report in enumerate((first, second), 1):
@@ -180,9 +207,15 @@ def main(stage, directory):
     first, second = stage / "first.json", stage / "fixtures.json"
     (stage / "repeat.json").unlink(missing_ok=True)
     require(not first.samefile(second), "same receipt file")
-    result = compare(load(first), load(second), metadata(stage), inputs(directory))
+    baseline = load(first)
+    result = compare(baseline, load(second), metadata(stage), inputs(directory))
+    check_coverage(result["profiles"])
     result["receipt_sha256"] = [digest(first), digest(second)]
-    result["inventory_sha256"] = digest(INVENTORY)
+    result["inventory_sha256"] = INVENTORY_SHA256
+    if result["first_difference"] is None:
+        result["score_version"] = SCORE_VERSION
+        for profile, stats in result["profiles"].items():
+            stats["score_sha256"] = score_digest(profile, baseline["profiles"][profile]["rows"])
     result["result"] = "FAIL" if result["first_difference"] else "PASS"
     (stage / "repeat.json").write_text(json.dumps(result, indent=2) + "\n")
     print("repeat.json SHA-256", digest(stage / "repeat.json"))
@@ -191,6 +224,8 @@ def main(stage, directory):
             f"{profile} {stats['scored']} scored, {stats['unsupported']} unsupported, "
             f"{stats['changed']} different"
         )
+        if "score_sha256" in stats:
+            print(SCORE_VERSION, profile, "SHA-256", stats["score_sha256"])
     if result["first_difference"]:
         print("First changed channel", result["first_difference"][0])
     return int(result["result"] == "FAIL")
