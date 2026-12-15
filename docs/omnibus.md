@@ -26,6 +26,11 @@ behavior and unresolved ambiguities in the [V05 · profile ledger](https://githu
 
 ## Separate research work
 
+We compare the [complete route on 689 grids](walk-bridge.md) and check
+[one extracted Rust step](extraction.md) against the independent Lean model.
+The second study uses a separate pinned toolchain. On revisions changing
+the step, use `make verify-extraction` to read its hosted result.
+
 [V16 · Alignment semantics](https://github.com/turian/verifyzimtohrli/issues/10) and [V17 · Resonator bounds](https://github.com/turian/verifyzimtohrli/issues/22) have independent
 budgets. Their conclusions must name the precise model and assumptions.
 [V19 · Research publication](https://github.com/turian/verifyzimtohrli/issues/11) and [V21 · A future JAX adapter](https://github.com/turian/verifyzimtohrli/issues/12) can consume

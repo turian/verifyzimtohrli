@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod alignment;
+pub mod alignment_step;
 pub mod compare;
 pub mod gradient;
 pub mod holdout;
