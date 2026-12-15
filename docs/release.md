@@ -2,17 +2,39 @@
 
 ## Scope
 
-We release verifier source by Git tag. The [producer](https://github.com/turian/torchzimtohrli/issues/12) owns package registry publication. [V20](https://github.com/turian/verifyzimtohrli/issues/9) qualifies exact wheel bytes.
+We release verifier source and reviewed evidence by annotated Git tag and GitHub Release. The [producer](https://github.com/turian/torchzimtohrli/issues/12) owns package registry publication. [V20](https://github.com/turian/verifyzimtohrli/issues/9) qualifies exact wheel bytes.
 
 For 0.9.0 we use [Google’s full ODAQ benchmark](https://github.com/turian/verifyzimtohrli/issues/6)
 as our real-audio comparison. We defer other datasets and the
 [192-pair, 32-reference holdout](holdout.md) until after release. ODAQ has
 already been evaluated upstream. We make no claim about unseen sources.
 
+## Coordinate the pair
+
+We use `v0.9.0` in both repositories. We link the two GitHub Releases in
+both directions and identify the tested bytes by SHA-256. We keep one
+[freeze record](https://github.com/turian/torchzimtohrli/issues/25) for the
+product commit, manifest, sdist and wheel hashes. The
+[qualification record](https://github.com/turian/verifyzimtohrli/issues/9)
+names the exact verifier and observer commits used, the reference builds,
+the policy and the run IDs. We report later checks separately, including
+any changed verdicts and known failures.
+
+The coordinating agent waits for the retained files to pass a clean restore.
+It then starts independent CPU and CUDA runs on approved workers using
+the same wheel and frozen inputs. Each agent records the device, environment,
+start and finish times, elapsed time, verdict and first discrepancy. We
+release workers after collecting the permitted evidence, including on failure.
+We keep timing runs on the agreed dedicated hardware free of competing jobs.
+A missing worker leaves its result unmeasured. We schedule publication only
+after both results, the rights review and owner approval of the exact hashes.
+
 ## Prepare
 
 ```sh
-REF=$(git rev-parse HEAD) && cargo run --locked --bin release -- --ref "$REF" --suite-only  # clean merged checkout
+TAG=v0.9.0
+REF=$(git rev-parse HEAD)
+cargo run --locked --bin release -- --ref "$REF" --suite-only
 ```
 
 We freeze the suite revision, reference builds, [ODAQ manifest and decoder
@@ -23,6 +45,12 @@ before testing the candidate. We justify tolerances independently of the
 noncommercial material. If any source terms preclude the intended use,
 we report BLOCKED. Neither the 119-row license screen nor eight-second
 timing excerpts can replace the full study.
+
+We run these checks from a clean merged checkout. Before tagging we match
+the version in the root Cargo package, its lock entry, the Lake package and
+the dated `CITATION.cff` to `0.9.0`. We keep Cargo publishing disabled.
+We distribute the Lean package through Lake and the Rust command from Git.
+This cycle has no verifier PyPI, crates.io or separate Reservoir upload.
 
 ## Follow progress
 
@@ -83,7 +111,8 @@ policy digests, environments, run IDs and first outstanding step on
 inputs, predictions, replay witnesses and private worker details out of
 public artifacts.
 
-For timing, reserve approved CCX53 and A100-SXM4 40 GB workers, save environment and run IDs, then release them. [Dedicated profiles](https://github.com/turian/torch2fmodel/issues/244)
+For timing we use the approved CCX53 and A100-SXM4 40 GB
+[dedicated profiles](https://github.com/turian/torch2fmodel/issues/244).
 
 ## Decide
 
@@ -133,9 +162,44 @@ recipe exits to 2. Suite PASS 0 leaves wheel behavior unmeasured.
 
 ## Publish and verify
 
+After approval we check the annotated tag against the reviewed verifier
+commit. We use a clean checkout with full history on the build worker.
+
 ```sh
+test "$(git cat-file -t "refs/tags/$TAG")" = tag
+test "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$REF"
 make cite && cargo run --locked --bin release -- --ref "$REF" --tag "$TAG" --suite-only
 ```
-After review we replay the tested tag from a clean checkout with full history. We match the stable version in Cargo and its lockfile, require a dated CFF and check the hosted citation refresh. We trace the extraction workflow’s input paths back to their last first-parent change and require its successful main run with identical inputs.
 
-We record the tag, a permitted offline pass and a deliberate failure. The [development archive check](candidate.md#check-a-development-build) provides no released-wheel evidence. We keep restricted inputs private. [Permissions](permissions.md)
+We match the stable version in Cargo and its lockfile, require a dated CFF and check the hosted citation refresh. We trace the extraction workflow’s input paths back to their last first-parent change and require its successful main run with identical inputs.
+
+We record the tag, a permitted offline pass and a deliberate failure. The [development archive check](candidate.md#check-a-development-build) provides no released-wheel evidence. We keep restricted inputs private. We check [redistribution permissions](permissions.md).
+
+### Check the public package from an empty directory
+
+We first rehearse with `$REF` in the Lake `rev` field and
+`--rev "$REF"` in place of `--tag "$TAG"`. After tagging we repeat with
+the public tag. We stop at the first failure. We run these commands in
+one shell, starting in the verifier checkout on the pinned toolchains.
+
+```sh
+URL=https://github.com/turian/verifyzimtohrli.git
+WORK=$(mktemp -d)
+cp lean-toolchain rust-toolchain.toml "$WORK/"
+cd "$WORK"
+cargo install --locked --git "$URL" --tag "$TAG" --bin synthetic --root "$WORK/install"
+./install/bin/synthetic check
+printf '%s\n' 'name = "consumer"' '[[require]]' 'name = "verifyzimtohrli"' "git = \"$URL\"" "rev = \"$TAG\"" '[[lean_lib]]' 'name = "Consumer"' > lakefile.toml
+printf '%s\n' 'import VerifyZimtohrli' '#check VerifyZimtohrli.choose' > Consumer.lean
+lake update
+test "$(git -C .lake/packages/verifyzimtohrli rev-parse HEAD)" = "$REF"
+lake build Consumer
+```
+
+The generator checks 129 distinct synthetic inputs. The Lake consumer
+checks that a separate project can import the model. We also download
+the GitHub source archive, unpack it on a fresh worker and repeat
+`cargo test --locked --workspace` and `lake build` there. We record those
+results separately from wheel qualification. We link the
+[product release procedure](https://github.com/turian/torchzimtohrli/blob/main/docs/release.md)
+and publish only material cleared for redistribution.
