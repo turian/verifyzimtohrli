@@ -134,8 +134,13 @@ fn recount_worker_blocks_in_manifest_order_and_preserve_unequal_channels() {
     reject("torch", repeated.as_bytes(), "invalid score JSONL");
     let mut undefined = native.clone();
     undefined[3]["outputs"]["channel_distances"][1] =
-        json!({"status":"upstream_undefined", "value":null, "reason":null});
+        json!({"status":"upstream_undefined", "value":null, "reason":"not_a_number"});
     reject("native", jsonl(&undefined).as_bytes(), "missing worker measurement");
+    // A failed singleton retry marks every channel of that pair missing.
+    let mut failed = torch.clone();
+    let missing = json!({"status":"failed", "value":null, "reason":"candidate_scoring_error"});
+    failed[0]["outputs"]["channel_distances"] = json!([missing, missing]);
+    reject("torch", jsonl(&failed).as_bytes(), "missing worker measurement");
     native.swap(0, 3);
     reject("native", jsonl(&native).as_bytes(), "worker key, order or profile");
     native.swap(0, 3);
