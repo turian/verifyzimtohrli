@@ -44,6 +44,34 @@ check_modules "$modules" || blocked "installed bytes"
 # Run in each read-only scorer container, in the same interpreter as the public call.
 cp scripts/verify_wheel.py "$work/verify-wheel.py"
 
+# Exercise the copied launcher without importing the scorer on the host.
+probe() {
+    VIRTUAL_ENV="$work" ZIMT_WHEEL_SHA256="$pin" \
+        "$work/bin/python" -IB "$work/verify-wheel.py" --check-only
+}
+challenge() (
+    local file=$1 reason=$2 status=0
+    mv "$file" "$file.original"
+    trap 'mv -f "$file.original" "$file"' EXIT
+    if [[ $# == 3 ]]; then
+        jq -e "$3" "$file.original" > "$file"
+    else
+        { cat "$file.original"; printf x; } > "$file"
+    fi
+    probe 2> "$reviewed/$reason.log" || status=$?
+    [[ $status == 2 && $(< "$reviewed/$reason.log") == "$reason" ]] || blocked "$reason challenge"
+)
+origin="${modules}-0.9.0.dist-info/direct_url.json"
+probe
+challenge "$origin" "wrong wheel origin" '.url += ".other"'
+probe
+challenge "$origin" "wrong recorded digest" '.archive_info.hashes.sha256 = ("0" * 64)'
+probe
+challenge "$work/$wheel" "wrong wheel digest"
+probe
+challenge "$modules/__init__.py" "wrong installed module"
+probe
+
 bash scripts/run_controls.sh batch-order
 check_modules "$modules" || blocked "post-replay identity"
 [[ $(digest "$work/$wheel") == "$pin" ]] || blocked "post-replay digest"
