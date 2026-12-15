@@ -399,6 +399,7 @@ pub fn check_stage(root: &Path, plan: &[u8], grants: &[u8]) -> Result<Counts, St
         }
     }
 
+    let controls = crate::synthetic::regression_pairs()?;
     let mut sources = HashSet::new();
     let mut references = HashSet::new();
     let mut pairs = HashSet::new();
@@ -497,6 +498,12 @@ pub fn check_stage(root: &Path, plan: &[u8], grants: &[u8]) -> Result<Counts, St
                 }
             }
             check_audio(root, b, g)?;
+            if controls
+                .get(&r.reference_sha256)
+                .is_some_and(|estimates| estimates.contains(&p.estimate_sha256))
+            {
+                return Err(format!("synthetic-v1 pair in real inventory: {}", p.id));
+            }
             if p.estimate_sha256 == r.reference_sha256 {
                 identities += 1;
             } else {

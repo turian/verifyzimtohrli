@@ -33,6 +33,8 @@ fn rounded_tie_hides_a_later_larger_gap() {
     let restored = measure(original);
     assert_eq!(restored["max_abs"], json!([1.0, 0.0]));
     assert_eq!(restored["max_abs_at"], 1);
+    assert_eq!(restored["rounded_max_abs_at"], 0);
+    assert_eq!(restored["max_abs"][1].as_f64().unwrap().to_bits(), 0);
     let larger = measure(&format!("{original}80000001 3f800000\n3f800000 80000001\n"));
     assert_eq!(larger["max_abs"], json!([1.0, tiny]));
     assert_eq!(larger["max_abs_at"], 2);
@@ -48,6 +50,7 @@ fn public_witnesses_have_different_ulp_counts_at_the_same_absolute_gap() {
     assert_eq!(stats["first_difference"], 0);
     assert_eq!(stats["max_abs"], json!([2.0_f64.powi(-24), 0.0]));
     assert_eq!(stats["max_abs_at"], 0);
+    assert_eq!(stats["rounded_max_abs_at"], 0);
     assert_eq!(stats["max_ulp"], 128);
     assert_eq!(stats["max_ulp_at"], 1);
     assert_eq!(measure("3c6e37c0 3c6e3800")["max_ulp"], 64);
@@ -61,9 +64,12 @@ fn signs_and_extremes_preserve_word_counts_and_finite_gaps() {
     let identical = measure("80000000 80000000");
     assert_eq!(identical["changed"], 0);
     assert!(identical["first_difference"].is_null());
+    assert!(identical["first_words"].is_null());
     let zero = measure("00000000 00000000\n80000000 00000000\n");
     assert_eq!(zero["first_difference"], 1);
     assert_eq!(zero["changed"], 1);
+    assert_eq!(zero["first_words"], json!(["80000000", "00000000"]));
+    assert!(zero["rounded_max_abs_at"].is_null());
     assert_eq!(zero["max_ulp"], 0);
     assert!(zero["max_abs_at"].is_null() && zero["max_ulp_at"].is_null());
     let extremes = measure("7f7fffff ff7fffff");
@@ -86,4 +92,18 @@ fn incomplete_or_nonfinite_input_never_yields_a_partial_result() {
         assert!(output.stdout.is_empty());
     }
     assert_eq!(run("").status.code(), Some(2));
+}
+
+#[test]
+fn earlier_one_ulp_change_is_visible_even_when_both_maxima_are_unchanged() {
+    let input = "3c6e37c0 3c6e37c0\n3b9dca00 3b9dc980\n";
+    let baseline = measure(input);
+    assert_eq!(baseline["first_difference"], 1);
+    let altered = measure(&input.replace(" 3c6e37c0", " 3c6e37c1"));
+    assert_eq!(altered["first_difference"], 0);
+    assert_eq!(altered["first_words"], json!(["3c6e37c0", "3c6e37c1"]));
+    for key in ["max_abs", "max_abs_at", "max_ulp", "max_ulp_at"] {
+        assert_eq!(altered[key], baseline[key]);
+    }
+    assert_eq!(measure(input), baseline);
 }

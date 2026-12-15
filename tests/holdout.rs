@@ -445,6 +445,40 @@ fn variant_ids_are_global_even_for_unselected_grants() {
 }
 
 #[test]
+fn relabelling_or_reversing_a_frozen_control_cannot_add_a_real_pair() {
+    let dir = Scratch::new();
+    let (mut plan, mut grants) = controls(&dir.0);
+    let baseline = check(&dir.0, &plan, &grants).unwrap();
+    // Independent binary32 encoding of the two nonzero words in dc-1.
+    let x = stage(&dir.0, &[1.0 / 262144.0]);
+    let y = stage(&dir.0, &[1.0 / 1048576.0]);
+    for (a, b) in [(&x, &y), (&y, &x)] {
+        let mut grant = grants[1].clone();
+        grant["source"] = json!("additional");
+        grant["samples_per_channel"] = json!(1);
+        grant["reference"] = supplied(&dir.0, "extra-a", a);
+        grant["variants"].as_array_mut().unwrap().truncate(1);
+        grant["variants"][0]["id"] = json!("relabeled");
+        grant["variants"][0]["estimate"] = supplied(&dir.0, "extra-b", b);
+        let mut row = plan["recordings"][1].clone();
+        row["original_sha256"] = grant["reference"]["original_sha256"].clone();
+        row["reference_sha256"] = json!(a);
+        row["pairs"].as_array_mut().unwrap().truncate(1);
+        row["pairs"][0]["id"] = json!("relabeled");
+        row["pairs"][0]["original_sha256"] =
+            grant["variants"][0]["estimate"]["original_sha256"].clone();
+        row["pairs"][0]["estimate_sha256"] = json!(b);
+        grants.as_array_mut().unwrap().push(grant);
+        plan["recordings"].as_array_mut().unwrap().push(row);
+        let error = check(&dir.0, &plan, &grants).unwrap_err();
+        assert_eq!(error, "synthetic-v1 pair in real inventory: relabeled");
+        grants.as_array_mut().unwrap().pop();
+        plan["recordings"].as_array_mut().unwrap().pop();
+        assert_eq!(check(&dir.0, &plan, &grants).unwrap(), baseline);
+    }
+}
+
+#[test]
 fn detect_byte_reuse_and_substitution() {
     let dir = Scratch::new();
     let (plan, grants) = controls(&dir.0);

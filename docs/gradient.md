@@ -211,8 +211,10 @@ and the distance ½ is 1056964608. The margin is a binary64 number.
 The branch contains `frames`, `bands`, `maxima`, `scale`, `path` and
 `nonlinear` as defined above. We encode the scale as `unscaled`,
 `reference_larger` or `estimate_larger`, the path as ordered index
-pairs and the nonlinear flags as bytes. We reject extra fields such as
-a supplied verdict.
+pairs and the nonlinear flags as bytes. We reject unknown fields at every
+level. We add one to the sweep, the final row, its observation and its
+branch in separate tests. We require a blocked parse with no echoed field
+or value, then restore the original bytes and require the same report.
 
 We report the input digests, the hash of the exact JSON bytes and the
 four recomputed comparisons. Each step lists whether the margins are

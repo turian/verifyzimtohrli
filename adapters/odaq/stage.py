@@ -20,6 +20,11 @@ from zipfile import ZipFile
 # https://zenodo.org/records/10405774 and https://zenodo.org/records/13377284
 ODAQ = "ef9004e2bce5876c6c8b1f44e211d9d9f9400fb736b17ddc7a649b40a50cd025"
 BSU = "edae1cb0fa50f5931b71749cddd5096bf50484c21a89d00a3b1263337f30d4e9"
+# Raw archive members reviewed in https://github.com/turian/verifyzimtohrli/issues/6#issuecomment-7725892925
+NOTICES = {
+    "_detailed_license.csv": "b5092654bd141993f4209853c2378d67bac1bc67443ad2e5d5db19d653ec4608",
+    "_license_disclaimer.txt": "15ec5b9ef55238eb137c61de1f45e1408f064a4cfb4adfbbd625848e166bfdb0",
+}
 # Independently enumerated keys and [count, sum] over the published XML.
 TOTALS = "5cfb5d7993f47a198264040a9d61c06e5d9dc7e837b230d02a2d0f24933696c8"
 ROOT = "ODAQ/ODAQ_listening_test/"
@@ -77,12 +82,20 @@ def receipt(build, manifest_pin):
     return canonical({"version": "odaq-receipt-v1", "decoder": build, "manifest_sha256": manifest_pin})
 
 
+def verify_notices(out):
+    for name, expected in NOTICES.items():
+        path = out / name
+        if path.is_symlink() or not path.is_file() or digest(path.read_bytes()) != expected:
+            raise ValueError(f"missing or changed ODAQ notice: {name}")
+
+
 def verify_receipt(out, build, decoder_pin, manifest_pin):
     check_decoder(build, decoder_pin)
     if digest((out / "manifest.json").read_bytes()) != manifest_pin:
         raise ValueError("ODAQ manifest SHA-256 mismatch")
     if (out / "decoder.json").read_bytes() != receipt(build, manifest_pin):
         raise ValueError("ODAQ decoder receipt mismatch")
+    verify_notices(out)
 
 
 def checked_zip(file, expected):
@@ -150,8 +163,9 @@ def stage(audio, totals, out, decoder_pin=None):
         decoder_pin = digest(canonical(build))
     check_decoder(build, decoder_pin)
     out.mkdir(mode=0o700)
-    for filename in ("_detailed_license.csv", "_license_disclaimer.txt"):
+    for filename in NOTICES:
         (out / filename).write_bytes(audio.read("ODAQ/" + filename))
+    verify_notices(out)
     with (out / "_detailed_license.csv").open(encoding="utf-8-sig", newline="") as f:
         terms = {r[0]: r[5] for r in csv.reader(f, delimiter=";") if r and r[0].endswith(".wav")}
 
