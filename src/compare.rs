@@ -171,6 +171,7 @@ fn check_inventory(expected: &Bundle, actual: &Bundle) -> Result<(), String> {
 
 fn record_gap(report: &mut Report, case: &Case, field: &Field, side: &'static str) {
     let status = match field.authority {
+        Authority::Failed if side == "expected" => Verdict::Blocked,
         Authority::Failed => Verdict::Fail,
         Authority::Skipped => Verdict::Skipped,
         Authority::Unsupported => Verdict::Unsupported,
@@ -315,6 +316,14 @@ pub fn compare(pin: &str, expected: &[u8], policy: &[u8], actual: &[u8], explore
         Ok(b) => b,
         Err(e) => return Report::stop(Verdict::Blocked, format!("expected bundle: {e}")),
     };
+    // A failed reference cannot judge even an otherwise well-formed submission.
+    for case in &expected.cases {
+        if let Some(field) = fields(case).find(|f| f.authority == Authority::Failed) {
+            let mut report = Report::stop(Verdict::Blocked, "expected bundle reports a failed observation");
+            record_gap(&mut report, case, field, "expected");
+            return report;
+        }
+    }
     if format!("{:x}", Sha256::digest(policy)) != expected.policy_sha256 {
         return Report::stop(Verdict::Blocked, "policy digest changed");
     }

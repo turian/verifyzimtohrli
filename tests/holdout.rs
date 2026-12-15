@@ -12,10 +12,15 @@ struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let name = format!("holdout-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
-        let dir = std::env::temp_dir().join(name);
-        fs::create_dir(&dir).unwrap();
-        Self(dir)
+        loop {
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!("holdout-{}-{n}", std::process::id()));
+            match fs::create_dir(&dir) {
+                Ok(()) => return Self(dir),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("cannot create holdout scratch directory: {e}"),
+            }
+        }
     }
 }
 
@@ -36,42 +41,63 @@ fn stage(root: &Path, words: &[f32]) -> String {
     hash
 }
 
+fn supplied(root: &Path, id: &str, staged: &str) -> Value {
+    let raw = format!("test input {id}");
+    let original = sha(raw.as_bytes());
+    fs::write(root.join(format!("{original}.original")), raw).unwrap();
+    json!({
+        "original_sha256": original, "staged_sha256": staged, "member": id,
+        "source_url": "https://example.invalid/archive", "archive_sha256": sha(b"archive"),
+        "credit": "test control", "terms": "test-only", "scope": "private-verification"
+    })
+}
+
 fn controls(root: &Path) -> (Value, Value) {
     let mut recordings = vec![];
     let mut grants = vec![];
+    let mapping = sha(b"test mapping");
+    fs::write(root.join(format!("{mapping}.mapping")), b"test mapping").unwrap();
     for i in 0usize..32 {
-        let original = sha(format!("original-{i}").as_bytes());
-        grants.push(json!({
-            "original_sha256": original, "source": format!("recording-{i}"),
-            "group": format!("group-{i}"), "credit": "test control",
-            "terms": "test-only", "scope": "private-verification", "tuning_overlap": "clear"
-        }));
         let channels = if i == 2 { 2 } else { 1 };
         let mut pairs = vec![];
-        for (j, condition) in ["identity", "gain", "timing", "coding", "dropout", "reconstruction"]
-            .iter()
-            .enumerate()
-        {
-            let x = (6 * i + j + 1) as f32 / 256.0;
-            let hash = stage(root, &[x, -x, -x, x][..channels * 2]);
+        let mut variants = vec![];
+        // Uneven provider inventories, plus a control with identical PCM per source.
+        let reference = stage(root, &[-0.5, (i + 1) as f32 / 64.0, 0.5, 0.0][..channels * 2]);
+        let a = supplied(root, &format!("a-{i}"), &reference);
+        let changes = if i % 2 == 0 { 5 } else { 7 };
+        for j in 0..=changes {
+            let x = (8 * i + j) as f32 / 256.0;
+            let hash = if j == 0 { reference.clone() } else {
+                stage(root, &[x, -x, -x, x][..channels * 2])
+            };
+            let id = format!("{i}-{j}");
+            let condition = ["studio", "variant α", "reverb B"][j % 3];
+            let b = supplied(root, &format!("b-{id}"), &hash);
             pairs.push(json!({
-                "id": format!("{i}-{j}"), "estimate_sha256": hash,
-                "condition": condition, "recipe": "test-only"
+                "id": id, "estimate_sha256": hash, "condition": condition,
+                "original_sha256": b["original_sha256"]
+            }));
+            variants.push(json!({
+                "id": id, "condition": condition, "evidence": format!("row {id}"), "estimate": b
             }));
         }
-        grants[i]["reference_sha256"] = pairs[0]["estimate_sha256"].clone();
+        grants.push(json!({
+            "source": format!("recording-{i}"), "group": format!("group-{i}"),
+            "tuning_overlap": "clear", "provider_release": "test-only 1",
+            "mapping_url": "https://example.invalid/mapping", "mapping_sha256": mapping,
+            "preprocessing": "test-only", "channels": channels, "samples_per_channel": 2,
+            "reference": a, "variants": variants
+        }));
         recordings.push(json!({
-            "original_sha256": original, "reference_sha256": pairs[0]["estimate_sha256"],
-            "acquisition": "test-only", "preprocessing": "generated",
-            "channels": channels, "samples_per_channel": 2,
+            "original_sha256": a["original_sha256"], "reference_sha256": reference,
             "split": if i == 0 { "holdout" } else { "development" },
-            "material": if i == 0 { "speech" } else { "music" },
+            "material": match i { 0 => "speech", 1 => "music", 2 => "effects", _ => "mixed" },
             "density": if i == 0 { "quiet" } else { "dense" },
             "envelope": if i == 0 { "sustained" } else { "transient" },
             "pairs": pairs
         }));
     }
-    (json!({"version": "real-v1", "sample_rate": 48000, "recordings": recordings}), json!(grants))
+    (json!({"version": "real-v2", "sample_rate": 48000, "recordings": recordings}), json!(grants))
 }
 
 fn check(root: &Path, plan: &Value, grants: &Value) -> Result<Counts, String> {
@@ -84,7 +110,7 @@ fn check_counts_grants_and_leakage() {
     let (mut plan, grants) = controls(&dir.0);
     assert_eq!(
         check(&dir.0, &plan, &grants).unwrap(),
-        Counts { sources: 32, pairs: 192, held_groups: 1, held_pairs: 6 }
+        Counts { sources: 32, pairs: 192, held_groups: 1, held_pairs: 5, identities: 32, conditions: 3 }
     );
     let plan_bytes = serde_json::to_vec(&plan).unwrap();
     let grant_bytes = serde_json::to_vec(&grants).unwrap();
@@ -114,13 +140,22 @@ fn check_counts_grants_and_leakage() {
     };
     rejects(&json!([]), "no reviewed grant");
     let mut bad = grants.clone();
-    bad[0]["scope"] = json!("unresolved");
+    bad[0]["reference"]["scope"] = json!("unresolved");
     rejects(&bad, "invalid or duplicate grant");
+    bad = grants.clone();
+    bad[0]["variants"][1]["estimate"]["scope"] = json!("unresolved");
+    rejects(&bad, "invalid or duplicate grant");
+    bad = grants.clone();
+    bad[0]["variants"][1]["evidence"] = json!("");
+    rejects(&bad, "invalid or duplicate grant");
+    bad = grants.clone();
+    bad[0]["variants"][1]["estimate"]["original_sha256"] = json!(sha(b"other original"));
+    rejects(&bad, "unreviewed provider pair");
     bad = grants.clone();
     bad[0]["tuning_overlap"] = json!("unknown");
     rejects(&bad, "uncleared tuning overlap");
     bad = grants.clone();
-    bad[0]["reference_sha256"] = json!(sha(b"unapproved bytes"));
+    bad[0]["reference"]["staged_sha256"] = json!(sha(b"unapproved bytes"));
     rejects(&bad, "unreviewed reference bytes");
     bad = grants.clone();
     bad[1]["group"] = json!("group-0");
@@ -128,6 +163,12 @@ fn check_counts_grants_and_leakage() {
     bad = grants.clone();
     bad[1]["source"] = json!("recording-0");
     rejects(&bad, "duplicate source");
+    let mut gap = plan.clone();
+    gap["recordings"][1]["material"] = json!("environment");
+    assert!(check(&dir.0, &gap, &grants).unwrap_err().contains("missing coverage: music"));
+    gap = plan.clone();
+    gap["recordings"][0]["split"] = json!("development");
+    assert!(check(&dir.0, &gap, &grants).unwrap_err().contains("held_groups: 0"));
     plan["recordings"][0]["pairs"].as_array_mut().unwrap().pop();
     assert!(check(&dir.0, &plan, &grants).unwrap_err().contains("insufficient inventory"));
 }
@@ -147,21 +188,56 @@ fn detect_byte_reuse_and_substitution() {
     rejects(&bad, "duplicate source or reference");
     bad = plan.clone();
     bad["recordings"][1]["pairs"][2]["estimate_sha256"] = estimate.clone();
-    rejects(&bad, "audio crosses splits");
+    rejects(&bad, "unreviewed provider pair");
+    let mut cross = grants.clone();
+    cross[1]["variants"][2]["estimate"]["staged_sha256"] = estimate.clone();
+    assert!(check(&dir.0, &bad, &cross).unwrap_err().contains("audio crosses splits"));
     bad = plan.clone();
     bad["recordings"][0]["pairs"][2]["estimate_sha256"] = estimate;
     rejects(&bad, "duplicate pair");
     for (words, msg) in [
         ([0.0, -0.0], "silent"), ([1.1, 0.0], "invalid sample"), ([f32::NAN, 0.0], "invalid sample")
     ] {
-        bad["recordings"][0]["pairs"][2]["estimate_sha256"] = json!(stage(&dir.0, &words));
-        rejects(&bad, msg);
+        let hash = stage(&dir.0, &words);
+        let mut altered = grants.clone();
+        altered[0]["variants"][2]["estimate"]["staged_sha256"] = json!(hash);
+        bad["recordings"][0]["pairs"][2]["estimate_sha256"] = json!(hash);
+        let error = check(&dir.0, &bad, &altered).unwrap_err();
+        assert!(error.contains(msg), "{error}");
     }
     let path = dir.0.join(format!("{}.f32le", reference.as_str().unwrap()));
     fs::write(&path, [0; 8]).unwrap();
     rejects(&plan, "SHA-256 mismatch");
     fs::remove_file(&path).unwrap();
     rejects(&plan, reference.as_str().unwrap());
+}
+
+#[test]
+fn require_provider_evidence_and_both_originals() {
+    let dir = Scratch::new();
+    let (plan, grants) = controls(&dir.0);
+    for (pin, suffix) in [
+        (&grants[0]["mapping_sha256"], "mapping"),
+        (&grants[0]["reference"]["original_sha256"], "original"),
+        (&grants[0]["variants"][1]["estimate"]["original_sha256"], "original"),
+    ] {
+        let file = dir.0.join(format!("{}.{suffix}", pin.as_str().unwrap()));
+        let bytes = fs::read(&file).unwrap();
+        fs::write(&file, b"substitution").unwrap();
+        assert!(check(&dir.0, &plan, &grants).unwrap_err().contains("SHA-256 mismatch"));
+        fs::write(file, bytes).unwrap();
+    }
+    let mut bad = plan.clone();
+    bad["version"] = json!("real-v1");
+    assert!(check(&dir.0, &bad, &grants).unwrap_err().contains("expected real-v2"));
+    bad = plan.clone();
+    bad["recordings"][0]["pairs"][1]["condition"] = json!("invented");
+    assert!(check(&dir.0, &bad, &grants).unwrap_err().contains("unreviewed provider pair"));
+    bad["recordings"][0]["pairs"][1]["id"] = json!("made-up");
+    assert!(check(&dir.0, &bad, &grants).unwrap_err().contains("no supplied pair mapping"));
+    bad["recordings"][0]["pairs"][1]["recipe"] = json!("manufacture B");
+    assert!(check(&dir.0, &bad, &grants).unwrap_err().contains("unknown field"));
+    assert_eq!(check(&dir.0, &plan, &grants).unwrap().pairs, 192);
 }
 
 #[test]

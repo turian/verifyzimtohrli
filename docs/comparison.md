@@ -72,8 +72,8 @@ also needs [independent qualification](https://github.com/turian/verifyzimtohrli
 | Exit | Verdict | Meaning |
 | --- | --- | --- |
 | 0 | PASS | All declared comparisons agree. |
-| 1 | FAIL | The submission is malformed, a control failed or an operand differs. |
-| 2 | BLOCKED | A file, trusted pin, policy or mandatory observation is missing or invalid. |
+| 1 | FAIL | The submission is malformed, a submitted control failed or an operand differs. |
+| 2 | BLOCKED | We lack a valid reference, policy, file or mandatory observation. |
 | 2 | UNMEASURED, UNSUPPORTED, SKIPPED | We report the reason for incomplete coverage. |
 
 We preserve every expected field even on exploratory runs. A partial
@@ -82,5 +82,8 @@ Omitting the row changes the inventory and fails. With `--explore` before
 the digest we compare available data and report missing mandatory fields
 by their reason instead of aggregating them as BLOCKED. Predictions and
 derived substitutes for required measurements cannot establish a pass.
-A failed control or an observed discrepancy still fails. We keep the
-comparison independent of Torch, Google libraries and the candidate.
+A malformed reference or a `failed` reference observation blocks both modes
+before we judge the submission. For a failed observation we retain the case,
+field and reason in `gaps`. With a valid reference, the same defect on the
+submission side yields FAIL. We keep the comparison independent of Torch,
+Google libraries and the candidate.

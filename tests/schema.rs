@@ -104,11 +104,52 @@ fn padding_and_malformed_layouts() {
 }
 
 #[test]
-fn reject_stale_versions_and_bad_words() {
+fn incompatible_wire_formats_require_explicit_migration() {
+    use serde_json::Value;
+    use sha2::{Digest, Sha256};
+    use verifyzimtohrli::compare::{compare, Verdict};
+
+    let original = include_bytes!("../fixtures/comparison/expected.json");
+    let pin = include_str!("../fixtures/comparison/expected.sha256").trim();
+    let policy = include_bytes!("../fixtures/comparison/policy.json");
+    assert_eq!(compare(pin, original, policy, original, false).verdict, Verdict::Pass);
+
+    let reject = |doc: Value, cause: &str| {
+        let wire = serde_json::to_vec(&doc).unwrap();
+        // Pin the incompatible reference itself so a stale digest cannot mask the error.
+        let new_pin = format!("{:x}", Sha256::digest(&wire));
+        for (report, verdict) in [
+            (compare(pin, original, policy, &wire, false), Verdict::Fail),
+            (compare(&new_pin, &wire, policy, original, false), Verdict::Blocked),
+        ] {
+            assert_eq!(report.verdict, verdict, "{report:?}");
+            assert_eq!(report.compared_words, 0);
+            assert!(report.detail.contains(cause), "{report:?}");
+        }
+    };
+
+    let control: Value = serde_json::from_slice(original).unwrap();
+    for version in [0, 2] {
+        let mut doc = control.clone();
+        doc["version"] = version.into();
+        reject(doc, &format!("unsupported schema version {version}"));
+    }
+    let mut unversioned = control.clone();
+    unversioned.as_object_mut().unwrap().remove("version").unwrap();
+    reject(unversioned, "missing field `version`");
+    for path in [
+        "", "/cases/0", "/cases/0/fixture", "/cases/0/fixture/reference",
+        "/cases/0/trace/0", "/cases/0/result/0",
+    ] {
+        let mut doc = control.clone();
+        doc.pointer_mut(path).unwrap()["future_units"] = "dB".into();
+        reject(doc, "unknown field `future_units`");
+    }
+}
+
+#[test]
+fn reject_duplicate_fields_and_bad_words() {
     let mut b = example();
-    b.version = 2;
-    assert!(b.validate().is_err());
-    b.version = 1;
     b.cases[0].result[0].name = "positive".into();
     assert!(b.validate().is_err());
     let a = b.cases[0].result[0].data.as_mut().unwrap();
