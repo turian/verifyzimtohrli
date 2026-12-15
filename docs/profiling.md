@@ -88,6 +88,7 @@ We run the [CPU wrapper](../scripts/profile_cpu.rs) on Linux around one
 command. For example, once the C++ executable has been built we run
 
 ```sh
+cargo build --locked --bin profile_cpu
 target/debug/profile_cpu -- ./profile_google > samples.json 2> cpu.json
 ```
 
