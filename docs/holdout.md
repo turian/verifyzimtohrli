@@ -5,6 +5,10 @@ We use [ODAQ v1 plus BSU](odaq.md) for the published listening comparison.
 We still need a separate, independently staged confirmation set. The tiny
 files in [the controls](../tests/holdout.rs) contribute zero real pairs.
 
+Even a silent waveform in an unselected grant may have the same bytes as
+silence in an unrelated recording. When our audit links groups through
+that shared payload, we conservatively exclude both from confirmation.
+
 ## Freeze before candidate inspection
 
 We require at least 192 distinct licensed pairs from at least 32 recordings,

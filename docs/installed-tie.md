@@ -98,8 +98,18 @@ We select only `INSTALLED_TIE` wheel records, keep their order and write
 one compact JSON object per line with sorted keys and a final newline.
 The SHA-256 of these bytes is `967607b99d34224e638ad11ad50e9ebb1d7f955c4e653907de1a9f4d2753f6c4`.
 We compare against the [independent predictions](https://github.com/turian/verifyzimtohrli/blob/e66cd573069890dadec29eb2456d7b8753f27902/docs/installed-tie.md).
-We derived the two module pins from the original source bytes and the
-single comparison edit. The producer’s [installation audit](https://github.com/turian/torchzimtohrli/blob/28d4adfa007c2724af8b46ee39d71267cd45f1c0/tools/check_dist.py)
+The prediction document has SHA-256
+`38eeee746349f718a362fb4a18893d30ba332b0d0adc5ee01a6f8ff44576f7e5`.
+To reproduce the two module pins we run these commands in a Torch checkout.
+
+```sh
+revision=28d4adfa007c2724af8b46ee39d71267cd45f1c0
+source="$revision:src/torchzimtohrli/_alignment.py"
+git show "$source" | sha256sum
+git show "$source" | sed 's/down < diagonal/down <= diagonal/' | sha256sum
+```
+
+The producer’s [installation audit](https://github.com/turian/torchzimtohrli/blob/28d4adfa007c2724af8b46ee39d71267cd45f1c0/tools/check_dist.py)
 checks archive bytes and import ownership. The verifier replays the recorded
 observations offline. It cannot reconstruct a retained wheel from a log.
 
@@ -107,5 +117,5 @@ Run `cargo test --locked --offline --test tie installed_wheel_wrong_move_and_res
 We require identical original and restored reports, a single changed tie
 and the same public waveform distance in all three observations. This
 experiment returned to the unchanged installation in a fresh interpreter.
-A fresh reinstall of the original archive is a separate check. Neither
-a development version string nor a digest in a log qualifies a release.
+A fresh reinstall of the original archive is a separate check. A development
+build labelled 0.9.0 still requires independent release qualification.
