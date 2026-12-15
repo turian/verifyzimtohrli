@@ -86,8 +86,11 @@ to square grids. We require the proof to pass the default kernel against
 a separately restricted challenge before the unchanged challenge rejects
 `VerifyZimtohrli.Extracted.step_interior` by name. Comparator checks
 statement equality before kernel replay, so rejection alone would leave
-the validity of the weaker proof untested. We finally restore and replay
-the original statements and proof.
+the validity of the weaker proof untested.
+
+We then restore the statements and replace the boundary proof with a
+derivation from a fourth axiom. We require Comparator to identify that
+axiom before we restore and replay the original proof.
 
 The workflow records hashes and elapsed time. Run `make verify-extraction`
 to read the separate receipt on changes to the extraction files, pins,
