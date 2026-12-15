@@ -1,0 +1,71 @@
+# Independent confirmation inventory
+
+We verify the **existing** reference and processed files that a provider
+pairs. We keep the [benchmark and confirmation](holdout.md) inventories
+separate. This check implements the staging part of
+[V12](https://github.com/turian/verifyzimtohrli/issues/6). It produces
+counts, without scoring audio or approving any material for distribution.
+
+## Freeze the provider evidence
+
+We review [permissions](permissions.md) for both sides, identify related
+sources and assign splits before looking at candidate results. We pin the
+exact bytes of two JSON files independently of the candidate. All digests
+are lowercase hexadecimal SHA-256. We keep source files, evidence, grants,
+plans and diagnostics in approved private storage.
+
+The grants file is an array. Each object represents one original recording.
+
+| Fields | Meaning |
+| --- | --- |
+| `source`, `group`, `tuning_overlap` | Canonical recording and related-source IDs, with `clear`, `known` or `unknown` overlap. A held group requires every grant to be clear. |
+| `provider_release`, `mapping_url`, `mapping_sha256` | Provider and exact version, URL and digest of the published correspondence table or equivalent evidence. |
+| `preprocessing`, `channels`, `samples_per_channel` | Document the pinned decoder, common rate conversion and bounds. We preserve full matched duration, one or two channels and a positive common sample count at 48 kHz. |
+| `reference`, `variants` | The reference asset and an array of its published variants. A variant has a global `id`, verbatim provider `condition`, an `evidence` locator within the mapping and an `estimate` asset. |
+
+Every asset carries its own `source_url`, `archive_sha256`, `member`,
+`original_sha256`, `staged_sha256`, `terms`, `credit` and `scope`. The scope
+must be `private-verification`. For a direct file, we use its own digest as
+the archive digest. At acquisition we verify the archive, member and mapping,
+and review the transcription of each pairing. We cannot establish the truth
+of a grant, the decoding history or a provider-specific table interpretation
+from hashes alone.
+
+## Select the observations
+
+The plan object has `version` equal to `real-v2`, `sample_rate` equal to
+`48000` and a `recordings` array. We reject v1 and recipe fields. We cannot
+upgrade a generated variant into a published pair.
+
+* Each recording selects A by `original_sha256` and `reference_sha256`
+  (staged). We specify `split` (`development` or `holdout`), `material`
+  (`speech`, `music`, `environment`, `effects` or `mixed`), `density`
+  (`quiet` or `dense`), `envelope` (`sustained` or `transient`) and `pairs`.
+* Every row in `pairs` selects a B for that A. Its `id`, `condition`,
+  `original_sha256` and `estimate_sha256` (staged) must all agree with the
+  same reviewed variant. We preserve unequal numbers of variants per source.
+
+## Replay offline
+
+We place the supplier's recording bytes at `<original_sha256>.original`,
+the pairing evidence at `<mapping_sha256>.mapping` and the headerless
+little-endian binary32 samples at `<staged_sha256>.f32le` in a single
+immutable directory. Both signals use channel-major `[channel, sample]`
+order, finite normalized values in [−1, 1] and their declared shape. We
+reject completely silent substitutions.
+
+```sh
+holdout stage "$STAGED_DIR" plan.json "$PLAN_SHA256" grants.json "$GRANTS_SHA256"
+```
+
+We count at least 192 distinct changed PCM pairs from 32 or more active
+references across the inventory. At least one group with changed pairs
+must be held out. We reject repeated reference IDs, repeated reference
+bytes, duplicate ordered pairs, inconsistent decoding and cross-split
+reuse. Exact PCM identities count separately, regardless of provider label.
+They cannot satisfy any minimum or supply missing diversity. We require
+speech, music, both densities and envelopes, mono and asymmetric stereo,
+and multiple observed condition labels. We report gaps in domain and
+processing coverage separately. Label diversity alone cannot establish that
+two processes differ. The [test inputs](../tests/holdout.rs) are mechanical
+controls and contribute zero benchmark pairs.

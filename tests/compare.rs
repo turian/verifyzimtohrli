@@ -79,7 +79,7 @@ fn validate_all_rows_before_comparing_any_operands() {
 }
 
 #[test]
-fn missing_evidence_is_never_a_pass_and_failed_controls_always_fail() {
+fn missing_evidence_is_never_a_pass_and_failed_submission_controls_always_fail() {
     for (authority, strict, exploratory) in [
         (Authority::Unavailable, Verdict::Blocked, Verdict::Unmeasured),
         (Authority::Unsupported, Verdict::Blocked, Verdict::Unsupported),
@@ -177,4 +177,52 @@ fn a_rehashed_nonfinite_word_still_fails_preflight() {
     assert_eq!(report.verdict, Verdict::Fail);
     assert!(report.detail.contains("nonfinite"));
     assert_eq!(report.compared_words, 0);
+}
+
+#[test]
+fn a_failed_reference_blocks_before_judging_the_submission() {
+    let mut bundle: Bundle = serde_json::from_slice(EXPECTED).unwrap();
+    let path = &mut bundle.cases[0].trace[1];
+    path.authority = Authority::Failed;
+    path.data = None;
+    path.reason = Some("observer failed".into());
+    let bytes = serde_json::to_vec(&bundle).unwrap();
+    let pin = format!("{:x}", Sha256::digest(&bytes));
+    for explore in [false, true] {
+        for actual in [EXPECTED, b"{}".as_slice()] {
+            let report = compare(&pin, &bytes, POLICY, actual, explore);
+            assert_eq!(report.verdict, Verdict::Blocked);
+            assert_eq!(report.compared_words, 0);
+            let gap = &report.gaps[0];
+            assert_eq!(gap.side, "expected");
+            assert_eq!(gap.status, Verdict::Blocked);
+            assert_eq!(gap.field, "path");
+            assert_eq!(gap.reason, "observer failed");
+        }
+        let report = compare(PIN.trim(), EXPECTED, POLICY, &bytes, explore);
+        assert_eq!(report.verdict, Verdict::Fail);
+        assert_eq!(report.gaps[0].side, "submission");
+    }
+}
+
+#[test]
+fn cli_attributes_a_malformed_bundle_to_the_correct_side() {
+    // The policy is valid JSON but cannot be decoded as a bundle.
+    let policy_pin = format!("{:x}", Sha256::digest(POLICY));
+    for (pin, expected, submitted, code, verdict, side) in [
+        (policy_pin.as_str(), "policy.json", "expected.json", 2, "BLOCKED", "expected bundle"),
+        (PIN.trim(), "expected.json", "policy.json", 1, "FAIL", "submission"),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_compare"))
+            .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/comparison"))
+            .args([pin, expected, "policy.json", submitted])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(code));
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report["verdict"], verdict);
+        assert_eq!(report["compared_words"], 0);
+        assert!(report["detail"].as_str().unwrap().starts_with(side));
+        assert!(String::from_utf8_lossy(&out.stderr).starts_with(verdict));
+    }
 }
