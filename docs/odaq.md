@@ -126,7 +126,7 @@ report, importer, Python version, manifest or receipt invalidates the
 check. We leave PCM verification to the two readers of the shared manifest.
 
 We freeze the manifest digest separately before handing the same read-only
-stage to the [installed Torch runner](https://github.com/turian/torchzimtohrli/blob/b1899b01faadcea336937f47dee7e74344257743/docs/benchmark.md#replay-googles-odaq-listening-test-pairs).
+stage to the [installed Torch runner](https://github.com/turian/torchzimtohrli/blob/d0fabf4f609ef8d325a47cc6dd6e5201d790069b/docs/benchmark.md#replay-googles-odaq-listening-test-pairs).
 We run the same Rust command with its output in place of `odaq.json`.
 The optional `full_odaq` dispatch in [Native references](../.github/workflows/reference.yml)
 checks a pinned Torch checkout and the native reference on one ephemeral
@@ -136,7 +136,7 @@ wheel and evaluate numerical error separately.
 
 ## Compare the installed implementations
 
-We pin [the Torch checkout](https://github.com/turian/torchzimtohrli/tree/b1899b01faadcea336937f47dee7e74344257743)
+We pin [the Torch checkout](https://github.com/turian/torchzimtohrli/tree/d0fabf4f609ef8d325a47cc6dd6e5201d790069b)
 by full revision. We install it as a regular package, then invoke the
 scorer with Python isolation and no network access. We capture both output
 streams privately and fail if either contains any output. We run the
@@ -146,6 +146,6 @@ floating-point values before computing differences. We discard the
 worst-case locator with the private stage.
 
 We also use the same installed package to [compare native drive
-operands](https://github.com/turian/torchzimtohrli/blob/b1899b01faadcea336937f47dee7e74344257743/docs/resonator.md)
+operands](https://github.com/turian/torchzimtohrli/blob/d0fabf4f609ef8d325a47cc6dd6e5201d790069b/docs/resonator.md)
 on five short diagnostic inputs. The two chunk schedules must each agree
 with the pinned trace. These inputs contribute no study pairs.
