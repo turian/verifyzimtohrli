@@ -6,6 +6,9 @@ argument comes from the implementation under test. We keep the expected
 digest separate because accepting a candidate's own digest would let it
 replace both the observations and the numerical policy.
 
+For a packaged submission we first [check candidate identity](candidate.md)
+against the separately reviewed archive and manifest digests.
+
 ## Replay a tie
 
 On a build worker with the Rust dependencies staged, we can run this small
@@ -49,6 +52,19 @@ indices, both raw words, decoded values and the allowed error. For a path
 we also report the reference `path_margin` if supplied as a vector with
 one entry per step. We index a decision by its destination step, including
 an origin placeholder at index zero. Missing margins are null.
+
+For a changed path we include `path_difference` with the case, field, both
+valid lengths, the first differing step and the two frame pairs. We include
+each side's margin only when its zero-origin step vector matches that
+side's valid path length. If one route stops after a common prefix, its
+pair and margin are null at the next step. We never read padding as a
+visit to frame (0, 0). An earlier turn still takes precedence over a
+later stop within the same path.
+
+Unequal valid lengths fail the layout check before numerical comparison.
+In that case `path_difference` explains the rejected path, `first` is
+null and `compared_words` is zero. Earlier numerical fields remain
+unchecked. Equal layouts still use the ordered numerical walk.
 
 We compare exact words by default, including the sign of zero. Integer
 fields such as paths and branch choices always use this rule. For each

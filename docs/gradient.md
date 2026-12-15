@@ -146,3 +146,45 @@ to agree. We also reject an absent gradient, cross-example leakage, an
 altered replay and a reversed update. This fixture checks the comparison
 logic. We still need the [public Torch probes](https://github.com/turian/torchzimtohrli/issues/8)
 and independent replay against the exact wheel.
+
+## Reproducing the binary32 predictions
+
+We derive the [descent and directional controls](../tests/gradient.rs)
+from the analytic fixture above. In units of 1/1024 the original is
+(256, 128, 512). The gradient divided by its peak is (½, 1, 1), so the
+prescribed step subtracts (1, 2, 2) in those units. All these fractions
+are exactly representable. We can reproduce the hashes independently
+with Perl and Digest::SHA on an IEEE binary32 host. We pack three
+little-endian floats without a header, length or trailing newline.
+
+```sh
+perl -MDigest::SHA=sha256_hex -e '
+sub digest { print sha256_hex(pack("f<*", @_)), "\n" }
+digest(1/4, 1/8, 1/2);
+digest(255/1024, 126/1024, 510/1024);
+for my $k (0, -8, 8, -4, 4, -2, 2, -1, 1) {
+    digest((512 + $k)/2048, 1/8, 1/2);
+}
+digest(1/8, -1/16, 0);
+digest(1, 0, 0);
+digest(1, 2, 2);
+digest(0, 2, 2);
+'
+```
+
+The first two lines predict the original and updated hashes. The next
+nine cover the original again and both signs of each step along the
+first sample. The last four cover the fixed reference, direction,
+gradient and deliberately disconnected gradient. The reference serves
+only as a pairing control in this analytic example.
+
+We pass the frozen reference, estimate, direction and nonzero requirement
+to `replay_probe` with a supplied gradient and `RecordedSweep`. We check
+the protocol and signed offsets in order, starting with positive zero.
+We verify the reference, direction and gradient digests and reconstruct
+all nine estimate digests before accepting a verdict. We recompute the
+projections and slopes from the supplied operands. An altered gradient
+with an old digest fails binding. A disconnected gradient with its own
+correct digest reaches the numerical check and fails there. These
+controls test replay consistency. They establish no observation of a
+particular wheel, recording or device.

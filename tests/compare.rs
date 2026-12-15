@@ -38,6 +38,15 @@ fn cli_detects_a_changed_path_despite_equal_scores_then_accepts_the_restored_con
             assert_eq!(first["expected_word"], "00000001");
             assert_eq!(first["actual_word"], "00000000");
             assert_eq!(first["path_margin"], 0.0);
+            let route = &report["path_difference"];
+            assert_eq!(route["step"], 1);
+            assert_eq!(route["expected"], serde_json::json!([1, 1]));
+            assert_eq!(route["actual"], serde_json::json!([1, 0]));
+            assert_eq!(route["expected_margin"], 0.0);
+            assert_eq!(route["actual_margin"], 0.0);
+            assert!(String::from_utf8_lossy(&out.stderr).contains("path step 1"));
+        } else {
+            assert!(report["path_difference"].is_null());
         }
     }
 }
@@ -269,4 +278,71 @@ fn first_difference_preserves_later_gaps_and_failed_controls() {
         assert_eq!(report.gaps[1].status, Verdict::Fail);
     }
     assert_eq!(run(&expected, false).verdict, Verdict::Pass);
+}
+
+#[test]
+fn path_length_failure_preserves_the_first_changed_pair_and_excludes_padding() {
+    for (valid, change, step) in [(0, false, 0), (2, false, 2), (2, true, 1)] {
+        let report = submitted(
+            |b| {
+                let trace = &mut b.cases[0].trace;
+                let path = trace[1].data.as_mut().unwrap();
+                path.valid[0] = valid;
+                path.words[2 * valid..].fill("00000000".into());
+                if change {
+                    path.words[3] = "00000000".into();
+                }
+                path.rehash().unwrap();
+                let margins = trace[2].data.as_mut().unwrap();
+                margins.valid[0] = valid;
+                if change {
+                    margins.words[1] = "3e800000".into(); // 0.25
+                }
+                margins.rehash().unwrap();
+            },
+            false,
+        );
+        assert_eq!(report.verdict, Verdict::Fail);
+        assert_eq!(report.compared_words, 0);
+        assert!(report.first.is_none());
+        let route = report.path_difference.unwrap();
+        assert_eq!((route.expected_length, route.actual_length), (3, valid));
+        assert_eq!(route.step, step);
+        assert_eq!(route.expected, Some([step as u32; 2]));
+        assert_eq!(route.actual, change.then_some([1, 0]));
+        assert_eq!(route.expected_margin, Some(0.0));
+        assert_eq!(route.actual_margin, change.then_some(0.25));
+    }
+    assert_eq!(submitted(|_| {}, false).verdict, Verdict::Pass);
+}
+
+#[test]
+fn extra_channel_path_step_has_no_reference_operand_or_margin() {
+    let mut b: Bundle = serde_json::from_slice(EXPECTED).unwrap();
+    let trace = &mut b.cases[0].trace;
+    trace[1].name = "channel.1.path".into();
+    trace[2].name = "channel.1.path_margin".into();
+    let expected = serde_json::to_vec(&b).unwrap();
+    let pin = format!("{:x}", Sha256::digest(&expected));
+    let path = b.cases[0].trace[1].data.as_mut().unwrap();
+    path.shape[0] = 4;
+    path.valid[0] = 4;
+    path.words
+        .extend(["00000002".to_string(), "00000003".to_string()]);
+    path.rehash().unwrap();
+    let report = compare(
+        &pin,
+        &expected,
+        POLICY,
+        &serde_json::to_vec(&b).unwrap(),
+        true,
+    );
+    assert_eq!(report.verdict, Verdict::Fail);
+    let route = report.path_difference.unwrap();
+    assert_eq!(route.field, "channel.1.path");
+    assert_eq!(route.step, 3);
+    assert_eq!(route.expected, None);
+    assert_eq!(route.actual, Some([2, 3]));
+    assert_eq!(route.expected_margin, None);
+    assert_eq!(route.actual_margin, None); // The old three-step vector cannot describe step 3.
 }
