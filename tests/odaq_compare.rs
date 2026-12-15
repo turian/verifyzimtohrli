@@ -1,4 +1,6 @@
 mod support;
+#[path = "support/odaq_hosted.rs"]
+mod hosted;
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
