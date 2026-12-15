@@ -35,9 +35,10 @@ Two runs can repeat the same incorrect output. To detect a change across
 jobs, we first pin the [inventory bytes](../fixtures/synthetic/v1.json)
 to the [v1 SHA-256](synthetic.md) and check both coverage counts per profile.
 Only after both profiles repeat exactly do we print one
-`synthetic-scores-v1` digest per profile. We preserve the corresponding
-receipt and commit when choosing a baseline. We never derive that baseline
-from the candidate.
+`synthetic-scores-v1` digest per profile. We compare both with the
+[recorded native digests](https://github.com/turian/verifyzimtohrli/issues/18)
+at [the baseline revision](https://github.com/turian/verifyzimtohrli/commit/217f45e2ec3a92c26873258f1630d1dab09da94d).
+We never derive a baseline from the candidate.
 
 We hash the compact ASCII JSON array
 `["synthetic-scores-v1",inventory_sha256,profile,observations]` with SHA-256,
@@ -49,8 +50,25 @@ is `[id,channel,"unsupported","cannot ensure eight frames"]`.
 We keep machine metadata in the full receipt so the score digest remains
 comparable across hosts. The [control](../adapters/reference/test_repeat.py)
 changes the same score by one ULP in both runs. The two runs still agree
-and the digest changes. A digest alone cannot locate a difference or
-reconstruct individual reference outputs.
+and the cross-run comparison identifies the changed profile. Restoring
+both words restores the match. A digest alone cannot locate a difference
+or reconstruct individual reference outputs.
+
+## Scope of the baseline
+
+We compare the recorded digests on Linux x86-64 Actions workers with the
+[same build inputs](../adapters/reference/pins.json) and verified runtime
+metadata. The baseline identifies the worker class, with no recorded CPU
+model for the earlier jobs. We retain the current CPU model privately.
+Identical hashes establish equality for these observations only.
+
+The private receipt records `cross_run.status`. A `MATCH` exits 0.
+A `MISMATCH` names the affected profiles and blocks the comparison with
+exit 2. We investigate the build and CPU before interpreting a change.
+A configuration outside this scope is `UNSUPPORTED` and also exits 2,
+even when its own fresh-process comparison succeeded. A difference within
+the current run still fails with exit 1 and leaves the historical comparison
+`SKIPPED`. These decisions set no tolerance for other CPUs or the candidate.
 
 The [workflow](../.github/workflows/reference.yml) establishes separate runs.
 Two copied receipts alone cannot establish process independence. This check

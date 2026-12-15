@@ -1,7 +1,9 @@
 """Trace the pinned Google drive and compare against unmodified analyzers."""
 
+import ctypes
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
@@ -128,17 +130,25 @@ def unpack(np, raw):
     return raw[init_end:start] + raw[end:], np.vstack((init.T, boundary))
 
 
-def phasor_error(np, state, frequencies):
-    # Replay the SSE2 path with a separate binary32 rounding at each operation.
-    decay, c, s = state[2], state[4], state[5]
-    if not (
-        np.isfinite(state).all()
-        and (state[3] > 0).all()
-        and ((decay > 0) & (decay < 1)).all()
-    ):
-        raise ValueError("V07: invalid rotator parameters or state")
+def phasor_expectations(np, frequencies):
+    # The constructor rounds the power once, after evaluating it in binary64.
     centers = frequencies[1:-1]
     widths = np.diff(np.sqrt(frequencies[1:] * frequencies[:-1]))
+    decay = np.array(
+        [math.pow(0.9996073584827937, float(w) * 0.73227703638356523) for w in widths],
+        dtype="<f4",
+    )
+    # Match the pinned C++ float overloads. A binary64 trig call followed
+    # by conversion to float need not give the same last bit as cosf/sinf.
+    libm = ctypes.CDLL("libm.so.6" if sys.platform == "linux" else None)
+    for fn in (libm.cosf, libm.sinf):
+        fn.argtypes = [ctypes.c_float]
+        fn.restype = ctypes.c_float
+    angles = centers * np.float32(math.tau / 48000)
+    c = np.array([libm.cosf(float(a)) for a in angles], dtype="<f4")
+    s = np.array([-libm.sinf(float(a)) for a in angles], dtype="<f4")
+
+    # Replay the SSE2 path with a separate binary32 rounding at each operation.
     d = np.float32(1) - decay
     gainer = np.float32(np.sqrt(931912404783.44507 / BLOCK))
     gain = gainer * (d * d * d) * centers / widths
@@ -146,10 +156,13 @@ def phasor_error(np, state, frequencies):
     for _ in range(BLOCK):
         re, im = c * re - s * im, c * im + s * re
     scale = gain / np.sqrt(re * re + im * im)
-    expected = {
+    return {
         "frequency_hz": centers,
         "bandwidth_hz": widths,
+        "decay": decay,
         "gain": gain,
+        "step_re": c,
+        "step_im": s,
         "initial_re": gain,
         "initial_im": np.zeros_like(gain),
         "before_re": re,
@@ -157,8 +170,11 @@ def phasor_error(np, state, frequencies):
         "after_re": re * scale,
         "after_im": im * scale,
     }
-    for field, want in expected.items():
-        actual = state[PHASOR_FIELDS.index(field)]
+
+
+def phasor_error(np, state, expected):
+    for field, actual in zip(PHASOR_FIELDS, state, strict=True):
+        want = expected[field]
         bad = np.flatnonzero(actual.view("<u4") != want.view("<u4"))
         if bad.size:
             i = int(bad[0])
@@ -168,7 +184,27 @@ def phasor_error(np, state, frequencies):
                 "observed": f"{actual.view('<u4')[i]:08x}",
                 "expected": f"{want.view('<u4')[i]:08x}",
             }
+    if not (
+        np.isfinite(state).all()
+        and (state[3] > 0).all()
+        and ((state[2] > 0) & (state[2] < 1)).all()
+    ):
+        raise ValueError("V07: invalid rotator parameters or state")
     return None
+
+
+def check_constants(np, state, expected):
+    controls = []
+    for field in ("decay", "step_re", "step_im"):
+        altered = state.copy()
+        altered.view("<u4")[PHASOR_FIELDS.index(field), 0] ^= 1
+        error = phasor_error(np, altered, expected)
+        if not error or error["field"] != field or error["band"] != 0:
+            raise ValueError(f"V07: operand {field}: missed changed constructor word")
+        controls.append(error)
+    if phasor_error(np, state, expected):
+        raise ValueError("V07: failure to restore constructor observations")
+    return controls
 
 
 def validate(np, name, signal, raw, kernels):
@@ -210,6 +246,47 @@ def validate(np, name, signal, raw, kernels):
     return rows
 
 
+def require_frames(name, actual, expected):
+    if actual != expected:
+        raise ValueError(f"V07: operand frames: {name} frame bytes differ")
+
+
+def check_signed_zero(np, signal, rows, kernels, frames):
+    # Change only the sign of the first silent drive sample. The numerical
+    # check accepts it while keeping its original bits available to readers.
+    altered = rows.copy()
+    column = FIELDS.index("drive")
+    if altered[0, column] != 0:
+        raise ValueError("V07: operand drive: expected silence")
+    altered.view("<u4")[0, column] ^= 0x80000000
+    checked = validate(np, "silence", signal, altered.tobytes(), kernels)
+    if checked.tobytes() == rows.tobytes() or checked.tobytes() != altered.tobytes():
+        raise ValueError("V07: operand drive: lost zero sign")
+    altered[0, column] = np.finfo(np.float32).tiny
+    try:
+        validate(np, "silence", signal, altered.tobytes(), kernels)
+    except ValueError as error:
+        if not str(error).startswith("silence drive[0]:"):
+            raise
+    else:
+        raise ValueError("V07: operand drive: accepted nonzero silence")
+
+    # Use a constructed pair of full frames. Silence may map to nonzero dB.
+    pair = frames.copy()
+    pair[0, 0] = 0.0
+    positive = pair.tobytes()
+    pair[0, 0] = -0.0
+    try:
+        require_frames("zero sign", pair.tobytes(), positive)
+    except ValueError:
+        pass
+    else:
+        raise ValueError("V07: operand frames: ignored zero sign")
+    pair[0, 0] = 0.0
+    require_frames("restored", pair.tobytes(), positive)
+    validate(np, "silence", signal, rows.tobytes(), kernels)
+
+
 def check(target):
     sys.path.insert(0, "/stage/google_latest")
     import numpy as np
@@ -222,6 +299,7 @@ def check(target):
     frequencies = np.fromstring(table.rstrip().rstrip(","), sep=",", dtype="<f4")
     if frequencies.shape != (BANDS + 2,):
         raise ValueError("V07: incomplete frequency table")
+    prediction = phasor_expectations(np, frequencies)
     kernels = []
     for field in ("reso_kernel", "linear_kernel"):
         block = (
@@ -230,7 +308,7 @@ def check(target):
         kernels.append(np.asarray(re.findall(r"(-?\d+\.\d+)f", block), dtype="<f4"))
     model = pyohrli.Pyohrli()
     cases = []
-    control = phasors = renorm_control = None
+    control = phasors = renorm_control = constant_controls = None
     for name, index, gain in [
         ("silence", 0, 0),
         ("leading", 0, 1),
@@ -247,13 +325,18 @@ def check(target):
         expected = frames.tobytes()
         pristine, _ = run("pristine", samples)
         observed, raw = run("observed", samples)
-        if pristine != expected or observed != expected:
-            raise ValueError(f"{name}: pristine and observed frames differ")
+        require_frames(f"{name} pristine", pristine, expected)
+        require_frames(f"{name} observed", observed, expected)
         drive, state = unpack(np, raw)
         rows = validate(np, name, signal, drive, kernels)
+        if name == "silence":
+            check_signed_zero(np, signal, rows, kernels, frames)
+        if error := phasor_error(np, state, prediction):
+            raise ValueError(
+                f"V07: operand {error['field']}: {name} phasor mismatch: {error}"
+            )
         if phasors is None:
-            if error := phasor_error(np, state, frequencies):
-                raise ValueError(f"{name} phasor mismatch: {error}")
+            constant_controls = check_constants(np, state, prediction)
             phasors = state
         elif state.tobytes() != phasors.tobytes():
             raise ValueError(f"{name}: input changed the autonomous phasors")
@@ -299,7 +382,7 @@ def check(target):
                 raise ValueError(
                     "V07: skipped normalization changed unrelated observations"
                 )
-            error = phasor_error(np, mutant, frequencies)
+            error = phasor_error(np, mutant, prediction)
             if not error or error["field"] not in ("after_re", "after_im"):
                 raise ValueError("V07: skipped normalization escaped detection")
             renorm_control = {
@@ -340,6 +423,7 @@ def check(target):
                         [f"{word:08x}" for word in row] for row in phasors.T.view("<u4")
                     ],
                     "control": renorm_control,
+                    "constant_controls": constant_controls,
                 },
                 "rate": 48000,
                 "source_sha256": SOURCE,

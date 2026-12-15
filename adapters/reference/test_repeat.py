@@ -97,14 +97,46 @@ class RepeatTest(unittest.TestCase):
             "challenge_era": "957cd9eda7233d581a54034175ab31660fdd5379d4cd05e60d9a7bbbe37f09e4",
             "google_latest": "da446c6ba624c7b5f841a65ad47bc4a04f88bb08e921b4adb1de8a2f116d22bc",
         }
+
+        def check_baseline():
+            observed = {
+                p: repeat.score_digest(p, self.first["profiles"][p]["rows"])
+                for p in repeat.PROFILES
+            }
+            self.assertIsNone(self.check()["first_difference"])
+            return repeat.cross_run(observed, True, expected)
+
+        good = check_baseline()
+        self.assertEqual(good["status"], "MATCH")
         for profile, digest in expected.items():
             rows = self.first["profiles"][profile]["rows"]
             self.assertEqual(repeat.score_digest(profile, rows), digest)
             self.assertNotEqual(repeat.score_digest(profile, rows[::-1]), digest)
             for report in (self.first, self.second):
                 report["profiles"][profile]["rows"][1]["distance"] += 2**-24
-            self.assertIsNone(self.check()["first_difference"])
-            self.assertNotEqual(repeat.score_digest(profile, rows), digest)
+            self.assertEqual(
+                check_baseline(), {"status": "MISMATCH", "changed_profiles": [profile]}
+            )
+            for report in (self.first, self.second):
+                report["profiles"][profile]["rows"][1]["distance"] -= 2**-24
+            self.assertEqual(check_baseline(), good)
+
+    def test_historical_scope_and_unsupported_configuration(self):
+        runner = {"GITHUB_ACTIONS": "true", "RUNNER_OS": "Linux", "RUNNER_ARCH": "X64"}
+        report = {"os": "Linux-test"}
+        self.assertTrue(repeat.baseline_scope(report, runner))
+        self.assertFalse(repeat.baseline_scope(report, {**runner, "RUNNER_ARCH": "ARM64"}))
+        self.assertFalse(repeat.baseline_scope(report, {}))
+        self.assertFalse(repeat.baseline_scope({"os": "Other"}, runner))
+        scores = repeat.BASELINE_SCORES.copy()
+        self.assertEqual(repeat.cross_run(scores, True)["status"], "MATCH")
+        self.assertEqual(repeat.cross_run(scores, False)["status"], "UNSUPPORTED")
+        scores["google_latest"] = "0" * 64
+        self.assertEqual(repeat.cross_run(scores, False)["status"], "UNSUPPORTED")
+        self.assertEqual(repeat.cross_run(scores, True)["status"], "MISMATCH")
+        del scores["challenge_era"]
+        with self.assertRaisesRegex(ValueError, "cross-run profiles"):
+            repeat.cross_run(scores, True)
 
     def test_signed_zero(self):
         self.first["profiles"]["google_latest"]["rows"][0]["distance"] = 0.0

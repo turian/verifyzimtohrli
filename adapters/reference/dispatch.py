@@ -71,6 +71,14 @@ def check_sealed(stage):
 
     hashes = receipt["sha256"]
     verify(hashes)
+    # The linker maps can contain container paths. Locate the single scoring
+    # object in the retained setuptools tree even when the stage has moved.
+    source = stage / "source"
+    (obj,) = (source / "build").rglob("zimtohrli.o")
+    for path in (source / SOURCE, obj.with_suffix(".ii"), obj):
+        if digest(path) != hashes.get(path.name):
+            raise ValueError(f"{path.name}: retained file differs from dispatch digest")
+
     for name, sha in expected.items():
         # Change one hex digit while preserving the digest format and the files.
         altered = ("0" if sha[0] != "0" else "1") + sha[1:]

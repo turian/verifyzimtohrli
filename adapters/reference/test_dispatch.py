@@ -1,0 +1,137 @@
+"""Offline controls for the native build receipts and public diagnostics."""
+
+import hashlib
+import json
+import runpy
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import dispatch
+import stage
+
+
+class DispatchTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.library = self.root / "google_latest/_pyohrli.cpython-313-x86_64-linux-gnu.so"
+        self.native = self.root / "native"
+        obj = self.root / "source/build/temp.linux-x86_64-cpython-313/cpp/zimt/zimtohrli.o"
+        self.paths = [
+            self.library,
+            self.native,
+            self.root / "source/cpp/zimt/zimtohrli.cc",
+            obj.with_suffix(".ii"),
+            obj,
+        ]
+        hashes = {}
+        for path in self.paths:
+            path.parent.mkdir(exist_ok=True, parents=True)
+            payload = path.name.encode()
+            path.write_bytes(payload)
+            hashes[path.name] = hashlib.sha256(payload).hexdigest()
+        self.receipt = {
+            "version": "highway-dispatch-v1",
+            "extension": "SSE2",
+            "probe": "SSE2",
+            "sha256": hashes,
+        }
+        self.built = {
+            "files": {"google_latest": {self.library.name: hashes[self.library.name]}},
+            "native": hashes["native"],
+            "google_dispatch": "Highway static SSE2",
+        }
+        self.check()
+
+    def check(self):
+        for name, values in (("built", self.built), ("dispatch", self.receipt)):
+            (self.root / f"{name}.json").write_text(json.dumps(values))
+        dispatch.check_sealed(self.root)
+
+    def test_one_field_substitutions_and_restoration(self):
+        for path in self.paths:
+            with self.subTest(path=path.name):
+                hashes = self.receipt["sha256"]
+                original = hashes[path.name]
+                hashes[path.name] = "f" * 64
+                with self.assertRaisesRegex(ValueError, path.name):
+                    self.check()
+                hashes[path.name] = original
+                self.check()
+                payload = path.read_bytes()
+                path.write_bytes(b"changed")
+                with self.assertRaisesRegex(ValueError, path.name):
+                    self.check()
+                path.write_bytes(payload)
+                self.check()
+
+    def test_build_manifest_and_target(self):
+        for record, key, message in (
+            (self.built, "native", "native: compiled file"),
+            (self.built["files"]["google_latest"], self.library.name, "compiled file"),
+            (self.built, "google_dispatch", "dispatch target differs"),
+            (self.receipt, "probe", "extension and probe targets differ"),
+            (self.receipt, "version", "unexpected dispatch receipt version"),
+        ):
+            with self.subTest(key=key):
+                original = record[key]
+                record[key] = "0" * 64 if len(original) == 64 else "SSSE3"
+                with self.assertRaisesRegex(ValueError, message):
+                    self.check()
+                record[key] = original
+                self.check()
+
+
+class DiagnosticTest(unittest.TestCase):
+    def test_window_regressions(self):
+        trace = Path(__file__).resolve().parents[2] / "fixtures/alignment/trace.py"
+        check = runpy.run_path(str(trace))["check_windows"]
+        baseline, shortened = [], []
+        for i, values in enumerate(
+            ((4, 0, 2, 0, 2, 0, 0), (0, 4, 2, 2, 4, 2, -2), (0, 0, 0, 2, 2, 4, -2))
+        ):
+            x, y = values[:2]
+            terms = (1, 1) if not i else (-1, 0.632512629032135)
+            baseline.extend(([0] * 6 + list(values), [0] * 5 + list(terms), []))
+            shortened.extend(([0] * 6 + [x, y, x, y, 0, 0, 0], [], []))
+        check(baseline, shortened, baseline)
+        for row, index, field in (
+            (baseline[0], 8, "mean_A"),
+            (shortened[3], 12, "covariance"),
+            (baseline[4], 5, "structure_ratio"),
+            (baseline[4], 6, "structure_clamped"),
+        ):
+            original = row[index]
+            row[index] = 99
+            with self.assertRaisesRegex(ValueError, f"V09: operand {field}:.*got 99"):
+                check(baseline, shortened, baseline)
+            row[index] = original
+            check(baseline, shortened, baseline)
+
+    def test_source_and_operand_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "build.log"
+            for source, message, field in (
+                ("alignment", "V09: operand structure_clamped:", "structure_clamped"),
+                ("filter", "V07: operand step_im:", "step_im"),
+                ("filter", "delayed drive[313]:", "drive"),
+                ("filter", "V07: operand frames:", "frames"),
+                ("alignment", "V09: operand unknown_field:", None),
+            ):
+                log.write_text(
+                    f'  File "/{source}/trace.py", line 47, in check\n'
+                    '  File "/hidden/trace.py", line 77, in observer\n'
+                    f"ValueError: {message} expected 00000000, observed 80000000\n"
+                )
+                label = f", operand {field}" if field else ""
+                self.assertEqual(
+                    stage.diagnostic(log), f"{source}/trace.py line 47{label}, ValueError"
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()

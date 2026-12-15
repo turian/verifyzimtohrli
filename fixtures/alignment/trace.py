@@ -3,9 +3,9 @@
 import hashlib
 import json
 import math
-from pathlib import Path
 import struct
 import sys
+from pathlib import Path
 
 PIN = "83ece07c8702ca7a0fe9f645a46a4d86953a107d91812eb52183a277299a698d"
 
@@ -100,21 +100,32 @@ def check_windows(baseline, shortened, restored):
         return None
 
     if difference := first_difference(baseline):
-        raise ValueError(f"V09: NSIM (step, field, expected, observed) {difference}")
-    if first_difference(shortened) != (0, "mean_A", 2, 4):
-        raise ValueError("V09: shortening must first change mean_A[0] from 2 to 4")
-    if baseline != restored:
-        raise ValueError("V09: restoring the two-step window changed the trace")
+        i, name, want, got = difference
+        raise ValueError(f"V09: operand {name}: step {i}, expected {want}, got {got}")
 
+    # C8 and clamp in https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L315-L344
     floor = struct.unpack("<f", struct.pack("<f", 0.6325126087671703))[0]
     for i, (window, terms) in enumerate(zip(shortened[::3], baseline[1::3], strict=True)):
         x, y = expected[i][:2]
-        if window[6:] != [x, y, x, y, 0, 0, 0]:
-            raise ValueError(f"V09: unexpected one-step NSIM operands at step {i}")
+        for name, want, got in zip(names, (x, y, x, y, 0, 0, 0), window[6:], strict=True):
+            if got != want:
+                raise ValueError(
+                    f"V09: operand {name}: one-step window {i}, expected {want}, got {got}"
+                )
         # The covariance of -2 makes covariance + C3 strictly negative.
         ratio, clamped = terms[5:7]
-        if (i == 0 and (ratio, clamped) != (1, 1)) or (i > 0 and (ratio >= 0 or clamped != floor)):
-            raise ValueError(f"V09: unexpected structure clamp at step {i}")
+        if (i == 0 and ratio != 1) or (i > 0 and ratio >= 0):
+            raise ValueError(f"V09: operand structure_ratio: step {i}, got {ratio}")
+        want = 1 if i == 0 else floor
+        if clamped != want:
+            raise ValueError(
+                f"V09: operand structure_clamped: step {i}, expected {want}, got {clamped}"
+            )
+
+    if first_difference(shortened) != (0, "mean_A", 2, 4):
+        raise ValueError("V09: operand mean_A: shortening must first change mean_A[0] from 2 to 4")
+    if baseline != restored:
+        raise ValueError("V09: restoring the two-step window changed the trace")
 
 
 def validate(rows):

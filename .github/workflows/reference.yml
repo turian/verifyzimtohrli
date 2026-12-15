@@ -23,6 +23,21 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.8"
+          checksum: 5acfd9177cfecf0bf87578f059728215ccc884388988f55f7a65041b57387d91
+          enable-cache: false
+      - name: Check portable Python adapters on CPython 3.11 through 3.15
+        run: |
+          for version in 3.11.18 3.12.16 3.13.18 3.14.10 3.15.2; do
+            uv python install "$version"
+            interpreter=$(uv python find --managed-python "$version")
+            "$interpreter" -I -B -V
+            for suite in adapters/odaq/test_stage.py adapters/reference/test_repeat.py adapters/reference/test_dispatch.py; do
+              "$interpreter" -I -B "$suite"
+            done
+          done
       - name: Check offline ODAQ parsing controls
         run: python3 -I adapters/odaq/test_stage.py
       - name: Build pinned references and replay offline
@@ -46,12 +61,6 @@ jobs:
           ref: ece944926a161d2cd4dab900d4e70b8ee0d942d8
           path: candidate
           persist-credentials: false
-      - if: inputs.full_odaq
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: "0.13.8"
-          checksum: 5acfd9177cfecf0bf87578f059728215ccc884388988f55f7a65041b57387d91
-          enable-cache: false
       - name: Stage both original archives on this worker only
         if: inputs.full_odaq
         env:

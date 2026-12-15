@@ -17,10 +17,22 @@ The [check](../adapters/reference/dispatch.py) writes `dispatch.json` in the
 private stage. After sealing the build, we require the extension and probe
 digests to agree across `dispatch.json`, `built.json` and the two binaries.
 We also match the selected target to the build manifest. We change one digit
-of each dispatch digest in turn, require rejection for that file and repeat
-the original comparison. We leave both receipts and binaries untouched.
+of each binary digest in the dispatch receipt in turn, require rejection for
+that file and repeat the original comparison. We leave both receipts and
+binaries untouched.
+
+At seal time we also recompute the hashes of `source/cpp/zimt/zimtohrli.cc`,
+the single `zimtohrli.o` in the setuptools build tree and its adjacent
+`zimtohrli.ii`. Only the dispatch receipt records these three hashes.
+The direct probe's separate preprocessing streams to the checker, so we
+retain its command and target but cannot rehash that stream.
+
+We run `python3 -I -B adapters/reference/test_dispatch.py` without downloads
+or a compiler. We independently substitute the five files, their recorded
+digests, the build's binary digests and the selected target, then restore
+each input. These small controls exercise the checker. We measure the actual
+compiler inputs and link maps in the hosted build.
 
 We can repeat the digest and target comparisons on a retained stage with
 `python3 -I adapters/reference/dispatch.py --check "$STAGE"`.
-Only the build step checks the compiler inputs and linker maps. We establish
-no dispatch result for the opaque challenge wheel or the deployed application.
+We establish no dispatch result for the opaque challenge wheel or the deployed application.
