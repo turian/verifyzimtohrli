@@ -74,7 +74,16 @@ fn private_comparison_aligns_channels_and_rejects_incomplete_or_misbound_inputs(
         fs::remove_file(&locator).unwrap();
         (report, private)
     };
-    let original = read(&torch);
+    let mut original = read(&torch);
+    let ranks = original.0.as_object_mut().unwrap().remove("ranks").unwrap();
+    // 209 equal scores, of which 15 pairs are repeated PCM. One repeated
+    // PCM pair has different scores. The Google and Torch partitions agree.
+    assert_eq!(ranks, json!({
+        "same_pcm_pairs": 16, "google_tie_pcm_disagreements": 21722,
+        "torch_tie_pcm_disagreements": 21722, "split_ties": 0, "new_ties": 0,
+        "reversals": 0, "changed_midranks": 0,
+        "spearman_delta": {"signed": 0., "absolute": 0.},
+    }));
     assert_eq!(
         original.0,
         json!({
@@ -91,7 +100,18 @@ fn private_comparison_aligns_channels_and_rejects_incomplete_or_misbound_inputs(
     let mut altered = torch.clone();
     altered["rows"][209]["distances"] = json!([1., 0.]);
     altered["rows"][208]["distances"] = json!([0.75, 0.75]);
-    let (report, private) = read(&altered);
+    let (mut report, private) = read(&altered);
+    let ranks = report.as_object_mut().unwrap().remove("ranks").unwrap();
+    assert_eq!(ranks["split_ties"], 208);
+    assert_eq!(ranks["new_ties"], 0);
+    assert_eq!(ranks["reversals"], 1);
+    assert_eq!(ranks["changed_midranks"], 210);
+    assert_ne!(ranks["spearman_delta"]["signed"], 0.0);
+    let mut flat = torch.clone();
+    flat["rows"][209]["distances"] = json!([0.25, 0.25]);
+    let ranks = &read(&flat).0["ranks"];
+    assert_eq!(ranks["new_ties"], 209);
+    assert_eq!(ranks["spearman_delta"], Value::Null);
     assert_eq!(
         report,
         json!({
