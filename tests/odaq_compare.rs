@@ -400,3 +400,30 @@ fn installed_replay_binds_the_wheel_to_the_prediction_bytes() {
     }
     assert!(run(&torch, &digest, &wheel, "cpu").status.success());
 }
+
+#[test]
+fn crosscheck_keeps_missing_paths_and_pair_ids_private() {
+    let dir = Scratch::new();
+    let root = &dir.0;
+    let failure = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_check_adapters"))
+            .arg("crosscheck")
+            .env("RUNNER_TEMP", root)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+        assert_eq!(out.stderr, b"Private ODAQ cross-check failed\n");
+    };
+    failure();
+    fs::create_dir(root.join("odaq")).unwrap();
+    fs::create_dir(root.join("zimt")).unwrap();
+    fs::write(
+        root.join("odaq/manifest.json"),
+        r#"{"pairs":[{"id":"private","mos":1}]}"#,
+    )
+    .unwrap();
+    fs::write(root.join("zimt/odaq.json"), r#"{"rows":[]}"#).unwrap();
+    fs::write(root.join("google-summary.json"), b"{}").unwrap();
+    failure();
+}

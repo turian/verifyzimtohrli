@@ -69,6 +69,16 @@ jobs:
           PATH="$RUNNER_TEMP/validator:$PATH" target/debug/citation --check --schema "$RUNNER_TEMP/cff.json"
           UV_OFFLINE=1 make cite | grep -F "/tree/$(git rev-parse HEAD)"
           UV_OFFLINE=1 make check-deps
+      - name: Fetch the observer independently of the wheel source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torchzimtohrli
+          ref: cb88cb09ea83e860e2965bc28b923a1b89082898
+          path: observers
+          sparse-checkout: tools/verification
+          persist-credentials: false
+      - name: Record the observer revision
+        run: git -C observers rev-parse HEAD
       - name: Check portable Python adapters on CPython 3.11 through 3.15
         run: target/debug/check_adapters python
       - name: Check offline ODAQ parsing controls
@@ -83,7 +93,7 @@ jobs:
           target/debug/profile_reference "$RUNNER_TEMP/zimt"
       - name: Replay the independent synthetic corpus
         run: |
-          python3 -I -m py_compile scripts/verify_wheel.py scripts/challenge_walk.py scripts/odaq_device.py scripts/test_odaq_device.py
+          python3 -I -m py_compile observers/tools/verification/*.py
           cargo fetch --locked
           target/debug/resonator | python3 -I -B scripts/resonator.py "$RUNNER_TEMP/zimt/source/cpp/zimt/zimtohrli.h" --check --stage "$RUNNER_TEMP/zimt"
           target/debug/synthetic export "$RUNNER_TEMP/inputs"
@@ -155,6 +165,7 @@ jobs:
         run: |
           umask 077
           target/debug/check_adapters torch
+          target/debug/check_adapters crosscheck
       - name: Compare isolated CPU resonator controls with the native trace
         if: inputs.full_odaq || inputs.torch_controls
         run: target/debug/run_controls resonator
