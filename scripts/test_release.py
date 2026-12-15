@@ -1,8 +1,12 @@
 from contextlib import redirect_stderr, redirect_stdout
-from io import StringIO
+from io import BytesIO, StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+from zipfile import ZipFile
 
+import check_permissions
 import release
 
 
@@ -14,7 +18,7 @@ def receipt(gate, run_id, ref=REF):
         return dict(name=name, status="completed", conclusion="success")
 
     job = dict(**success(gate[2]), steps=[success(step) for step in gate[3]])
-    return [{"databaseId": run_id}], dict(
+    return [{"databaseId": run_id, "attempt": 1}], dict(
         databaseId=run_id, headSha=ref, event="push", headBranch="main", workflowName=gate[1],
         status="completed", conclusion="success", attempt=1, jobs=[job],
         url=f"https://github.com/{release.REPO}/actions/runs/{run_id}")
@@ -48,6 +52,39 @@ class ReleaseTest(unittest.TestCase):
             code, line = self.cli(replies, *args)
             self.assertEqual(code, expected)
             self.assertEqual(line, f"suite-ci {verdict} {expected} ref={REF} stage={stage} wheel=UNMEASURED")
+
+    def test_rerun_evidence(self):
+        gate = release.GATES[0]
+        rows, run = receipt(gate, 11)
+        rows[0]["attempt"] = run["attempt"] = 2
+        link = run["url"] + "/attempts/2"
+        job, = run["jobs"]
+        for changes, expected in [
+            ({}, "PASS"), (dict(url=link), "PASS"),
+            (dict(attempt=1), "BLOCKED"), (dict(url=run["url"] + "/attempts/1"), "BLOCKED"),
+            (dict(event="workflow_dispatch"), "BLOCKED"),
+            (dict(conclusion="cancelled", jobs=[dict(job, conclusion="failure")]), "BLOCKED"),
+            (dict(status="in_progress", conclusion=""), "PENDING"),
+        ]:
+            with self.subTest(changes=changes), patch("release.gh", side_effect=[rows, {**run, **changes}]) as gh:
+                verdict, evidence = release.hosted_gate(REF, gate, 11)
+                self.assertEqual(gh.call_args.args[:5], ("run", "view", "11", "--attempt", "2"))
+                self.assertEqual(verdict, expected)
+                if verdict in ("PASS", "PENDING"):
+                    self.assertEqual(evidence, link)
+
+    def test_wheel_with_implicit_or_explicit_parents(self):
+        parent = "torchzimtohrli-0.9.0.dist-info/"
+        member = parent + "licenses/LICENSE"
+        for directories in ([], [parent, parent + "licenses/"]):
+            with self.subTest(directories=directories), TemporaryDirectory() as root:
+                archive = BytesIO()
+                with ZipFile(archive, "w") as wheel:
+                    for directory in directories:
+                        wheel.writestr(directory, b"")
+                    wheel.writestr(member, b"notice")
+                check_permissions.stage(archive, "wheel", [member], Path(root))
+                self.assertEqual((Path(root) / member).read_bytes(), b"notice")
 
     def test_run_job_and_step_mutations(self):
         gate = release.GATES[0]
