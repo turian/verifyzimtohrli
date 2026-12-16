@@ -220,6 +220,34 @@ fn preference_cycle() {
     }
 }
 
+// https://github.com/turian/verifyzimtohrli/issues/236
+#[test]
+#[ignore = "requires the staged Google scorer in the native reference job"]
+fn single_frame_gains() {
+    // Each 96-sample clip has one frame, so the alignment has no choices.
+    let waves = [16448, 16464, 16480, 17424, 17024, 256].map(|gain| {
+        let mut block = [0.0; 12];
+        block[0] = gain as f32 / 32768.0;
+        block[1] = -block[0];
+        Array::waveform(1, &block.repeat(8)).unwrap()
+    });
+    let d = observe("single-frame-gains", &waves);
+    println!("single-frame gain distances {d:?}");
+    for (i, row) in d.iter().enumerate() {
+        assert_eq!(row[i], 0.0);
+    }
+    // These are statements about the rounded outputs of the pinned build.
+    for (a, b, c) in [(0, 1, 2), (2, 1, 0)] {
+        assert_eq!(d[a][b], 0.0);
+        assert_eq!(d[b][c], 0.0);
+        assert!(d[a][c] > 0.0);
+    }
+    assert_eq!(d[3][4], 0.0);
+    assert_eq!(d[4][3], 0.0);
+    assert!(d[3][5] - d[4][5] > MARGIN);
+    assert!(d[5][3] - d[5][4] > MARGIN);
+}
+
 // https://github.com/turian/verifyzimtohrli/issues/221
 #[test]
 #[ignore = "requires the staged Google scorer in the native reference job"]
