@@ -7,6 +7,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 const PAIRS: usize = 210;
+const GOOGLE_SCALE: f64 = (1 << 24) as f64;
 const PRIVATE_FAILURE: &str = "Private ODAQ cross-check failed";
 
 #[derive(Deserialize)]
@@ -43,12 +44,25 @@ fn read<T: DeserializeOwned>(path: &Path) -> Option<T> {
     serde_json::from_slice(&fs::read(path).ok()?).ok()
 }
 
-fn predictions(pairs: &[Pair], scores: Scores) -> Option<Vec<f64>> {
-    if pairs.len() != PAIRS || scores.rows.len() != PAIRS {
+// Check the raw channel distance domain locally to stay independent of the library crate.
+fn valid_distance(d: f64, google: bool) -> bool {
+    (0.0..=1.0).contains(&d)
+        && f64::from(d as f32) == d
+        && (!google || (d * GOOGLE_SCALE).fract() == 0.0)
+}
+
+fn predictions(pairs: &[Pair], scores: Scores, google: bool) -> Option<Vec<f64>> {
+    if pairs.len() != PAIRS
+        || scores.rows.len() != PAIRS
+        || !pairs.iter().all(|p| (0.0..=100.0).contains(&p.mos))
+    {
         return None;
     }
     let mut by_id = HashMap::new();
     for row in scores.rows {
+        if !row.distances.into_iter().all(|d| valid_distance(d, google)) {
+            return None;
+        }
         let rms = (row.distances.iter().map(|d| d * d).sum::<f64>() / 2.0).sqrt();
         if !rms.is_finite() || by_id.insert(row.id, rms).is_some() {
             return None;
@@ -60,8 +74,8 @@ fn predictions(pairs: &[Pair], scores: Scores) -> Option<Vec<f64>> {
 fn observe(root: &Path, python: &Path, observer: &Path) -> Option<[f64; 2]> {
     let Manifest { pairs } = read(&root.join("odaq/manifest.json"))?;
     let mos = pairs.iter().map(|p| p.mos).collect::<Vec<_>>();
-    let google = predictions(&pairs, read(&root.join("zimt/odaq.json"))?)?;
-    let torch = predictions(&pairs, read(&root.join("torch.json"))?)?;
+    let google = predictions(&pairs, read(&root.join("zimt/odaq.json"))?, true)?;
+    let torch = predictions(&pairs, read(&root.join("torch.json"))?, false)?;
     let input = serde_json::to_vec(&[mos, google, torch]).ok()?;
 
     // Neither trial IDs nor summaries go to the observer. Keep diagnostics private.
@@ -121,17 +135,87 @@ mod tests {
                 .rev()
                 .map(|i| Row {
                     id: i.to_string(),
-                    distances: [0.0, i as f64],
+                    distances: [0.0, i as f64 / 256.0],
                 })
                 .collect(),
         };
-        let values = predictions(&pairs, scores()).unwrap();
-        assert_eq!(values[1], 0.5_f64.sqrt());
+        let values = predictions(&pairs, scores(), true).unwrap();
+        assert_eq!(values[1], 0.5_f64.sqrt() / 256.0);
         let mut duplicate = scores();
         duplicate.rows[0].id = "0".into();
-        assert!(predictions(&pairs, duplicate).is_none());
+        assert!(predictions(&pairs, duplicate, true).is_none());
         pairs[1].id = "0".into();
-        assert!(predictions(&pairs, scores()).is_none());
+        assert!(predictions(&pairs, scores(), true).is_none());
+    }
+
+    #[test]
+    fn rejects_invalid_channel_distances_and_nonfinite_mos() {
+        let pairs = || {
+            (0..PAIRS)
+                .map(|i| Pair {
+                    id: i.to_string(),
+                    mos: 50.0,
+                })
+                .collect::<Vec<_>>()
+        };
+        let scores = || Scores {
+            rows: (0..PAIRS)
+                .map(|i| Row {
+                    id: i.to_string(),
+                    distances: [0.25, 0.5],
+                })
+                .collect(),
+        };
+        let base_pairs = pairs();
+        assert!(predictions(&base_pairs, scores(), true).is_some());
+        assert!(predictions(&base_pairs, scores(), false).is_some());
+
+        // Negating both channels preserves RMS but violates the distance domain.
+        let mut negated = scores();
+        negated.rows[0].distances = [-0.25, -0.5];
+        assert!(predictions(&base_pairs, negated, true).is_none());
+        let mut negated_torch = scores();
+        negated_torch.rows[0].distances = [-0.25, -0.5];
+        assert!(predictions(&base_pairs, negated_torch, false).is_none());
+
+        for bad in [
+            -0.25,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::from(1.0_f32.next_up()),
+            0.5_f64.next_up(),
+            2.0,
+        ] {
+            for google in [true, false] {
+                for channel in 0..2 {
+                    let mut altered = scores();
+                    altered.rows[0].distances[channel] = bad;
+                    assert!(
+                        predictions(&base_pairs, altered, google).is_none(),
+                        "google={google}, channel={channel}, bad={bad}"
+                    );
+                }
+            }
+        }
+
+        let off_lattice = 2.0_f64.powi(-25);
+        let mut google_bad = scores();
+        google_bad.rows[0].distances[0] = off_lattice;
+        assert!(predictions(&base_pairs, google_bad, true).is_none());
+        let mut torch_ok = scores();
+        torch_ok.rows[0].distances[0] = off_lattice;
+        assert!(predictions(&base_pairs, torch_ok, false).is_some());
+
+        for bad_mos in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0, 101.0] {
+            let mut bad_pairs = pairs();
+            bad_pairs[0].mos = bad_mos;
+            assert!(
+                predictions(&bad_pairs, scores(), true).is_none(),
+                "mos={bad_mos}"
+            );
+        }
+        assert!(predictions(&base_pairs, scores(), true).is_some());
     }
 
     #[test]
