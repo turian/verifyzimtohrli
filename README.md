@@ -65,9 +65,9 @@ aligns the recordings and check the tests used to validate it.
 
 ### Known limitations of torchzimtohrli
 
-- **CPU scores can differ from Google’s.** On [one 5,640-sample pair](https://github.com/turian/torchzimtohrli/issues/180),
-  the development wheel returned 0.00958 on CPU. Google’s C++ scorer and
-  the same wheel on an A100 returned 0.01363.
+- **Rounding can change the alignment.** On [one 5,640-sample pair](https://github.com/turian/torchzimtohrli/issues/180),
+  an earlier CPU build returned 0.00958 where Google returned 0.01363.
+  The [corrected build](https://github.com/turian/torchzimtohrli/issues/180#issuecomment-7759490940) reproduced Google’s score in each direction.
 - **Backpropagation is limited to short clips.** With gradients enabled, we
   accept [at most 16,384 samples per input tensor](https://github.com/turian/torchzimtohrli/blob/main/docs/api.md#errors-and-development-limits).
   That allows 8,192 samples per channel for one stereo pair.
@@ -212,8 +212,9 @@ wheel on CPU returned 0.00958 both ways.
 
 One CPU feature peak differed from Google’s by one float32 step. Replacing
 only that value in a diagnostic replay changed the alignment and restored
-0.01363. Reverting the substitution restored 0.00958. We still need to trace
-where the peak values first diverge.
+0.01363. Reverting the substitution restored 0.00958. After we corrected phase arithmetic
+and square-root rounding, we [tested five waveform pairs](https://github.com/turian/torchzimtohrli/issues/180#issuecomment-7759490940)
+on CPU and A100. The scores and paths matched Google’s in both directions.
 
 ### Identical rankings can hide different alignments
 

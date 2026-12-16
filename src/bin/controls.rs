@@ -13,7 +13,7 @@ const PINS: &str = "7f12c0fd3b9bf14eaaae0ff978efc3b729d3a170fb9456ca1970e4314c42
 // https://github.com/turian/verifyzimtohrli/issues/18#issuecomment-7727507983
 const GOOGLE: &str = "570a4b78aec9c0845194a13c75705f237cf953e69531d3c2b7e9f1d15e0974be";
 // Compact sorted module_sha256 map for the pinned Torch revision. See docs/controls.md.
-const MODULES: &str = "6f0db625bb921d22d88170ae0351a7cef0c0f2b93f94697ec56e69b1adf82f61";
+const MODULES: &str = "bbb905f70bb87e06262e59243fc1510fde4ec74d458c35a22af8d2887ec630d8";
 const PROFILE: &str = "google_latest";
 const VERSION: &str = "synthetic-scores-v1";
 type Check<T> = Result<T, &'static str>;
