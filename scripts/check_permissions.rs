@@ -53,6 +53,28 @@ struct Stage<'a> {
     seen: HashSet<String>,
 }
 
+fn u16_le(bytes: &[u8], offset: usize) -> Option<u16> {
+    Some(u16::from_le_bytes(
+        bytes
+            .get(offset..offset.checked_add(2)?)?
+            .try_into()
+            .ok()?,
+    ))
+}
+
+fn check_extra_fields(mut extra: &[u8]) -> Result<()> {
+    while !extra.is_empty() {
+        let id = u16_le(extra, 0).ok_or("invalid ZIP member")?;
+        let len = usize::from(u16_le(extra, 2).ok_or("invalid ZIP member")?);
+        let next = 4usize.checked_add(len).ok_or("invalid ZIP member")?;
+        if id == 0x7075 || next > extra.len() {
+            return Err("invalid ZIP member");
+        }
+        extra = &extra[next..];
+    }
+    Ok(())
+}
+
 impl Stage<'_> {
     fn member(
         &mut self,
@@ -107,6 +129,7 @@ impl Stage<'_> {
         }
         let dir_start = archive.central_directory_start();
         let mut next = dir_start;
+        let mut spans = Vec::with_capacity(archive.len());
         for index in 0..archive.len() {
             let mut file = archive.by_index(index).map_err(|_| UNREADABLE)?;
             // zip 6 indexes by name and replaces earlier duplicates. Check that
@@ -114,43 +137,92 @@ impl Stage<'_> {
             if file.central_header_start() != next {
                 return Err("duplicate member");
             }
-            next = next
-                .checked_add(
-                    46 + (file.name_raw().len()
-                        + file.extra_data().unwrap_or_default().len()
-                        + file.comment().len()) as u64,
-                )
-                .ok_or(UNREADABLE)?;
+            let cd_pos = usize::try_from(next).map_err(|_| UNREADABLE)?;
+            let cd = raw.get(cd_pos..).ok_or(UNREADABLE)?;
+            if !cd.starts_with(b"PK\x01\x02") {
+                return Err("invalid ZIP archive");
+            }
+            let cd_flags = u16_le(cd, 8).ok_or(UNREADABLE)?;
+            let cd_name_len = usize::from(u16_le(cd, 28).ok_or(UNREADABLE)?);
+            let cd_extra_len = usize::from(u16_le(cd, 30).ok_or(UNREADABLE)?);
+            let cd_comment_len = usize::from(u16_le(cd, 32).ok_or(UNREADABLE)?);
+            let cd_name_end = 46usize.checked_add(cd_name_len).ok_or(UNREADABLE)?;
+            let cd_extra_end = cd_name_end.checked_add(cd_extra_len).ok_or(UNREADABLE)?;
+            let cd_len = cd_extra_end.checked_add(cd_comment_len).ok_or(UNREADABLE)?;
+            let cd_name = cd.get(46..cd_name_end).ok_or(UNREADABLE)?;
+            let cd_extra = cd.get(cd_name_end..cd_extra_end).ok_or(UNREADABLE)?;
+            if cd.len() < cd_len {
+                return Err(UNREADABLE);
+            }
+            next = next.checked_add(cd_len as u64).ok_or(UNREADABLE)?;
 
-            let raw_name = file.name_raw().to_vec();
-            let name = std::str::from_utf8(&raw_name).map_err(|_| "invalid ZIP member")?;
+            check_extra_fields(cd_extra)?;
+            let name = std::str::from_utf8(cd_name).map_err(|_| "invalid ZIP member")?;
             let directory = name.ends_with('/');
             let external = file.get_metadata().external_attributes;
             let kind = (external >> 16) & 0o170000;
             let expected = if directory { 0o040000 } else { 0o100000 };
-            if name != file.name()
-                || raw_name.contains(&0)
+            if cd_name != file.name_raw()
+                || name != file.name()
+                || cd_name.contains(&0)
                 || (kind != 0 && kind != expected)
                 || (!directory && (external & 0x10) != 0)
             {
                 return Err("invalid ZIP member");
             }
-            // by_index locates the data using the local lengths, but does not
-            // compare the local name to the name in the central directory.
-            let local = raw
-                .get(usize::try_from(file.header_start()).map_err(|_| UNREADABLE)?..)
+            // Read the stored local header directly so local/central names,
+            // extra fields and byte spans cannot diverge from the archive bytes.
+            let header_start = file.header_start();
+            let local_pos = usize::try_from(header_start).map_err(|_| UNREADABLE)?;
+            let local = raw.get(local_pos..).ok_or(UNREADABLE)?;
+            if !local.starts_with(b"PK\x03\x04") {
+                return Err("invalid ZIP archive");
+            }
+            let local_flags = u16_le(local, 6).ok_or(UNREADABLE)?;
+            if ((local_flags | cd_flags) & 0x0008) != 0 {
+                return Err("invalid ZIP archive");
+            }
+            let local_name_len = usize::from(u16_le(local, 26).ok_or(UNREADABLE)?);
+            let local_extra_len = usize::from(u16_le(local, 28).ok_or(UNREADABLE)?);
+            let local_name_end = 30usize.checked_add(local_name_len).ok_or(UNREADABLE)?;
+            let local_extra_end = local_name_end
+                .checked_add(local_extra_len)
                 .ok_or(UNREADABLE)?;
-            let name_len = u16::try_from(raw_name.len()).map_err(|_| "invalid ZIP member")?;
-            if local.get(26..28) != Some(&name_len.to_le_bytes()[..])
-                || local.get(30..30 + raw_name.len()) != Some(raw_name.as_slice())
-            {
+            let local_name = local.get(30..local_name_end).ok_or(UNREADABLE)?;
+            let local_extra = local
+                .get(local_name_end..local_extra_end)
+                .ok_or(UNREADABLE)?;
+            if local_name != cd_name {
                 return Err(if directory {
                     "invalid ZIP directory"
                 } else {
-                    UNREADABLE
+                    "invalid ZIP member"
                 });
             }
+            check_extra_fields(local_extra)?;
+            let data_start = header_start
+                .checked_add(local_extra_end as u64)
+                .ok_or(UNREADABLE)?;
+            if data_start != file.data_start() {
+                return Err("invalid ZIP archive");
+            }
+            let span_end = data_start
+                .checked_add(file.compressed_size())
+                .ok_or(UNREADABLE)?;
+            spans.push((header_start, span_end));
+
             self.member(name, directory, file.size(), &mut file)?;
+        }
+        spans.sort_unstable_by_key(|&(start, _)| start);
+        let mut cursor = 0u64;
+        for (start, end) in spans {
+            if start != cursor || end > dir_start {
+                return Err("invalid ZIP archive");
+            }
+            cursor = end;
+        }
+        if cursor != dir_start {
+            return Err("invalid ZIP archive");
         }
         let cd_size = next.checked_sub(dir_start).ok_or(UNREADABLE)?;
         let tail = raw

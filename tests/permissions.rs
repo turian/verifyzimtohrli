@@ -31,6 +31,21 @@ fn rename_zip_member(bytes: &mut [u8], from: &str, to: &str) {
     rename_zip_bytes(bytes, from.as_bytes(), to.as_bytes());
 }
 
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for &byte in bytes {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xedb8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
 fn pack_archive(archive: &Path, fault: &str) {
     let wheel = archive.extension().unwrap() == "whl";
     let prefix = if wheel {
@@ -93,6 +108,77 @@ fn pack_archive(archive: &Path, fault: &str) {
             "non-utf8" => rename_zip_bytes(&mut raw, b"LICENS!", b"LICENS\xff"),
             "prefix" => {
                 raw.splice(0..0, b"prepended".iter().copied());
+            }
+            "shifted-prefix" => {
+                let eocd = raw.len() - 22;
+                assert_eq!(&raw[eocd..eocd + 4], b"PK\x05\x06");
+                let cd_size =
+                    u32::from_le_bytes(raw[eocd + 12..eocd + 16].try_into().unwrap()) as usize;
+                let cd_offset =
+                    u32::from_le_bytes(raw[eocd + 16..eocd + 20].try_into().unwrap()) as usize;
+                assert_eq!(cd_offset + cd_size, eocd);
+                let pad = b"prepended";
+                let shift = pad.len() as u32;
+                let mut pos = cd_offset;
+                while pos < eocd {
+                    assert_eq!(&raw[pos..pos + 4], b"PK\x01\x02");
+                    let rel = u32::from_le_bytes(raw[pos + 42..pos + 46].try_into().unwrap());
+                    raw[pos + 42..pos + 46].copy_from_slice(&(rel + shift).to_le_bytes());
+                    let name_len =
+                        u16::from_le_bytes(raw[pos + 28..pos + 30].try_into().unwrap()) as usize;
+                    let extra_len =
+                        u16::from_le_bytes(raw[pos + 30..pos + 32].try_into().unwrap()) as usize;
+                    let comment_len =
+                        u16::from_le_bytes(raw[pos + 32..pos + 34].try_into().unwrap()) as usize;
+                    pos += 46 + name_len + extra_len + comment_len;
+                }
+                assert_eq!(pos, eocd);
+                raw[eocd + 16..eocd + 20]
+                    .copy_from_slice(&(cd_offset as u32 + shift).to_le_bytes());
+                raw.splice(0..0, pad.iter().copied());
+            }
+            "unicode-path" => {
+                let target = format!("{prefix}LICENSE");
+                let positions: Vec<_> = raw
+                    .windows(46 + target.len())
+                    .enumerate()
+                    .filter_map(|(i, w)| {
+                        (w.starts_with(b"PK\x01\x02") && &w[46..] == target.as_bytes()).then_some(i)
+                    })
+                    .collect();
+                assert_eq!(positions.len(), 1);
+                let pos = positions[0];
+                raw[pos + 46 + target.len() - 1] = 0xff;
+                let cd_name = raw[pos + 46..pos + 46 + target.len()].to_vec();
+                let mut field = Vec::with_capacity(9 + target.len());
+                field.extend_from_slice(&0x7075u16.to_le_bytes());
+                field.extend_from_slice(&((5 + target.len()) as u16).to_le_bytes());
+                field.push(1);
+                field.extend_from_slice(&crc32(&cd_name).to_le_bytes());
+                field.extend_from_slice(target.as_bytes());
+                let extra_len =
+                    u16::from_le_bytes(raw[pos + 30..pos + 32].try_into().unwrap()) as usize;
+                let new_extra_len = (extra_len + field.len()) as u16;
+                raw[pos + 30..pos + 32].copy_from_slice(&new_extra_len.to_le_bytes());
+                let eocd = raw.len() - 22;
+                assert_eq!(&raw[eocd..eocd + 4], b"PK\x05\x06");
+                let cd_size = u32::from_le_bytes(raw[eocd + 12..eocd + 16].try_into().unwrap());
+                raw[eocd + 12..eocd + 16]
+                    .copy_from_slice(&(cd_size + field.len() as u32).to_le_bytes());
+                let insert = pos + 46 + target.len() + extra_len;
+                raw.splice(insert..insert, field);
+            }
+            "local-file" => {
+                let target = format!("{prefix}LICENSE");
+                let positions: Vec<_> = raw
+                    .windows(30 + target.len())
+                    .enumerate()
+                    .filter_map(|(i, w)| {
+                        (w.starts_with(b"PK\x03\x04") && &w[30..] == target.as_bytes()).then_some(i)
+                    })
+                    .collect();
+                assert_eq!(positions.len(), 1);
+                raw[positions[0] + 30] = b'X';
             }
             "dos-dir" => {
                 let target = format!("{prefix}LICENSE");
@@ -294,8 +380,11 @@ fn private_archives_require_unique_regular_members_and_reviewed_notice_bytes() {
         if destination == "wheel" {
             reject("nul", "invalid ZIP member");
             reject("non-utf8", "invalid ZIP member");
+            reject("unicode-path", "invalid ZIP member");
+            reject("local-file", "invalid ZIP member");
             reject("dos-dir", "invalid ZIP member");
             reject("prefix", "invalid ZIP archive");
+            reject("shifted-prefix", "invalid ZIP archive");
             reject("trailing-cd", "invalid ZIP archive");
             reject("local-dir", "invalid ZIP directory");
         } else {
