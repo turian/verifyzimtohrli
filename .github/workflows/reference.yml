@@ -85,6 +85,8 @@ jobs:
         run: python3 -I -B adapters/odaq/test_stage.py
       - name: Build pinned references and replay offline
         run: python3 -I adapters/reference/stage.py "$RUNNER_TEMP/zimt"
+      - name: Check waveform score properties on the pinned Google scorer
+        run: cargo test --locked --offline --test triangle -- --ignored --nocapture
       - name: Check the CPU evidence and time the upstream two-second workload
         run: |
           target/debug/profile_cpu -- /usr/bin/true 2> "$RUNNER_TEMP/cpu-profile.json"

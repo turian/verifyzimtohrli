@@ -4,15 +4,18 @@
 
 We release verifier source and reviewed evidence by annotated Git tag and GitHub Release. The [producer](https://github.com/turian/torchzimtohrli/issues/12) owns package registry publication. [V20](https://github.com/turian/verifyzimtohrli/issues/9) qualifies exact wheel bytes.
 
-For 0.9.0 we use [Google’s full ODAQ benchmark](https://github.com/turian/verifyzimtohrli/issues/6)
+For this release we use [Google’s full ODAQ benchmark](https://github.com/turian/verifyzimtohrli/issues/6)
 as our real-audio comparison. We defer other datasets and the
 [192-pair, 32-reference holdout](holdout.md) until after release. ODAQ has
 already been evaluated upstream. We make no claim about unseen sources.
 
 ## Coordinate the pair
 
-We use `v0.9.0` in both repositories. We link the two GitHub Releases in
-both directions and identify the tested bytes by SHA-256. We keep one
+We use the same version tag in both repositories. We link the two GitHub Releases in
+both directions and identify the tested bytes by SHA-256. The
+[PyPI workflow](https://github.com/turian/torchzimtohrli/blob/main/.github/workflows/publish.yml)
+requires the product tag, staged commit and Torch main to agree. We hold
+Torch main at the frozen revision through the download check. We keep one
 [freeze record](https://github.com/turian/torchzimtohrli/issues/25) for the
 product commit, manifest, sdist and wheel hashes. The
 [qualification record](https://github.com/turian/verifyzimtohrli/issues/9)
@@ -31,8 +34,12 @@ after both results, the rights review and owner approval of the exact hashes.
 
 ## Prepare
 
+We set the target version once and run the checks in the same shell.
+
 ```sh
-TAG=v0.9.0
+set -eu
+VERSION=0.9.0
+TAG="v$VERSION"
 REF=$(git rev-parse HEAD)
 cargo run --locked --bin release -- --ref "$REF" --suite-only
 ```
@@ -48,9 +55,10 @@ timing excerpts can replace the full study.
 
 We run these checks from a clean merged checkout. Before tagging we match
 the version in the root Cargo package, its lock entry, the Lake package and
-the dated `CITATION.cff` to `0.9.0`. We keep Cargo publishing disabled.
+the dated `CITATION.cff` to `$VERSION`. We keep Cargo publishing disabled.
 We distribute the Lean package through Lake and the Rust command from Git.
-This cycle has no verifier PyPI, crates.io or separate Reservoir upload.
+PyPI is for Torch. We track [crates.io readiness](https://github.com/turian/verifyzimtohrli/issues/206)
+separately. Lake consumers can use the Git revision before Reservoir indexing.
 
 ## Follow progress
 
@@ -58,8 +66,8 @@ We run `make verify` to follow the hosted checks. While we wait, stderr
 shows the active workflow, completed count and elapsed time every 30 seconds.
 The final `suite: PASS 0` covers hosted checks only.
 
-In the hosted Lean log we count five phases. We check the original, reject
-a weaker theorem, a changed selector and an extra axiom, then recheck the
+In the hosted Lean log we count seven phases. We check the original, reject
+three weaker theorems, a changed selector and an extra axiom, then recheck the
 original. We estimate the time left from the first completed phase onward.
 For [standalone Torch scoring](https://github.com/turian/torchzimtohrli/blob/5b5c3fb92dcda5988163187390eb6ed8ea4bea3c/docs/odaq.md#diagnose-a-private-run)
 we use `--progress` when redirecting stderr. The private replay stays silent.
@@ -102,7 +110,8 @@ the archive and bind every result to the same wheel digest.
    failure and restoration offline. We report challenge compatibility separately.
 4. We check that gradient requests preserve the graph on short windows and
    require [actual audio-factors replay](https://github.com/turian/verifyzimtohrli/issues/21)
-   on the same wheel. We defer accelerated backward and the broader
+   on the same wheel in isolation. The downstream version update comes
+   after release. We defer accelerated backward and the broader
    [derivative study](gradient.md).
 
 We record the freeze pins, suite and reference revisions, inventory and
@@ -158,7 +167,7 @@ queued or running job gives PENDING 3, as does an absent, unpinned run at the
 current main tip. We read the final suite receipt because Make maps nonzero
 recipe exits to 2. Suite PASS 0 leaves wheel behavior unmeasured.
 
-[Read-only replay](https://github.com/turian/verifyzimtohrli/actions/runs/49514288389) uses `--ref a2cd2fc66553ef3de61e45d7542570fc0ccef97f --run 49514288389`. This passes suite CI alone and blocks on the missing installed-wheel evidence.
+[Read-only replay](https://github.com/turian/verifyzimtohrli/actions/runs/49514288389) passed suite CI and stopped at the missing installed-wheel evidence.
 
 ## Publish and verify
 
@@ -177,26 +186,35 @@ We record the tag, a permitted offline pass and a deliberate failure. The [devel
 
 ### Check the public package from an empty directory
 
-We first rehearse with `$REF` in the Lake `rev` field and
-`--rev "$REF"` in place of `--tag "$TAG"`. After tagging we repeat with
-the public tag. We stop at the first failure. We run these commands in
-one shell, starting in the verifier checkout on the pinned toolchains.
+We run this block in a subshell from the verifier checkout on the pinned
+toolchains. Before running it we set `PIN="$REF"` for rehearsal or
+`PIN="$TAG"` after tagging. Both must resolve to the same commit.
 
 ```sh
+(
+set -eu
+case "$PIN" in
+  "$REF") flag=--rev ;;
+  "$TAG") flag=--tag ;;
+  *) exit 1 ;;
+esac
 URL=https://github.com/turian/verifyzimtohrli.git
 WORK=$(mktemp -d)
 cp lean-toolchain rust-toolchain.toml "$WORK/"
 cd "$WORK"
-cargo install --locked --git "$URL" --tag "$TAG" --bin synthetic --root "$WORK/install"
+cargo install --locked --git "$URL" "$flag" "$PIN" --bin synthetic --root "$WORK/install"
 ./install/bin/synthetic check
-printf '%s\n' 'name = "consumer"' '[[require]]' 'name = "verifyzimtohrli"' "git = \"$URL\"" "rev = \"$TAG\"" '[[lean_lib]]' 'name = "Consumer"' > lakefile.toml
+printf '%s\n' 'name = "consumer"' '[[require]]' 'name = "verifyzimtohrli"' "git = \"$URL\"" "rev = \"$PIN\"" '[[lean_lib]]' 'name = "Consumer"' > lakefile.toml
 printf '%s\n' 'import VerifyZimtohrli' '#check VerifyZimtohrli.choose' > Consumer.lean
 lake update
 test "$(git -C .lake/packages/verifyzimtohrli rev-parse HEAD)" = "$REF"
 lake build Consumer
+)
 ```
 
-The generator checks 129 distinct synthetic inputs. The Lake consumer
+We copy `lean-toolchain` before resolving dependencies so Lake uses the
+same compiler without a restart. The generator checks 129 distinct input
+pairs and computes no scores. The Lake consumer
 checks that a separate project can import the model. We also download
 the GitHub source archive, unpack it on a fresh worker and repeat
 `cargo test --locked --workspace` and `lake build` there. We record those

@@ -1,147 +1,399 @@
 # verifyzimtohrli
 
-**What does a Zimtohrli implementation compute?** We compare the published algorithm, Google’s implementation and independent
-ports. We want a disagreement to lead to a particular sample, state update or
-alignment choice.
+**verifyzimtohrli uses Rust tests and Lean proofs to find bugs and discrepancies
+between the Zimtohrli paper, Google’s reference code,
+[torchzimtohrli](https://github.com/turian/torchzimtohrli) and common-sense
+expectations.**
 
-**Research in progress.** The [roadmap](https://github.com/turian/verifyzimtohrli/issues/1)
-and [0.9.0 milestone](https://github.com/turian/verifyzimtohrli/milestone/1)
-define the remaining release checks. We have published development measurements.
-The exact 0.9.0 Torch wheel still awaits independent qualification.
+## Background
 
-## How we check implementations
+[Zimtohrli](https://github.com/google/zimtohrli)
+([Alakuijala et al., 2025](https://arxiv.org/abs/2509.26133v1))
+estimates perceptual dissimilarity between two audio recordings.
+It aligns short audio frames before comparing them.
 
-We use Rust to [compare portable observations](docs/comparison.md) and
-Lean to [check progress, tie order and first-edge stopping](docs/lean.md). For 0.9.0 we require the same retained wheel on CPU and CUDA for
-[Google’s full ODAQ benchmark](docs/odaq.md). We pool ODAQ v1 and Ball State
-University ratings separately for each of 210 full-length trial rows. We compare 420 channel
-distances per device before stereo RMS. The 194 distinct ordered PCM pairs
-cover 22 previously evaluated references. We defer [independent confirmation
-on unseen sources](docs/holdout.md) until after 0.9.0.
+## Key Findings
 
-We use the [129 synthetic pairs](docs/synthetic.md) only as diagnostic
-controls. They contribute zero benchmark pairs. An
-[isolated adapter](adapters/reference/README.md) stages two native builds
-and checks the inputs and loaded libraries. Use `make help` to list hosted
-checks and `make verify` to [follow progress](docs/release.md#follow-progress).
-`suite: PASS 0` leaves wheel qualification open.
-[The research guide](docs/omnibus.md) links the evidence and open work.
+Two recordings can have zero distance in both directions yet [rank two other
+recordings in opposite orders](#zero-distance-can-hide-opposite-rankings).
+A scorer can behave this way and still follow its specification. We examine
+the mathematical assumptions behind these rankings separately from the
+rules each implementation is meant to follow.
+
+### Mathematical expectations
+
+We test whether Zimtohrli’s [per-channel dissimilarity](https://github.com/turian/verifyzimtohrli/issues/212#results-on-the-score-axioms)
+$d(x,y)$ behaves like a distance. Lower values indicate greater similarity.
+
+| Property | [Google’s C++ scorer and torchzimtohrli](https://github.com/turian/verifyzimtohrli/issues/212) · 48 kHz mono waveforms |
+| --- | --- |
+| Nonnegativity $d(x,y) \ge 0$ | 🟢 No negative scores observed. |
+| Zero self-distance $d(x,x) = 0$ | 🟢 Google’s scorer returned zero in [48,000 generated self-comparisons](https://github.com/turian/verifyzimtohrli/issues/212). |
+| Separation $d(x,y) = 0 \Rightarrow x = y$ | 🔴 [Removing a single-sample pulse](#distinct-waveforms-can-have-zero-distance) gave zero distance. |
+| Substitution | 🔴 [Two recordings at zero distance both ways](#zero-distance-can-hide-opposite-rankings) ranked two other recordings in opposite orders. |
+| Symmetry $d(x,y) = d(y,x)$ | 🔴 [Swapping two clips](#one-float32-step-can-change-the-alignment) changed Google’s score from 0.01363 to 0.00958. |
+| Can a symmetric score preserve all rankings? | 🔴 [Three generated clips formed a ranking cycle](#no-symmetric-score-preserves-all-three-rankings). We found none in the speech sample. |
+| Triangle inequality $d(x,z) \le d(x,y) + d(y,z)$ | 🔴 [On recorded speech](#the-triangle-inequality-fails-on-waveforms), the direct distance was 0.05624. The two intermediate distances summed to 0.01856. |
+| Metric or pseudometric | 🔴 Neither. Both require symmetry and the triangle inequality. |
+| Does halving every sample error improve the score? | 🔴 [Dissimilarity rose from 0.00347 to 0.01246](#halving-every-sample-error-can-worsen-the-score) on a one-second example. |
+
+🟡 We have no proof that every valid waveform has zero self-distance.
+
+Violations of the triangle inequality rule out a directed metric.
+A strict divergence need not satisfy that inequality, but it must be zero
+if and only if the inputs are identical. Distinct recordings can have zero
+dissimilarity, so $d$ fails that test too.
+
+### Discrepancies and verified rules
+
+To explain differences in final scores, we trace how each implementation
+aligns the recordings and check the tests used to validate it.
+
+- **Test bug.** [Google’s tone test](#an-upstream-test-accepts-any-finite-score)
+  overwrites the expected distance with the measured value. Any finite score passes.
+- **Unspecified behavior.** The [paper leaves alignment ties open](docs/publication/specification.md#comparison-and-output).
+  In five test cases, reversing Google’s tie-breaking rule
+  [exchanged the scores for the two input orders](#argument-order-can-change-the-score).
+- **Implementation differences.** An earlier development wheel of torchzimtohrli
+  matched Google’s rankings on [210 ODAQ stereo trials](docs/odaq.md#what-we-measure).
+  Of 420 channel alignments, [one on CPU and two on an A100 differed](#identical-rankings-can-hide-different-alignments)
+  from paths recomputed from Google’s rescaled features. Updated rotations
+  removed the three path differences on those trials.
+- **Verified rule.** We [proved in Lean](docs/lean.md) that the alignment
+  model selects a unique path on every nonempty finite rectangular grid of
+  ranked costs. The path ends as soon as either recording reaches its last frame.
+
+### Known limitations of torchzimtohrli
+
+- **CPU scores can differ from Google’s.** On [one 5,640-sample pair](https://github.com/turian/torchzimtohrli/issues/180),
+  the development wheel returned 0.00958 on CPU. Google’s C++ scorer and
+  the same wheel on an A100 returned 0.01363.
+- **Backpropagation is limited to short clips.** With gradients enabled, we
+  accept [at most 16,384 samples per input tensor](https://github.com/turian/torchzimtohrli/blob/main/docs/api.md#errors-and-development-limits).
+  That allows 8,192 samples per channel for one stereo pair.
+  [Two 1,137-sample gradient checks](https://github.com/turian/torchzimtohrli/issues/8#issuecomment-7730292674)
+  remain unresolved on CPU and an L4.
+- **Google’s CPU scorer can be faster.** For [one generated eight-second stereo pair](https://github.com/turian/torchzimtohrli/issues/11#issuecomment-7734305783),
+  one Google CPU worker took 0.254 s and our L4 took 0.967 s. Four CPU
+  workers also beat the L4 at 14 and 16 pairs. The L4 was faster at 32.
+
+**Open work.** Before [0.9.0](https://github.com/turian/verifyzimtohrli/issues/9)
+we are investigating the [CPU alignment discrepancy](#one-float32-step-can-change-the-alignment)
+and checking [ODAQ compatibility](docs/odaq.md). We also plan to formalize the
+[analytical counterexample](https://github.com/turian/verifyzimtohrli/issues/215)
+in Lean.
+
+[Evidence](#evidence) · [What we have tested](#what-we-have-tested) · [Use the verifier](#use-the-verifier)
+
+## Evidence
+
+We [tested the metric axioms](https://github.com/turian/verifyzimtohrli/issues/212#results-on-the-score-axioms)
+on equal-length mono waveforms at 48 kHz using [Google’s C++ scorer](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L659-L670)
+and a development wheel of torchzimtohrli. We found no requirement in the
+[paper](https://arxiv.org/abs/2509.26133v1) that the score satisfy the
+[metric axioms](https://mathworld.wolfram.com/Metric.html). We can test
+proposed changes against the counterexamples below and check for regressions
+across [210 ODAQ stereo trials](docs/odaq.md#what-we-measure)
+([ODAQ dataset](https://zenodo.org/records/10405774)).
+
+### Distinct waveforms can have zero distance
+
+Google’s C++ scorer and torchzimtohrli on CPU and CUDA [assigned zero
+distance to two waveforms that differed by one late impulse](https://github.com/turian/verifyzimtohrli/issues/187#issuecomment-7749223502).
+Alignment skipped the only differing frame. Forcing frames at matching
+times to align gave a distance of 0.0031 in C++. In a separate
+[quiet-impulse control](https://github.com/turian/verifyzimtohrli/issues/216),
+2,287 zeros compared with a single $2^{-21}$ impulse at sample 564 also scored
+zero on Google with different analyzed features and a complete diagonal path.
+
+### Zero distance can hide opposite rankings
+
+[Google’s scorer and torchzimtohrli on CPU](https://github.com/turian/verifyzimtohrli/issues/219)
+agreed on all 16 comparisons of four generated recordings. A and B scored
+zero against each other in both directions. Yet A was closer to C than to D,
+and B was closer to D than to C. The rankings also reversed when we exchanged
+the argument roles.
+
+Google’s alignment skipped the frame where A and B differed. The resulting
+similarity rounded to one. Forcing frames at matching times to align gave
+a distance of 0.00311 between A and B. Both then ranked D closer.
+
+### The triangle inequality fails on waveforms
+
+We took [three excerpts from separate recordings of one speaker](https://github.com/turian/verifyzimtohrli/issues/214)
+in [EARS](https://github.com/facebookresearch/ears_dataset)
+([Richter et al., 2024](https://arxiv.org/abs/2406.06185)).
+For 9,024 samples per excerpt, the direct distance was **0.05624**.
+The two distances via the third excerpt summed to **0.01856**.
+Google’s scorer and the same torchzimtohrli wheel on CPU and A100 agreed
+exactly on all nine scores for this example.
+
+The three distances were symmetric, so averaging directions left them unchanged.
+They also fail the [squared Euclidean distance test](https://github.com/turian/verifyzimtohrli/issues/212#squared-euclidean-representation).
+For a matrix $D$ of squared Euclidean distances, vᵀDv must be nonpositive
+whenever the entries of $v$ sum to zero. We obtained +0.03823 for $v = (1,-2,1)$.
+
+We also checked 195,054 ordered triples of distinct recordings at each of
+two lengths. Google’s scorer and the A100 each produced 2,324 violations at
+9,024 samples and 34 at 48,000 samples. We observed no asymmetry in either
+speech matrix. These counts describe the recordings we tested.
+
+On [seven generated waveforms](https://github.com/turian/verifyzimtohrli/pull/213),
+the [installed CPU wheel matched all 49 Google scores](https://github.com/turian/verifyzimtohrli/issues/212#results-on-the-score-axioms).
+We [checked every ordered triple in Rust](https://github.com/turian/verifyzimtohrli/actions/runs/49693474771/job/153072784059).
+Of 343 ordered triples, 42 violated the inequality. Twelve had three positive sides.
+
+In one example, $d(x,y) = d(y,z) = 0$ and $d(x,z) \approx 0.000246$.
+This rules out a [pseudometric](https://github.com/turian/verifyzimtohrli/issues/212#results-on-the-score-axioms).
+Any transformation that keeps zero at zero and positive distances positive
+preserves this violation.
+
+In a shorter family of 1,128-sample waveforms, all 364 strictly increasing
+triples of gains violated the inequality on Google, Torch CPU and A100.
+For one such triple, [forcing the frames to align by time](https://github.com/turian/verifyzimtohrli/issues/212#generated-waveform-checks)
+left Google’s scores unchanged.
+
+### No symmetric score preserves all three rankings
+
+On [three generated waveforms](https://github.com/turian/verifyzimtohrli/issues/220),
+Google’s scorer and torchzimtohrli on CPU produced a strict cycle.
+A ranked B closer than C. B ranked C closer than A. C ranked A closer than B.
+A symmetric distance would have to satisfy $d(A,B) < d(A,C) < d(B,C) < d(A,B)$.
+Reversing a single alignment tie removed the cycle.
+
+In [59 recordings of one EARS speaker](https://github.com/turian/verifyzimtohrli/issues/214),
+we found no cycles among 32,509 unordered triples at 9,024 or 48,000 samples with
+Google’s scorer. For comparison, [torch2fmodel found 322 cycles](https://github.com/turian/verify2fmodel/issues/165#recorded-speech)
+on one-second PCM16 excerpts from those recordings.
+
+The triangle violation also rules out a directed metric. Distinct clips at
+zero distance rule out a strict divergence, which vanishes only on identical
+inputs.
+
+We [checked two implications in Lean](https://github.com/turian/verifyzimtohrli/blob/8dfa7eeef616025d033af3d5f5e14b42cdeb5bb1/VerifyZimtohrli.lean#L10-L39).
+The directed triangle inequality makes clips at zero distance in both directions
+interchangeable in either argument. A strict ranking cycle rules out every
+symmetric score that preserves those rankings. These proofs concern abstract
+functions. The waveform results are empirical. [Lean Comparator and independent
+kernels accepted both proofs](https://github.com/turian/verifyzimtohrli/actions/runs/49709196641).
+
+### Halving every sample error can worsen the score
+
+On [one second of generated audio](https://github.com/turian/verifyzimtohrli/issues/221), halving every
+sample error reduced mean squared error by 75%. Google’s dissimilarity rose
+from 0.00347 to 0.01246. On the same samples, [torch2fmodel 0.9.0 quality](https://github.com/turian/verify2fmodel/issues/166)
+fell from 52.66 to 43.46.
+Forcing Google’s scorer to align frames at matching times gave the same result.
+We did not test listener preferences.
+
+### A triangle violation without floating-point rounding
+
+For three [supplied feature sequences](https://github.com/turian/verifyzimtohrli/issues/215),
+we derived a lower bound of $1/200$ on the triangle violation in the
+real-valued similarity equations. Rust checked the rational arithmetic.
+The derivation is by hand. Whether waveforms can produce those exact features
+remains open.
+
+### Argument order can change the score
+
+Swapping [five generated waveform pairs](https://github.com/turian/verifyzimtohrli/issues/216)
+changed the score on Google’s reference implementation and on an A100.
+Four pairs also gave different scores when swapped on CPU. When two moves
+tied, Google’s alignment code advanced the first argument. Reversing that
+choice exchanged the two scores in every case. We also observed asymmetry
+with [synthetic auditory features](https://github.com/turian/verifyzimtohrli/issues/182#issuecomment-7749224202).
+
+### One float32 step can change the alignment
+
+The [5,640-sample pair](https://github.com/turian/torchzimtohrli/issues/180)
+exposed a separate compatibility issue. Google’s scorer and torchzimtohrli on
+an A100 returned 0.01363 in one order and 0.00958 in the other. The same
+wheel on CPU returned 0.00958 both ways.
+
+One CPU feature peak differed from Google’s by one float32 step. Replacing
+only that value in a diagnostic replay changed the alignment and restored
+0.01363. Reverting the substitution restored 0.00958. We still need to trace
+where the peak values first diverge.
+
+### Identical rankings can hide different alignments
+
+Across [210 ODAQ stereo trials](https://github.com/turian/verifyzimtohrli/issues/199#issuecomment-7749713438),
+an earlier development wheel of torchzimtohrli preserved every stereo rank. Of 420
+channel paths, one on CPU and two on an NVIDIA A100 differed from paths we
+recomputed from Google’s rescaled features. We
+[traced all three discrepancies](https://github.com/turian/verifyzimtohrli/issues/199#issuecomment-7749713438)
+to the filterbank. Computing filter rotations at higher precision
+[eliminated those differences](https://github.com/turian/torchzimtohrli/pull/169)
+on this set.
+
+### Whole-signal and streaming analysis can disagree
+
+[Google documents identical output](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.h#L241-L259)
+when analyzing a recording all at once or in chunks. From the
+[frame count calculation](docs/profiles.md#clock-and-tail-probes), we predicted
+and [confirmed two exceptions](https://github.com/turian/verifyzimtohrli/issues/150#issuecomment-7743245580)
+in C++. Whole-signal analysis omitted the last frame at 16,777,309 samples and
+added a zero-filled frame at 25,233,924 samples. In both cases,
+[one mode gave zero and the other a small positive distance](https://github.com/turian/verifyzimtohrli/issues/217).
+Both recordings exceed the current torchzimtohrli length limit.
+
+### Stereo scores depend on how channels are combined
+
+The [paper](https://arxiv.org/pdf/2509.26133v1#page=3) describes an L2 option,
+Google’s CLI uses root mean square, and
+[one downstream application](docs/source-audit.md#what-the-application-calls)
+takes the arithmetic mean. For channel scores of 0.3 and 0.4, these give 0.5,
+about 0.354 and 0.35 respectively. We
+[proved the arithmetic relationships in Lean](PaperChannels.lean). For stereo,
+L2 and RMS differ by a constant factor, so rank comparisons alone can miss the
+difference.
+
+### Reference versions process different numbers of samples
+
+The [challenge-era and newer Google sources](docs/source-audit.md#distinguishing-the-builds)
+use different rules for frame spacing and the end of a recording. For eight
+seconds at 48 kHz, both allocate 681 frames. The source code predicts 383,403
+filter updates in the older version and 384,000 in the newer one.
+
+### Longer gradient checks remain unresolved
+
+With alignment fixed,
+[one 96-sample directional derivative](https://github.com/turian/torchzimtohrli/blob/main/docs/backward.md)
+agreed with finite differences on CPU and an NVIDIA L4. Two checks on a
+1,137-sample pair remain unresolved. These checks do not establish whether the
+score is useful as a training objective.
+
+### A shared offset can change the score
+
+Adding the same constant to both signals left their samplewise difference
+unchanged. On a
+[short synthetic CPU test](https://github.com/turian/verifyzimtohrli/issues/157#issuecomment-7743843445),
+a shared offset of 40.5 PCM16 counts raised the torchzimtohrli score by about
+47%. A perceptual model can depend on the level of both signals. We have no
+listener ratings for this example.
+
+### A single sample can be indistinguishable from silence
+
+We tested
+[one-sample clips](https://github.com/turian/verifyzimtohrli/issues/184#issuecomment-7749245353)
+with amplitudes −1, 0, 0.5 and 1. Google’s C++ implementation and torchzimtohrli
+on CPU and CUDA produced identical features for all four. Every clip scored zero
+against silence.
+
+### An upstream test accepts any finite score
+
+[Google’s tone test](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/pyohrli_test.py#L43-L66)
+overwrites the expected distance with the measured value and subtracts it from
+itself. Any finite result passes, so we exclude this test from our evidence for
+numerical agreement.
 
 ## What we have tested
+
+In a [development replay](https://github.com/turian/verifyzimtohrli/issues/199#issuecomment-7749713438)
+with the [updated rotations](https://github.com/turian/torchzimtohrli/pull/169),
+we recorded the 420 paths that Torch passed to its similarity calculation on
+each device. Each matched the path we recomputed from Google’s rescaled features
+on the same worker. Against that static SSE2 build, 60 CPU and 67 A100 channel
+distances differed. The maximum absolute difference was 5.96 × 10⁻⁸ on each
+device. Stereo ranks were unchanged. [Release tolerances](docs/budgets.md)
+remain open.
 
 | Profile | Test and result | Qualification limit |
 | --- | --- | --- |
 | Original forward on CPU | We replayed pinned Google C++ and the historical challenge wheel in isolated CPython 3.13.9 processes on hosted Ubuntu 24.04. [Native job](https://github.com/turian/verifyzimtohrli/actions/runs/49514288377/job/152436770534) | The challenge wheel is a proxy for the historical submission. |
-| Development Torch forward on CPU | Against Google, 87 of 420 channel distances differed over 210 full stereo ODAQ trials. The largest absolute difference was 8.34465 × 10⁻⁷ (rounded). [Paired CPU receipt](https://github.com/turian/verifyzimtohrli/issues/6#issuecomment-7728879522) | We cannot use this development result to set tolerances or qualify the release wheel. |
-| Development Torch forward on CUDA | On one NVIDIA L4, float32, all 28 synthetic channel paths matched CPU and 18 raw distances differed, with a maximum difference of 2.98023 × 10⁻⁷ (rounded). [CUDA 13.0 and Torch 2.14.1 receipt](https://github.com/turian/torchzimtohrli/issues/22#issuecomment-7727599518) | These controls contribute zero real benchmark pairs. Full-corpus CUDA parity remains unmeasured. |
-| Development Torch backward on CPU and L4 | A 96-sample directional derivative agreed with finite differences on both devices. Both 1,137-sample directions remained unresolved on each. [Case, environment and step results](https://github.com/turian/torchzimtohrli/issues/8#issuecomment-7730292674) | The verifier's [gradient reader](docs/gradient.md) still needs independently exported wheel operands. Training utility is unmeasured. |
+| Earlier Torch wheel on CPU | Against Google, 87 of 420 channel distances differed over 210 full stereo ODAQ trials. The largest absolute difference was 8.34465 × 10⁻⁷ (rounded). [Paired CPU receipt](https://github.com/turian/verifyzimtohrli/issues/6#issuecomment-7728879522) | We cannot use this development result to set tolerances or qualify the release wheel. |
+| Earlier synthetic CUDA check | On one NVIDIA L4, float32, all 28 synthetic channel paths matched CPU and 18 raw distances differed, with a maximum difference of 2.98023 × 10⁻⁷ (rounded). [CUDA 13.0 and Torch 2.14.1 receipt](https://github.com/turian/torchzimtohrli/issues/22#issuecomment-7727599518) | These controls contribute zero real benchmark pairs. |
+| Development Torch backward on CPU and L4 | A 96-sample directional derivative agreed with finite differences on both devices. Both 1,137-sample directions remained unresolved on each. [Case, environment and step results](https://github.com/turian/torchzimtohrli/issues/8#issuecomment-7730292674) | The verifier’s [gradient reader](docs/gradient.md) still needs independently exported wheel operands. Training utility is unmeasured. |
 | Rust and Lean | We compared complete routes on 689 grids and checked one extracted Rust alignment step against its Lean specification. [Grid replay](https://github.com/turian/verifyzimtohrli/issues/10#issuecomment-7729415397) · [Pinned extraction run](https://github.com/turian/verifyzimtohrli/actions/runs/49514288474) | The proof covers the step under its ordering assumptions. Floating-point front ends and framework gradients remain outside it. |
 | Exact release wheel, CPU and CUDA | The [development archive check](https://github.com/turian/verifyzimtohrli/actions/runs/49507475923) accepts matching bytes and rejects a swapped archive. | Full ODAQ replay and short-window gradient regression checks on the retained wheel remain unmeasured. [Release runbook](docs/release.md) · [V20 criteria](https://github.com/turian/verifyzimtohrli/issues/9) |
 
-## Profiling against Google CPU
+For speed comparisons, see the
+[Torch timings](https://github.com/turian/torchzimtohrli#how-fast-is-scoring)
+and [Google CPU measurements](docs/profiling.md). We report timings on generated
+inputs separately from the listening study.
 
-We [time the same stereo batch](docs/profiling.md) through Google’s Python
-binding with one and four CPU workers and through PyTorch on CUDA.
-We include transfers in the GPU timing and distinguish the portable SSE2
-build from one compiled for the worker’s CPU. These synthetic timings
-measure execution cost. We evaluate [numerical agreement](docs/controls.md)
-and [listening trials](docs/odaq.md) separately.
+## Why intermediate alignments matter
 
-| Measurement | Elapsed time | Audio seconds per second |
-| --- | ---: | ---: |
-| [Google README](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/README.md#L87), one 2.5 GHz core | Unspecified | ≈70 |
-| [Paper, Table 2](https://arxiv.org/pdf/2509.26133#page=4), Python, 10 s, i9-9900K | 1.01 s | 9.9 |
-| Our runs of Google C++, 2 s mono tones, one thread | 24.803–24.924 ms | 80.2–80.6 |
-| Google C++ on one pinned Xeon vCPU, portable / v3 / v4 | 27.83 / 20.37 / 25.74 ms | 71.9 / 98.2 / 77.7 |
-| Google Python binding, 10 s mono, one worker | 0.165636 s | 60.4 |
-| Google Python binding, 14 × 8 s stereo, one / four workers | 3.645 / 1.098 s | 30.7 / 102.0 |
-| PyTorch on NVIDIA L4, same stereo batch | 85.279 s | 1.31 |
+Google’s [alignment code](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L567-L618)
+fills a cost matrix, then walks forward from the origin. It considers the
+diagonal first, keeps the first candidate on a tie and stops when it reaches
+either edge. A conventional reverse traceback need not choose the same frames.
 
-We report warm wall-time medians. We compiled Google’s code for the worker
-CPU. The first two C++ runs and the Python single-pair tests exposed
-Intel family 6 model 85 and a 2.20 GHz snapshot. E2B exposed an Intel
-Xeon (family 6 model 106) reporting 2.60 GHz. We used separate static
-builds for its three [compiler targets](docs/profiling.md#the-same-workload-on-one-logical-cpu).
-The batch worker exposed four x86-64 virtual CPUs. Exact physical
-models and sustained clocks remain unknown. Comparing the host-tuned
-Google binding with PyTorch on the L4, two of 28 channel distances differed.
-The largest gap was 5.96 × 10⁻⁸. The published workloads
-and build settings are incomplete, so we cannot infer a speedup over either.
+That gives us a concrete
+[alignment check](https://github.com/turian/verifyzimtohrli/issues/7). We can
+compare the input representations, costs, ordered frame pairs and local
+similarity windows before comparing the final distance. Agreement on one output
+alone leaves these decisions unchecked.
 
-## Three sources, three questions
-
-| Source | What we can learn |
+| Source | What we check |
 | --- | --- |
-| [The paper, §3](https://arxiv.org/pdf/2509.26133) | Which equations, assumptions and conventions are stated explicitly? |
-| [Google’s pinned C++ source](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc) | Which operations and decisions produce a particular raw distance? |
-| [The application’s two builds (private source)](https://github.com/turian-2027/audio-factors/blob/6de41a16d526a97936abeb8dee538215abd675c3/metric_environments/zimtohrli/build_runtime.py) | Where do the challenge-era wheel and the pinned Google build agree or differ? |
+| [The paper, §3](https://arxiv.org/pdf/2509.26133) | Explicit equations, assumptions and conventions. |
+| [Google’s pinned C++ source](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc) | The operations and decisions that produce a raw distance. |
+| [The application’s two builds (private source)](https://github.com/turian-2027/audio-factors/blob/6de41a16d526a97936abeb8dee538215abd675c3/metric_environments/zimtohrli/build_runtime.py) | Agreement between the challenge-era wheel and the pinned Google build. |
+| [torchzimtohrli](https://github.com/turian/torchzimtohrli) | CPU and CUDA scores on [ODAQ](docs/odaq.md), alignment paths and short-window gradients. |
 
 We froze the [publication reading](docs/publication/specification.md) and
 [predictions](docs/publication/predictions.md) independently of the
-[source audit](docs/source-audit.md). We retain the [second reading and
-qualifications](docs/publication/review.md). Our [profile ledger](docs/profiles.md)
-marks which differences we predict from source. We track the original
+[source audit](docs/source-audit.md). We retain the
+[second reading and qualifications](docs/publication/review.md). Our
+[profile ledger](docs/profiles.md) marks which differences we predict from
+source. We track the original
 [Music Source Restoration Challenge scoring recipe](https://github.com/turian/verifyzimtohrli/issues/26)
 separately. The historical wheel remains a proxy.
 
-## A distinction the final number can hide
+We use Rust to [compare portable observations](docs/comparison.md) and Lean to
+[check progress, tie order and first-edge stopping](docs/lean.md). For 0.9.0 we
+require the same retained wheel on CPU and CUDA for
+[Google’s full ODAQ benchmark](docs/odaq.md). For each of 210 full-length
+trial–file pairs we average 26 original and 16 Ball State University ratings. We
+compare 420 channel distances per device before stereo RMS. The 194 distinct
+ordered PCM pairs cover 22 previously evaluated references. We defer
+[independent confirmation on unseen sources](docs/holdout.md) until after 0.9.0.
 
-Google’s [alignment code](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L567-L618) fills a cost matrix, then
-walks forward from the origin. It considers the diagonal first, keeps the
-first candidate on a tie and stops when it reaches either edge. A conventional
-reverse traceback need not choose the same frames.
+We use the [129 synthetic pairs](docs/synthetic.md) only as diagnostic controls.
+They contribute zero benchmark pairs. An
+[isolated adapter](adapters/reference/README.md) stages two native builds and
+checks the inputs and loaded libraries. Our first candidate is the
+[torchzimtohrli](https://github.com/turian/torchzimtohrli) wheel, whose
+[qualification record](https://github.com/turian/verifyzimtohrli/issues/9) will
+bind the tested artifact to frozen independent observations. The suite will
+accept portable results from other implementations as well. A theorem about a
+discrete walker does not verify a PyTorch or CUDA implementation. Numerical
+agreement and local derivatives establish no claim about listener preference or
+training effectiveness.
 
-That gives us a concrete [alignment check](https://github.com/turian/verifyzimtohrli/issues/7).
-We can compare the input representations, costs, ordered frame pairs and local
-similarity windows before comparing the final distance. Agreement on one
-output alone leaves these decisions unchecked.
+## Use the verifier
 
-## What a result would mean
+For audio scoring, use [torchzimtohrli](https://github.com/turian/torchzimtohrli#score-a-batch).
 
-- **Numerical agreement** describes the tested cases, reference revision,
-  environment and tolerances. We’ll identify missing measurements explicitly.
-- **Gradient checks** describe local derivatives on selected branches.
-  Lowering a numerical objective does not establish a listener preference.
-- **Formal results** apply to the exact statement, model and assumptions we
-  checked. A theorem about a discrete walker does not verify a PyTorch or
-  CUDA implementation.
+### Rust
 
-Our first candidate is the [torchzimtohrli](https://github.com/turian/torchzimtohrli)
-wheel. Its [qualification record](https://github.com/turian/verifyzimtohrli/issues/9)
-will bind the tested artifact to frozen independent observations. The suite
-will accept portable results from other implementations as well.
-
-[Research guide](docs/omnibus.md) · [All issues](https://github.com/turian/verifyzimtohrli/issues) · [PyTorch roadmap](https://github.com/turian/torchzimtohrli/issues/1)
-
-## Read the sources together
-
-For a private audit we run [`./context --all`](context). It prints the reference
-material first, then the verifier under review, with explicit boundaries, the
-Git revision and file names. We can pipe stdout to `pbcopy` on macOS. The
-character count goes to stderr.
-
-We include every regular text file in the local Git HEAD archive with
-`--repo`. New paths and extensions appear automatically. We list the path
-and byte count for files containing a NUL byte or invalid UTF-8. We omit
-symlinks, uncommitted edits and untracked files. We can add individual
-references or use `--sources` for all of them.
+With Git and Rust 1.100.1, we can check the [synthetic inputs](docs/synthetic.md)
+from a clean directory without a local checkout.
 
 ```sh
-./context --latex             # arXiv v1 TeX and bibliography
-./context --paper --core      # PDF text, zimtohrli.h and zimtohrli.cc
-./context --reference         # Google C++, Go, Python, build scripts and tests
-./context --repo --latex --core  # Full verifier and selected sources
+cargo install --locked --git https://github.com/turian/verifyzimtohrli.git --bin synthetic
+synthetic check
 ```
 
-We check equations in the TeX when PDF extraction loses an exponent. The
-Google selection includes Markdown and Python cells from both notebooks.
-We omit saved cell outputs, figures, audio and external dependencies.
+We expect `129 distinct synthetic inputs verified, scores UNMEASURED`.
+To see how equal scores can hide different paths, [replay a tie](docs/comparison.md#replay-a-tie).
 
-We compile the reader on first use with Make and the pinned Rust compiler.
-We use Git, curl, tar, jq, shasum and, for PDF text, Poppler’s `pdftotext`. We check
-SHA-256 on every read and cache downloads in `$XDG_CACHE_HOME/verifyzimtohrli`
-(default `~/.cache/verifyzimtohrli`). We keep the output local and
-respect each source’s terms.
+### Lean
+
+To use the proofs, [import the Lean model with Lake](docs/lean.md#use-the-model-in-another-project).
+The [Lean guide](docs/lean.md) documents the alignment theorems and extracted
+Rust step.
+
+### Maintainer checks
+
+Readers can inspect [hosted checks](https://github.com/turian/verifyzimtohrli/actions).
+Maintainers use [`make verify`](docs/omnibus.md#working-in-this-checkout) with
+`bakery`, `gh` and GitHub access. A passing suite leaves wheel qualification open.
+For a local audit we can
+[read the paper, reference and verifier together](docs/omnibus.md#read-the-sources-together).
+
+[Research guide](docs/omnibus.md) · [All issues](https://github.com/turian/verifyzimtohrli/issues) · [PyTorch roadmap](https://github.com/turian/torchzimtohrli/issues/1)
 
 ## Citation and license
 

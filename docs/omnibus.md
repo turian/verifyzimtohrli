@@ -39,8 +39,8 @@ frozen results without changing the package release criteria.
 ## Working in this checkout
 
 We use `make help` for the front door. We use the [pinned Rust toolchain](../rust-toolchain.toml)
-to compile just the [receipt reader](../src/bin/suite.rs) in a temporary
-directory. Local checks need `rustc`, Git, `bakery ci-wait` and GitHub read
+to compile just the [receipt reader](../src/bin/suite.rs) to `target/suite`.
+Local checks need `rustc`, Git, `bakery ci-wait`, `gh` and GitHub read
 access. When we use rustup from this checkout, its proxy selects the pinned
 compiler unless an explicit override takes precedence. We check
 `rustup show active-toolchain` and `rustc --version --verbose`. With an
@@ -57,6 +57,36 @@ on hosted workers. We leave deployment disabled.
 | Native observations | [Compiled target](dispatch.md), [FIR and drive trace](filter.md) and [repeatability](repeatability.md) |
 | First disagreement | [Portable records](schema.md), [alignment witnesses](alignment.md) and [comparison CLI](comparison.md) |
 | Coverage | [Synthetic inputs](synthetic.md), [ODAQ listening trials](odaq.md), [paired differences](odaq-comparison.md), [post-release confirmation inventory](holdout.md) and [gradient protocol](gradient.md) |
+
+## Read the sources together
+
+For a private audit we run [`./context --all`](../context). It prints the reference
+material first, then the verifier under review, with explicit boundaries, the
+Git revision and file names. We can pipe stdout to `pbcopy` on macOS. The
+character count goes to stderr.
+
+We include every regular text file in the local Git HEAD archive with
+`--repo`. New paths and extensions appear automatically. We list the path
+and byte count for files containing a NUL byte or invalid UTF-8. We omit
+symlinks, uncommitted edits and untracked files. We can add individual
+references or use `--sources` for all of them.
+
+```sh
+./context --latex             # arXiv v1 TeX and bibliography
+./context --paper --core      # PDF text, zimtohrli.h and zimtohrli.cc
+./context --reference         # Google C++, Go, Python, build scripts and tests
+./context --repo --latex --core  # Full verifier and selected sources
+```
+
+We check equations in the TeX when PDF extraction loses an exponent. The
+Google selection includes Markdown and Python cells from both notebooks.
+We omit saved cell outputs, figures, audio and external dependencies.
+
+We compile the reader on first use with Make and the pinned Rust compiler.
+We use Git, curl, tar, jq, shasum and, for PDF text, Poppler’s `pdftotext`. We check
+SHA-256 on every read and cache downloads in `$XDG_CACHE_HOME/verifyzimtohrli`
+(default `~/.cache/verifyzimtohrli`). We keep the output local and
+respect each source’s terms.
 
 ## Independent statement check
 
@@ -78,17 +108,17 @@ We run `target/debug/check_statement` with Lean 4.36.0.
 We follow [Lean Eval’s sandbox setup](https://github.com/leanprover/lean-eval/blob/063acb7e9c63ae1c1a6b40fcecd58c5406796994/scripts/install_bwrap.sh)
 and grant namespace creation only to the pinned binary on the temporary worker. We build the default model from source in a
 fresh directory and run `lake check`. We use `lake comparator --paranoid`
-to compare [VerifyZimtohrli.diagonal_priority](../VerifyZimtohrli.lean) against the independent
-[challenge](../Challenge.lean), including the definitions in the statement.
-We restrict the [axioms](../comparator.json) to `propext`, `Quot.sound`
-and `Classical.choice`. We require all bundled checkers, including nanoda,
-to accept the proof.
+to compare the [diagonal tie rule and two score implications](../VerifyZimtohrli.lean)
+against the independent [challenge](../Challenge.lean), including the definitions
+in the statements. We restrict the [axioms](../comparator.json) to `propext`,
+`Quot.sound` and `Classical.choice`. We require all bundled checkers, including
+nanoda, to accept the proofs.
 
-We restrict the two axial costs to equality, then separately change the
-selector so it overlooks a cheaper estimate. Both copies still pass
-`lake check`. We require Comparator to reject the changed
-statement and the changed definition respectively. A third copy proves
-the original claim using a forbidden fourth axiom. We require rejection
+We test five separate copies. Three weaken one statement each by requiring equal
+axial costs, adding symmetry or adding totality. A fourth changes the selector
+to overlook a cheaper estimate. All four pass `lake check`, and we require
+Comparator to reject each weakened statement and the changed definition. A fifth
+proves `diagonal_priority` with a forbidden fourth axiom. We require rejection
 of that dependency and replay the original with all six kernels.
 
 We [check the same three-axiom policy](../scripts/check_axioms.rs) in the
