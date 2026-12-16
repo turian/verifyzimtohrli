@@ -20,7 +20,7 @@ to the [listening benchmark](odaq.md).
 We can run [Native references](../.github/workflows/reference.yml) with
 `torch_controls` enabled and `full_odaq` disabled. We rebuild the native
 observations and check their repeatability before staging the
-[pinned Torch package](https://github.com/turian/torchzimtohrli/tree/5b5c3fb92dcda5988163187390eb6ed8ea4bea3c).
+[earlier pinned Torch package](https://github.com/turian/torchzimtohrli/tree/5b5c3fb92dcda5988163187390eb6ed8ea4bea3c).
 We run the installed public scorer offline from the worker’s temporary
 directory. We pass the inventory and the observed native rows so the
 [reader](https://github.com/turian/torchzimtohrli/blob/5b5c3fb92dcda5988163187390eb6ed8ea4bea3c/tools/replay_controls.py)
@@ -37,11 +37,12 @@ operands. Neither check qualifies the [release wheel](candidate.md).
 We can check or export the inputs without keeping a checkout. On a build
 worker with the [pinned Rust toolchain](../rust-toolchain.toml), we select
 only the fixture generator and install it into a fresh directory. This
-example pins the Git revision that contains the v1 inventory.
+example uses the current development version. For an exact replay we add
+`--rev` with the revision from the measurement record.
 
 ```sh
 prefix=$(mktemp -d)
-cargo install --git https://github.com/turian/verifyzimtohrli --rev 04f5aab9aaff19466d2b8d73171417bda2398503 --locked --bin synthetic --root "$prefix"
+cargo install --git https://github.com/turian/verifyzimtohrli.git --locked --bin synthetic --root "$prefix"
 "$prefix/bin/synthetic" check
 ```
 

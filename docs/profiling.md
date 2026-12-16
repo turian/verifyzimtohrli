@@ -188,7 +188,7 @@ the paper to clock frequency, Python overhead or a single algorithm change.
 On [the matched batch](https://github.com/turian/torchzimtohrli/issues/89#issuecomment-7731459786)
 we timed Google with host tuning on one and four workers (3.645 s and
 1.098 s). At [the measured Torch revision](https://github.com/turian/torchzimtohrli/tree/5fd588f44533256b16a28928c00f890d60b30374)
-we timed the same 14 eight-second stereo pairs on one NVIDIA L4 (85.279 s).
+we timed the same 14 eight-second stereo pairs with the earlier eager implementation on one NVIDIA L4 (85.279 s). See the [later fused timings](https://github.com/turian/torchzimtohrli#how-fast-is-scoring).
 The linked run records the input hashes, driver and individual durations.
 The [hosted CPU run](https://github.com/turian/verifyzimtohrli/actions/runs/49516954797/job/152446001687)
 also measured a median 18.494 ms for the two-second C++ program with the

@@ -153,3 +153,33 @@ with `#eval IO.println` claiming the proof has no axiom dependencies.
 We require rejection for the message location even though the text
 matches the report format. A compiler error fails either control.
 We then recheck the unchanged reports.
+
+## Use the model in another project
+
+In an existing Lean 4.36.0 project we add one line to `lakefile.lean`.
+
+```lean
+require verifyzimtohrli from git "https://github.com/turian/verifyzimtohrli.git" @ "main"
+```
+
+For `lakefile.toml` we use this table instead.
+
+```toml
+[[require]]
+name = "verifyzimtohrli"
+git = "https://github.com/turian/verifyzimtohrli.git"
+rev = "main"
+```
+
+With the matching `lean-toolchain` in place, we run
+`lake update verifyzimtohrli` and `lake build VerifyZimtohrli`.
+In our Lean file we can now inspect the choice between three moves.
+
+```lean
+import VerifyZimtohrli
+#check VerifyZimtohrli.choose
+```
+
+Lake records the resolved revision in `lake-manifest.json`. We commit that
+file to reproduce the build. The [proof review](proof-review.md) explains
+which statements and assumptions we check.
