@@ -62,11 +62,43 @@ fn replay_requires_original_scores_build_and_independent_receipt_pin() {
     save("torch.json", &torch);
     let wheel = sha(b"wheel");
     save("match.json", &json!({"wheel_sha256": wheel}));
-    save("torch.pending.installed.json", &json!({
+
+    // The installed observer only sees opaque IDs and placeholder ratings.
+    fs::create_dir(root.join("blind-input")).unwrap();
+    let mut blind = manifest.clone();
+    let mut pending = torch.clone();
+    for i in 0..210 {
+        let id = json!(format!("trial{}/row{i}.wav", i / 7));
+        blind["pairs"][i]["id"] = id.clone();
+        blind["pairs"][i]["mos"] = json!(0);
+        pending["rows"][i]["id"] = id;
+    }
+    let hash = |value: &Value| sha(value.to_string().as_bytes());
+    let blind_pin = hash(&blind);
+    pending["manifest_sha256"] = json!(blind_pin);
+    save("blind-input/manifest.json", &blind);
+    save("torch.pending", &pending);
+    let pairs = blind["pairs"].as_array().unwrap();
+    let rows = pending["rows"].as_array().unwrap();
+    let calls = Value::Array(pairs.chunks(14).zip(rows.chunks(14)).map(|(batch, scores)| json!({
+        "fs": 48000, "dtype": "torch.float32",
+        "preds": batch.iter().map(|p| &p["estimate_sha256"]).collect::<Vec<_>>(),
+        "target": batch.iter().map(|p| &p["reference_sha256"]).collect::<Vec<_>>(),
+        "distances": scores.iter().map(|r| &r["distances"]).collect::<Vec<_>>()
+    })).collect());
+    save("torch.pending.calls.json", &calls);
+    let installed = json!({
         "schema": "installed-odaq-v1", "qualification": "UNMEASURED", "device": "cpu",
-        "manifest_sha256": pin, "wheel_sha256": wheel, "channels": 420,
-        "predictions_sha256": sha(torch.to_string().as_bytes())
-    }));
+        "manifest_sha256": blind_pin, "wheel_sha256": wheel, "channels": 420,
+        "predictions_sha256": hash(&pending)
+    });
+    save("torch.pending.installed.json", &installed);
+    let join = json!({
+        "schema": "blind-odaq-join-v1", "manifest_sha256": pin,
+        "blind_manifest_sha256": blind_pin, "installed_sha256": hash(&installed),
+        "calls_sha256": hash(&calls), "joined_sha256": hash(&torch)
+    });
+    save("torch-join.json", &join);
 
     let run = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_native_prediction"))
@@ -108,14 +140,52 @@ fn replay_requires_original_scores_build_and_independent_receipt_pin() {
         "zimt/dispatch.json",
         "odaq/decoder.json",
         "odaq/manifest.json",
+        "blind-input/manifest.json",
+        "torch.pending",
+        "torch.pending.installed.json",
+        "torch.pending.calls.json",
+        "torch-join.json",
+        "torch.json",
     ] {
         let original = fs::read(root.join(name)).unwrap();
         write(name, &[original.as_slice(), b" "].concat());
         reject();
         write(name, &original);
     }
+    // Rehashing the join cannot turn changed channel values into observed ones.
+    let mut changed = torch.clone();
+    changed["rows"][0]["distances"][0] = json!(0.5);
+    let mut replacement = join.clone();
+    replacement["joined_sha256"] = json!(hash(&changed));
+    save("torch.json", &changed);
+    save("torch-join.json", &replacement);
+    reject();
+    save("torch.json", &torch);
+    save("torch-join.json", &join);
+
+    // Even a matching join digest cannot move the attestation to the restored IDs.
+    let mut wrong = installed.clone();
+    wrong["manifest_sha256"] = json!(pin);
+    wrong["predictions_sha256"] = json!(hash(&torch));
+    replacement = join.clone();
+    replacement["installed_sha256"] = json!(hash(&wrong));
+    save("torch.pending.installed.json", &wrong);
+    save("torch-join.json", &replacement);
+    reject();
+    save("torch.pending.installed.json", &installed);
+    save("torch-join.json", &join);
+
+    let diagnostic = Command::new(env!("CARGO_BIN_EXE_odaq"))
+        .current_dir(root)
+        .args([
+            "compare", "odaq/manifest.json", &pin, "zimt/odaq.json", "torch.json", "odaq-worst.json",
+        ])
+        .output()
+        .unwrap();
+    assert!(diagnostic.status.success());
     let restored = run(&["compare", &expected]);
     assert!(restored.status.success());
+    assert_eq!(restored.stdout, diagnostic.stdout);
     let report: Value = serde_json::from_slice(&restored.stdout).unwrap();
     assert_eq!(report["channels"], 420);
     assert_eq!(report["different_channels"], 0);

@@ -1,5 +1,8 @@
 //! Google ODAQ v1 + BSU study replay. The independent manifest binds the
 //! provider's trial/file keys and listener means, not a count of unique sources.
+#[path = "../../scripts/odaq_calls.rs"]
+mod odaq_calls;
+
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -365,7 +368,7 @@ fn run() -> Result<Value, String> {
         .collect::<Result<Vec<_>, _>>()?;
     if args.first().is_some_and(|arg| arg == "compare") {
         let [_, path, pin, google, torch, private, extra @ ..] = args.as_slice() else {
-            return Err("usage: odaq compare MANIFEST SHA256 GOOGLE TORCH PRIVATE_LOCATOR [--installed RECEIPT SHA256 WHEEL_SHA256 DEVICE] [DIR REGISTRATION_SHA256 DEVICE]".into());
+            return Err("usage: odaq compare MANIFEST SHA256 GOOGLE TORCH PRIVATE_LOCATOR [--installed RECEIPT SHA256 WHEEL_SHA256 DEVICE | --blind ROOT WHEEL_SHA256 DEVICE] [DIR REGISTRATION_SHA256 DEVICE]".into());
         };
         let manifest = read_manifest(path, pin)?;
         let read = |file: &str| fs::read(file).map_err(|_| "cannot read predictions");
@@ -373,7 +376,21 @@ fn run() -> Result<Value, String> {
         let torch_bytes = read(torch)?;
         let torch = scores(&torch_bytes)?;
         // Read the predictions once so the exact bytes we check are the ones we compare.
-        let extra = if extra.first().is_some_and(|flag| flag == "--installed") {
+        let extra = if extra.first().is_some_and(|flag| flag == "--blind") {
+            let [_, root, wheel, device, rest @ ..] = extra else {
+                return Err("expected blind stage, wheel digest and device".into());
+            };
+            let root = Path::new(root);
+            let record = fs::read(root.join("torch-join.json")).map_err(|_| "missing blind join")?;
+            let join: Value = serde_json::from_slice(&record).map_err(|_| "invalid blind join")?;
+            let blind_pin = join["blind_manifest_sha256"].as_str().ok_or("missing blind pin")?;
+            let (joined, expected) = odaq_calls::restore(root, pin, blind_pin, wheel, device)
+                .map_err(|_| "cannot verify blind replay")?;
+            if joined != torch_bytes || record != expected {
+                return Err("blind join mismatch".into());
+            }
+            rest
+        } else if extra.first().is_some_and(|flag| flag == "--installed") {
             let [_, path, digest, wheel, device, rest @ ..] = extra else {
                 return Err("expected installed receipt, digest, wheel digest and device".into());
             };

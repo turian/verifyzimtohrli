@@ -71,7 +71,6 @@ fn receipt(root: &Path, manifest: &str, scores: &[u8]) -> Result<Vec<u8>> {
 // report, feed the authenticated buffer straight to the same Rust reader.
 fn compare(root: &Path, manifest: &str, scores: &[u8]) -> Result<()> {
     let archive: Value = serde_json::from_slice(&fs::read(root.join("match.json"))?)?;
-    let installed = root.join("torch.pending.installed.json");
     let mut child = Command::new(env::current_exe()?.with_file_name("odaq"))
         .arg("compare")
         .arg(root.join("odaq/manifest.json"))
@@ -79,9 +78,8 @@ fn compare(root: &Path, manifest: &str, scores: &[u8]) -> Result<()> {
         .arg("/dev/stdin")
         .arg(root.join("torch.json"))
         .arg(root.join("bound-worst.json"))
-        .arg("--installed")
-        .arg(&installed)
-        .arg(sha(&fs::read(&installed)?))
+        .arg("--blind")
+        .arg(root)
         .arg(archive["wheel_sha256"].as_str().ok_or("missing wheel")?)
         .arg("cpu")
         .stdin(Stdio::piped())
