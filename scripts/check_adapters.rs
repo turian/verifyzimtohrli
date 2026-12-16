@@ -255,7 +255,7 @@ fn predict(root: &Path, wheel: &str, device: &str, blind_pin: &str) -> Result {
     if !readable(&mut container(), Path::new("/input/manifest.json"))? {
         return Err("ODAQ input unavailable".into());
     }
-    println!("ODAQ {device} file access controls passed. Network disabled separately.");
+    eprintln!("ODAQ {device} file access controls passed. Network disabled separately.");
     silent(
         container()
             .arg(venv.join("bin/python"))

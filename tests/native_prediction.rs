@@ -3,6 +3,7 @@ mod support;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::process::Command;
 
 fn sha(bytes: &[u8]) -> String {
@@ -34,11 +35,17 @@ fn replay_requires_original_scores_build_and_independent_receipt_pin() {
     save("zimt/dispatch.json", &dispatch);
     let mut pairs = Vec::new();
     let mut rows = Vec::new();
+    let pcm = |i: usize| {
+        let bytes = (i as f32 / 256.0).to_le_bytes().repeat(2);
+        let digest = sha(&bytes);
+        write(&format!("odaq/{digest}.f32le"), &bytes);
+        digest
+    };
     for i in 0..210 {
         let id = format!("private{}/file{}.wav", i / 7, i % 7);
         pairs.push(json!({
-            "id": id, "reference_sha256": format!("{:064x}", i / 7),
-            "estimate_sha256": format!("{i:064x}"), "samples_per_channel": 48000,
+            "id": id, "reference_sha256": pcm(i / 7),
+            "estimate_sha256": pcm(i), "samples_per_channel": 1,
             "ratings": 42, "channels": 2, "mos": i % 100
         }));
         rows.push(json!({"id": id, "distances": [0.25, i as f64 / 256.0]}));
@@ -59,12 +66,11 @@ fn replay_requires_original_scores_build_and_independent_receipt_pin() {
     let mut torch = google.clone();
     torch["profile"] = json!("torch");
     torch["device"] = json!("cpu");
-    save("torch.json", &torch);
     let wheel = sha(b"wheel");
     save("match.json", &json!({"wheel_sha256": wheel}));
 
     // The installed observer only sees opaque IDs and placeholder ratings.
-    fs::create_dir(root.join("blind-input")).unwrap();
+    fs::create_dir(root.join("observer")).unwrap();
     let mut blind = manifest.clone();
     let mut pending = torch.clone();
     for i in 0..210 {
@@ -76,8 +82,7 @@ fn replay_requires_original_scores_build_and_independent_receipt_pin() {
     let hash = |value: &Value| sha(value.to_string().as_bytes());
     let blind_pin = hash(&blind);
     pending["manifest_sha256"] = json!(blind_pin);
-    save("blind-input/manifest.json", &blind);
-    save("torch.pending", &pending);
+    save("observer/torch.pending", &pending);
     let pairs = blind["pairs"].as_array().unwrap();
     let rows = pending["rows"].as_array().unwrap();
     let calls = Value::Array(pairs.chunks(14).zip(rows.chunks(14)).map(|(batch, scores)| json!({
@@ -86,19 +91,18 @@ fn replay_requires_original_scores_build_and_independent_receipt_pin() {
         "target": batch.iter().map(|p| &p["reference_sha256"]).collect::<Vec<_>>(),
         "distances": scores.iter().map(|r| &r["distances"]).collect::<Vec<_>>()
     })).collect());
-    save("torch.pending.calls.json", &calls);
+    save("observer/torch.pending.calls.json", &calls);
     let installed = json!({
         "schema": "installed-odaq-v1", "qualification": "UNMEASURED", "device": "cpu",
         "manifest_sha256": blind_pin, "wheel_sha256": wheel, "channels": 420,
         "predictions_sha256": hash(&pending)
     });
-    save("torch.pending.installed.json", &installed);
+    save("observer/torch.pending.installed.json", &installed);
     let join = json!({
         "schema": "blind-odaq-join-v1", "manifest_sha256": pin,
         "blind_manifest_sha256": blind_pin, "installed_sha256": hash(&installed),
         "calls_sha256": hash(&calls), "joined_sha256": hash(&torch)
     });
-    save("torch-join.json", &join);
 
     let run = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_native_prediction"))
@@ -113,6 +117,32 @@ fn replay_requires_original_scores_build_and_independent_receipt_pin() {
     let expected = sha(&receipt);
     assert_eq!(sealed.stdout, format!("sha256={expected}\n").as_bytes());
     assert!(run(&["check", &expected]).status.success());
+
+    // Capture the whole hosted command, including the file-access progress line.
+    // Supply offline observer outputs through the existing child fixture.
+    fs::create_dir_all(root.join("candidate-wheel/bin")).unwrap();
+    fs::create_dir_all(root.join("target/debug")).unwrap();
+    symlink(env!("CARGO_BIN_EXE_odaq"), root.join("target/debug/odaq")).unwrap();
+    let child = root.join("candidate-wheel/bin/python");
+    assert!(Command::new("rustc")
+        .args(["--edition=2024", "tests/support/odaq_child.rs", "-o"])
+        .arg(&child)
+        .status().unwrap().success());
+    for tool in ["id", "uv", "docker"] {
+        symlink(&child, root.join("candidate-wheel/bin").join(tool)).unwrap();
+    }
+    let adapter = Command::new(env!("CARGO_BIN_EXE_check_adapters"))
+        .arg("torch")
+        .current_dir(root)
+        .env_clear()
+        .env("PATH", root.join("candidate-wheel/bin"))
+        .env("RUNNER_TEMP", root)
+        .env("FAULT", "")
+        .output().unwrap();
+    assert!(adapter.status.success(), "{adapter:?}");
+    assert_eq!(adapter.stderr, b"ODAQ cpu file access controls passed. Network disabled separately.\n");
+    assert_eq!(serde_json::from_slice::<Value>(&adapter.stdout).unwrap()["channels"], 420);
+    assert_eq!(fs::read(root.join("torch-join.json")).unwrap(), join.to_string().as_bytes());
     let reject = || {
         let out = run(&["compare", &expected]);
         assert_eq!(out.status.code(), Some(2));
@@ -178,7 +208,7 @@ fn replay_requires_original_scores_build_and_independent_receipt_pin() {
     let diagnostic = Command::new(env!("CARGO_BIN_EXE_odaq"))
         .current_dir(root)
         .args([
-            "compare", "odaq/manifest.json", &pin, "zimt/odaq.json", "torch.json", "odaq-worst.json",
+            "compare", "odaq/manifest.json", &pin, "zimt/odaq.json", "torch.json", "direct-worst.json",
         ])
         .output()
         .unwrap();
@@ -186,6 +216,7 @@ fn replay_requires_original_scores_build_and_independent_receipt_pin() {
     let restored = run(&["compare", &expected]);
     assert!(restored.status.success());
     assert_eq!(restored.stdout, diagnostic.stdout);
+    assert_eq!(restored.stdout, adapter.stdout);
     let report: Value = serde_json::from_slice(&restored.stdout).unwrap();
     assert_eq!(report["channels"], 420);
     assert_eq!(report["different_channels"], 0);
