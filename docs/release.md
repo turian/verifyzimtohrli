@@ -161,8 +161,9 @@ a tag nor package publication.
 We check core CI and then native references. In `make verify` we use
 `gh run view` to inspect each successful `bakery ci-wait` run for the clean
 PR or main checkout. The release command accepts main pushes only. Both
-readers require each named job and step exactly once, including the native
-citation check. We stop at the first unfinished stage.
+readers require each named job and step exactly once, including the Lake
+metadata and consumer import check and the native citation check. We stop at the
+first unfinished stage.
 
 A failed or timed-out required step or job gives FAIL 1. Missing, duplicate,
 skipped or cancelled evidence gives BLOCKED 2. In the release command a
@@ -183,7 +184,7 @@ test "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$REF"
 make cite && cargo run --locked --bin release -- --ref "$REF" --tag "$TAG" --suite-only
 ```
 
-We match the stable version in Cargo and its lockfile, require a dated CFF and check the hosted citation refresh. We trace the extraction workflow’s input paths back to their last first-parent change and require its successful main run with identical inputs.
+We match the stable version in Cargo, its lockfile and `lakefile.toml`, require a dated CFF and check the hosted citation refresh. We trace the extraction workflow’s input paths back to their last first-parent change and require its successful main run with identical inputs.
 
 We record the tag, a permitted offline pass and a deliberate failure. The [development archive check](candidate.md#check-a-development-build) provides no released-wheel evidence. We keep restricted inputs private. We check [redistribution permissions](permissions.md).
 
