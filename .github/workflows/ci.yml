@@ -17,6 +17,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
           persist-credentials: false
       - name: Stage the pinned toolchains and locked crates
         run: |
@@ -44,5 +45,9 @@ jobs:
           cargo run --locked --offline --bin walk_bridge > "$RUNNER_TEMP/walks.txt"
           lake env lean -DautoImplicit=false -DrelaxedAutoImplicit=false --run scripts/WalkBridge.lean "$RUNNER_TEMP/walks.txt"
           git diff --exit-code -- Cargo.lock lake-manifest.json
+      - name: Check Lake package metadata and independent consumer import
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: target/debug/check_lake
       - name: Replay the model and reject a weaker theorem in a clean sandbox
         run: target/debug/check_statement

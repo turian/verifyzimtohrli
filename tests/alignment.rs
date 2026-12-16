@@ -263,3 +263,21 @@ fn witness_cli_replays_the_frozen_file() {
     assert_eq!(report["alignment"]["path"], serde_json::json!(AXIAL_B));
     assert_eq!(report["reverse_path"], serde_json::json!(DIAGONAL));
 }
+
+#[test]
+fn nsim_rejects_out_of_domain_unvisited_frames() {
+    let clean = [vec![0.0_f32], vec![0.0_f32]];
+    let route = [(0, 0)];
+    assert_eq!(nsim(&clean, &clean, &route).unwrap().distance, 0.0);
+    for bad in [-1.0_f32, -f32::MIN_POSITIVE, 2e15_f32] {
+        let dirty = [vec![0.0_f32], vec![bad]];
+        assert_eq!(
+            nsim(&dirty, &clean, &route).unwrap_err(),
+            "outside the nonnegative NSIM probe domain"
+        );
+        assert_eq!(
+            nsim(&clean, &dirty, &route).unwrap_err(),
+            "outside the nonnegative NSIM probe domain"
+        );
+    }
+}
