@@ -5,9 +5,9 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use verifyzimtohrli::odaq::valid_distance;
 
 const PAIRS: usize = 210;
+const GOOGLE_SCALE: f64 = (1 << 24) as f64;
 const PRIVATE_FAILURE: &str = "Private ODAQ cross-check failed";
 
 #[derive(Deserialize)]
@@ -42,6 +42,13 @@ struct Summary {
 
 fn read<T: DeserializeOwned>(path: &Path) -> Option<T> {
     serde_json::from_slice(&fs::read(path).ok()?).ok()
+}
+
+// Check the raw channel distance domain locally to stay independent of the library crate.
+fn valid_distance(d: f64, google: bool) -> bool {
+    (0.0..=1.0).contains(&d)
+        && f64::from(d as f32) == d
+        && (!google || (d * GOOGLE_SCALE).fract() == 0.0)
 }
 
 fn predictions(pairs: &[Pair], scores: Scores, google: bool) -> Option<Vec<f64>> {

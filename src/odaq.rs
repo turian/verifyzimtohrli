@@ -33,12 +33,6 @@ pub fn checked_google_rank_key(channels: [f64; 2]) -> Option<u64> {
     Some(l * l + r * r)
 }
 
-/// Panicking wrapper around [`checked_google_rank_key`] for already-validated
-/// Google channel distances.
-pub fn google_rank_key(channels: [f64; 2]) -> u64 {
-    checked_google_rank_key(channels).expect("valid Google channel distances")
-}
-
 #[derive(Deserialize)]
 pub struct Manifest {
     pub version: String,
@@ -152,7 +146,7 @@ pub fn score_policy(raw: &[u8]) -> Result<ScorePolicy, &'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{checked_google_rank_key, google_rank_key, valid_distance};
+    use super::{checked_google_rank_key, valid_distance};
 
     #[test]
     fn raw_distance_domains() {
@@ -184,10 +178,13 @@ mod tests {
         assert!(rms(a) < rms(b));
         assert_eq!(rms(a) as f32, rms(b) as f32);
         assert_eq!(rms32(a.map(|d| d as f32)), rms32(b.map(|d| d as f32)));
-        assert_eq!(google_rank_key(a), 1 << 48);
-        assert_eq!(google_rank_key(b), (1 << 48) + 1);
-        assert_eq!(google_rank_key(b), google_rank_key([b[1], b[0]]));
-        assert_eq!(google_rank_key([1.0; 2]), 1 << 49);
+        assert_eq!(checked_google_rank_key(a), Some(1 << 48));
+        assert_eq!(checked_google_rank_key(b), Some((1 << 48) + 1));
+        assert_eq!(
+            checked_google_rank_key(b),
+            checked_google_rank_key([b[1], b[0]])
+        );
+        assert_eq!(checked_google_rank_key([1.0; 2]), Some(1 << 49));
     }
 
     #[test]
@@ -209,11 +206,5 @@ mod tests {
             assert_eq!(checked_google_rank_key([bad, 0.0]), None, "{bad}");
             assert_eq!(checked_google_rank_key([0.0, bad]), None, "{bad}");
         }
-    }
-
-    #[test]
-    #[should_panic(expected = "valid Google channel distances")]
-    fn google_rank_key_panics_on_invalid_channels() {
-        let _ = google_rank_key([256.0, 0.0]);
     }
 }

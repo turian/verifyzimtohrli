@@ -554,15 +554,3 @@ fn crosscheck_keeps_missing_paths_and_pair_ids_private() {
     fs::write(root.join("google-summary.json"), b"{}").unwrap();
     failure();
 }
-
-#[test]
-fn checked_google_rank_key_guards_overflow_and_invalid_distances() {
-    use verifyzimtohrli::odaq::checked_google_rank_key;
-
-    assert_eq!(checked_google_rank_key([0.0, 0.0]), Some(0));
-    assert_eq!(checked_google_rank_key([1.0, 1.0]), Some(1 << 49));
-    for bad in [256.0, f64::INFINITY, -1.0, f64::NAN, 2.0_f64.powi(-25)] {
-        assert_eq!(checked_google_rank_key([bad, 0.0]), None, "{bad}");
-        assert_eq!(checked_google_rank_key([0.0, bad]), None, "{bad}");
-    }
-}
