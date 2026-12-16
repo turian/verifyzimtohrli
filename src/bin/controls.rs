@@ -6,7 +6,11 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Number, Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, env, fs, path::Path, process::ExitCode};
-use verifyzimtohrli::{odaq::valid_distance, synthetic};
+use verifyzimtohrli::{
+    json::{UniqueValue, deserialize_unique_value, parse_unique_value},
+    odaq::valid_distance,
+    synthetic,
+};
 
 const INVENTORY: &str = "bfb6fba02f9cb89e24056236aeb1bb56ff3b5e3b26c291d0da29339f16042bee";
 const PINS: &str = "7f12c0fd3b9bf14eaaae0ff978efc3b729d3a170fb9456ca1970e4314c42cc9e";
@@ -38,6 +42,7 @@ struct Native {
 
 #[derive(Deserialize)]
 struct Build {
+    #[serde(deserialize_with = "deserialize_unique_value")]
     inputs: Value,
     google_dispatch: String,
 }
@@ -57,8 +62,10 @@ struct Repeat {
     receipt_sha256: [String; 2],
     score_version: String,
     baseline_revision: String,
+    #[serde(deserialize_with = "deserialize_unique_value")]
     cross_run: Value,
-    profiles: Google<Value>,
+    profiles: Google<UniqueValue>,
+    #[serde(deserialize_with = "deserialize_unique_value")]
     first_difference: Value,
 }
 
@@ -156,7 +163,7 @@ struct Difference {
 fn check_native(raw: &[u8], native: &Native, repeat: &Repeat) -> Check<()> {
     let pins = include_bytes!("../../adapters/reference/pins.json");
     if sha(pins) != PINS
-        || native.build.inputs != serde_json::from_slice::<Value>(pins).map_err(|_| "build pins")?
+        || native.build.inputs != parse_unique_value(pins).map_err(|_| "build pins")?
         || native.build.google_dispatch != "Highway static SSE2"
         || native.schema != "native-smoke-v1"
         || native.sample_rate != 48000
@@ -175,7 +182,7 @@ fn check_native(raw: &[u8], native: &Native, repeat: &Repeat) -> Check<()> {
         || repeat.baseline_revision != "217f45e2ec3a92c26873258f1630d1dab09da94d"
         || !repeat.first_difference.is_null()
         || repeat.cross_run != json!({"status":"MATCH", "changed_profiles":[]})
-        || repeat.profiles.google_latest
+        || repeat.profiles.google_latest.0
             != json!({
                 "scored":154, "unsupported":0, "changed":0, "max_abs":0, "max_ulp":0,
                 "score_sha256":GOOGLE,
@@ -261,7 +268,7 @@ fn check_order(raw: &[u8], score: &str) -> Check<()> {
     let order: BatchOrder = serde_json::from_slice(raw).map_err(|_| malformed)?;
     // Serde also accepts positional arrays for structs. Require named JSON
     // objects after the typed parser has rejected duplicate or unknown keys.
-    if serde_json::from_slice::<Value>(raw).map_err(|_| malformed)?
+    if parse_unique_value(raw).map_err(|_| malformed)?
         != serde_json::to_value(&order).map_err(|_| malformed)?
     {
         return Err(malformed);
@@ -469,9 +476,9 @@ fn replay(root: &Path, verifier: &str, wheel: &str, pin: &str) -> Check<(Value, 
     if sha(&raw) != pin {
         return Err("CPU receipt digest");
     }
-    let session: Value = serde_json::from_slice(&raw).map_err(|_| "CPU receipt format")?;
-    let archive: Value = serde_json::from_slice(&read("match.json")?)
-        .map_err(|_| "archive identity format")?;
+    let session: Value = parse_unique_value(&raw).map_err(|_| "CPU receipt format")?;
+    let archive: Value =
+        parse_unique_value(&read("match.json")?).map_err(|_| "archive identity format")?;
     let hex = |v: &Value, size: usize| v.as_str().is_some_and(|s| {
         s.len() == size && s.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
     });
@@ -509,11 +516,12 @@ fn replay(root: &Path, verifier: &str, wheel: &str, pin: &str) -> Check<(Value, 
     let order = root.join("candidate-controls-batched.json.batch-order.json");
     let native = root.join("zimt/fixtures.json");
     let repeat = root.join("zimt/repeat.json");
+    let (native, receipt) = read_native(&native, &repeat)?;
     check_distinct(&first, &second)?;
     check_distinct(&first, &batched)?;
     check_distinct(&second, &batched)?;
-    let (scalar, same) = compare_files(&native, &repeat, &first, &second)?;
-    let (batch, permuted) = compare_files(&native, &repeat, &first, &batched)?;
+    let (scalar, same) = compare_with_native(&native, &receipt, &first, &second)?;
+    let (batch, permuted) = compare_with_native(&native, &receipt, &first, &batched)?;
     let sidecar = check_batches(&batched, &order)?;
     if session["receipts_sha256"] != json!({
         "first":scalar["candidate_sha256"],
@@ -593,12 +601,23 @@ fn check_distinct(first: &Path, second: &Path) -> Check<()> {
     Ok(())
 }
 
-fn compare_files(native: &Path, repeat: &Path, first: &Path, second: &Path) -> Check<(Value, bool)> {
+fn read_native(native: &Path, repeat: &Path) -> Check<(Native, Vec<u8>)> {
     let raw = fs::read(native).map_err(|_| "missing native rows")?;
+    parse_unique_value(&raw).map_err(|_| "native format")?;
     let native: Native = serde_json::from_slice(&raw).map_err(|_| "native format")?;
     let receipt = fs::read(repeat).map_err(|_| "missing repeatability receipt")?;
+    parse_unique_value(&receipt).map_err(|_| "repeatability format")?;
     let repeat: Repeat = serde_json::from_slice(&receipt).map_err(|_| "repeatability format")?;
     check_native(&raw, &native, &repeat)?;
+    Ok((native, receipt))
+}
+
+fn compare_with_native(
+    native: &Native,
+    receipt: &[u8],
+    first: &Path,
+    second: &Path,
+) -> Check<(Value, bool)> {
     check_distinct(first, second)?;
     let (a, first_bytes) = read_candidate(first)?;
     let (b, second_bytes) = read_candidate(second)?;
@@ -609,7 +628,7 @@ fn compare_files(native: &Path, repeat: &Path, first: &Path, second: &Path) -> C
     check_inputs(&[google, &a.rows, &b.rows])?;
     let first_actual = recount(google, &a.rows, GOOGLE)?;
     let second_actual = recount(google, &b.rows, GOOGLE)?;
-    let (mut summary, valid) = report(&first_actual, &a.comparison, &receipt, &first_bytes);
+    let (mut summary, valid) = report(&first_actual, &a.comparison, receipt, &first_bytes);
     summary["cpu_dispatch"] = json!(a.environment.cpu_dispatch);
     let (repeat, repeated) = compare_runs(
         &a.rows,
@@ -620,6 +639,11 @@ fn compare_files(native: &Path, repeat: &Path, first: &Path, second: &Path) -> C
     )?;
     summary["candidate_repeat"] = repeat;
     Ok((summary, valid && repeated))
+}
+
+fn compare_files(native: &Path, repeat: &Path, first: &Path, second: &Path) -> Check<(Value, bool)> {
+    let (native, receipt) = read_native(native, repeat)?;
+    compare_with_native(&native, &receipt, first, second)
 }
 
 fn compare_runs(
@@ -843,5 +867,56 @@ mod tests {
             assert!(recount(&native, &rows(0., bad), pin).is_err());
         }
         assert!(recount(&native, &rows(0., -0.), pin).unwrap() == restored);
+    }
+
+    #[test]
+    fn native_and_repeat_structs_reject_repeated_keys_in_value_fields() {
+        let base_repeat = json!({
+            "schema": "native-repeat-v1",
+            "result": "PASS",
+            "pins_sha256": PINS,
+            "inventory_sha256": INVENTORY,
+            "receipt_sha256": ["a", "b"],
+            "score_version": VERSION,
+            "baseline_revision": "217f45e2ec3a92c26873258f1630d1dab09da94d",
+            "cross_run": {"status": "MATCH", "changed_profiles": []},
+            "profiles": {"google_latest": {"scored": 154, "unsupported": 0}},
+            "first_difference": null,
+        })
+        .to_string();
+        assert!(serde_json::from_str::<Repeat>(&base_repeat).is_ok());
+        for (old, new) in [
+            (r#""cross_run":{"#, r#""cross_run":{"status":"MISMATCH","#),
+            (r#""scored":154"#, r#""scored":0,"scored":154"#),
+            (
+                r#""first_difference":null"#,
+                r#""first_difference":{"a":1,"a":2}"#,
+            ),
+        ] {
+            let mutated = base_repeat.replacen(old, new, 1);
+            assert_ne!(mutated, base_repeat);
+            assert!(serde_json::from_str::<Repeat>(&mutated).is_err(), "{new}");
+        }
+
+        let base_native = json!({
+            "schema": "native-smoke-v1",
+            "sample_rate": 48000,
+            "dtype": "f32le",
+            "build": {
+                "inputs": {"cxxflags": "-O3", "downloads": {"google": {"sha256": "abc"}}},
+                "google_dispatch": "Highway static SSE2",
+            },
+            "profiles": {"google_latest": {"exit_status": 0, "rows": []}},
+        })
+        .to_string();
+        assert!(serde_json::from_str::<Native>(&base_native).is_ok());
+        for (old, new) in [
+            (r#""cxxflags":"-O3""#, r#""cxxflags":"bad","cxxflags":"-O3""#),
+            (r#""sha256":"abc""#, r#""sha256":"bad","sha256":"abc""#),
+        ] {
+            let mutated = base_native.replacen(old, new, 1);
+            assert_ne!(mutated, base_native);
+            assert!(serde_json::from_str::<Native>(&mutated).is_err(), "{new}");
+        }
     }
 }

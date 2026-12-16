@@ -280,28 +280,126 @@ fn cli_requires_bound_repeat_and_frozen_inputs_before_reporting_scores() {
     let mut mismatch = repeat.clone();
     mismatch["cross_run"]["status"] = json!("MISMATCH");
     reject_file(&mismatch, "native repeatability receipt");
-    // A repeated key inside a dynamically typed receipt object keeps its last
-    // value, so a first-value reader would see MISMATCH. We pin the current
-    // acceptance: the run passes the receipt check and stops at the score digest.
-    // Flip this to a format rejection when
-    // https://github.com/turian/verifyzimtohrli/issues/253 is fixed.
-    let ambiguous = repeat.to_string().replacen(
-        r#""cross_run":{"#,
-        r#""cross_run":{"status":"MISMATCH","#,
+    // Repeated keys inside dynamically typed receipt objects must be rejected
+    // as format errors rather than resolving to the last copy.
+    for (old, new) in [
+        (r#""cross_run":{"#, r#""cross_run":{"status":"MISMATCH","#),
+        (r#""scored":154"#, r#""scored":0,"scored":154"#),
+    ] {
+        let ambiguous = repeat.to_string().replacen(old, new, 1);
+        assert_ne!(ambiguous, repeat.to_string());
+        fs::write(root.join("repeat"), ambiguous).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_controls"))
+            .args(["native", "repeat", "first", "candidate"])
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        assert_eq!(
+            String::from_utf8(out.stderr).unwrap().trim(),
+            "BLOCKED repeatability format"
+        );
+    }
+    let native_text = std::str::from_utf8(&native).unwrap();
+    let ambiguous_native = native_text.replacen(
+        r#""cxxflags":"#,
+        r#""cxxflags":"wrong","cxxflags":"#,
         1,
     );
-    assert_ne!(ambiguous, repeat.to_string());
-    fs::write(root.join("repeat"), ambiguous).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_controls"))
-        .args(["native", "repeat", "first", "candidate"])
-        .current_dir(root)
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(2));
-    assert_eq!(
-        String::from_utf8(out.stderr).unwrap().trim(),
-        "BLOCKED native score digest"
+    assert_ne!(ambiguous_native, native_text);
+    fs::write(root.join("native"), ambiguous_native).unwrap();
+    reject_file(&repeat, "native format");
+    fs::write(root.join("native"), &native).unwrap();
+    reject_file(&repeat, "native score digest");
+}
+
+#[test]
+fn check_replay_rejects_repeated_keys_in_match_and_session() {
+    let scratch = Scratch::new();
+    let root = &scratch.0;
+    let sha = |b: &[u8]| format!("{:x}", Sha256::digest(b));
+    let verifier = "1".repeat(40);
+    let wheel = "2".repeat(64);
+    let archive = json!({
+        "schema": "candidate-identity-v1",
+        "identity": "MATCH",
+        "qualification": "UNMEASURED",
+        "source_modules_checked": 11,
+        "commit": "3".repeat(40),
+        "manifest_sha256": "4".repeat(64),
+        "uv_lock_sha256": "5".repeat(64),
+        "wheel_sha256": wheel,
+        "sdist_sha256": "6".repeat(64),
+    });
+    let session = json!({
+        "schema": "installed-wheel-replay-v1",
+        "qualification": "UNMEASURED",
+        "verifier": verifier,
+        "run_id": "123",
+        "attempt": "1",
+        "runner_os": "Linux",
+        "device": "cpu",
+        "module": "torchzimtohrli/__init__.py",
+        "origin": "verified-local-wheel",
+        "inventory_sha256": "bfb6fba02f9cb89e24056236aeb1bb56ff3b5e3b26c291d0da29339f16042bee",
+        "benchmark_pairs": 0,
+        "archive": archive,
+    });
+    let archive_text = archive.to_string();
+    let session_text = session.to_string();
+    let pin = sha(session_text.as_bytes());
+    let blocked = |digest: &str, reason: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_controls"))
+            .arg("check-replay")
+            .arg(root)
+            .args([verifier.as_str(), wheel.as_str(), digest])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        assert_eq!(out.stderr, format!("BLOCKED {reason}\n").as_bytes());
+    };
+
+    // Baseline: both receipts parse and pass identity/context checks before reading native rows.
+    fs::write(root.join("match.json"), &archive_text).unwrap();
+    fs::write(root.join("candidate-wheel-replay.json"), &session_text).unwrap();
+    blocked(&pin, "missing native rows");
+
+    // Control: MISMATCH written once in match.json fails wheel identity.
+    let mismatch = archive_text.replacen(r#""identity":"MATCH""#, r#""identity":"MISMATCH""#, 1);
+    assert_ne!(mismatch, archive_text);
+    fs::write(root.join("match.json"), mismatch).unwrap();
+    blocked(&pin, "CPU wheel identity");
+
+    // Repeated "identity" key (failing value first, passing value last) in match.json.
+    let ambiguous_match = archive_text.replacen(
+        r#""identity":"MATCH""#,
+        r#""identity":"MISMATCH","identity":"MATCH""#,
+        1,
     );
+    assert_ne!(ambiguous_match, archive_text);
+    fs::write(root.join("match.json"), ambiguous_match).unwrap();
+    blocked(&pin, "archive identity format");
+    fs::write(root.join("match.json"), &archive_text).unwrap();
+
+    // Repeated top-level and nested keys in the pinned CPU replay receipt.
+    for (old, new) in [
+        (r#""device":"cpu""#, r#""device":"cuda","device":"cpu""#),
+        (
+            r#""identity":"MATCH""#,
+            r#""identity":"MISMATCH","identity":"MATCH""#,
+        ),
+    ] {
+        let ambiguous = session_text.replacen(old, new, 1);
+        assert_ne!(ambiguous, session_text);
+        let bad_pin = sha(ambiguous.as_bytes());
+        fs::write(root.join("candidate-wheel-replay.json"), ambiguous).unwrap();
+        blocked(&bad_pin, "CPU receipt format");
+    }
+
+    fs::write(root.join("candidate-wheel-replay.json"), &session_text).unwrap();
+    blocked(&pin, "missing native rows");
 }
 
 // Only the order check can succeed with dummy scores. The separate native

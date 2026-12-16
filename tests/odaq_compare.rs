@@ -510,7 +510,7 @@ fn installed_replay_binds_the_wheel_to_the_prediction_bytes() {
         "predictions_sha256":hash(torch.to_string().as_bytes()),
     }).to_string();
     let digest = hash(session.as_bytes());
-    fs::write(root.join("session"), session).unwrap();
+    fs::write(root.join("session"), &session).unwrap();
     let run = |rows: &Value, proof: &str, archive: &str, device: &str| {
         compare(root, &google, rows, &pin, &["--installed", "session", proof, archive, device])
     };
@@ -526,6 +526,140 @@ fn installed_replay_binds_the_wheel_to_the_prediction_bytes() {
         assert!(failure.stdout.is_empty() && !root.join("locator").exists());
     }
     assert!(run(&torch, &digest, &wheel, "cpu").status.success());
+    fs::remove_file(root.join("locator")).unwrap();
+    // Repeated key (failing value first, passing value last) in an installed replay receipt.
+    let ambiguous = session.replacen(r#""device":"cpu""#, r#""device":"cuda","device":"cpu""#, 1);
+    assert_ne!(ambiguous, session);
+    let bad_digest = hash(ambiguous.as_bytes());
+    fs::write(root.join("session"), ambiguous).unwrap();
+    let rejected = run(&torch, &bad_digest, &wheel, "cpu");
+    assert_eq!(rejected.status.code(), Some(1));
+    assert!(rejected.stdout.is_empty() && !root.join("locator").exists());
+    assert_eq!(
+        rejected.stderr,
+        b"ODAQ comparison failed: invalid installed replay\n"
+    );
+    fs::write(root.join("session"), &session).unwrap();
+    assert!(run(&torch, &digest, &wheel, "cpu").status.success());
+}
+
+#[test]
+fn blind_replay_rejects_repeated_keys_in_join_and_installed_receipt() {
+    let scratch = Scratch::new();
+    let root = &scratch.0;
+    let (pin, google, mut torch) = study(root);
+    torch["device"] = json!("cpu");
+    torch["rows"].as_array_mut().unwrap().reverse();
+    let wheel = "a".repeat(64);
+    fs::create_dir(root.join("odaq")).unwrap();
+    fs::create_dir(root.join("blind-input")).unwrap();
+    let manifest_bytes = fs::read(root.join("manifest")).unwrap();
+    fs::write(root.join("odaq/manifest.json"), &manifest_bytes).unwrap();
+
+    let mut blind: Value = serde_json::from_slice(&manifest_bytes).unwrap();
+    let mut pending = torch.clone();
+    for i in 0..210 {
+        let id = json!(format!("trial{}/row{i}.wav", i / 7));
+        blind["pairs"][i]["id"] = id.clone();
+        blind["pairs"][i]["mos"] = json!(0);
+        pending["rows"][i]["id"] = id;
+    }
+    let blind_bytes = serde_json::to_vec(&blind).unwrap();
+    let blind_pin = hash(&blind_bytes);
+    fs::write(root.join("blind-input/manifest.json"), &blind_bytes).unwrap();
+    pending["manifest_sha256"] = json!(blind_pin);
+    let pending_bytes = serde_json::to_vec(&pending).unwrap();
+    fs::write(root.join("torch.pending"), &pending_bytes).unwrap();
+
+    let pairs = blind["pairs"].as_array().unwrap();
+    let rows = pending["rows"].as_array().unwrap();
+    let calls = Value::Array(
+        pairs
+            .chunks(14)
+            .zip(rows.chunks(14))
+            .map(|(batch, scores)| {
+                json!({
+                    "fs": 48000,
+                    "dtype": "torch.float32",
+                    "preds": batch.iter().map(|p| &p["estimate_sha256"]).collect::<Vec<_>>(),
+                    "target": batch.iter().map(|p| &p["reference_sha256"]).collect::<Vec<_>>(),
+                    "distances": scores.iter().map(|r| &r["distances"]).collect::<Vec<_>>(),
+                })
+            })
+            .collect(),
+    );
+    let calls_bytes = serde_json::to_vec(&calls).unwrap();
+    fs::write(root.join("torch.pending.calls.json"), &calls_bytes).unwrap();
+
+    let installed = json!({
+        "schema": "installed-odaq-v1",
+        "qualification": "UNMEASURED",
+        "manifest_sha256": blind_pin,
+        "wheel_sha256": wheel,
+        "device": "cpu",
+        "channels": 420,
+        "predictions_sha256": hash(&pending_bytes),
+    });
+    let installed_text = installed.to_string();
+    fs::write(root.join("torch.pending.installed.json"), &installed_text).unwrap();
+
+    let torch_bytes = serde_json::to_vec(&torch).unwrap();
+    let join = json!({
+        "schema": "blind-odaq-join-v1",
+        "manifest_sha256": pin,
+        "blind_manifest_sha256": blind_pin,
+        "installed_sha256": hash(installed_text.as_bytes()),
+        "calls_sha256": hash(&calls_bytes),
+        "joined_sha256": hash(&torch_bytes),
+    });
+    let join_text = join.to_string();
+    fs::write(root.join("torch-join.json"), &join_text).unwrap();
+
+    let run = || compare(root, &google, &torch, &pin, &["--blind", ".", &wheel, "cpu"]);
+    let clean = run();
+    assert!(clean.status.success() && clean.stderr.is_empty());
+    fs::remove_file(root.join("locator")).unwrap();
+
+    // Repeated key (failing value first, passing value last) in torch-join.json.
+    let bad_join = join_text.replacen(
+        r#""blind_manifest_sha256":"#,
+        &format!(
+            r#""blind_manifest_sha256":"{}","blind_manifest_sha256":"#,
+            "0".repeat(64)
+        ),
+        1,
+    );
+    assert_ne!(bad_join, join_text);
+    fs::write(root.join("torch-join.json"), bad_join).unwrap();
+    let out = run();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty() && !root.join("locator").exists());
+    assert_eq!(out.stderr, b"ODAQ comparison failed: invalid blind join\n");
+
+    // Repeated key in torch.pending.installed.json, even when torch-join.json matches its digest.
+    let bad_installed = installed_text.replacen(
+        r#""device":"cpu""#,
+        r#""device":"cuda","device":"cpu""#,
+        1,
+    );
+    assert_ne!(bad_installed, installed_text);
+    fs::write(root.join("torch.pending.installed.json"), &bad_installed).unwrap();
+    let mut rehashed = join.clone();
+    rehashed["installed_sha256"] = json!(hash(bad_installed.as_bytes()));
+    fs::write(root.join("torch-join.json"), rehashed.to_string()).unwrap();
+    let out = run();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty() && !root.join("locator").exists());
+    assert_eq!(
+        out.stderr,
+        b"ODAQ comparison failed: cannot verify blind replay\n"
+    );
+
+    fs::write(root.join("torch.pending.installed.json"), &installed_text).unwrap();
+    fs::write(root.join("torch-join.json"), &join_text).unwrap();
+    let restored = run();
+    assert!(restored.status.success() && restored.stderr.is_empty());
+    assert_eq!(restored.stdout, clean.stdout);
 }
 
 #[test]

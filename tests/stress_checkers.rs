@@ -66,7 +66,13 @@ fn special_words_never_pass_on_either_side() {
             let arrays = float_arrays(&mut b);
             (arrays[k].1.dtype, arrays[k].1.words.len())
         };
-        for position in [0, words - 1] {
+        assert!(words > 0);
+        let positions = if words == 1 {
+            vec![0]
+        } else {
+            vec![0, words - 1]
+        };
+        for position in positions {
             for (label, word) in special(dtype) {
                 let mut b = base.clone();
                 let (name, x) = {
@@ -113,7 +119,9 @@ fn special_words_never_pass_on_either_side() {
             }
         }
     }
-    assert_eq!(checked, 5 * 2 * 8 * 2);
+    // 4 multi-word arrays * 2 positions + 1 scalar distance * 1 position = 9 positions,
+    // 8 special words each, checked in both strict and explore modes (9 * 8 * 2 = 144).
+    assert_eq!(checked, (4 * 2 + 1) * 8 * 2);
 }
 
 fn policy(budgets: &str) -> String {
@@ -185,6 +193,7 @@ fn budgets_reject_invalid_allowances_and_overflow() {
 #[test]
 fn ambiguous_or_extended_json_is_rejected_on_both_sides() {
     let compact = serde_json::to_string(&bundle()).unwrap();
+    assert_eq!(submit(compact.as_bytes()).verdict, Verdict::Pass);
     let doc: Value = serde_json::from_slice(EXPECTED).unwrap();
     let mut variants: Vec<(&str, Vec<u8>)> = vec![
         ("trailing byte", [EXPECTED, b"x"].concat()),

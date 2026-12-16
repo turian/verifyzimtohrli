@@ -205,6 +205,63 @@ fn replay_requires_original_scores_build_and_independent_receipt_pin() {
     save("torch.pending.installed.json", &installed);
     save("torch-join.json", &join);
 
+    // Repeated keys (failing value first, passing value last) in any dynamically
+    // typed receipt must be rejected during sealing or bound comparison.
+    fs::remove_file(root.join("native-odaq.json")).unwrap();
+    for (name, old, new) in [
+        (
+            "zimt/built.json",
+            r#""google_dispatch":"Highway static SSE2""#,
+            r#""google_dispatch":"Highway static SSSE3","google_dispatch":"Highway static SSE2""#,
+        ),
+        (
+            "zimt/built.json",
+            r#""cxxflags":"#,
+            r#""cxxflags":"wrong","cxxflags":"#,
+        ),
+        (
+            "zimt/dispatch.json",
+            r#""extension":"SSE2""#,
+            r#""extension":"SSSE3","extension":"SSE2""#,
+        ),
+        (
+            "odaq/decoder.json",
+            r#""version":"odaq-receipt-v1""#,
+            r#""version":"wrong","version":"odaq-receipt-v1""#,
+        ),
+        (
+            "odaq/decoder.json",
+            r#""version":"odaq-decoder-v1""#,
+            r#""version":"wrong","version":"odaq-decoder-v1""#,
+        ),
+        (
+            "zimt/odaq.json",
+            r#""profile":"google""#,
+            r#""profile":"torch","profile":"google""#,
+        ),
+    ] {
+        let original = fs::read_to_string(root.join(name)).unwrap();
+        let ambiguous = original.replacen(old, new, 1);
+        assert_ne!(ambiguous, original, "{name}: {old}");
+        write(name, ambiguous.as_bytes());
+        let out = run(&["seal"]);
+        assert_eq!(out.status.code(), Some(2), "{name}: {old}");
+        assert!(out.stdout.is_empty() && !root.join("native-odaq.json").exists());
+        write(name, original.as_bytes());
+    }
+    write("native-odaq.json", &receipt);
+
+    let original_match = fs::read_to_string(root.join("match.json")).unwrap();
+    let ambiguous_match = original_match.replacen(
+        r#""wheel_sha256":"#,
+        &format!(r#""wheel_sha256":"{}","wheel_sha256":"#, "0".repeat(64)),
+        1,
+    );
+    assert_ne!(ambiguous_match, original_match);
+    write("match.json", ambiguous_match.as_bytes());
+    reject();
+    write("match.json", original_match.as_bytes());
+
     let diagnostic = Command::new(env!("CARGO_BIN_EXE_odaq"))
         .current_dir(root)
         .args([
