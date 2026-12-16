@@ -1,6 +1,7 @@
 //! Bind private Torch call observations to an already authenticated ODAQ stage.
 use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
 use serde::{Deserialize, Deserializer};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, fs, path::Path};
 use verifyzimtohrli::odaq::{Manifest, Pair, VERSION, valid_distance, validate_manifest};
@@ -54,10 +55,56 @@ struct Row {
     distances: [f64; 2],
 }
 
-pub fn check(stage: &Path, predictions: &Path, calls: &Path) -> Result<(), String> {
-    let read = |path: &Path| fs::read(path).map_err(|_| "missing private ODAQ evidence");
-    let manifest = read(&stage.join("manifest.json"))?;
-    verify(&manifest, &read(predictions)?, &read(calls)?).map_err(String::from)
+// Use the same join when staging the predictions and when checking them.
+// The installed observer attests only to the blind bytes.
+pub fn restore(
+    root: &Path,
+    pin: &str,
+    blind_pin: &str,
+    wheel: &str,
+    device: &str,
+) -> Result<(Vec<u8>, Vec<u8>), Box<dyn std::error::Error>> {
+    let sha = |raw: &[u8]| format!("{:x}", Sha256::digest(raw));
+    let read = |name: &str| fs::read(root.join(name)).map_err(|_| "missing private ODAQ evidence");
+    let manifest = read("odaq/manifest.json")?;
+    let blind = read("blind-input/manifest.json")?;
+    if sha(&manifest) != pin || sha(&blind) != blind_pin {
+        return Err("changed ODAQ manifest".into());
+    }
+    let calls = read("torch.pending.calls.json")?;
+    let raw = read("torch.pending")?;
+    verify(&blind, &raw, &calls)?;
+    let receipt = read("torch.pending.installed.json")?;
+    let installed: Value = serde_json::from_slice(&receipt)?;
+    let mut scores: Value = serde_json::from_slice(&raw)?;
+    if wheel.len() != 64
+        || !wheel.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        || !matches!(device, "cpu" | "cuda")
+        || scores["device"] != device
+        || installed != json!({
+            "schema":"installed-odaq-v1", "qualification":"UNMEASURED",
+            "manifest_sha256":blind_pin, "wheel_sha256":wheel, "device":device,
+            "channels":420, "predictions_sha256":sha(&raw)
+        })
+    {
+        return Err("installed blind replay mismatch".into());
+    }
+
+    // Restore only identity fields, then recheck every channel bit and call.
+    let study: Manifest = serde_json::from_slice(&manifest)?;
+    scores["manifest_sha256"] = json!(pin);
+    let rows = scores["rows"].as_array_mut().ok_or("missing rows")?;
+    for (row, pair) in rows.iter_mut().zip(&study.pairs) {
+        row["id"] = json!(pair.id);
+    }
+    let joined = serde_json::to_vec(&scores)?;
+    verify(&manifest, &joined, &calls)?;
+    let record = serde_json::to_vec(&json!({
+        "schema": "blind-odaq-join-v1", "manifest_sha256": pin,
+        "blind_manifest_sha256": blind_pin, "installed_sha256": sha(&receipt),
+        "calls_sha256": sha(&calls), "joined_sha256": sha(&joined)
+    }))?;
+    Ok((joined, record))
 }
 
 fn verify(raw: &[u8], scores: &[u8], calls: &[u8]) -> Result<(), &'static str> {

@@ -54,18 +54,20 @@ aligns the recordings and check the tests used to validate it.
 - **Unspecified behavior.** The [paper leaves alignment ties open](docs/publication/specification.md#comparison-and-output).
   In five test cases, reversing Google’s tie-breaking rule
   [exchanged the scores for the two input orders](#argument-order-can-change-the-score).
-- **Implementation differences.** A development build of torchzimtohrli
+- **Implementation differences.** An earlier development wheel of torchzimtohrli
   matched Google’s rankings on [210 ODAQ stereo trials](docs/odaq.md#what-we-measure).
-  Of 420 channel alignments, [one differed on CPU and two on an A100](#identical-rankings-can-hide-different-alignments).
+  Of 420 channel alignments, [one on CPU and two on an A100 differed](#identical-rankings-can-hide-different-alignments)
+  from paths recomputed from Google’s rescaled features. Updated rotations
+  removed the three path differences on those trials.
 - **Verified rule.** We [proved in Lean](docs/lean.md) that the alignment
   model selects a unique path on every nonempty finite rectangular grid of
   ranked costs. The path ends as soon as either recording reaches its last frame.
 
 ### Known limitations of torchzimtohrli
 
-- **CPU scores can differ from Google’s.** On [one 5,640-sample pair](https://github.com/turian/torchzimtohrli/issues/180),
-  the development wheel returned 0.00958 on CPU. Google’s C++ scorer and
-  the same wheel on an A100 returned 0.01363.
+- **Rounding can change the alignment.** On [one 5,640-sample pair](https://github.com/turian/torchzimtohrli/issues/180),
+  an earlier CPU build returned 0.00958 where Google returned 0.01363.
+  The [corrected build](https://github.com/turian/torchzimtohrli/issues/180#issuecomment-7759490940) reproduced Google’s score in each direction.
 - **Backpropagation is limited to short clips.** With gradients enabled, we
   accept [at most 16,384 samples per input tensor](https://github.com/turian/torchzimtohrli/blob/main/docs/api.md#errors-and-development-limits).
   That allows 8,192 samples per channel for one stereo pair.
@@ -210,15 +212,16 @@ wheel on CPU returned 0.00958 both ways.
 
 One CPU feature peak differed from Google’s by one float32 step. Replacing
 only that value in a diagnostic replay changed the alignment and restored
-0.01363. Reverting the substitution restored 0.00958. We still need to trace
-where the peak values first diverge.
+0.01363. Reverting the substitution restored 0.00958. After we corrected phase arithmetic
+and square-root rounding, we [tested five waveform pairs](https://github.com/turian/torchzimtohrli/issues/180#issuecomment-7759490940)
+on CPU and A100. The scores and paths matched Google’s in both directions.
 
 ### Identical rankings can hide different alignments
 
 Across [210 ODAQ stereo trials](https://github.com/turian/verifyzimtohrli/issues/199#issuecomment-7749713438),
-a development build of torchzimtohrli preserved every stereo rank. Of 420
+an earlier development wheel of torchzimtohrli preserved every stereo rank. Of 420
 channel paths, one on CPU and two on an NVIDIA A100 differed from paths we
-recomputed with Google’s alignment code. We
+recomputed from Google’s rescaled features. We
 [traced all three discrepancies](https://github.com/turian/verifyzimtohrli/issues/199#issuecomment-7749713438)
 to the filterbank. Computing filter rotations at higher precision
 [eliminated those differences](https://github.com/turian/torchzimtohrli/pull/169)
@@ -387,7 +390,7 @@ Rust step.
 
 Readers can inspect [hosted checks](https://github.com/turian/verifyzimtohrli/actions).
 Maintainers use [`make verify`](docs/omnibus.md#working-in-this-checkout) with
-`bakery` and GitHub access. A passing suite leaves wheel qualification open.
+`bakery`, `gh` and GitHub access. A passing suite leaves wheel qualification open.
 For a local audit we can
 [read the paper, reference and verifier together](docs/omnibus.md#read-the-sources-together).
 
@@ -411,5 +414,5 @@ from the clean checkout used in the study.
 ```
 <!-- citation:end -->
 
-Our original code uses [Apache-2.0](LICENSE). Vendored verification code retains
-its own license. See [third-party notices](THIRD_PARTY_NOTICES.md).
+We license our original code under [Apache-2.0](LICENSE). See
+[third-party notices](THIRD_PARTY_NOTICES.md) for the algorithms we adapted.

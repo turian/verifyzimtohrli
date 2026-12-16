@@ -65,7 +65,7 @@ only copies of those two files.
 
 ```sh
 holdout bundle suite "$NOTICE_DIR" rights/notices.json \
-  020a98b189c41ed3d47e88c3c26cf5e314bfe6c800f475841b2d0f440526f22b
+  231a7849a98c53031d651f617f25edf1fc4cf8996c90d9b6cbe0021fcdfa7ed6
 ```
 
 We inspect a trusted, immutable extraction on Linux. Each independently

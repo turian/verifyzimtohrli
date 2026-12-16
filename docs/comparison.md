@@ -117,8 +117,8 @@ the absolute term remains. We reject duplicate, unknown, negative or
 nonfinite budgets. We hash the exact policy bytes including whitespace.
 Changing a budget requires a fresh policy ID, reviewed reference pin and
 new confirmation. The example uses powers of two to test representable
-neighbors of the boundary. We have yet to measure native repeatability
-and justify [release budgets](https://github.com/turian/verifyzimtohrli/issues/17).
+neighbors of the boundary. We have recorded [native synthetic repeatability](repeatability.md),
+but it does not justify [release budgets](https://github.com/turian/verifyzimtohrli/issues/17).
 
 ## Reading a verdict
 

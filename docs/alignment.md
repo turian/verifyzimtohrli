@@ -203,7 +203,7 @@ the installed scorer.
 
 After restoration we retain the validated observer trace privately as
 `near-tie.jsonl`. The [isolated CPU replay](../scripts/run_controls.rs)
-uses the [pinned observer](https://github.com/turian/torchzimtohrli/tree/cb88cb09ea83e860e2965bc28b923a1b89082898/tools/verification)
+uses the [pinned observer](https://github.com/turian/torchzimtohrli/tree/5bdb346a5f54fe7755ea9b7db76ae4a2011ac104/tools/verification)
 to measure the installed wheel. We generate the inputs and check the
 [paths and costs](../scripts/walk_observation.rs) in Rust. We put the samples in band zero
 and pad each frame with 127 zeros. We require the complete rolling path
@@ -216,7 +216,7 @@ We require only the prefix at (2,1) to change, falling to the value at
 afterward. This tests supplied features independently of waveform scoring.
 
 For a separate CUDA run we can pass `--device cuda` with the same trace.
-The [pinned implementation](https://github.com/turian/torchzimtohrli/blob/5b5c3fb92dcda5988163187390eb6ed8ea4bea3c/src/torchzimtohrli/_alignment.py#L208-L236)
+The [pinned implementation](https://github.com/turian/torchzimtohrli/blob/96240ef571ad03b0be3bfed13a69f3ddc7926545/src/torchzimtohrli/_alignment.py#L208-L236)
 requires 128 bands for fused dispatch. We require one fused call per walk
 and replay its input grid with auditing enabled. CPU success gives no
 CUDA evidence.
