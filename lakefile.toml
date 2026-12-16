@@ -1,4 +1,5 @@
 name = "verifyzimtohrli"
+version = "0.9.0"
 defaultTargets = ["VerifyZimtohrli", "PaperChannels"]
 
 [[lean_lib]]
