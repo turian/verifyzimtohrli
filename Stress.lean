@@ -282,13 +282,49 @@ theorem single_row (c : Grid) (b fuel : Nat) : runWalk c 0 b fuel 0 0 = [(0, 0)]
 theorem single_column (c : Grid) (a fuel : Nat) : runWalk c a 0 fuel 0 0 = [(0, 0)] := by
   cases fuel <;> simp [runWalk]
 
--- Without `i ≤ a`, no walk starts outside the rectangle, so `walk_exists`
--- needs it. Its fuel hypothesis is redundant because fuel is not in the conclusion.
+-- Without `i ≤ a` or `j ≤ b`, no walk starts outside the rectangle, so `walk_exists`
+-- needs both. Its fuel hypothesis is redundant because fuel is not in the conclusion.
 example (c : Grid) : ¬ ∃ x y n, Walk c 0 0 1 0 x y n := by
   rintro ⟨x, y, n, w⟩
   cases w with
   | stop hi _ _ => omega
   | more s _ => have := s.1; omega
+
+example (c : Grid) : ¬ ∃ x y n, Walk c 0 0 0 1 x y n := by
+  rintro ⟨x, y, n, w⟩
+  cases w with
+  | stop _ hj _ => omega
+  | more s _ => have := s.2.1; omega
+
+-- `interior_step` needs `hi` and `hj`: no step leaves an edge.
+example (c : Grid) : ¬ ∃ k l, Step c 0 1 0 0 k l := by
+  rintro ⟨k, l, s⟩
+  have := s.1
+  omega
+
+example (c : Grid) : ¬ ∃ k l, Step c 1 0 0 0 k l := by
+  rintro ⟨k, l, s⟩
+  have := s.2.1
+  omega
+
+-- `runWalk_route` needs `i ≤ a` and `j ≤ b`: no route starts outside, for any fuel.
+example (c : Grid) (fuel : Nat) : ¬ ∃ x y, Route c 0 1 1 0 (runWalk c 0 1 fuel 1 0) x y := by
+  rintro ⟨x, y, r⟩
+  revert r
+  generalize runWalk c 0 1 fuel 1 0 = ps
+  intro r
+  cases r with
+  | stop hi _ _ => omega
+  | more s _ => have := s.1; omega
+
+example (c : Grid) (fuel : Nat) : ¬ ∃ x y, Route c 1 0 0 1 (runWalk c 1 0 fuel 0 1) x y := by
+  rintro ⟨x, y, r⟩
+  revert r
+  generalize runWalk c 1 0 fuel 0 1 = ps
+  intro r
+  cases r with
+  | stop _ hj _ => omega
+  | more s _ => have := s.2.1; omega
 
 theorem walk_exists_any (c : Grid) {a b i j : Nat} (hi : i ≤ a) (hj : j ≤ b) :
     ∃ x y n, Walk c a b i j x y n :=
@@ -310,13 +346,16 @@ theorem walk_moves_tight {c : Grid} {a b i j x y n : Nat} (w : Walk c a b i j x 
     obtain ⟨_, _, progress⟩ := step_bounds s
     omega
 
-theorem runWalk_length (c : Grid) {a b : Nat} (ha : 0 < a) (hb : 0 < b) :
+theorem runWalk_length (c : Grid) {a b : Nat} (hab : 0 < a + b) :
     (runWalk c a b (a + b) 0 0).length ≤ a + b := by
   obtain ⟨x, y, r⟩ := runWalk_route c a b (a + b) 0 0
     (Nat.zero_le _) (Nat.zero_le _) (by omega)
   obtain ⟨n, w, len⟩ := route_walk r
   have tight := walk_moves_tight w
   omega
+
+-- `runWalk_length` needs `0 < a + b`: the 1 × 1 grid returns one cell.
+example : (runWalk (fun _ _ => 0) 0 0 0 0 0).length = 1 := by decide
 
 -- Fuel beyond (a - i) + (b - j) - 1 does not change the route.
 theorem runWalk_fuel_stable (c : Grid) (a b : Nat) :

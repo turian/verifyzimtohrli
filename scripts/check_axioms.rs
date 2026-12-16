@@ -59,13 +59,14 @@ const STRESS_CLAIMS: &[&str] = &[
 ];
 
 // Each word bypasses the kernel, hides an implementation or reopens auto-bound names.
-const ESCAPES: [&str; 8] = [
+const ESCAPES: [&str; 9] = [
     "partial",
     "unsafe",
     "implemented_by",
     "extern",
     "opaque",
     "native_decide",
+    "native",
     "autoImplicit",
     "relaxedAutoImplicit",
 ];
@@ -601,7 +602,7 @@ fn audit() -> Audit<()> {
     check(stress, &stress_messages, STRESS_CLAIMS)?;
     let total = messages.len() + channel_messages.len() + stress_messages.len();
     println!(
-        "Audited {total} Lean theorems. Rejected extra and shadowed axioms, missing and fake reports, escape hatches and auto-bound names."
+        "Audited {total} Lean theorems. Rejected extra and shadowed axioms, missing and fake reports and auto-bound names. Scanned four sources for nine escape words."
     );
     Ok(())
 }
@@ -662,6 +663,7 @@ mod tests {
         assert!(escape_free("t", "set_option autoImplicit true").is_err());
         assert!(escape_free("t", "set_option relaxedAutoImplicit true").is_err());
         assert!(escape_free("t", "example : True := by native_decide").is_err());
+        assert!(escape_free("t", "example : True := by decide +native").is_err());
     }
 
     #[test]
