@@ -51,11 +51,14 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: |
           # Ubuntu 24.04 amd64. Check both the signed-index download and the executable.
-          sudo apt-get update -qq
-          apt-get download ffmpeg=7:6.1.1-3ubuntu5
+          apt_parts=$(mktemp -d)
+          cp /etc/apt/sources.list.d/ubuntu.sources "$apt_parts/"
+          sudo apt-get -o Dir::Etc::sourcelist=/dev/null -o Dir::Etc::sourceparts="$apt_parts" -o APT::Get::List-Cleanup=0 update -qq
+          apt-get -o Dir::Etc::sourcelist=/dev/null -o Dir::Etc::sourceparts="$apt_parts" -o APT::Get::List-Cleanup=0 download ffmpeg=7:6.1.1-3ubuntu5
           mv ffmpeg_*.deb decoder.deb
           echo '1a23baace5f2688a47e28119aedae6993cd638e6279a7227dfc52d9a337a1c17  decoder.deb' | sha256sum -c -
-          sudo apt-get install -qq -y --no-install-recommends ./decoder.deb
+          sudo apt-get -o Dir::Etc::sourcelist=/dev/null -o Dir::Etc::sourceparts="$apt_parts" -o APT::Get::List-Cleanup=0 install -qq -y --no-install-recommends ./decoder.deb
+          rm -rf "$apt_parts"
           echo 'ed16af623947494a72e284b6eb8ff225f2da22b38b5d5069c2fd4b4ba3384e41  /usr/bin/ffmpeg' | sha256sum -c -
           test "$(readlink -f "$(command -v ffmpeg)")" = /usr/bin/ffmpeg
           ffmpeg -version

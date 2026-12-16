@@ -8,6 +8,15 @@ which grid cells the walk reads and how much fuel it needs.
 -/
 namespace VerifyZimtohrli.Stress
 
+/-- Extract the proposition proved by a theorem so each refutation family is
+checked definitionally equal to the theorem statement it tests. -/
+abbrev propOf {P : Prop} (_ : P) : Prop := P
+
+/-- Toggle one hypothesis of a statement without changing its structure.
+`Keep true P` reduces definitionally to `P`; `Keep false P` reduces to `True`. -/
+abbrev Keep (keep : Bool) (P : Prop) : Prop :=
+  @Bool.rec (fun _ => Prop) True P keep
+
 /-! ## Auto-bound names
 
 The lakefile turns off `autoImplicit` and `relaxedAutoImplicit`. Lean 4.36.0
@@ -54,68 +63,64 @@ def addRight (x y : Nat) : Nat := if y = 0 then x else 100
 /-- Zero is a left identity only. -/
 def addLeft (x y : Nat) : Nat := if x = 0 then y else 100
 
+abbrev MutualZeroProp (useLeft useRight useAnti useTri useAb useBa : Bool) : Prop :=
+  ∀ {X D : Type} [OfNat D 0] [Add D] [LE D] (d : X → X → D),
+    Keep useLeft (∀ t : D, 0 + t = t) →
+    Keep useRight (∀ t : D, t + 0 = t) →
+    Keep useAnti (∀ x y : D, x ≤ y → y ≤ x → x = y) →
+    Keep useTri (∀ x y z, d x z ≤ d x y + d y z) →
+    ∀ a b c : X,
+    Keep useAb (d a b = 0) →
+    Keep useBa (d b a = 0) →
+    d a c = d b c ∧ d c a = d c b
+
+example : propOf (@mutual_zero_substitution.{0, 0}) =
+    MutualZeroProp true true true true true true := rfl
+
 -- Without `left`.
-example : ¬ ∀ {X D : Type} [OfNat D 0] [Add D] [LE D] (d : X → X → D),
-    (∀ t : D, t + 0 = t) → (∀ x y : D, x ≤ y → y ≤ x → x = y) →
-    (∀ x y z, d x z ≤ d x y + d y z) →
-    ∀ a b c : X, d a b = 0 → d b a = 0 → d a c = d b c ∧ d c a = d c b := by
+example : ¬ MutualZeroProp false true true true true true := by
   intro h
   exact absurd (@h (Fin 3) Nat (instOfNatNat 0) ⟨addRight⟩ instLENat
-    (table [[0, 0, 1], [0, 0, 2], [5, 5, 0]]) (fun _ => rfl)
+    (table [[0, 0, 1], [0, 0, 2], [5, 5, 0]]) trivial (fun _ => rfl)
     (fun _ _ => Nat.le_antisymm) (by decide) 0 1 2 (by decide) (by decide)) (by decide)
 
 -- Without `right`.
-example : ¬ ∀ {X D : Type} [OfNat D 0] [Add D] [LE D] (d : X → X → D),
-    (∀ t : D, 0 + t = t) → (∀ x y : D, x ≤ y → y ≤ x → x = y) →
-    (∀ x y z, d x z ≤ d x y + d y z) →
-    ∀ a b c : X, d a b = 0 → d b a = 0 → d a c = d b c ∧ d c a = d c b := by
+example : ¬ MutualZeroProp true false true true true true := by
   intro h
   exact absurd (@h (Fin 3) Nat (instOfNatNat 0) ⟨addLeft⟩ instLENat
-    (table [[0, 0, 7], [0, 0, 7], [1, 2, 0]]) (fun _ => rfl)
+    (table [[0, 0, 7], [0, 0, 7], [1, 2, 0]]) (fun _ => rfl) trivial
     (fun _ _ => Nat.le_antisymm) (by decide) 0 1 2 (by decide) (by decide)) (by decide)
 
 -- Without `anti`: every pair is ordered both ways.
-example : ¬ ∀ {X D : Type} [OfNat D 0] [Add D] [LE D] (d : X → X → D),
-    (∀ t : D, 0 + t = t) → (∀ t : D, t + 0 = t) →
-    (∀ x y z, d x z ≤ d x y + d y z) →
-    ∀ a b c : X, d a b = 0 → d b a = 0 → d a c = d b c ∧ d c a = d c b := by
+example : ¬ MutualZeroProp true true false true true true := by
   intro h
   exact absurd (@h (Fin 3) Nat (instOfNatNat 0) instAddNat ⟨fun _ _ => True⟩
-    (table [[0, 0, 1], [0, 0, 2], [0, 0, 0]]) Nat.zero_add Nat.add_zero
+    (table [[0, 0, 1], [0, 0, 2], [0, 0, 0]]) Nat.zero_add Nat.add_zero trivial
     (fun _ _ _ => trivial) 0 1 2 (by decide) (by decide)) (by decide)
 
 -- Without `tri`.
-example : ¬ ∀ {X D : Type} [OfNat D 0] [Add D] [LE D] (d : X → X → D),
-    (∀ t : D, 0 + t = t) → (∀ t : D, t + 0 = t) →
-    (∀ x y : D, x ≤ y → y ≤ x → x = y) →
-    ∀ a b c : X, d a b = 0 → d b a = 0 → d a c = d b c ∧ d c a = d c b := by
+example : ¬ MutualZeroProp true true true false true true := by
   intro h
   exact absurd (@h (Fin 3) Nat (instOfNatNat 0) instAddNat instLENat
     (table [[0, 0, 1], [0, 0, 2], [0, 0, 0]]) Nat.zero_add Nat.add_zero
-    (fun _ _ => Nat.le_antisymm) 0 1 2 (by decide) (by decide)) (by decide)
+    (fun _ _ => Nat.le_antisymm) trivial 0 1 2 (by decide) (by decide)) (by decide)
 
 /-- Truncated difference `x - y`, a quasi-metric with one-sided zeros. -/
 def truncated : Fin 3 → Fin 3 → Nat := table [[0, 0, 0], [1, 0, 0], [2, 1, 0]]
 
 -- Without `ab`: one zero direction is not enough.
-example : ¬ ∀ {X D : Type} [OfNat D 0] [Add D] [LE D] (d : X → X → D),
-    (∀ t : D, 0 + t = t) → (∀ t : D, t + 0 = t) →
-    (∀ x y : D, x ≤ y → y ≤ x → x = y) → (∀ x y z, d x z ≤ d x y + d y z) →
-    ∀ a b c : X, d b a = 0 → d a c = d b c ∧ d c a = d c b := by
+example : ¬ MutualZeroProp true true true true false true := by
   intro h
   exact absurd (@h (Fin 3) Nat (instOfNatNat 0) instAddNat instLENat truncated
     Nat.zero_add Nat.add_zero (fun _ _ => Nat.le_antisymm) (by decide) 1 0 0
-    (by decide)) (by decide)
+    trivial (by decide)) (by decide)
 
 -- Without `ba`.
-example : ¬ ∀ {X D : Type} [OfNat D 0] [Add D] [LE D] (d : X → X → D),
-    (∀ t : D, 0 + t = t) → (∀ t : D, t + 0 = t) →
-    (∀ x y : D, x ≤ y → y ≤ x → x = y) → (∀ x y z, d x z ≤ d x y + d y z) →
-    ∀ a b c : X, d a b = 0 → d a c = d b c ∧ d c a = d c b := by
+example : ¬ MutualZeroProp true true true true true false := by
   intro h
   exact absurd (@h (Fin 3) Nat (instOfNatNat 0) instAddNat instLENat truncated
     Nat.zero_add Nat.add_zero (fun _ _ => Nat.le_antisymm) (by decide) 0 1 0
-    (by decide)) (by decide)
+    (by decide) trivial) (by decide)
 
 /-- An asymmetric distance whose preferences form a cycle. -/
 def cyclic : Fin 3 → Fin 3 → Nat := table [[0, 1, 2], [2, 0, 1], [1, 2, 0]]
@@ -135,74 +140,87 @@ def withoutC : Fin 3 → Fin 3 → Nat := table [[0, 2, 3], [2, 0, 1], [3, 1, 0]
 /-- Distinct labels on the three edges and zero on the diagonal. -/
 def edges : Fin 3 → Fin 3 → Nat := table [[0, 1, 3], [1, 0, 2], [3, 2, 0]]
 
+abbrev RankingCycleProp (useHa useHb useHc useSym useIrr useTr : Bool) : Prop :=
+  ∀ {X D S : Type} (d : X → X → D) (pref : D → D → Prop) (a b c : X),
+    Keep useHa (pref (d a b) (d a c)) →
+    Keep useHb (pref (d b c) (d b a)) →
+    Keep useHc (pref (d c a) (d c b)) →
+    ∀ (s : X → X → S),
+    Keep useSym (∀ x y, s x y = s y x) →
+    ∀ (lt : S → S → Prop),
+    Keep useIrr (∀ x, ¬ lt x x) →
+    Keep useTr (∀ x y z, lt x y → lt y z → lt x z) →
+    ¬ (∀ x y z, pref (d x y) (d x z) → lt (s x y) (s x z))
+
+example : propOf (@ranking_cycle_obstruction.{0, 0, 0}) =
+    RankingCycleProp true true true true true true := rfl
+
 -- Without `ha`, a symmetric distance ranks itself.
-example : ¬ ∀ {X D S : Type} (d : X → X → D) (pref : D → D → Prop) (a b c : X),
-    pref (d b c) (d b a) → pref (d c a) (d c b) →
-    ∀ s : X → X → S, (∀ x y, s x y = s y x) → ∀ lt : S → S → Prop,
-    (∀ x, ¬ lt x x) → (∀ x y z, lt x y → lt y z → lt x z) →
-    ¬ ∀ x y z, pref (d x y) (d x z) → lt (s x y) (s x z) := by
+example : ¬ RankingCycleProp false true true true true true := by
   intro h
-  exact @h (Fin 3) Nat Nat withoutA LT.lt 0 1 2 (by decide) (by decide) withoutA (by decide)
-    LT.lt Nat.lt_irrefl (fun _ _ _ => Nat.lt_trans) (fun _ _ _ hp => hp)
+  exact @h (Fin 3) Nat Nat withoutA LT.lt 0 1 2 trivial (by decide) (by decide) withoutA
+    (by decide) LT.lt Nat.lt_irrefl (fun _ _ _ => Nat.lt_trans) (fun _ _ _ hp => hp)
 
 -- Without `hb`.
-example : ¬ ∀ {X D S : Type} (d : X → X → D) (pref : D → D → Prop) (a b c : X),
-    pref (d a b) (d a c) → pref (d c a) (d c b) →
-    ∀ s : X → X → S, (∀ x y, s x y = s y x) → ∀ lt : S → S → Prop,
-    (∀ x, ¬ lt x x) → (∀ x y z, lt x y → lt y z → lt x z) →
-    ¬ ∀ x y z, pref (d x y) (d x z) → lt (s x y) (s x z) := by
+example : ¬ RankingCycleProp true false true true true true := by
   intro h
-  exact @h (Fin 3) Nat Nat withoutB LT.lt 0 1 2 (by decide) (by decide) withoutB (by decide)
-    LT.lt Nat.lt_irrefl (fun _ _ _ => Nat.lt_trans) (fun _ _ _ hp => hp)
+  exact @h (Fin 3) Nat Nat withoutB LT.lt 0 1 2 (by decide) trivial (by decide) withoutB
+    (by decide) LT.lt Nat.lt_irrefl (fun _ _ _ => Nat.lt_trans) (fun _ _ _ hp => hp)
 
 -- Without `hc`.
-example : ¬ ∀ {X D S : Type} (d : X → X → D) (pref : D → D → Prop) (a b c : X),
-    pref (d a b) (d a c) → pref (d b c) (d b a) →
-    ∀ s : X → X → S, (∀ x y, s x y = s y x) → ∀ lt : S → S → Prop,
-    (∀ x, ¬ lt x x) → (∀ x y z, lt x y → lt y z → lt x z) →
-    ¬ ∀ x y z, pref (d x y) (d x z) → lt (s x y) (s x z) := by
+example : ¬ RankingCycleProp true true false true true true := by
   intro h
-  exact @h (Fin 3) Nat Nat withoutC LT.lt 0 1 2 (by decide) (by decide) withoutC (by decide)
-    LT.lt Nat.lt_irrefl (fun _ _ _ => Nat.lt_trans) (fun _ _ _ hp => hp)
+  exact @h (Fin 3) Nat Nat withoutC LT.lt 0 1 2 (by decide) (by decide) trivial withoutC
+    (by decide) LT.lt Nat.lt_irrefl (fun _ _ _ => Nat.lt_trans) (fun _ _ _ hp => hp)
 
 -- Without `sym`, the asymmetric distance ranks itself.
-example : ¬ ∀ {X D S : Type} (d : X → X → D) (pref : D → D → Prop) (a b c : X),
-    pref (d a b) (d a c) → pref (d b c) (d b a) → pref (d c a) (d c b) →
-    ∀ s : X → X → S, ∀ lt : S → S → Prop,
-    (∀ x, ¬ lt x x) → (∀ x y z, lt x y → lt y z → lt x z) →
-    ¬ ∀ x y z, pref (d x y) (d x z) → lt (s x y) (s x z) := by
+example : ¬ RankingCycleProp true true true false true true := by
   intro h
   exact @h (Fin 3) Nat Nat cyclic LT.lt 0 1 2 (by decide) (by decide) (by decide) cyclic
-    LT.lt Nat.lt_irrefl (fun _ _ _ => Nat.lt_trans) (fun _ _ _ hp => hp)
+    trivial LT.lt Nat.lt_irrefl (fun _ _ _ => Nat.lt_trans) (fun _ _ _ hp => hp)
 
 -- Without `irr`, a total relation preserves every preference.
-example : ¬ ∀ {X D S : Type} (d : X → X → D) (pref : D → D → Prop) (a b c : X),
-    pref (d a b) (d a c) → pref (d b c) (d b a) → pref (d c a) (d c b) →
-    ∀ s : X → X → S, (∀ x y, s x y = s y x) → ∀ lt : S → S → Prop,
-    (∀ x y z, lt x y → lt y z → lt x z) →
-    ¬ ∀ x y z, pref (d x y) (d x z) → lt (s x y) (s x z) := by
+example : ¬ RankingCycleProp true true true true false true := by
   intro h
   exact @h (Fin 3) Nat Nat cyclic LT.lt 0 1 2 (by decide) (by decide) (by decide)
-    (fun _ _ => 0) (fun _ _ => rfl) (fun _ _ => True) (fun _ _ _ _ _ => trivial)
+    (fun _ _ => 0) (fun _ _ => rfl) (fun _ _ => True) trivial (fun _ _ _ _ _ => trivial)
     (fun _ _ _ _ => trivial)
 
 -- Without `tr`, inequality of symmetric edge labels preserves every preference.
-example : ¬ ∀ {X D S : Type} (d : X → X → D) (pref : D → D → Prop) (a b c : X),
-    pref (d a b) (d a c) → pref (d b c) (d b a) → pref (d c a) (d c b) →
-    ∀ s : X → X → S, (∀ x y, s x y = s y x) → ∀ lt : S → S → Prop,
-    (∀ x, ¬ lt x x) →
-    ¬ ∀ x y z, pref (d x y) (d x z) → lt (s x y) (s x z) := by
+example : ¬ RankingCycleProp true true true true true false := by
   intro h
   exact @h (Fin 3) Nat Nat cyclic LT.lt 0 1 2 (by decide) (by decide) (by decide) edges
-    (by decide) Ne (fun _ h => h rfl) (by decide)
+    (by decide) Ne (fun _ h => h rfl) trivial (by decide)
 
 /-! ## The selector: satisfiable and necessary hypotheses -/
 
+abbrev DiagonalPriorityProp (useHr useHe : Bool) : Prop :=
+  ∀ (d r e : Nat), Keep useHr (d ≤ r) → Keep useHe (d ≤ e) → choose d r e = .diagonal
+
+example : propOf (@diagonal_priority) = DiagonalPriorityProp true true := rfl
+
+abbrev AxialPriorityProp (useHr : Bool) : Prop :=
+  ∀ (d r : Nat), Keep useHr (r < d) → choose d r r = .reference
+
+example : propOf (@axial_priority) = AxialPriorityProp true := rfl
+
 -- `diagonal_priority` holds at (0,0,1). Without `hr` or `he` another move wins.
+example : choose 0 0 1 = .diagonal := diagonal_priority 0 0 1 (by decide) (by decide)
+
+example : ¬ DiagonalPriorityProp false true := by
+  intro h
+  exact absurd (h 1 0 2 trivial (by decide)) (by decide)
+
+example : ¬ DiagonalPriorityProp true false := by
+  intro h
+  exact absurd (h 1 2 0 (by decide) trivial) (by decide)
+
 -- `axial_priority` holds at (1,0,0). Without `hr` the diagonal wins.
-example : choose 0 0 1 = .diagonal ∧ choose 1 0 2 = .reference ∧
-    choose 1 2 0 = .estimate ∧ choose 1 0 0 = .reference ∧
-    choose 0 0 0 = .diagonal := by decide
+example : choose 1 0 0 = .reference := axial_priority 1 0 (by decide)
+
+example : ¬ AxialPriorityProp false := by
+  intro h
+  exact absurd (h 0 0 trivial) (by decide)
 
 /-! ## Which cells the walk reads
 
@@ -282,58 +300,112 @@ theorem single_row (c : Grid) (b fuel : Nat) : runWalk c 0 b fuel 0 0 = [(0, 0)]
 theorem single_column (c : Grid) (a fuel : Nat) : runWalk c a 0 fuel 0 0 = [(0, 0)] := by
   cases fuel <;> simp [runWalk]
 
+abbrev WalkExistsProp (useHi useHj useFuel : Bool) : Prop :=
+  ∀ (c : Grid) (a b fuel i j : Nat),
+    Keep useHi (i ≤ a) → Keep useHj (j ≤ b) → Keep useFuel (a + b ≤ i + j + fuel) →
+      ∃ x y n, Walk c a b i j x y n
+
+example : propOf (@walk_exists) = WalkExistsProp true true true := rfl
+
 -- Without `i ≤ a` or `j ≤ b`, no walk starts outside the rectangle, so `walk_exists`
 -- needs both. Its fuel hypothesis is redundant because fuel is not in the conclusion.
-example (c : Grid) : ¬ ∃ x y n, Walk c 0 0 1 0 x y n := by
-  rintro ⟨x, y, n, w⟩
+example : ¬ WalkExistsProp false true true := by
+  intro h
+  obtain ⟨_, _, _, w⟩ := h (fun _ _ => 0) 0 0 0 1 0 trivial (by decide) (by decide)
   cases w with
   | stop hi _ _ => omega
   | more s _ => have := s.1; omega
 
-example (c : Grid) : ¬ ∃ x y n, Walk c 0 0 0 1 x y n := by
-  rintro ⟨x, y, n, w⟩
+example : ¬ WalkExistsProp true false true := by
+  intro h
+  obtain ⟨_, _, _, w⟩ := h (fun _ _ => 0) 0 0 0 0 1 (by decide) trivial (by decide)
   cases w with
   | stop _ hj _ => omega
   | more s _ => have := s.2.1; omega
 
+abbrev InteriorStepProp (useHi useHj : Bool) : Prop :=
+  ∀ (c : Grid) {a b i j : Nat}, Keep useHi (i < a) → Keep useHj (j < b) →
+    ∃ k l, Step c a b i j k l
+
+example : propOf (@interior_step) = InteriorStepProp true true := rfl
+
+-- All hypotheses of `interior_step` hold at (a, b, i, j) = (1, 1, 0, 0).
+example (c : Grid) : ∃ k l, Step c 1 1 0 0 k l :=
+  @interior_step c 1 1 0 0 (by decide) (by decide)
+
 -- `interior_step` needs `hi` and `hj`: no step leaves an edge.
-example (c : Grid) : ¬ ∃ k l, Step c 0 1 0 0 k l := by
-  rintro ⟨k, l, s⟩
+example : ¬ InteriorStepProp false true := by
+  intro h
+  obtain ⟨_, _, s⟩ := @h (fun _ _ => 0) 0 1 0 0 trivial (by decide)
   have := s.1
   omega
 
-example (c : Grid) : ¬ ∃ k l, Step c 1 0 0 0 k l := by
-  rintro ⟨k, l, s⟩
+example : ¬ InteriorStepProp true false := by
+  intro h
+  obtain ⟨_, _, s⟩ := @h (fun _ _ => 0) 1 0 0 0 (by decide) trivial
   have := s.2.1
   omega
 
--- `runWalk_route` needs `i ≤ a` and `j ≤ b`: no route starts outside, for any fuel.
-example (c : Grid) (fuel : Nat) : ¬ ∃ x y, Route c 0 1 1 0 (runWalk c 0 1 fuel 1 0) x y := by
-  rintro ⟨x, y, r⟩
+abbrev RunWalkRouteProp (useHi useHj useFuel : Bool) : Prop :=
+  ∀ (c : Grid) (a b fuel i j : Nat),
+    Keep useHi (i ≤ a) → Keep useHj (j ≤ b) → Keep useFuel (a + b ≤ i + j + fuel) →
+      ∃ x y, Route c a b i j (runWalk c a b fuel i j) x y
+
+example : propOf (@runWalk_route) = RunWalkRouteProp true true true := rfl
+
+-- `runWalk_route` needs `i ≤ a`, `j ≤ b` and sufficient fuel.
+example : ¬ RunWalkRouteProp false true true := by
+  intro h
+  obtain ⟨_, _, r⟩ := h (fun _ _ => 0) 0 1 0 1 0 trivial (by decide) (by decide)
   revert r
-  generalize runWalk c 0 1 fuel 1 0 = ps
+  generalize runWalk (fun _ _ => 0) 0 1 0 1 0 = ps
   intro r
   cases r with
   | stop hi _ _ => omega
   | more s _ => have := s.1; omega
 
-example (c : Grid) (fuel : Nat) : ¬ ∃ x y, Route c 1 0 0 1 (runWalk c 1 0 fuel 0 1) x y := by
-  rintro ⟨x, y, r⟩
+example : ¬ RunWalkRouteProp true false true := by
+  intro h
+  obtain ⟨_, _, r⟩ := h (fun _ _ => 0) 1 0 0 0 1 (by decide) trivial (by decide)
   revert r
-  generalize runWalk c 1 0 fuel 0 1 = ps
+  generalize runWalk (fun _ _ => 0) 1 0 0 0 1 = ps
   intro r
   cases r with
   | stop _ hj _ => omega
   | more s _ => have := s.2.1; omega
+
+example : ¬ RunWalkRouteProp true true false := by
+  intro h
+  obtain ⟨x, y, r⟩ := h (fun _ _ => 0) 1 1 0 0 0 (by decide) (by decide) trivial
+  exact @zero_fuel_rejected (fun _ _ => 0) 1 1 0 0 (by decide) (by decide) x y r
 
 theorem walk_exists_any (c : Grid) {a b i j : Nat} (hi : i ≤ a) (hj : j ≤ b) :
     ∃ x y n, Walk c a b i j x y n :=
   walk_exists c a b (a + b) i j hi hj (by omega)
 
+example : WalkExistsProp true true false :=
+  fun c _ _ _ _ _ hi hj _ => walk_exists_any c hi hj
+
+abbrev ZeroFuelRejectedProp (useHi useHj : Bool) : Prop :=
+  ∀ (c : Grid) {a b i j : Nat}, Keep useHi (i < a) → Keep useHj (j < b) →
+    ∀ (x y : Nat), ¬ Route c a b i j (runWalk c a b 0 i j) x y
+
+example : propOf (@zero_fuel_rejected) = ZeroFuelRejectedProp true true := rfl
+
+-- All hypotheses of `zero_fuel_rejected` hold at (a, b, i, j) = (1, 1, 0, 0).
+example (c : Grid) (x y : Nat) : ¬ Route c 1 1 0 0 (runWalk c 1 1 0 0 0) x y :=
+  @zero_fuel_rejected c 1 1 0 0 (by decide) (by decide) x y
+
 -- `zero_fuel_rejected` needs both interior hypotheses: at an edge the singleton is a route.
-example (c : Grid) : Route c 0 1 0 0 (runWalk c 0 1 0 0 0) 0 0 ∧
-    Route c 1 0 0 0 (runWalk c 1 0 0 0 0) 0 0 :=
-  ⟨.stop (by decide) (by decide) (Or.inl rfl), .stop (by decide) (by decide) (Or.inr rfl)⟩
+example : ¬ ZeroFuelRejectedProp false true := by
+  intro h
+  exact @h (fun _ _ => 0) 0 1 0 0 trivial (by decide) 0 0
+    (.stop (by decide) (by decide) (Or.inl rfl))
+
+example : ¬ ZeroFuelRejectedProp true false := by
+  intro h
+  exact @h (fun _ _ => 0) 1 0 0 0 (by decide) trivial 0 0
+    (.stop (by decide) (by decide) (Or.inr rfl))
 
 -- A move from an interior cell ends at most one short of the far corner's index sum.
 theorem walk_moves_tight {c : Grid} {a b i j x y n : Nat} (w : Walk c a b i j x y n) :
@@ -354,8 +426,16 @@ theorem runWalk_length (c : Grid) {a b : Nat} (hab : 0 < a + b) :
   have tight := walk_moves_tight w
   omega
 
+abbrev RunWalkLengthProp (useHab : Bool) : Prop :=
+  ∀ (c : Grid) {a b : Nat}, Keep useHab (0 < a + b) →
+    (runWalk c a b (a + b) 0 0).length ≤ a + b
+
+example : propOf (@runWalk_length) = RunWalkLengthProp true := rfl
+
 -- `runWalk_length` needs `0 < a + b`: the 1 × 1 grid returns one cell.
-example : (runWalk (fun _ _ => 0) 0 0 0 0 0).length = 1 := by decide
+example : ¬ RunWalkLengthProp false := by
+  intro h
+  exact absurd (@h (fun _ _ => 0) 0 0 trivial) (by decide)
 
 -- Fuel beyond (a - i) + (b - j) - 1 does not change the route.
 theorem runWalk_fuel_stable (c : Grid) (a b : Nat) :
