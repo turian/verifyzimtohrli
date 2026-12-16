@@ -6,7 +6,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 use std::{env, fs};
-use verifyzimtohrli::holdout::read_pinned;
+use verifyzimtohrli::{holdout::read_pinned, json::parse_unique_value};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const EXT: &str = "_pyohrli.cpython-313-x86_64-linux-gnu.so";
@@ -23,14 +23,14 @@ fn receipt(root: &Path, manifest: &str, scores: &[u8]) -> Result<Vec<u8>> {
     let build = fs::read(stage.join("built.json"))?;
     let dispatch = fs::read(stage.join("dispatch.json"))?;
     let decoder = fs::read(root.join("odaq/decoder.json"))?;
-    let b: Value = serde_json::from_slice(&build)?;
-    let d: Value = serde_json::from_slice(&dispatch)?;
-    let r: Value = serde_json::from_slice(&decoder)?;
-    let predictions: Value = serde_json::from_slice(scores)?;
+    let b: Value = parse_unique_value(&build)?;
+    let d: Value = parse_unique_value(&dispatch)?;
+    let r: Value = parse_unique_value(&decoder)?;
+    let predictions: Value = parse_unique_value(scores)?;
     let extension = sha(&fs::read(stage.join("google_latest").join(EXT))?);
     let probe = sha(&fs::read(stage.join("native"))?);
     let wrapper = sha(&fs::read(stage.join("google_latest/pyohrli.py"))?);
-    if b["inputs"] != serde_json::from_slice::<Value>(PINS)?
+    if b["inputs"] != parse_unique_value(PINS)?
         || b["google_dispatch"] != "Highway static SSE2"
         || d["version"] != "highway-dispatch-v1"
         || d["extension"] != "SSE2"
@@ -70,7 +70,7 @@ fn receipt(root: &Path, manifest: &str, scores: &[u8]) -> Result<Vec<u8>> {
 // The adapter's diagnostic comparison reopens the native file. For the bound
 // report, feed the authenticated buffer straight to the same Rust reader.
 fn compare(root: &Path, manifest: &str, scores: &[u8]) -> Result<()> {
-    let archive: Value = serde_json::from_slice(&fs::read(root.join("match.json"))?)?;
+    let archive: Value = parse_unique_value(&fs::read(root.join("match.json"))?)?;
     let mut child = Command::new(env::current_exe()?.with_file_name("odaq"))
         .arg("compare")
         .arg(root.join("odaq/manifest.json"))
