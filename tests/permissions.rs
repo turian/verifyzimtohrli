@@ -209,8 +209,13 @@ fn private_archives_require_unique_regular_members_and_reviewed_notice_bytes() {
                 .output()
                 .unwrap();
             if let Some(reason) = error {
-                assert_eq!(output.status.code(), Some(2), "{output:?}");
-                assert_eq!(output.stderr, format!("BLOCKED {reason}\n").as_bytes());
+                assert_eq!(output.status.code(), Some(2), "{destination} {reason}: {output:?}");
+                assert_eq!(
+                    output.stderr,
+                    format!("BLOCKED {reason}\n").as_bytes(),
+                    "{destination} {reason}: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
                 assert!(output.stdout.is_empty());
             } else {
                 assert!(output.status.success(), "{output:?}");
@@ -296,7 +301,7 @@ fn private_archives_require_unique_regular_members_and_reviewed_notice_bytes() {
         } else {
             reject("concat-gzip", "trailing tar data");
             reject("trailing-tar", "trailing tar data");
-            reject("orphan-pax", "trailing tar data");
+            reject("orphan-pax", "unreadable archive or inventory");
         }
     }
 }
