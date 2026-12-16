@@ -1,0 +1,55 @@
+name: Reference sanitizers
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: &inputs
+      - .github/workflows/sanitizer.yml
+      - adapters/reference/pins.json
+      - adapters/reference/sanitizer.cc
+      - adapters/reference/sanitizer_run.rs
+      - fixtures/alignment/native.cc
+      - fixtures/synthetic/v1.json
+      - provenance/source.json
+      - src/synthetic.rs
+      - src/bin/synthetic.rs
+      - src/schema.rs
+      - rust-toolchain.toml
+      - Cargo.toml
+      - Cargo.lock
+  push:
+    branches: [main]
+    paths: *inputs
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  asan-ubsan:
+    name: Replay pristine reference under ASan and UBSan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Check and build the sanitizer runner and synthetic exporter
+        run: |
+          rustup show active-toolchain
+          rustc --version --verbose
+          rustc --edition=2024 --test "$PWD/adapters/reference/sanitizer_run.rs" -o "$RUNNER_TEMP/sanitizer-run-test"
+          "$RUNNER_TEMP/sanitizer-run-test"
+          rustc --edition=2024 -D warnings "$PWD/adapters/reference/sanitizer_run.rs" -o "$RUNNER_TEMP/sanitizer-run"
+          cargo build --locked --bin synthetic
+          target/debug/synthetic export "$RUNNER_TEMP/inputs"
+      - name: Replay pristine Google reference under AddressSanitizer and UndefinedBehaviorSanitizer
+        run: |
+          "$RUNNER_TEMP/sanitizer-run" "$RUNNER_TEMP/sanitizer-stage" "$RUNNER_TEMP/inputs" "$RUNNER_TEMP/sanitizer-receipt.json"
