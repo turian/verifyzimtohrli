@@ -2,8 +2,7 @@
 
 **verifyzimtohrli uses Rust tests and Lean proofs to find bugs and discrepancies
 between the Zimtohrli paper, Google’s reference code,
-[torchzimtohrli](https://github.com/turian/torchzimtohrli) and common-sense
-expectations.**
+[torchzimtohrli](https://github.com/turian/torchzimtohrli), and common-sense.**
 
 ## Background
 
