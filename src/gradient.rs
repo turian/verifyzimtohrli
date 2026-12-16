@@ -158,8 +158,7 @@ pub struct Difference {
     pub minus: Observation,
     pub plus: Observation,
     pub slope: f64,
-    /// Forward minus backward slope, both anchored at the original score,
-    /// minus the linear asymmetry predicted from the rounded displacements.
+    /// Forward minus backward slope, both anchored at the original score.
     pub one_sided_gap: f64,
     pub projection: f64,
     /// Predicted distance changes on the two rounded displacements, minus then plus.
@@ -227,6 +226,9 @@ pub fn probe(
         let span = 2.0 * f64::from(h);
         let slope = (f64::from(plus.distance) - f64::from(minus.distance)) / span;
         let center = f64::from(original.distance);
+        let one_sided_gap = ((f64::from(plus.distance) - center)
+            - (center - f64::from(minus.distance)))
+            / f64::from(h);
         // Project onto the chord actually representable in binary32.
         let projection = g
             .iter()
@@ -242,10 +244,6 @@ pub fn probe(
                 .map(|((&v, &base), &y)| f64::from(v) * (f64::from(y) - f64::from(base)))
                 .sum()
         });
-        let one_sided_gap = ((f64::from(plus.distance) - center)
-            - (center - f64::from(minus.distance))
-            - (projected_changes[1] + projected_changes[0]))
-            / f64::from(h);
         differences.push(Difference {
             h,
             minus,
@@ -262,15 +260,12 @@ pub fn probe(
     // one-sided gap to cancel the term proportional to h from curvature.
     let gap = 2.0 * fine[1].one_sided_gap - fine[0].one_sided_gap;
     let gap_budget = 2.0 * (2.0 * fine[1].budget + fine[0].budget);
-    // Binary32 rounding can also change the effective chord between 2h and h.
-    let slope_change =
-        (fine[0].slope - fine[1].slope) - (fine[0].projection - fine[1].projection);
     let verdict = if differences
         .iter()
         .any(|d| !original.stable_with(&d.minus) || !original.stable_with(&d.plus))
     {
         Verdict::BranchUnstable
-    } else if !(slope_change.abs() <= fine[0].budget + fine[1].budget)
+    } else if !((fine[0].slope - fine[1].slope).abs() <= fine[0].budget + fine[1].budget)
         || !(gap.abs() <= gap_budget)
         || (require_signal && fine.iter().any(|d| !(d.slope.abs() > 4.0 * d.budget)))
     {

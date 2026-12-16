@@ -59,7 +59,7 @@ fn bands(a: &Frames, b: &Frames) -> Result<usize, &'static str> {
     Ok(width)
 }
 
-/// Supply already pair-scaled frames. Promote operands to binary64 before differencing.
+/// Supply already pair-scaled frames. Compute binary32 differences before promotion.
 pub fn align(a: &Frames, b: &Frames) -> Result<Alignment, &'static str> {
     bands(a, b)?;
     let mut local = Vec::new();
@@ -69,7 +69,7 @@ pub fn align(a: &Frames, b: &Frames) -> Result<Alignment, &'static str> {
                 .iter()
                 .zip(estimate)
                 .map(|(&x, &y)| {
-                    let diff = f64::from(x) - f64::from(y);
+                    let diff = f64::from(x - y);
                     diff * diff
                 })
                 .sum();

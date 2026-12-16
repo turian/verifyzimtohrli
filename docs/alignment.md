@@ -301,7 +301,8 @@ On a staged build worker we run `cargo run --locked --offline --bin witness`
 for the predicted matrix, costs, choices, margins, samples, moments and
 similarities. We use `cargo test --locked --offline --test alignment` for
 the enumeration and controls. We restrict each probe grid to 4,096 cells,
-supplied costs to [0, 10¹⁰⁰] and aligned NSIM samples to [0, 10¹⁵].
+supplied costs to [0, 10¹⁰⁰] and every value of both NSIM inputs to
+[0, 10¹⁵], including frames that the supplied path does not visit.
 The scalar probe rejects empty grids. The native wrapper checks that the
 public distance guard returns 1 when one or both inputs have no frames.
 Two single frames filled with zeros give 0. We also [test the waveform
