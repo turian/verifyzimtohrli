@@ -1,6 +1,9 @@
 //! Bounded-exhaustive differential of the forward walk and the IEEE selector.
 //! The oracle states the Lean `Preferred` rule over exact real prefix costs.
 //! It shares no code with the walker or its prefix recurrence.
+//! It is independent of src/alignment.rs in arithmetic and selection rule, but it
+//! restates the same prefix recurrence and constant K from the same reading of
+//! zimtohrli.cc, so an error in that reading would be shared.
 use std::cmp::Ordering;
 use verifyzimtohrli::alignment::{Position, align, from_costs, valid_path};
 use verifyzimtohrli::alignment_step::step;
@@ -67,6 +70,8 @@ fn exact_walk(rows: usize, cols: usize, local: &[i128], axial_first: bool) -> Ve
 #[test]
 fn every_small_grid_follows_the_lean_rule_over_exact_costs() {
     let mut controls_caught = 0;
+    // For interior sizes a × b with a, b in 0..=4: the sum of 3^(ab) over ab <= 9
+    // is 34 590, and the sum of 2^(ab) over all 25 shapes is 74 963.
     for (values, limit, expected_grids) in [(&[0_i128, 1, 2][..], 9, 34_590), (&[0_i128, 1][..], 16, 74_963)] {
         let (mut grids, mut departures, mut first) = (0, 0, None);
         for rows in 1..=5 {
@@ -110,6 +115,8 @@ fn every_small_grid_follows_the_lean_rule_over_exact_costs() {
 
 // Binary64 addition absorbs a unit increment above 2^53. The real reference
 // route costs one more than the estimate route, but both store the same value.
+// A characterization of the model/exact gap, recorded at
+// https://github.com/turian/verifyzimtohrli/issues/69#issuecomment-7782627951
 #[test]
 fn an_absorbed_increment_turns_a_strict_estimate_win_into_a_reference_tie() {
     let x: i128 = 1 << 62;
@@ -171,6 +178,8 @@ fn ieee_selector_matches_ranks_except_where_nan_occupies_the_diagonal() {
             zero_splits += 1;
         }
     }
+    // A NaN diagonal with any (r, e) except (NaN, NaN): 7² − 1 = 48 triples.
+    // The 15 zero splits are counted over the table above, never the product code.
     assert_eq!(nan_diagonal, 48);
     assert_eq!(zero_splits, 15);
 }
@@ -180,8 +189,10 @@ fn nan_cannot_reach_the_model_walk_and_signed_zero_is_erased() {
     // A binary32 difference of finite frames can overflow, then the cost is rejected.
     let a = [vec![0.0], vec![f32::MAX]];
     let b = [vec![0.0], vec![-f32::MAX]];
-    assert!(align(&a, &b).is_err());
-    for cost in [f64::NAN, -f64::NAN, f64::INFINITY, -f64::INFINITY, -f64::MIN_POSITIVE] {
+    assert_eq!(align(&a, &b).unwrap_err(), "outside the nonnegative probe cost domain");
+    // The negative smallest normal and the negative smallest subnormal.
+    let negative = [-f64::MIN_POSITIVE, -f64::from_bits(1)];
+    for cost in [f64::NAN, -f64::NAN, f64::INFINITY, -f64::INFINITY, negative[0], negative[1]] {
         assert!(from_costs(2, 2, &[cost]).is_err(), "{cost}");
         assert!(from_costs(3, 3, &[0.0, cost, 0.0, 0.0]).is_err(), "{cost}");
     }
