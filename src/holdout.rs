@@ -663,12 +663,16 @@ pub fn check_bundle(root: &Path, destination: &str, allowlist: &[u8]) -> Result<
     if !kinds.contains("license") || !kinds.contains("notice") {
         return Err("missing license or notices".into());
     }
+    // Strip a final separator or /. before inspecting the bundle root itself.
+    let root = root.components().as_path();
     if !root.symlink_metadata().map_err(|e| e.to_string())?.is_dir() {
         return Err("expected a regular bundle directory".into());
     }
     let mut dirs = vec![root.to_path_buf()];
     while let Some(dir) = dirs.pop() {
+        let mut empty = true;
         for entry in fs::read_dir(&dir).map_err(|e| e.to_string())? {
+            empty = false;
             let entry = entry.map_err(|e| e.to_string())?;
             let path = entry.path();
             let kind = entry.file_type().map_err(|e| e.to_string())?;
@@ -685,6 +689,11 @@ pub fn check_bundle(root: &Path, destination: &str, allowlist: &[u8]) -> Result<
                 .remove(name)
                 .ok_or_else(|| format!("unlisted file: {name}"))?;
             read_pinned(&path, hash)?;
+        }
+        if empty && dir.as_path() != root {
+            let name = dir.strip_prefix(root).map_err(|e| e.to_string())?;
+            let name = name.to_str().ok_or("non-UTF-8 bundle path")?;
+            return Err(format!("unlisted directory: {name}"));
         }
     }
     if !files.is_empty() {

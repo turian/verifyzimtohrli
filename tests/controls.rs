@@ -164,6 +164,8 @@ fn cli_requires_bound_repeat_and_frozen_inputs_before_reporting_scores() {
             "candidate_score_sha256":google,"exact_digest_match":true,"channel_differences":[]},
     });
     challenge_batch_order(root, cpu.clone(), &order);
+    #[cfg(unix)]
+    challenge_replay_distinct_receipts(&native, &repeat, &cpu, &order);
     fs::write(root.join("first"), cpu.to_string()).unwrap();
     let reject_file = |proof: &Value, reason: &str| {
         fs::write(root.join("repeat"), proof.to_string()).unwrap();
@@ -367,6 +369,80 @@ fn challenge_batch_order(root: &std::path::Path, mut cpu: Value, order: &Value) 
     let restored = run();
     assert!(restored.status.success());
     assert_eq!(restored.stdout, clean.stdout);
+}
+
+#[cfg(unix)]
+fn challenge_replay_distinct_receipts(native: &[u8], repeat: &Value, cpu: &Value, order: &Value) {
+    let scratch = Scratch::new();
+    let root = &scratch.0;
+    let sha = |b: &[u8]| format!("{:x}", Sha256::digest(b));
+    let verifier = "a".repeat(40);
+    let wheel = "3".repeat(64);
+    let archive = json!({
+        "schema": "candidate-identity-v1",
+        "identity": "MATCH",
+        "qualification": "UNMEASURED",
+        "source_modules_checked": 11,
+        "commit": "b".repeat(40),
+        "manifest_sha256": "1".repeat(64),
+        "uv_lock_sha256": "2".repeat(64),
+        "wheel_sha256": wheel,
+        "sdist_sha256": "4".repeat(64),
+    });
+    fs::write(root.join("match.json"), archive.to_string()).unwrap();
+    let session = json!({
+        "schema": "installed-wheel-replay-v1",
+        "qualification": "UNMEASURED",
+        "verifier": verifier,
+        "run_id": "1",
+        "attempt": "1",
+        "runner_os": "Linux",
+        "device": "cpu",
+        "module": "torchzimtohrli/__init__.py",
+        "origin": "verified-local-wheel",
+        "inventory_sha256": cpu["inventory_sha256"],
+        "benchmark_pairs": 0,
+        "archive": archive,
+    });
+    let session_bytes = serde_json::to_vec(&session).unwrap();
+    let pin = sha(&session_bytes);
+    fs::write(root.join("candidate-wheel-replay.json"), &session_bytes).unwrap();
+    let zimt = root.join("zimt");
+    fs::create_dir(&zimt).unwrap();
+    fs::write(zimt.join("fixtures.json"), native).unwrap();
+    fs::write(zimt.join("repeat.json"), repeat.to_string()).unwrap();
+    let first = root.join("candidate-controls-first.json");
+    let second = root.join("candidate-controls-second.json");
+    let batched = root.join("candidate-controls-batched.json");
+    let sidecar = root.join("candidate-controls-batched.json.batch-order.json");
+    let body = cpu.to_string();
+    fs::write(&first, &body).unwrap();
+    fs::write(&second, &body).unwrap();
+    fs::write(&batched, &body).unwrap();
+    fs::write(&sidecar, order.to_string()).unwrap();
+
+    let blocked = |reason: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_controls"))
+            .arg("check-replay")
+            .arg(root)
+            .arg(&verifier)
+            .arg(&wheel)
+            .arg(&pin)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        assert_eq!(out.stderr, format!("BLOCKED {reason}\n").as_bytes());
+    };
+    blocked("native score digest");
+    for (source, target) in [(&second, &batched), (&first, &second), (&first, &batched)] {
+        fs::remove_file(target).unwrap();
+        fs::hard_link(source, target).unwrap();
+        blocked("expected two candidate receipts");
+        fs::remove_file(target).unwrap();
+        fs::write(target, &body).unwrap();
+        blocked("native score digest");
+    }
 }
 
 #[test]

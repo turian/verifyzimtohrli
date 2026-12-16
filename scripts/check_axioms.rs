@@ -2,8 +2,9 @@
 
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{env, fs};
 
 const MODEL: &str = "VerifyZimtohrli.lean";
@@ -77,6 +78,7 @@ fn members(valid_json: &str) -> usize {
 }
 
 const POLICY_ERROR: &str = "expected exactly the three standard axioms";
+const CONFIG_ERROR: &str = "expected distinct modules and nonempty theorem list";
 
 fn check_config(name: &str, raw: &str) -> Audit<Value> {
     let config: Value = serde_json::from_str(raw).map_err(|e| format!("{name}: {e}"))?;
@@ -90,6 +92,26 @@ fn check_config(name: &str, raw: &str) -> Audit<Value> {
                 .all(|&a| names.iter().any(|v| v.as_str() == Some(a)))
     }) {
         return Err(format!("{name}: {POLICY_ERROR}"));
+    }
+    let module = |key: &str| {
+        config[key]
+            .as_str()
+            .filter(|s| !s.is_empty() && s.trim() == *s)
+    };
+    let (Some(challenge), Some(solution)) =
+        (module("challenge_module"), module("solution_module"))
+    else {
+        return Err(format!("{name}: {CONFIG_ERROR}"));
+    };
+    if challenge == solution
+        || !config["theorem_names"].as_array().is_some_and(|names| {
+            !names.is_empty()
+                && names
+                    .iter()
+                    .all(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.trim() == s))
+        })
+    {
+        return Err(format!("{name}: {CONFIG_ERROR}"));
     }
     Ok(config)
 }
@@ -177,9 +199,6 @@ fn noncode(s: &str, boundary: bool) -> Audit<usize> {
         }
         return Ok(end);
     }
-    if s.starts_with('«') {
-        return Ok(s.find('»').map_or(0, |i| i + '»'.len_utf8()));
-    }
     if boundary && let Some(rest) = s.strip_prefix('r') {
         let hashes = rest.len() - rest.trim_start_matches('#').len();
         if let Some(body) = rest[hashes..].strip_prefix('"') {
@@ -191,14 +210,17 @@ fn noncode(s: &str, boundary: bool) -> Audit<usize> {
     }
     if boundary && let Some(rest) = s.strip_prefix('\'') {
         let mut chars = rest.chars();
-        match chars.next() {
-            None | Some('\'' | '\n') => return Ok(0),
-            Some('\\') => {
-                chars.next();
-            }
-            _ => {}
-        }
-        if chars.next() == Some('\'') {
+        let valid = match chars.next() {
+            None | Some('\'' | '\n') => false,
+            Some('\\') => match chars.next() {
+                Some('x') => (0..2).all(|_| chars.next().is_some_and(|c| c.is_ascii_hexdigit())),
+                Some('u') => (0..4).all(|_| chars.next().is_some_and(|c| c.is_ascii_hexdigit())),
+                Some(c) if c != '\n' => true,
+                _ => false,
+            },
+            Some(_) => true,
+        };
+        if valid && chars.next() == Some('\'') {
             return Ok(s.len() - chars.as_str().len());
         }
     }
@@ -216,22 +238,98 @@ fn noncode(s: &str, boundary: bool) -> Audit<usize> {
     Ok(0)
 }
 
-/// Mask comments, quoted identifiers and literals without moving Lean positions.
-pub fn code_only(mut text: &str) -> Audit<String> {
-    let mut code = String::with_capacity(text.len());
-    let mut boundary = true;
+fn mask(code: &mut String, slice: &str) {
+    code.extend(slice.chars().map(|c| if c == '\n' { c } else { ' ' }));
+}
+
+fn scan_interp<'a>(mut text: &'a str, code: &mut String) -> Audit<&'a str> {
+    code.push(' ');
+    text = &text[1..];
     while let Some(c) = text.chars().next() {
+        match c {
+            '"' => {
+                code.push(' ');
+                return Ok(&text[1..]);
+            }
+            '\\' => {
+                let mut chars = text.chars();
+                chars.next();
+                let next = chars.next().ok_or("unterminated Lean interpolated string")?;
+                let len = 1 + next.len_utf8();
+                mask(code, &text[..len]);
+                text = &text[len..];
+            }
+            '{' => {
+                code.push(' ');
+                text = scan_code(&text[1..], code, true)?;
+            }
+            _ => {
+                code.push(if c == '\n' { '\n' } else { ' ' });
+                text = &text[c.len_utf8()..];
+            }
+        }
+    }
+    Err("unterminated Lean interpolated string".into())
+}
+
+fn scan_code<'a>(mut text: &'a str, code: &mut String, stop_on_brace: bool) -> Audit<&'a str> {
+    let mut boundary = true;
+    let mut braces = 0usize;
+    while let Some(c) = text.chars().next() {
+        if stop_on_brace {
+            if c == '{' {
+                braces += 1;
+            } else if c == '}' {
+                if braces == 0 {
+                    code.push(' ');
+                    return Ok(&text[1..]);
+                }
+                braces -= 1;
+            }
+        }
+        if let Some(rest) = text.strip_prefix('«')
+            && let Some(end) = rest.find('»')
+        {
+            let inner = &rest[..end];
+            if inner.chars().any(char::is_whitespace) {
+                let len = '«'.len_utf8() + end + '»'.len_utf8();
+                mask(code, &text[..len]);
+            } else {
+                code.push(' ');
+                code.push_str(inner);
+                code.push(' ');
+            }
+            boundary = true;
+            text = &rest[end + '»'.len_utf8()..];
+            continue;
+        }
+        if !boundary && text.starts_with("!\"") {
+            code.push('!');
+            text = scan_interp(&text[1..], code)?;
+            boundary = true;
+            continue;
+        }
         let n = noncode(text, boundary)?;
         if n == 0 {
             code.push(c);
             boundary = !word(c);
             text = &text[c.len_utf8()..];
         } else {
-            code.extend(text[..n].chars().map(|c| if c == '\n' { c } else { ' ' }));
+            mask(code, &text[..n]);
             boundary = true;
             text = &text[n..];
         }
     }
+    if stop_on_brace {
+        return Err("unterminated Lean interpolation".into());
+    }
+    Ok(text)
+}
+
+/// Mask comments, quoted multi-word identifiers and literals without moving Lean positions.
+pub fn code_only(text: &str) -> Audit<String> {
+    let mut code = String::with_capacity(text.len());
+    scan_code(text, &mut code, false)?;
     Ok(code)
 }
 
@@ -470,6 +568,30 @@ end Audit
     )
 }
 
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Audit<Self> {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        loop {
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path =
+                env::temp_dir().join(format!("verifyzimtohrli-audit-{}-{n}", std::process::id()));
+            match fs::create_dir(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(format!("{}: {e}", path.display())),
+            }
+        }
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 fn audit() -> Audit<()> {
     check_configs(None)?;
     check_inventory()?;
@@ -494,11 +616,10 @@ fn audit() -> Audit<()> {
         "missing Lean reports: ['VerifyZimtohrli.from_origin']",
     )?;
 
-    let scratch = format!("Audit{}", std::process::id());
-    fs::create_dir(&scratch).map_err(|e| format!("{scratch}: {e}"))?;
-    let result = proof_controls(&Path::new(&scratch).join("Control.lean"));
-    fs::remove_dir_all(&scratch).map_err(|e| format!("{scratch}: {e}"))?;
-    result?;
+    {
+        let scratch = TempDir::new()?;
+        proof_controls(&scratch.0.join("Control.lean"))?;
+    }
 
     check(model, &messages, REQUIRED)?;
     check(channels, &channel_messages, CHANNEL_CLAIMS)?;
@@ -535,7 +656,9 @@ mod tests {
 
     #[test]
     fn reject_duplicate_keys_even_inside_unrelated_arrays() {
-        let raw = r#"{"permitted_axioms":["Quot.sound","propext","Classical.choice"],
+        let raw = r#"{"challenge_module":"Challenge","solution_module":"VerifyZimtohrli",
+                     "theorem_names":["VerifyZimtohrli.diagonal_priority"],
+                     "permitted_axioms":["Quot.sound","propext","Classical.choice"],
                      "extra":[{"k":"a\":b\u003a"}]}"#;
         check_config("test", raw).unwrap();
         let repeated = raw.replace(r#""k":"#, r#""\u006b":0,"k":"#);
@@ -545,6 +668,76 @@ mod tests {
         )
         .unwrap();
         assert!(check_config("test", &raw.replace("\"propext\"", "false")).is_err());
+    }
+
+    #[test]
+    fn reject_empty_theorems_and_matching_modules() {
+        let base = json!({
+            "challenge_module": "Challenge",
+            "solution_module": "VerifyZimtohrli",
+            "theorem_names": ["VerifyZimtohrli.diagonal_priority"],
+            "permitted_axioms": ["propext", "Quot.sound", "Classical.choice"]
+        });
+        check_config("test", &base.to_string()).unwrap();
+        for (field, bad) in [
+            ("theorem_names", json!([])),
+            ("theorem_names", json!([""])),
+            ("theorem_names", json!([" VerifyZimtohrli.x"])),
+            ("theorem_names", json!([1])),
+            ("challenge_module", json!("VerifyZimtohrli")),
+            ("challenge_module", json!("")),
+            ("challenge_module", json!(" ")),
+            ("solution_module", json!("")),
+        ] {
+            let mut altered = base.clone();
+            altered[field] = bad;
+            require_rejection(
+                check_config("test", &altered.to_string()),
+                &format!("test: {CONFIG_ERROR}"),
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn expose_guillemet_identifiers_and_track_escapes_and_interpolations() {
+        let guillemet = "by exact Lean.«sorryAx»";
+        let masked = code_only(guillemet).unwrap();
+        assert_eq!(masked.chars().count(), guillemet.chars().count());
+        assert!(masked.contains("sorryAx"), "{masked:?}");
+        assert!(code_only("by «sorry»").unwrap().contains("sorry"));
+        assert!(inventory("theorem «extra» : True := trivial", &[]).is_err());
+
+        let escaped = r#"let a := '\x27'; let b := '\u0027'; let c := '"'; by sorry"#;
+        let masked = code_only(escaped).unwrap();
+        assert_eq!(masked.chars().count(), escaped.chars().count());
+        assert_eq!(
+            masked,
+            "let a :=       ; let b :=         ; let c :=    ; by sorry"
+        );
+
+        let interp = r#"let x := s!"hello {let y := "world"; sorry} end""#;
+        let masked = code_only(interp).unwrap();
+        assert_eq!(masked.chars().count(), interp.chars().count());
+        assert!(masked.contains("sorry"), "{masked:?}");
+        assert!(!masked.contains("world") && !masked.contains("hello"));
+
+        let nested = r#"let x := s!"{"}"}"; by sorry"#;
+        let masked = code_only(nested).unwrap();
+        assert_eq!(masked.chars().count(), nested.chars().count());
+        assert!(masked.ends_with("; by sorry"), "{masked:?}");
+
+        assert!(code_only(r#"let x := s!"unterminated"#).is_err());
+        assert!(code_only(r#"let x := s!"{unterminated""#).is_err());
+    }
+
+    #[test]
+    fn temp_dir_cleans_up_on_drop() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.0.clone();
+        assert!(path.is_dir());
+        drop(dir);
+        assert!(!path.exists());
     }
 
     #[test]

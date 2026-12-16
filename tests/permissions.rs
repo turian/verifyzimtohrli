@@ -14,17 +14,21 @@ const CHECKER: &str = env!("CARGO_BIN_EXE_holdout");
 
 // Zip merges duplicate names on write. Give the second member a distinct name
 // and change both the local and central names after packing.
-fn rename_zip_member(bytes: &mut [u8], from: &str, to: &str) {
+fn rename_zip_bytes(bytes: &mut [u8], from: &[u8], to: &[u8]) {
     assert_eq!(from.len(), to.len());
     let positions: Vec<_> = bytes
         .windows(from.len())
         .enumerate()
-        .filter_map(|(i, name)| (name == from.as_bytes()).then_some(i))
+        .filter_map(|(i, name)| (name == from).then_some(i))
         .collect();
     assert_eq!(positions.len(), 2);
     for i in positions {
-        bytes[i..i + from.len()].copy_from_slice(to.as_bytes());
+        bytes[i..i + from.len()].copy_from_slice(to);
     }
+}
+
+fn rename_zip_member(bytes: &mut [u8], from: &str, to: &str) {
+    rename_zip_bytes(bytes, from.as_bytes(), to.as_bytes());
 }
 
 fn pack_archive(archive: &Path, fault: &str) {
@@ -43,10 +47,10 @@ fn pack_archive(archive: &Path, fault: &str) {
     if fault == "duplicate-dir" {
         entries.push((alias.clone(), b""));
     }
-    let name = if fault == "nul" {
-        "LICENSE!hidden"
-    } else {
-        "LICENSE"
+    let name = match fault {
+        "nul" => "LICENSE!hidden",
+        "non-utf8" => "LICENS!",
+        _ => "LICENSE",
     };
     entries.push((format!("{prefix}{name}"), license));
     if fault != "missing" {
@@ -86,6 +90,30 @@ fn pack_archive(archive: &Path, fault: &str) {
             "duplicate" => rename_zip_member(&mut raw, "LICENSX", "LICENSE"),
             "duplicate-dir" => rename_zip_member(&mut raw, &alias, prefix),
             "nul" => rename_zip_member(&mut raw, "LICENSE!hidden", "LICENSE\0hidden"),
+            "non-utf8" => rename_zip_bytes(&mut raw, b"LICENS!", b"LICENS\xff"),
+            "prefix" => {
+                raw.splice(0..0, b"prepended".iter().copied());
+            }
+            "dos-dir" => {
+                let target = format!("{prefix}LICENSE");
+                let positions: Vec<_> = raw
+                    .windows(46 + target.len())
+                    .enumerate()
+                    .filter_map(|(i, w)| {
+                        (w.starts_with(b"PK\x01\x02") && &w[46..] == target.as_bytes()).then_some(i)
+                    })
+                    .collect();
+                assert_eq!(positions.len(), 1);
+                let pos = positions[0];
+                raw[pos + 38..pos + 42].copy_from_slice(&0x10u32.to_le_bytes());
+            }
+            "trailing-cd" => {
+                let eocd = raw.len() - 22;
+                assert_eq!(&raw[eocd..eocd + 4], b"PK\x05\x06");
+                let cd_size = u32::from_le_bytes(raw[eocd + 12..eocd + 16].try_into().unwrap());
+                raw[eocd + 12..eocd + 16].copy_from_slice(&(cd_size + 16).to_le_bytes());
+                raw.splice(eocd..eocd, [0u8; 16]);
+            }
             "local-dir" => {
                 assert_eq!(&raw[30..30 + prefix.len()], prefix.as_bytes());
                 raw[30] = b'X';
@@ -114,7 +142,31 @@ fn pack_archive(archive: &Path, fault: &str) {
             header.set_cksum();
             tar.append(&header, data).unwrap();
         }
-        tar.into_inner().unwrap().finish().unwrap()
+        if fault == "orphan-pax" {
+            let mut pax = tar::Header::new_ustar();
+            pax.set_entry_type(tar::EntryType::XHeader);
+            pax.set_path("PaxHeaders/orphan").unwrap();
+            let payload = b"13 comment=x\n";
+            pax.set_size(payload.len() as u64);
+            pax.set_cksum();
+            tar.append(&pax, &payload[..]).unwrap();
+        }
+        let mut gz = tar.into_inner().unwrap();
+        if fault == "trailing-tar" {
+            gz.write_all(&[1; 512]).unwrap();
+        }
+        let mut bytes = gz.finish().unwrap();
+        if fault == "concat-gzip" {
+            let mut extra = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+            let mut header = tar::Header::new_gnu();
+            let data = b"restricted control";
+            header.set_path(format!("{prefix}restricted.wav")).unwrap();
+            header.set_size(data.len() as u64);
+            header.set_cksum();
+            extra.append(&header, &data[..]).unwrap();
+            bytes.extend(extra.into_inner().unwrap().finish().unwrap());
+        }
+        bytes
     };
     fs::write(archive, bytes).unwrap();
 }
@@ -236,7 +288,15 @@ fn private_archives_require_unique_regular_members_and_reviewed_notice_bytes() {
         }
         if destination == "wheel" {
             reject("nul", "invalid ZIP member");
+            reject("non-utf8", "invalid ZIP member");
+            reject("dos-dir", "invalid ZIP member");
+            reject("prefix", "invalid ZIP archive");
+            reject("trailing-cd", "invalid ZIP archive");
             reject("local-dir", "invalid ZIP directory");
+        } else {
+            reject("concat-gzip", "trailing tar data");
+            reject("trailing-tar", "trailing tar data");
+            reject("orphan-pax", "trailing tar data");
         }
     }
 }
