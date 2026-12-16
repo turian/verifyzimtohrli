@@ -34,19 +34,13 @@ fn triangle_controls() {
 }
 
 // Reuse the staged observer with a separate inventory. The worker sees only inputs.
-fn observe() -> Vec<Vec<f64>> {
+fn observe(name: &str, waves: &[Array]) -> Vec<Vec<f64>> {
     let temp = PathBuf::from(std::env::var_os("RUNNER_TEMP").unwrap());
-    let dir = temp.join("triangles");
+    let dir = temp.join(name);
     fs::create_dir(&dir).unwrap();
     let owner = dir.metadata().unwrap();
     let inputs = dir.join("inputs");
     fs::create_dir(&inputs).unwrap();
-    let waves = GRID.map(|(block, amplitude)| {
-        let mut samples = vec![0.0; SAMPLES];
-        samples[31] = 1.0;
-        samples[block * 564 + 31] = amplitude;
-        Array::waveform(1, &samples).unwrap()
-    });
     let mut inventory = vec![];
     for (i, a) in waves.iter().enumerate() {
         for (j, b) in waves.iter().enumerate() {
@@ -116,7 +110,7 @@ fn observe() -> Vec<Vec<f64>> {
             assert_eq!(row[field], expected[field]);
         }
         assert_eq!(row["channel"], 0);
-        assert_eq!(row["samples"], SAMPLES);
+        assert_eq!(row["samples"], expected["shape"][1]);
         let d = row["distance"].as_f64().unwrap();
         assert!((0.0..=1.0).contains(&d));
         distances.push(d);
@@ -130,7 +124,13 @@ fn observe() -> Vec<Vec<f64>> {
 #[test]
 #[ignore = "requires the staged Google scorer in the native reference job"]
 fn waveform_triangles() {
-    let d = observe();
+    let waves = GRID.map(|(block, amplitude)| {
+        let mut samples = vec![0.0; SAMPLES];
+        samples[31] = 1.0;
+        samples[block * 564 + 31] = amplitude;
+        Array::waveform(1, &samples).unwrap()
+    });
+    let d = observe("triangles", &waves);
     let mut failures = 0;
     let mut large = 0;
     let mut reverse = 0;
@@ -170,4 +170,68 @@ fn waveform_triangles() {
     assert!(triangle_excess(d[3][1], d[1][5], d[3][5]) > MARGIN);
     assert!(d.iter().enumerate().all(|(i, row)| row[i] == 0.0));
     assert_eq!((failures, large, reverse, asymmetric), (42, 42, 84, 0));
+
+    // https://github.com/turian/verifyzimtohrli/issues/219
+    // The mutual zero pair 0,2 reverses the order of two other clips.
+    // We checked symmetry above, so the reversal holds in either slot.
+    assert_eq!(d[0][2], 0.0);
+    for i in [0, 2] {
+        for j in [3, 5] {
+            assert!(d[i][j] > 0.0 && d[i][j] < 1.0);
+        }
+    }
+    assert!(d[0][3] < d[0][5] && d[2][3] > d[2][5]);
+
+    // With v = (1,-2,1) on clips (6,0,5), vᵀDv is strictly positive.
+    // Squared Hilbert distances would give -2 times a squared norm.
+    let (a, b, c) = (d[6][0], d[0][5], d[6][5]);
+    assert!(a > 0.0 && b > 0.0 && c > 2.0 * (a + b));
+}
+
+// https://github.com/turian/verifyzimtohrli/issues/220
+#[test]
+#[ignore = "requires the staged Google scorer in the native reference job"]
+fn preference_cycle() {
+    for (name, quiet) in [("cycle", 1.0 / 2097152.0), ("control", 0.0)] {
+        let waves =
+            [(564, 13, 0.001), (1128, 13, 0.0625), (0, 5, 0.5)].map(|(marker, first, gain)| {
+                let mut x = vec![0.0; 20 * 564];
+                if marker != 0 {
+                    x[marker] = quiet;
+                }
+                x[first * 564 + 31] = 1.0;
+                for i in first + 1..20 {
+                    x[i * 564 + 31] = gain;
+                }
+                Array::waveform(1, &x).unwrap()
+            });
+        let d = observe(name, &waves);
+        println!("{name} {d:?}");
+        // No symmetric ranking can have AB < AC < BC < AB.
+        let cycle = d[0][1] < d[0][2] && d[1][2] < d[1][0] && d[2][0] < d[2][1];
+        assert_eq!(cycle, quiet > 0.0);
+        if quiet == 0.0 {
+            for i in 0..3 {
+                for j in 0..i {
+                    assert_eq!(d[i][j], d[j][i]);
+                }
+            }
+        }
+    }
+}
+
+// https://github.com/turian/verifyzimtohrli/issues/221
+#[test]
+#[ignore = "requires the staged Google scorer in the native reference job"]
+fn halving_orthogonal_error() {
+    // The two pulse pairs have disjoint support. Only the error changes.
+    let waves = [0.0, 0.9375, 0.46875, 0.5, 0.25].map(|e| {
+        let block = [0.5, -0.5, 0., 0., 0., 0., e, -e, 0., 0., 0., 0.];
+        Array::waveform(1, &block.repeat(4000)).unwrap()
+    });
+    let d = observe("half-error", &waves);
+    println!("distance to reference {:?}", d[0]);
+    assert_eq!(d[0][0], 0.0);
+    assert!(d[0][2] > d[0][1]);
+    assert!(d[0][4] < d[0][3]);
 }
