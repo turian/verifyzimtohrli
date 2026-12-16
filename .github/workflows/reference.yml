@@ -29,7 +29,7 @@ jobs:
       run:
         shell: bash
     env:
-      PRODUCER: e5409621f7a98d0cb7761fb634b98f7476c662dc
+      PRODUCER: 330367e8c072aeb00b1a2e993ad3c383202dcaff
       LOCK: 44aa79f28ceae093f5d10318bb05586e2ddc165008da9fa206a26cb4bba02076
     timeout-minutes: ${{ (inputs.full_odaq || inputs.google_variation) && 75 || 15 }}
     steps:
