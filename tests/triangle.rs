@@ -1,4 +1,4 @@
-//! Per-channel Distance on 48 kHz mono waveforms. See verifyzimtohrli issue 212.
+//! Per-channel Distance on mono waveforms. <https://github.com/turian/verifyzimtohrli/issues/212>
 use serde_json::{Value, json};
 use std::fs::{self, File};
 use std::os::unix::fs::MetadataExt;
@@ -161,6 +161,13 @@ fn waveform_triangles() {
     println!(
         "{failures} strict failures, {large} over {MARGIN}, {reverse} reverse bound failures, {asymmetric} asymmetric pairs"
     );
+    // Replay the observations from the frozen grid, including the unexpected
+    // second zero. A pseudometric permits distinct inputs at distance zero,
+    // but two zero legs force the third to be zero too.
     assert_eq!(d[0][1], 0.0);
-    assert!(d[1][2] > MARGIN);
+    assert_eq!(d[1][2], 0.0);
+    assert_eq!((d[3][1], d[1][5]), (0.0, 0.0));
+    assert!(triangle_excess(d[3][1], d[1][5], d[3][5]) > MARGIN);
+    assert!(d.iter().enumerate().all(|(i, row)| row[i] == 0.0));
+    assert_eq!((failures, large, reverse, asymmetric), (42, 42, 84, 0));
 }
