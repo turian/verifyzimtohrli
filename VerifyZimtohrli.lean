@@ -1,5 +1,44 @@
 import Std
 
+namespace VerifyZimtohrli
+
+-- These implications assume only the displayed laws of the scores.
+section Scores
+universe u v w
+variable {X : Type u} {D : Type v} {S : Type w}
+
+theorem mutual_zero_substitution [OfNat D 0] [Add D] [LE D] (d : X → X → D)
+    (left : ∀ t : D, 0 + t = t) (right : ∀ t : D, t + 0 = t)
+    (anti : ∀ x y : D, x ≤ y → y ≤ x → x = y)
+    (tri : ∀ x y z, d x z ≤ d x y + d y z)
+    (a b c : X) (ab : d a b = 0) (ba : d b a = 0) :
+    d a c = d b c ∧ d c a = d c b := by
+  have oneWay (x y : X) (h : d x y = 0) : d x c ≤ d y c ∧ d c y ≤ d c x := by
+    have p := tri x y c
+    have q := tri c x y
+    rw [h, left] at p
+    rw [h, right] at q
+    exact ⟨p, q⟩
+  obtain ⟨p, q⟩ := oneWay a b ab
+  obtain ⟨r, t⟩ := oneWay b a ba
+  exact ⟨anti _ _ p r, anti _ _ t q⟩
+
+theorem ranking_cycle_obstruction (d : X → X → D) (pref : D → D → Prop) (a b c : X)
+    (ha : pref (d a b) (d a c)) (hb : pref (d b c) (d b a)) (hc : pref (d c a) (d c b))
+    (s : X → X → S) (sym : ∀ x y, s x y = s y x) (lt : S → S → Prop)
+    (irr : ∀ x, ¬ lt x x) (tr : ∀ x y z, lt x y → lt y z → lt x z) :
+    ¬ (∀ x y z, pref (d x y) (d x z) → lt (s x y) (s x z)) := by
+  intro keep
+  have p := keep a b c ha
+  have q := keep b c a hb
+  rw [sym a b, sym a c] at p
+  rw [sym b c] at q
+  exact irr _ (tr _ _ _ q (tr _ _ _ p (keep c a b hc)))
+
+#print axioms mutual_zero_substitution
+#print axioms ranking_cycle_obstruction
+end Scores
+
 /-!
 We model the forward walk over a nonempty rectangle of ranked costs.
 We use the DTW function in zimtohrli.cc, lines 567–618 at revision
@@ -8,8 +47,6 @@ candidate order and strict comparison that determine our choice.
 The model starts after the prefix recurrence. See docs/lean.md for the
 order assumptions, sentinel convention and gap to the executable code.
 -/
-namespace VerifyZimtohrli
-
 inductive Move where
   | diagonal
   | reference
