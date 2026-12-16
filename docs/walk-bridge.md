@@ -12,7 +12,7 @@ to the Rust implementation by replay.
 ```sh
 lake build
 cargo run --locked --offline --bin walk_bridge > "$RUNNER_TEMP/walks.txt"
-lake env lean --run scripts/WalkBridge.lean "$RUNNER_TEMP/walks.txt"
+lake env lean -DautoImplicit=false -DrelaxedAutoImplicit=false --run scripts/WalkBridge.lean "$RUNNER_TEMP/walks.txt"
 ```
 
 The [exporter](../src/bin/walk_bridge.rs) calls `from_costs` once per
