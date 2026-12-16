@@ -155,7 +155,7 @@ fn cli_requires_bound_repeat_and_frozen_inputs_before_reporting_scores() {
                 "_filterbank.py":"63a5a1ebaec9daf01d58330433402da7f3f493066d768e6adf1eae19d3aea7e5",
                 "_inputs.py":"8e8423eed78624a911050bcaae1f7adc2e77a408980b2a6a819661bf8fdea9b5",
                 "_nsim.py":"bb4124e05221a0398df8bdf316a16a0beed4d2ef95c9576233291529f59790f2",
-                "_perceptual.py":"150a95d77fbbf58985314dd0101ac3bf333e8029cf204510189c4d4be7e6c45b",
+                "_perceptual.py":"e8a54fa61a7db0606300f02c258ae0aea8a9a7f0692b52592eea08055596c6ea",
                 "_resonator.py":"9d66ab6aa9410a9da01e08b67a927ba49d8b180265a37af23b66de02f7a5ba7b",
                 "functional.py":"48009d55714216cfa12b67fdade5875d9c0a4242f7379c969e1b3c1909e8226c",
                 "metric.py":"24ff8ae6911414ae9563a28bb7a7596e5bbf16d859447fced00a7571e9c72a63"
