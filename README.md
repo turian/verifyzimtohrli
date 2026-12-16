@@ -61,6 +61,20 @@ aligns the recordings and check the tests used to validate it.
   model selects a unique path on every nonempty finite rectangular grid of
   ranked costs. The path ends as soon as either recording reaches its last frame.
 
+### Known limitations of torchzimtohrli
+
+- **CPU scores can differ from Google’s.** On [one 5,640-sample pair](https://github.com/turian/torchzimtohrli/issues/180),
+  the development wheel returned 0.00958 on CPU. Google’s C++ scorer and
+  the same wheel on an A100 returned 0.01363.
+- **Backpropagation is limited to short clips.** With gradients enabled, we
+  accept [at most 16,384 samples per input tensor](https://github.com/turian/torchzimtohrli/blob/main/docs/api.md#errors-and-development-limits).
+  That allows 8,192 samples per channel for one stereo pair.
+  [Two 1,137-sample gradient checks](https://github.com/turian/torchzimtohrli/issues/8#issuecomment-7730292674)
+  remain unresolved on CPU and an L4.
+- **Google’s CPU scorer can be faster.** For [one generated eight-second stereo pair](https://github.com/turian/torchzimtohrli/issues/11#issuecomment-7734305783),
+  one Google CPU worker took 0.254 s and our L4 took 0.967 s. Four CPU
+  workers also beat the L4 at 14 and 16 pairs. The L4 was faster at 32.
+
 **Open work.** Before [0.9.0](https://github.com/turian/verifyzimtohrli/issues/9)
 we are investigating the [CPU alignment discrepancy](#one-float32-step-can-change-the-alignment)
 and checking [ODAQ compatibility](docs/odaq.md). We also plan to formalize the
@@ -154,7 +168,7 @@ The triangle violation also rules out a directed metric. Distinct clips at
 zero distance rule out a strict divergence, which vanishes only on identical
 inputs.
 
-We [checked two implications in Lean](https://github.com/turian/verifyzimtohrli/issues/212#scope-of-the-implications).
+We [checked two implications in Lean](https://github.com/turian/verifyzimtohrli/blob/8dfa7eeef616025d033af3d5f5e14b42cdeb5bb1/VerifyZimtohrli.lean#L10-L39).
 The directed triangle inequality makes clips at zero distance in both directions
 interchangeable in either argument. A strict ranking cycle rules out every
 symmetric score that preserves those rankings. These proofs concern abstract
