@@ -11,12 +11,19 @@ namespace VerifyZimtohrli.Stress
 /-! ## Auto-bound names
 
 The lakefile turns off `autoImplicit` and `relaxedAutoImplicit`. Lean 4.36.0
-enables both by default. A mistyped `B` would then become a new implicit
-variable of type `X` and weaken the claim silently. -/
+enables both by default. Lean places an auto-bound name before the binders
+of the declaration but after section variables. As in the score theorems,
+`X` is a section variable here, so a mistyped `B` would become a new
+implicit variable of type `X` and weaken the claim silently. -/
+
+section
+variable {X : Type}
 
 /-- `autoImplicit` option is set to -/
 #guard_msgs (error, substring := true) in
-example {X : Type} (d : X → X → Nat) (a b : X) (_ab : d a B = 0) : d a b = d a b := rfl
+example (d : X → X → Nat) (a b : X) (_ab : d a B = 0) : d a b = d a b := rfl
+
+end
 
 /-! ## Score implications: satisfiable and necessary hypotheses
 

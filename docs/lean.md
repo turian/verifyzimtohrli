@@ -161,10 +161,15 @@ as a new implicit variable by default. A mistyped name would then weaken
 a claim without an error. The [lakefile](../lakefile.toml) turns this off
 for every library, and the audit passes the same options to `lean`.
 The score theorems declare `X`, `D` and `S` with `variable`, so the
-setting leaves their elaborated statements unchanged. In
-[the stress file](../Stress.lean) a guarded example uses a mistyped name.
-The guard requires the error. The audit also elaborates that file with
-Lean's defaults and requires exactly that guard to fail. We reject
+setting leaves their elaborated statements unchanged. Lean places an
+auto-bound name before the binders of the declaration but after section
+variables. Next to a type declared as a binder, a mistyped name therefore
+fails with a type mismatch even with the defaults. Next to a section
+variable, as in the score theorems, it binds silently with that type.
+In [the stress file](../Stress.lean) a guarded example uses a mistyped
+name in the second position. The guard requires the error. The audit
+also elaborates that file with Lean's defaults and requires exactly that
+guard to fail. We reject
 `partial`, `unsafe`, `implemented_by`, `extern`, `opaque`, `native_decide`
 and either auto-bound option in the code of the model, the challenge,
 the channel model and the stress file.
