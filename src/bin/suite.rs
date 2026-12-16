@@ -106,8 +106,26 @@ fn required(workflow: &str) -> (&'static str, &'static [&'static str]) {
     }
 }
 
-// bakery already uses gh to find the run. Read that ID directly, without
-// selecting a different run if another workflow has since finished.
+// Match the release reader's newest main push, including its attempt.
+fn main_push(workflow: &str, head: &str) -> Option<(String, String)> {
+    let file = match workflow {
+        "ci" => "ci.yml",
+        "Native references" => "reference.yml",
+        _ => return None,
+    };
+    let output = Command::new("gh")
+        .args(["run", "list", "-R", "turian/verifyzimtohrli", "--branch", "main",
+               "--event", "push", "--commit", head, "--workflow", file, "--limit", "1",
+               "--json", "databaseId,attempt", "--jq", ".[] | [.databaseId,.attempt] | @tsv"])
+        .output()
+        .ok()?;
+    output.status.success().then_some(())?;
+    let row = String::from_utf8(output.stdout).ok()?;
+    let (id, attempt) = row.trim_end().split_once('\t')?;
+    let positive = |s: &str| s.parse::<u64>().ok().filter(|&n| n > 0).map(|n| n.to_string());
+    Some((positive(id)?, positive(attempt)?))
+}
+
 fn details(workflow: &str, id: &str) -> Option<String> {
     let (job, _) = required(workflow);
     let query = format!(
@@ -125,7 +143,7 @@ fn details(workflow: &str, id: &str) -> Option<String> {
     String::from_utf8(output.stdout).ok()
 }
 
-fn step_status(workflow: &str, id: &str, head: &str, view: &str) -> u8 {
+fn step_status(workflow: &str, id: &str, head: &str, view: &str, push_attempt: Option<&str>) -> u8 {
     let mut lines = view.lines();
     let fields: Vec<_> = lines.next().unwrap_or_default().split('\t').collect();
     let [run, sha, event, branch, name, url, attempt, status, conclusion] = fields.as_slice() else {
@@ -133,6 +151,7 @@ fn step_status(workflow: &str, id: &str, head: &str, view: &str) -> u8 {
     };
     if *run != id || *sha != head || *name != workflow || *url != format!("{RUNS}{id}")
         || !matches!((*event, *branch), ("push", "main") | ("pull_request", _))
+        || push_attempt.is_some_and(|expected| *event != "push" || *attempt != expected)
         || attempt.parse::<u64>().unwrap_or(0) == 0
     {
         return BLOCKED;
@@ -175,6 +194,7 @@ fn report(
     mut snapshot: impl FnMut() -> Option<String>,
     mut run: impl FnMut(&str) -> Option<(i32, String)>,
     mut inspect: impl FnMut(&str, &str) -> Option<String>,
+    mut push: impl FnMut(&str, &str) -> Option<(String, String)>,
     mut emit: impl FnMut(&str),
 ) -> u8 {
     let Some(head) = snapshot() else {
@@ -194,9 +214,24 @@ fn report(
             eprintln!("BLOCKED missing or inconsistent bakery receipt (exit {status})");
             break;
         };
-        let checked = if status == 0 {
-            inspect(workflow, id)
-                .map(|view| step_status(workflow, id, &head, &view))
+        // Bakery waits by workflow name. A newer manual study can hide the push.
+        let mut view = (id != "none").then(|| inspect(workflow, id)).flatten();
+        let dispatch = format!("{id}\t{head}\tworkflow_dispatch\tmain\t{workflow}\t{RUNS}{id}\t");
+        let mut evidence = id.to_owned();
+        let attempt = if view.as_ref().is_some_and(|v| v.starts_with(&dispatch)) {
+            let Some((run, attempt)) = push(workflow, &head) else {
+                eprintln!("BLOCKED cannot identify the main push for {workflow} at {head}");
+                break;
+            };
+            evidence = run;
+            view = inspect(workflow, &evidence);
+            Some(attempt)
+        } else {
+            None
+        };
+        let checked = if status == 0 || attempt.is_some() {
+            view.as_deref()
+                .map(|v| step_status(workflow, &evidence, &head, v, attempt.as_deref()))
                 .unwrap_or(BLOCKED)
         } else {
             status as u8
@@ -205,15 +240,14 @@ fn report(
             eprintln!("BLOCKED cannot confirm the same clean checkout after waiting");
             break;
         }
-        if checked != status as u8 {
-            code = checked;
-            let label = LABELS[code as usize];
-            emit(&format!("steps: {label} {code} run={RUNS}{id} sha={head}"));
-            break;
+        if attempt.is_some() || checked != status as u8 {
+            let label = LABELS[checked as usize];
+            emit(&format!("steps: {label} {checked} run={RUNS}{evidence} sha={head}"));
+        } else {
+            emit(line);
         }
-        emit(line);
-        if status != 0 || target == "test" || workflow == "Native references" {
-            code = status as u8;
+        if checked != 0 || target == "test" || workflow == "Native references" {
+            code = checked;
             break;
         }
     }
@@ -247,7 +281,7 @@ fn main() -> ExitCode {
                         required(workflow).0, elapsed.as_secs());
                 })
             };
-            report(target, clean_head, follow, details, |line| println!("{line}")).into()
+            report(target, clean_head, follow, details, main_push, |line| println!("{line}")).into()
         }
         _ => {
             eprintln!("{HELP}");
@@ -265,6 +299,10 @@ mod tests {
 
     fn clean() -> Option<String> {
         Some(HEAD.into())
+    }
+
+    fn unexpected_push(_: &str, _: &str) -> Option<(String, String)> {
+        panic!("only a main dispatch should trigger a push lookup")
     }
 
     fn receipt(id: &str) -> String {
@@ -328,6 +366,7 @@ mod tests {
                     }
                 },
                 finished,
+                unexpected_push,
                 |line| lines.push(line.to_owned()),
             );
             assert_eq!(i32::from(code), status);
@@ -370,6 +409,7 @@ mod tests {
                 clean,
                 |_| Some((status, output.clone())),
                 |_, _| panic!("invalid receipt reached the hosted lookup"),
+                unexpected_push,
                 |s| lines.push(s.to_owned()),
             );
             assert_eq!(code, BLOCKED);
@@ -387,7 +427,7 @@ mod tests {
             (None, BLOCKED),
             (Some(view.replace(HEAD, OTHER)), BLOCKED),
             (Some(view.replace("push\tmain", "push\tother")), BLOCKED),
-            (Some(view.replace("push", "workflow_dispatch")), BLOCKED),
+            (Some(view.replace("push\tmain", "workflow_dispatch\tfeature")), BLOCKED),
             (Some(view.replace(native, "ci")), BLOCKED),
             (Some(view.replace("runs/12", "runs/11")), BLOCKED),
             (Some(view.replace(citation, "")), BLOCKED),
@@ -413,6 +453,7 @@ mod tests {
                         evidence.clone()
                     }
                 },
+                unexpected_push,
                 |line| lines.push(line.to_owned()),
             );
             assert_eq!(code, expected);
@@ -425,9 +466,50 @@ mod tests {
     }
 
     #[test]
+    fn later_manual_success_cannot_replace_the_main_push() {
+        let native = "Native references";
+        let push = finished(native, "12").unwrap();
+        for (evidence, expected) in [
+            (None, BLOCKED),
+            (Some(push.replace("success", "failure")), FAIL),
+            (Some(push.replace("1\tcompleted", "1\tin_progress")), PENDING),
+            (Some(push.replace("1\tcompleted", "2\tcompleted")), BLOCKED),
+            (Some(push.replace("push", "pull_request")), BLOCKED),
+            (Some(push.replace("push", "workflow_dispatch")), BLOCKED),
+            (Some(push.replace(HEAD, OTHER)), BLOCKED),
+            (Some(push.replace("step\tCheck the software citation", "step\tOther")), BLOCKED),
+            (Some(push.clone()), 0),
+        ] {
+            let mut lines = Vec::new();
+            let code = report(
+                "verify",
+                clean,
+                |name| Some((0, receipt(if name == "ci" { "11" } else { "13" }))),
+                |name, id| match id {
+                    "11" => finished(name, id),
+                    "13" => Some(finished(name, id)?.replace("push", "workflow_dispatch")),
+                    "12" => evidence.clone(),
+                    _ => panic!("unexpected run"),
+                },
+                |name, sha| {
+                    assert_eq!((name, sha), (native, HEAD));
+                    evidence.as_ref().map(|_| ("12".into(), "1".into()))
+                },
+                |line| lines.push(line.to_owned()),
+            );
+            assert_eq!(code, expected);
+            assert!(!lines.iter().any(|s| s.contains("runs/13")));
+            if evidence.is_some() {
+                let label = LABELS[code as usize];
+                assert!(lines.contains(&format!("steps: {label} {code} run={RUNS}12 sha={HEAD}")));
+            }
+        }
+    }
+
+    #[test]
     fn reject_dirty_or_moved_head_and_missing_second_run() {
         assert_eq!(
-            report("verify", || None, |_| panic!("dirty checkout"), finished, |_| {}),
+            report("verify", || None, |_| panic!("dirty checkout"), finished, unexpected_push, |_| {}),
             BLOCKED
         );
         let mut heads = [clean(), Some(OTHER.into())].into_iter();
@@ -437,6 +519,7 @@ mod tests {
                 || heads.next().unwrap(),
                 |_| Some((0, receipt("1"))),
                 finished,
+                unexpected_push,
                 |s| assert!(!s.contains("PASS"))
             ),
             BLOCKED
@@ -447,6 +530,7 @@ mod tests {
                 clean,
                 |name| (name == "ci").then(|| (0, receipt("1"))),
                 finished,
+                unexpected_push,
                 |s| assert!(!s.starts_with("suite: PASS"))
             ),
             BLOCKED
