@@ -59,8 +59,9 @@ const STRESS_CLAIMS: &[&str] = &[
     "VerifyZimtohrli.Stress.runWalk_fuel_stable",
 ];
 
-// Each word bypasses the kernel, hides an implementation or reopens auto-bound names.
-const ESCAPES: [&str; 9] = [
+// Each word bypasses the kernel, hides an implementation, reopens auto-bound names
+// or invokes metaprogramming commands.
+const ESCAPES: [&str; 20] = [
     "partial",
     "unsafe",
     "implemented_by",
@@ -70,6 +71,17 @@ const ESCAPES: [&str; 9] = [
     "native",
     "autoImplicit",
     "relaxedAutoImplicit",
+    "sorry",
+    "sorryAx",
+    "admit",
+    "run_cmd",
+    "elab",
+    "elab_rules",
+    "macro",
+    "macro_rules",
+    "syntax",
+    "initialize",
+    "builtin_initialize",
 ];
 
 type Audit<T> = Result<T, String>;
@@ -234,9 +246,8 @@ fn noncode(s: &str, boundary: bool) -> Audit<usize> {
         let hashes = rest.len() - rest.trim_start_matches('#').len();
         if let Some(body) = rest[hashes..].strip_prefix('"') {
             let closing = format!("\"{}", &rest[..hashes]);
-            if let Some(pos) = body.find(&closing) {
-                return Ok(s.len() - body.len() + pos + closing.len());
-            }
+            let pos = body.find(&closing).ok_or("unterminated Lean raw string")?;
+            return Ok(s.len() - body.len() + pos + closing.len());
         }
     }
     if boundary && let Some(rest) = s.strip_prefix('\'') {
@@ -253,17 +264,6 @@ fn noncode(s: &str, boundary: bool) -> Audit<usize> {
         };
         if valid && chars.next() == Some('\'') {
             return Ok(s.len() - chars.as_str().len());
-        }
-    }
-    if let Some(rest) = s.strip_prefix('"') {
-        let mut chars = rest.chars();
-        while let Some(c) = chars.next() {
-            if c == '"' {
-                return Ok(s.len() - chars.as_str().len());
-            }
-            if c == '\\' {
-                chars.next();
-            }
         }
     }
     Ok(0)
@@ -285,7 +285,7 @@ fn scan_interp<'a>(mut text: &'a str, code: &mut String) -> Audit<&'a str> {
             '\\' => {
                 let mut chars = text.chars();
                 chars.next();
-                let next = chars.next().ok_or("unterminated Lean interpolated string")?;
+                let next = chars.next().ok_or("unterminated Lean string")?;
                 let len = 1 + next.len_utf8();
                 mask(code, &text[..len]);
                 text = &text[len..];
@@ -300,7 +300,7 @@ fn scan_interp<'a>(mut text: &'a str, code: &mut String) -> Audit<&'a str> {
             }
         }
     }
-    Err("unterminated Lean interpolated string".into())
+    Err("unterminated Lean string".into())
 }
 
 fn scan_code<'a>(mut text: &'a str, code: &mut String, stop_on_brace: bool) -> Audit<&'a str> {
@@ -334,21 +334,18 @@ fn scan_code<'a>(mut text: &'a str, code: &mut String, stop_on_brace: bool) -> A
             text = &rest[end + '»'.len_utf8()..];
             continue;
         }
-        if !boundary && text.starts_with("!\"") {
-            code.push('!');
-            text = scan_interp(&text[1..], code)?;
-            boundary = true;
-            continue;
-        }
         let n = noncode(text, boundary)?;
-        if n == 0 {
-            code.push(c);
-            boundary = !word(c);
-            text = &text[c.len_utf8()..];
-        } else {
+        if n > 0 {
             mask(code, &text[..n]);
             boundary = true;
             text = &text[n..];
+        } else if text.starts_with('"') {
+            text = scan_interp(text, code)?;
+            boundary = true;
+        } else {
+            code.push(c);
+            boundary = !word(c);
+            text = &text[c.len_utf8()..];
         }
     }
     if stop_on_brace {
@@ -402,6 +399,18 @@ fn inventory(text: &str, required: &[&str]) -> Audit<Commands> {
     Ok(commands)
 }
 
+fn has_hash_eval(code: &str) -> bool {
+    for (i, _) in code.match_indices('#') {
+        let rest = code[i + 1..].trim_start();
+        if let Some(after) = rest.strip_prefix("eval")
+            && !after.starts_with(word)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn escape_free(name: &str, text: &str) -> Audit<()> {
     let code = code_only(text)?;
     for escape in ESCAPES {
@@ -410,6 +419,9 @@ fn escape_free(name: &str, text: &str) -> Audit<()> {
         }) {
             return Err(format!("{name}: uses {escape}"));
         }
+    }
+    if has_hash_eval(&code) {
+        return Err(format!("{name}: uses #eval"));
     }
     Ok(())
 }
@@ -423,7 +435,13 @@ fn check_escapes() -> Audit<()> {
             let reason = format!("{name}: uses {escape}");
             require_rejection(escape_free(name, &altered), &reason)?;
         }
-        let masked = format!("{source}\n-- partial\n/- opaque -/\n#eval \"unsafe\"\n");
+        for altered in [
+            format!("{source}\n#eval 0\n"),
+            format!("{source}\n# eval 0\n"),
+        ] {
+            require_rejection(escape_free(name, &altered), &format!("{name}: uses #eval"))?;
+        }
+        let masked = format!("{source}\n-- partial\n/- opaque -/\ndef _masked := \"unsafe\"\n");
         escape_free(name, &masked)?;
     }
     Ok(())
@@ -723,7 +741,8 @@ fn audit() -> Audit<()> {
     check(stress, &stress_messages, STRESS_CLAIMS)?;
     let total = messages.len() + channel_messages.len() + stress_messages.len();
     println!(
-        "Audited {total} Lean theorems. Rejected extra and shadowed axioms, missing and fake reports and auto-bound names. Scanned four sources for nine escape words."
+        "Audited {total} Lean theorems. Rejected extra and shadowed axioms, missing and fake reports and auto-bound names. Scanned four sources for {} escape and meta-command forms.",
+        ESCAPES.len() + 1
     );
     Ok(())
 }
@@ -857,6 +876,42 @@ mod tests {
         assert!(escape_free("t", "set_option relaxedAutoImplicit true").is_err());
         assert!(escape_free("t", "example : True := by native_decide").is_err());
         assert!(escape_free("t", "example : True := by decide +native").is_err());
+    }
+
+    #[test]
+    fn rejects_spaced_interpolated_string() {
+        for sample in [
+            r#"let x := s!"{sorry}""#,
+            r#"let x := s! "{sorry}""#,
+            "let x := s!\n\"{sorry}\"",
+            r#"let x := m! "{sorry}""#,
+            r#"let x := throwError "{sorry}""#,
+            r#"let x := logInfo "msg {unsafe}""#,
+            r#"let x := s!  "\n{let y := "}"; partial}""#,
+        ] {
+            assert!(escape_free("t", sample).is_err(), "{sample}");
+        }
+        assert!(escape_free("t", r#"def x := "plain sorry""#).is_ok());
+    }
+
+    #[test]
+    fn rejects_meta_commands() {
+        for sample in [
+            "#eval 1",
+            "# eval 1",
+            "#\n  eval 1",
+            "run_cmd pure ()",
+            r#"elab "cmd" : command => pure ()"#,
+            "elab_rules | `(command| cmd) => pure ()",
+            r#"macro "cmd" : term => `(0)"#,
+            "macro_rules | `(cmd) => `(0)",
+            r#"syntax "cmd" : term"#,
+            "initialize pure ()",
+            "builtin_initialize pure ()",
+        ] {
+            assert!(escape_free("t", sample).is_err(), "{sample}");
+        }
+        assert!(escape_free("t", "def evaluate := 1\ndef macro_name := 2").is_ok());
     }
 
     #[test]

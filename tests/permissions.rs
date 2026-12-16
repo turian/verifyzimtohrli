@@ -2,7 +2,7 @@
 //! never a release permissions decision.
 mod support;
 
-use flate2::{Compression, write::GzEncoder};
+use flate2::{Compression, GzBuilder, write::GzEncoder};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::io::{Cursor, Write};
@@ -44,6 +44,28 @@ fn crc32(bytes: &[u8]) -> u32 {
         }
     }
     !crc
+}
+
+fn find_zip_header(raw: &[u8], sig: &[u8; 4], name_offset: usize, name: &[u8]) -> usize {
+    let positions: Vec<_> = raw
+        .windows(name_offset + name.len())
+        .enumerate()
+        .filter_map(|(i, w)| (w.starts_with(sig) && &w[name_offset..] == name).then_some(i))
+        .collect();
+    assert_eq!(positions.len(), 1);
+    positions[0]
+}
+
+fn append_cd_extra(raw: &mut Vec<u8>, pos: usize, name_len: usize, field: &[u8]) {
+    let extra_len = u16::from_le_bytes(raw[pos + 30..pos + 32].try_into().unwrap()) as usize;
+    let new_extra_len = (extra_len + field.len()) as u16;
+    raw[pos + 30..pos + 32].copy_from_slice(&new_extra_len.to_le_bytes());
+    let eocd = raw.len() - 22;
+    assert_eq!(&raw[eocd..eocd + 4], b"PK\x05\x06");
+    let cd_size = u32::from_le_bytes(raw[eocd + 12..eocd + 16].try_into().unwrap());
+    raw[eocd + 12..eocd + 16].copy_from_slice(&(cd_size + field.len() as u32).to_le_bytes());
+    let insert = pos + 46 + name_len + extra_len;
+    raw.splice(insert..insert, field.iter().copied());
 }
 
 fn pack_archive(archive: &Path, fault: &str) {
@@ -139,15 +161,7 @@ fn pack_archive(archive: &Path, fault: &str) {
             }
             "unicode-path" => {
                 let target = format!("{prefix}LICENSE");
-                let positions: Vec<_> = raw
-                    .windows(46 + target.len())
-                    .enumerate()
-                    .filter_map(|(i, w)| {
-                        (w.starts_with(b"PK\x01\x02") && &w[46..] == target.as_bytes()).then_some(i)
-                    })
-                    .collect();
-                assert_eq!(positions.len(), 1);
-                let pos = positions[0];
+                let pos = find_zip_header(&raw, b"PK\x01\x02", 46, target.as_bytes());
                 raw[pos + 46 + target.len() - 1] = 0xff;
                 let cd_name = raw[pos + 46..pos + 46 + target.len()].to_vec();
                 let mut field = Vec::with_capacity(9 + target.len());
@@ -156,41 +170,83 @@ fn pack_archive(archive: &Path, fault: &str) {
                 field.push(1);
                 field.extend_from_slice(&crc32(&cd_name).to_le_bytes());
                 field.extend_from_slice(target.as_bytes());
+                append_cd_extra(&mut raw, pos, target.len(), &field);
+            }
+            "unicode-comment" => {
+                let target = format!("{prefix}LICENSE");
+                let pos = find_zip_header(&raw, b"PK\x01\x02", 46, target.as_bytes());
+                let note = b"note";
+                let mut field = Vec::with_capacity(9 + note.len());
+                field.extend_from_slice(&0x6375u16.to_le_bytes());
+                field.extend_from_slice(&((5 + note.len()) as u16).to_le_bytes());
+                field.push(1);
+                field.extend_from_slice(&crc32(b"").to_le_bytes());
+                field.extend_from_slice(note);
+                append_cd_extra(&mut raw, pos, target.len(), &field);
+            }
+            "extra-unknown" => {
+                let target = format!("{prefix}LICENSE");
+                let pos = find_zip_header(&raw, b"PK\x01\x02", 46, target.as_bytes());
+                append_cd_extra(&mut raw, pos, target.len(), &[0xef, 0xbe, 0x02, 0x00, 1, 2]);
+            }
+            "entry-comment" => {
+                let target = format!("{prefix}LICENSE");
+                let pos = find_zip_header(&raw, b"PK\x01\x02", 46, target.as_bytes());
+                let note = b"note";
                 let extra_len =
                     u16::from_le_bytes(raw[pos + 30..pos + 32].try_into().unwrap()) as usize;
-                let new_extra_len = (extra_len + field.len()) as u16;
-                raw[pos + 30..pos + 32].copy_from_slice(&new_extra_len.to_le_bytes());
+                let comment_len =
+                    u16::from_le_bytes(raw[pos + 32..pos + 34].try_into().unwrap()) as usize;
+                let new_comment_len = (comment_len + note.len()) as u16;
+                raw[pos + 32..pos + 34].copy_from_slice(&new_comment_len.to_le_bytes());
                 let eocd = raw.len() - 22;
                 assert_eq!(&raw[eocd..eocd + 4], b"PK\x05\x06");
                 let cd_size = u32::from_le_bytes(raw[eocd + 12..eocd + 16].try_into().unwrap());
                 raw[eocd + 12..eocd + 16]
-                    .copy_from_slice(&(cd_size + field.len() as u32).to_le_bytes());
-                let insert = pos + 46 + target.len() + extra_len;
-                raw.splice(insert..insert, field);
+                    .copy_from_slice(&(cd_size + note.len() as u32).to_le_bytes());
+                let insert = pos + 46 + target.len() + extra_len + comment_len;
+                raw.splice(insert..insert, note.iter().copied());
+            }
+            "archive-comment" => {
+                let eocd = raw.len() - 22;
+                assert_eq!(&raw[eocd..eocd + 4], b"PK\x05\x06");
+                let note = b"note";
+                raw[eocd + 20..eocd + 22].copy_from_slice(&(note.len() as u16).to_le_bytes());
+                raw.extend_from_slice(note);
             }
             "local-file" => {
                 let target = format!("{prefix}LICENSE");
-                let positions: Vec<_> = raw
-                    .windows(30 + target.len())
-                    .enumerate()
-                    .filter_map(|(i, w)| {
-                        (w.starts_with(b"PK\x03\x04") && &w[30..] == target.as_bytes()).then_some(i)
-                    })
-                    .collect();
-                assert_eq!(positions.len(), 1);
-                raw[positions[0] + 30] = b'X';
+                let pos = find_zip_header(&raw, b"PK\x03\x04", 30, target.as_bytes());
+                raw[pos + 30] = b'X';
+            }
+            "local-flags" => {
+                let target = format!("{prefix}LICENSE");
+                let pos = find_zip_header(&raw, b"PK\x03\x04", 30, target.as_bytes());
+                raw[pos + 6] ^= 0x02;
+            }
+            "local-method" => {
+                let target = format!("{prefix}LICENSE");
+                let pos = find_zip_header(&raw, b"PK\x03\x04", 30, target.as_bytes());
+                raw[pos + 8] ^= 0x08;
+            }
+            "local-crc" => {
+                let target = format!("{prefix}LICENSE");
+                let pos = find_zip_header(&raw, b"PK\x03\x04", 30, target.as_bytes());
+                raw[pos + 14] ^= 0x01;
+            }
+            "local-comp-size" => {
+                let target = format!("{prefix}LICENSE");
+                let pos = find_zip_header(&raw, b"PK\x03\x04", 30, target.as_bytes());
+                raw[pos + 18] ^= 0x01;
+            }
+            "local-uncomp-size" => {
+                let target = format!("{prefix}LICENSE");
+                let pos = find_zip_header(&raw, b"PK\x03\x04", 30, target.as_bytes());
+                raw[pos + 22] ^= 0x01;
             }
             "dos-dir" => {
                 let target = format!("{prefix}LICENSE");
-                let positions: Vec<_> = raw
-                    .windows(46 + target.len())
-                    .enumerate()
-                    .filter_map(|(i, w)| {
-                        (w.starts_with(b"PK\x01\x02") && &w[46..] == target.as_bytes()).then_some(i)
-                    })
-                    .collect();
-                assert_eq!(positions.len(), 1);
-                let pos = positions[0];
+                let pos = find_zip_header(&raw, b"PK\x01\x02", 46, target.as_bytes());
                 raw[pos + 38..pos + 42].copy_from_slice(&0x10u32.to_le_bytes());
             }
             "trailing-cd" => {
@@ -208,7 +264,7 @@ fn pack_archive(archive: &Path, fault: &str) {
         }
         raw
     } else {
-        let mut tar = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+        let mut tar = tar::Builder::new(Vec::new());
         for (name, mut data) in entries {
             let mut header = tar::Header::new_gnu();
             if name.ends_with('/') {
@@ -225,6 +281,9 @@ fn pack_archive(archive: &Path, fault: &str) {
                 header.set_path(&name).unwrap();
             }
             header.set_size(data.len() as u64);
+            if fault == "tar-header-padding" && name.ends_with("/LICENSE") {
+                header.as_mut_bytes()[511] = 1;
+            }
             header.set_cksum();
             tar.append(&header, data).unwrap();
         }
@@ -237,10 +296,29 @@ fn pack_archive(archive: &Path, fault: &str) {
             pax.set_cksum();
             tar.append(&pax, &payload[..]).unwrap();
         }
-        let mut gz = tar.into_inner().unwrap();
-        if fault == "trailing-tar" {
-            gz.write_all(&[1; 512]).unwrap();
+        let mut tar_bytes = tar.into_inner().unwrap();
+        if fault == "tar-padding" {
+            assert_ne!(license.len() % 512, 0);
+            assert_eq!(&tar_bytes[1024..1024 + license.len()], license);
+            assert_eq!(tar_bytes[1024 + license.len()], 0);
+            tar_bytes[1024 + license.len()] = 1;
         }
+        if fault == "trailing-tar" {
+            tar_bytes.extend_from_slice(&[1; 512]);
+        }
+        let mut gz = match fault {
+            "gzip-fextra" => GzBuilder::new()
+                .extra(b"meta".as_slice())
+                .write(Vec::new(), Compression::fast()),
+            "gzip-fcomment" => GzBuilder::new()
+                .comment(b"note".as_slice())
+                .write(Vec::new(), Compression::fast()),
+            "gzip-fname" => GzBuilder::new()
+                .filename(b"archive.tar".as_slice())
+                .write(Vec::new(), Compression::fast()),
+            _ => GzEncoder::new(Vec::new(), Compression::fast()),
+        };
+        gz.write_all(&tar_bytes).unwrap();
         let mut bytes = gz.finish().unwrap();
         if fault == "concat-gzip" {
             let mut extra = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
@@ -381,15 +459,29 @@ fn private_archives_require_unique_regular_members_and_reviewed_notice_bytes() {
             reject("nul", "invalid ZIP member");
             reject("non-utf8", "invalid ZIP member");
             reject("unicode-path", "invalid ZIP member");
+            reject("unicode-comment", "invalid ZIP member");
+            reject("extra-unknown", "invalid ZIP member");
+            reject("entry-comment", "invalid ZIP member");
             reject("local-file", "invalid ZIP member");
+            reject("local-flags", "invalid ZIP member");
+            reject("local-method", "invalid ZIP member");
+            reject("local-crc", "invalid ZIP member");
+            reject("local-comp-size", "invalid ZIP member");
+            reject("local-uncomp-size", "invalid ZIP member");
             reject("dos-dir", "invalid ZIP member");
             reject("prefix", "invalid ZIP archive");
             reject("shifted-prefix", "invalid ZIP archive");
+            reject("archive-comment", "invalid ZIP archive");
             reject("trailing-cd", "invalid ZIP archive");
             reject("local-dir", "invalid ZIP directory");
         } else {
             reject("concat-gzip", "trailing tar data");
             reject("trailing-tar", "trailing tar data");
+            reject("tar-padding", "trailing tar data");
+            reject("tar-header-padding", "invalid tar member");
+            reject("gzip-fextra", "invalid gzip header");
+            reject("gzip-fcomment", "invalid gzip header");
+            reject("gzip-fname", "invalid gzip header");
             reject("orphan-pax", "unreadable archive or inventory");
         }
     }

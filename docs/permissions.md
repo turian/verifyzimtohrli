@@ -107,18 +107,25 @@ In the Rust archive reader we check the distribution name and both pins before r
 members. We reject duplicate or unsafe paths, links and unlisted files.
 We accept empty directory entries only for parents of reviewed files.
 For a wheel we read the stored central and local ZIP headers directly from the
-archive bytes. We reject non-UTF-8 raw names, NUL bytes, Info-ZIP Unicode Path
-extra fields (`0x7075`), local-to-central name mismatches and non-directory
-entries carrying the DOS directory attribute (`0x10`) (`BLOCKED invalid ZIP member`,
-or `BLOCKED invalid ZIP directory` for a directory header mismatch). We also
-require zero archive offset, no data-descriptor flag, contiguous local entry
-spans covering `[0, central_directory_start)` without gaps or prefix bytes, and
-central directory headers terminating directly at the end-of-central-directory
-record (or ZIP64 end record, locator and EOCD) with no trailing bytes
-(`BLOCKED invalid ZIP archive`). For an sdist we decompress all concatenated
-gzip members and reject any nonzero bytes after the last parsed tar entry
-(`BLOCKED trailing tar data`). We copy only listed regular files into a fresh
-private directory.
+archive bytes. We reject non-UTF-8 raw names, NUL bytes, nonzero per-entry
+comments, extra fields outside the allowlist (`0x0001`, `0x5455`, `0x7875`,
+rejecting `0x7075`, `0x6375` and unknown IDs), local-to-central mismatches in
+name, flags, compression method, CRC-32, compressed size or uncompressed size,
+and non-directory entries carrying the DOS directory attribute (`0x10`)
+(`BLOCKED invalid ZIP member`, or `BLOCKED invalid ZIP directory` for a
+directory name mismatch). We also require zero archive offset, an empty
+archive comment, no encryption or data-descriptor flags (`0x0001`, `0x0008`),
+contiguous local entry spans covering `[0, central_directory_start)` without
+gaps or prefix bytes, and central directory headers terminating directly at
+the end-of-central-directory record (or standard 44-byte ZIP64 end record,
+locator and EOCD) with no trailing bytes (`BLOCKED invalid ZIP archive`).
+For an sdist we require a single gzip member with zero header flags (rejecting
+`FTEXT`, `FHCRC`, `FEXTRA`, `FNAME`, `FCOMMENT` and reserved flag bits with
+`BLOCKED invalid gzip header`), zero unused tar header regions (`157..257` and
+`500..512`, `BLOCKED invalid tar member`), zero 512-byte entry padding bytes,
+zero trailing tar bytes after the last parsed entry and no trailing bytes or
+concatenated gzip members after the gzip stream (`BLOCKED trailing tar data`).
+We copy only listed regular files into a fresh private directory.
 
 The [Rust `bundle` check](../src/holdout.rs) then verifies the inventory
 pin, destination, file kinds, completeness and uncompressed file hashes,
@@ -129,12 +136,15 @@ rejects an extra file. A missing or changed notice fails the inventory check.
 In the [controls](../tests/permissions.rs) we first reject damaged bytes
 against the original archive digest. We then pin those same bytes to
 exercise the parser. For wheels we also test NUL bytes in filenames, non-UTF-8
-raw names, Info-ZIP Unicode Path (`0x7075`) name overrides, local-only name
-changes on both files and directories, the DOS directory attribute on a
-regular file, raw and offset-shifted prefix bytes before the first local
-header, and unindexed bytes after the central directory. For sdists we test
-concatenated gzip members, nonzero bytes after the tar end blocks and an
-orphaned PAX header (which `tar` rejects as unreadable). We require the
-predicted rejection and replay the original bytes after each control. These
-small archives use suite notices as test data. Release inventories still
-require review.
+raw names, disallowed extra fields (`0x7075`, `0x6375` and an unknown ID),
+nonzero archive and entry comments, local-to-central mismatches (file and
+directory names, flags, compression method, CRC-32, compressed size and
+uncompressed size), the DOS directory attribute on a regular file, raw and
+offset-shifted prefix bytes before the first local header, and unindexed bytes
+after the central directory. For sdists we test concatenated gzip members,
+nonzero gzip header flags (`FEXTRA`, `FCOMMENT`, `FNAME`), nonzero tar header
+and data-block padding, nonzero bytes after the tar end blocks and an orphaned
+PAX header (which `tar` rejects as unreadable). We require the predicted
+rejection and replay the original bytes after each control. These small
+archives use suite notices as test data. Release inventories still require
+review.
