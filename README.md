@@ -77,9 +77,9 @@ aligns the recordings and check the tests used to validate it.
   one Google CPU worker took 0.254 s and our L4 took 0.967 s. Four CPU
   workers also beat the L4 at 14 and 16 pairs. The L4 was faster at 32.
 
-**Open work.** Before [0.9.0](https://github.com/turian/verifyzimtohrli/issues/9)
-we are investigating the [CPU alignment discrepancy](#one-float32-step-can-change-the-alignment)
-and checking [ODAQ compatibility](docs/odaq.md). We also plan to formalize the
+**Release evidence.** We track the [0.9.0 wheel](https://github.com/turian/verifyzimtohrli/issues/9),
+including [alignment](#one-float32-step-can-change-the-alignment) and
+[ODAQ compatibility](docs/odaq.md). We plan to formalize the
 [analytical counterexample](https://github.com/turian/verifyzimtohrli/issues/215)
 in Lean.
 
@@ -306,7 +306,7 @@ remain open.
 | Earlier synthetic CUDA check | On one NVIDIA L4, float32, all 28 synthetic channel paths matched CPU and 18 raw distances differed, with a maximum difference of 2.98023 × 10⁻⁷ (rounded). [CUDA 13.0 and Torch 2.14.1 receipt](https://github.com/turian/torchzimtohrli/issues/22#issuecomment-7727599518) | These controls contribute zero real benchmark pairs. |
 | Development Torch backward on CPU and L4 | A 96-sample directional derivative agreed with finite differences on both devices. Both 1,137-sample directions remained unresolved on each. [Case, environment and step results](https://github.com/turian/torchzimtohrli/issues/8#issuecomment-7730292674) | The verifier’s [gradient reader](docs/gradient.md) still needs independently exported wheel operands. Training utility is unmeasured. |
 | Rust and Lean | We compared complete routes on 689 grids and checked one extracted Rust alignment step against its Lean specification. [Grid replay](https://github.com/turian/verifyzimtohrli/issues/10#issuecomment-7729415397) · [Pinned extraction run](https://github.com/turian/verifyzimtohrli/actions/runs/49514288474) | The proof covers the step under its ordering assumptions. Floating-point front ends and framework gradients remain outside it. |
-| Exact release wheel, CPU and CUDA | The [development archive check](https://github.com/turian/verifyzimtohrli/actions/runs/49507475923) accepts matching bytes and rejects a swapped archive. | Full ODAQ replay and short-window gradient regression checks on the retained wheel remain unmeasured. [Release runbook](docs/release.md) · [V20 criteria](https://github.com/turian/verifyzimtohrli/issues/9) |
+| Exact release wheel, CPU and CUDA | The [development archive check](https://github.com/turian/verifyzimtohrli/actions/runs/49507475923) accepts matching bytes and rejects a swapped archive. | We report full ODAQ and short-window gradient results separately for each tested wheel. [Release runbook](docs/release.md) · [Qualification record](https://github.com/turian/verifyzimtohrli/issues/9) |
 
 For speed comparisons, see the
 [Torch timings](https://github.com/turian/torchzimtohrli#how-fast-is-scoring)
@@ -407,8 +407,8 @@ from the clean checkout used in the study.
 @software{turian_verifyzimtohrli,
   author = {Turian, Joseph},
   title = {{verifyzimtohrli}},
-  version = {0.9.0-dev.0},
-  note = {Development snapshot},
+  version = {0.9.0},
+  year = {2026},
   url = {https://github.com/turian/verifyzimtohrli}
 }
 ```

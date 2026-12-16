@@ -1,4 +1,9 @@
 name = "verifyzimtohrli"
+version = "0.9.0"
+description = "Lean proofs about Zimtohrli alignment, channel aggregation and score properties"
+keywords = ["software-verification", "audio", "zimtohrli"]
+license = "Apache-2.0"
+licenseFiles = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 defaultTargets = ["VerifyZimtohrli", "PaperChannels"]
 
 [[lean_lib]]
