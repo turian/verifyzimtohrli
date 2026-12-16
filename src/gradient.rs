@@ -265,14 +265,14 @@ pub fn probe(
         .any(|d| !original.stable_with(&d.minus) || !original.stable_with(&d.plus))
     {
         Verdict::BranchUnstable
-    } else if (fine[0].slope - fine[1].slope).abs() > fine[0].budget + fine[1].budget
-        || gap.abs() > gap_budget
-        || (require_signal && fine.iter().any(|d| d.slope.abs() <= 4.0 * d.budget))
+    } else if !((fine[0].slope - fine[1].slope).abs() <= fine[0].budget + fine[1].budget)
+        || !(gap.abs() <= gap_budget)
+        || (require_signal && fine.iter().any(|d| !(d.slope.abs() > 4.0 * d.budget)))
     {
         Verdict::Unresolved
     } else if fine
         .iter()
-        .any(|d| (d.projection - d.slope).abs() > d.budget)
+        .any(|d| !((d.projection - d.slope).abs() <= d.budget))
     {
         Verdict::Mismatch
     } else {
