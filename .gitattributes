@@ -1,2 +1,5 @@
 fixtures/installed-tie.jsonl -text
 fixtures/synthetic/v1.json -text
+# Git archives contain the policy once. Checkouts keep both editor symlinks.
+/.cursorrules export-ignore
+/CLAUDE.md export-ignore
