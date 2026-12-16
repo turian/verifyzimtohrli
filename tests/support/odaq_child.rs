@@ -6,6 +6,24 @@ fn main() {
     let name = Path::new(&args[0]).file_name().unwrap().to_str().unwrap();
     let fault = env::var("FAULT").unwrap();
     match name {
+        "id" => return println!("1000"),
+        "uv" => return println!("."),
+        "docker" if args.iter().any(|s| s == "/usr/bin/head") => {
+            if let Some(file) = args.last().unwrap().strip_prefix("/input/")
+                && Path::new("blind-input").join(file).is_file()
+            {
+                return print!("x");
+            }
+            eprintln!("unavailable");
+            process::exit(1);
+        }
+        "docker" => {
+            assert!(args.iter().any(|s| s == "/output/torch.pending"));
+            for name in ["torch.pending", "torch.pending.calls.json", "torch.pending.installed.json"] {
+                fs::copy(Path::new("observer").join(name), Path::new("blind-output").join(name)).unwrap();
+            }
+            return;
+        }
         "ffmpeg" if args[1] == "-version" => {
             println!("ffmpeg version control");
             for lib in ["libavcodec", "libavformat", "libavutil", "libswresample"] {

@@ -106,6 +106,29 @@ jobs:
           mv "$RUNNER_TEMP/zimt/fixtures.json" "$RUNNER_TEMP/zimt/first.json"
           python3 -I adapters/reference/stage.py "$RUNNER_TEMP/zimt" --replay --fixtures "$RUNNER_TEMP/inputs"
           target/debug/native_repeat "$RUNNER_TEMP/zimt" "$RUNNER_TEMP/inputs"
+      - name: Stage both original archives on this worker only
+        if: inputs.full_odaq || inputs.google_variation
+        run: |
+          umask 077
+          cd "$RUNNER_TEMP"
+          curl --proto '=https' -fsSL -o ODAQ.zip https://zenodo.org/api/records/10405774/files/ODAQ.zip/content
+          curl --proto '=https' -fsSL -o BSU.zip https://zenodo.org/api/records/13377284/files/ODAQ_v1_BSU.zip/content
+          # Decoder and archive errors can contain private member names.
+          exec >stage.stdout 2>stage.stderr
+          importer="$GITHUB_WORKSPACE/adapters/odaq/stage.py"
+          python3 -I "$importer" --decoder-pin > decoder.sha256
+          python3 -I "$importer" ODAQ.zip BSU.zip odaq --decoder-sha256 "$(cat decoder.sha256)" > manifest.sha256
+          python3 -I "$importer" --verify-receipt odaq --decoder-sha256 "$(cat decoder.sha256)" --manifest-sha256 "$(cat manifest.sha256)"
+      - name: Validate and bind the full Google study before preparing the candidate
+        id: native_study
+        if: inputs.full_odaq || inputs.google_variation
+        run: |
+          umask 077
+          exec 2>"$RUNNER_TEMP/google.stderr"
+          pin=$(cat "$RUNNER_TEMP/manifest.sha256")
+          python3 -I adapters/reference/stage.py "$RUNNER_TEMP/zimt" --replay --odaq "$RUNNER_TEMP/odaq" --manifest-sha256 "$pin" >> "$RUNNER_TEMP/native-study.stdout"
+          target/debug/odaq "$RUNNER_TEMP/odaq/manifest.json" "$pin" "$RUNNER_TEMP/zimt/odaq.json" > "$RUNNER_TEMP/google-summary.json"
+          target/debug/native_prediction seal >> "$GITHUB_OUTPUT"
       - name: Prepare the pinned Torch checkout
         if: inputs.full_odaq || inputs.torch_controls
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -130,27 +153,6 @@ jobs:
       - name: Recount the permuted batches against the scalar and native controls
         if: inputs.full_odaq || inputs.torch_controls
         run: target/debug/controls "$RUNNER_TEMP/zimt/fixtures.json" "$RUNNER_TEMP/zimt/repeat.json" "$RUNNER_TEMP/candidate-controls-first.json" "$RUNNER_TEMP/candidate-controls-batched.json"
-      - name: Stage both original archives on this worker only
-        if: inputs.full_odaq || inputs.google_variation
-        run: |
-          umask 077
-          cd "$RUNNER_TEMP"
-          curl --proto '=https' -fsSL -o ODAQ.zip https://zenodo.org/api/records/10405774/files/ODAQ.zip/content
-          curl --proto '=https' -fsSL -o BSU.zip https://zenodo.org/api/records/13377284/files/ODAQ_v1_BSU.zip/content
-          # Decoder and archive errors can contain private member names.
-          exec >stage.stdout 2>stage.stderr
-          importer="$GITHUB_WORKSPACE/adapters/odaq/stage.py"
-          python3 -I "$importer" --decoder-pin > decoder.sha256
-          python3 -I "$importer" ODAQ.zip BSU.zip odaq --decoder-sha256 "$(cat decoder.sha256)" > manifest.sha256
-          python3 -I "$importer" --verify-receipt odaq --decoder-sha256 "$(cat decoder.sha256)" --manifest-sha256 "$(cat manifest.sha256)"
-      - name: Check all full-length Google observations
-        if: inputs.full_odaq || inputs.google_variation
-        run: |
-          umask 077
-          exec 2>"$RUNNER_TEMP/google.stderr"
-          pin=$(cat "$RUNNER_TEMP/manifest.sha256")
-          python3 -I adapters/reference/stage.py "$RUNNER_TEMP/zimt" --replay --odaq "$RUNNER_TEMP/odaq" --manifest-sha256 "$pin" >> "$RUNNER_TEMP/native-study.stdout"
-          target/debug/odaq "$RUNNER_TEMP/odaq/manifest.json" "$pin" "$RUNNER_TEMP/zimt/odaq.json" > "$RUNNER_TEMP/google-summary.json"
       - name: Repeat the sealed reference and change only the static vector target
         if: inputs.google_variation
         run: |
@@ -164,15 +166,21 @@ jobs:
           echo "Identical Google SSE2 replay on 210 stereo trials"
           target/debug/reference_ssse3 "$stage" "$RUNNER_TEMP/odaq" "$pin" "$RUNNER_TEMP/ssse3.json" > "$RUNNER_TEMP/variation.stdout"
           target/debug/odaq variation "$RUNNER_TEMP/odaq/manifest.json" "$pin" "$stage/odaq.json" "$RUNNER_TEMP/ssse3.json"
-      - name: Check the same full trials on CPU and cross-check both rank statistics
+      - name: Check the native receipt around the CPU replay and cross-check ranks
         if: inputs.full_odaq
         env:
+          NATIVE_SHA256: ${{ steps.native_study.outputs.sha256 }}
           OMP_NUM_THREADS: "1"
           MKL_NUM_THREADS: "1"
         run: |
           umask 077
-          target/debug/check_adapters torch
+          target/debug/native_prediction check "$NATIVE_SHA256"
+          target/debug/check_adapters torch > "$RUNNER_TEMP/diagnostic-comparison.json"
+          target/debug/native_prediction compare "$NATIVE_SHA256" > "$RUNNER_TEMP/bound-comparison.json"
+          cmp -s "$RUNNER_TEMP/diagnostic-comparison.json" "$RUNNER_TEMP/bound-comparison.json"
           target/debug/check_adapters crosscheck
+          echo "Google SSE2 receipt $NATIVE_SHA256 verified. Development comparison only, qualification UNMEASURED."
+          cat "$RUNNER_TEMP/bound-comparison.json"
       - name: Compare isolated CPU resonator controls with the native trace
         if: inputs.full_odaq || inputs.torch_controls
         run: target/debug/run_controls resonator

@@ -97,7 +97,7 @@ fn silent(cmd: &mut Command, root: &Path) -> Result {
 // The producer's inventory reader requires a trial/file ID, 42 votes and a
 // valid MOS. Assign opaque IDs and constant placeholders. Never serialize the
 // source objects (which can contain additional private fields).
-fn inputs(root: &Path, pin: &str) -> Result<(Manifest, String)> {
+fn inputs(root: &Path, pin: &str) -> Result<String> {
     let stage = root.join("odaq");
     let raw = fs::read(stage.join("manifest.json"))?;
     if format!("{:x}", Sha256::digest(&raw)) != pin {
@@ -139,7 +139,7 @@ fn inputs(root: &Path, pin: &str) -> Result<(Manifest, String)> {
         "version": study.version, "sample_rate": study.sample_rate, "pairs": rows
     }))?;
     private(&dir.join("manifest.json"))?.write_all(&raw)?;
-    Ok((study, format!("{:x}", Sha256::digest(raw))))
+    Ok(format!("{:x}", Sha256::digest(raw)))
 }
 
 // Use the same pinned image and device selection as run_controls, without
@@ -255,7 +255,7 @@ fn predict(root: &Path, wheel: &str, device: &str, blind_pin: &str) -> Result {
     if !readable(&mut container(), Path::new("/input/manifest.json"))? {
         return Err("ODAQ input unavailable".into());
     }
-    println!("ODAQ {device} file access controls passed. Network disabled separately.");
+    eprintln!("ODAQ {device} file access controls passed. Network disabled separately.");
     silent(
         container()
             .arg(venv.join("bin/python"))
@@ -282,55 +282,14 @@ fn freeze(root: &Path, output: &Path) -> Result {
     Ok(())
 }
 
-// Validate installed-odaq-v1 against the exact *blind* bytes. Passing
-// --installed for the joined file would falsely attribute the original IDs,
-// manifest pin and reserialization to the observer. Keep both files private.
-fn join(
-    root: &Path,
-    study: &Manifest,
-    pin: &str,
-    blind_pin: &str,
-    wheel: &str,
-    device: &str,
-) -> Result {
-    let pending = root.join("torch.pending");
-    let calls = root.join("torch.pending.calls.json");
-    let receipt = root.join("torch.pending.installed.json");
-    let blind = root.join("blind-input");
-    if digest(&blind.join("manifest.json"))? != blind_pin {
-        return Err("changed blind manifest".into());
-    }
-    odaq_calls::check(&blind, &pending, &calls)?;
-    let raw = fs::read(&pending)?;
-    let mut scores: Value = serde_json::from_slice(&raw)?;
-    let installed: Value = serde_json::from_slice(&fs::read(&receipt)?)?;
-    if wheel.len() != 64
-        || !wheel.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-        || !matches!(device, "cpu" | "cuda")
-        || scores["device"] != device
-        || installed != json!({
-            "schema":"installed-odaq-v1", "qualification":"UNMEASURED",
-            "manifest_sha256":blind_pin, "wheel_sha256":wheel, "device":device,
-            "channels":420, "predictions_sha256":format!("{:x}", Sha256::digest(&raw))
-        })
-    {
-        return Err("installed blind replay mismatch".into());
-    }
-
-    // The reader checked every opaque ID in order. Restore only identity
-    // fields, then recheck every channel bit and call against the real study.
-    scores["manifest_sha256"] = json!(pin);
-    for (i, pair) in study.pairs.iter().enumerate() {
-        scores["rows"][i]["id"] = json!(pair.id);
-    }
+fn join(root: &Path, pin: &str, blind_pin: &str, wheel: &str, device: &str) -> Result {
+    let (bytes, record) = odaq_calls::restore(root, pin, blind_pin, wheel, device)?;
     let joined = root.join("torch.joined");
-    serde_json::to_writer(private(&joined)?, &scores)?;
-    odaq_calls::check(&root.join("odaq"), &joined, &calls)?;
-    serde_json::to_writer(private(&root.join("torch-join.json"))?, &json!({
-        "schema": "blind-odaq-join-v1", "manifest_sha256": pin,
-        "blind_manifest_sha256": blind_pin, "installed_sha256": digest(&receipt)?,
-        "calls_sha256": digest(&calls)?, "joined_sha256": digest(&joined)?
-    }))?;
+    private(&joined)?.write_all(&bytes)?;
+    if fs::read(&joined)? != bytes {
+        return Err("changed joined predictions".into());
+    }
+    private(&root.join("torch-join.json"))?.write_all(&record)?;
     fs::hard_link(joined, root.join("torch.json"))?;
     Ok(())
 }
@@ -340,9 +299,9 @@ fn torch(root: &Path, device: &str) -> Result {
     let pin = pin.trim_end_matches('\n');
     let archive: Value = serde_json::from_slice(&fs::read(root.join("match.json"))?)?;
     let wheel = archive["wheel_sha256"].as_str().ok_or("missing wheel digest")?;
-    let (study, blind_pin) = inputs(root, pin)?;
+    let blind_pin = inputs(root, pin)?;
     predict(root, wheel, device, &blind_pin)?;
-    join(root, &study, pin, &blind_pin, wheel, device)?;
+    join(root, pin, &blind_pin, wheel, device)?;
     let manifest = root.join("odaq/manifest.json");
     let score = root.join("torch.json");
     checked(
@@ -465,7 +424,7 @@ mod tests {
             }))?)?;
             let pin = digest(&manifest)?;
             assert!(inputs(root, "wrong").is_err());
-            let (study, blind_pin) = inputs(root, &pin)?;
+            let blind_pin = inputs(root, &pin)?;
             let blind = root.join("blind-input");
             assert_eq!(fs::read_dir(&blind)?.count(), 2);
             let raw = fs::read_to_string(blind.join("manifest.json"))?;
@@ -494,7 +453,7 @@ mod tests {
                 "manifest_sha256":blind_pin, "wheel_sha256":wheel, "device":device,
                 "channels":420, "predictions_sha256":digest(&pending)?
             });
-            let check = || join(root, &study, &pin, &blind_pin, &wheel, device);
+            let check = || join(root, &pin, &blind_pin, &wheel, device);
             assert!(check().is_err());
             fs::write(&receipt, installed.to_string())?;
             fs::write(&pending, format!("{scores}\n"))?;
