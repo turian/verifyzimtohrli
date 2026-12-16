@@ -188,6 +188,48 @@ fn waveform_triangles() {
     assert!(a > 0.0 && b > 0.0 && c > 2.0 * (a + b));
 }
 
+// https://github.com/turian/verifyzimtohrli/issues/239
+#[test]
+#[ignore = "requires the staged Google scorer in the native reference job"]
+fn adjacent_peaks_fail_zero_substitution() {
+    let mut a = vec![0.0; 13004];
+    a[7927] = 1.0;
+    for i in [9055, 9619, 10183, 13003] {
+        a[i] = 0.25;
+    }
+    let mut b = vec![0.0; a.len()];
+    b[1128] = 2.0_f32.powi(-21);
+    b[7927] = 1.0_f32.next_down();
+    let mut c = b.clone();
+    c[7927] = 1.0;
+    let waves = [a, b, c].map(|x| Array::waveform(1, &x).unwrap());
+    let d = observe("adjacent-peaks", &waves);
+    println!("adjacent peak distances {d:?}");
+    // A pseudometric must allow either member of a zero pair in either role.
+    assert_eq!(d[1][2], 0.0);
+    assert_eq!(d[2][1], 0.0);
+    assert!(triangle_excess(d[0][2], d[2][1], d[0][1]) > MARGIN);
+    assert!(triangle_excess(d[1][2], d[2][0], d[1][0]) > MARGIN);
+}
+
+#[test]
+#[ignore = "requires the staged Google scorer in the native reference job"]
+fn common_zero_padding_changes_a_mutual_zero() {
+    let x = [3158.0 / 32768.0, 27247.0 / 32768.0, 0.0];
+    for n in [2, 3] {
+        let waves = [&x[..n], &[0.0; 3][..n]].map(|v| Array::waveform(1, v).unwrap());
+        let d = observe(&format!("common-padding-{n}"), &waves);
+        println!("{n} samples {d:?}");
+        for score in [d[0][1], d[1][0]] {
+            if n == 2 {
+                assert_eq!(score, 0.0);
+            } else {
+                assert!(score > MARGIN);
+            }
+        }
+    }
+}
+
 // https://github.com/turian/verifyzimtohrli/issues/220
 #[test]
 #[ignore = "requires the staged Google scorer in the native reference job"]
