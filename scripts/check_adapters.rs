@@ -1,15 +1,18 @@
-//! Hosted checks for the Python adapters and installed CPU wheel.
+//! Hosted adapter checks and blind installed ODAQ replay on CPU or CUDA.
 #[path = "../adapters/odaq/crosscheck.rs"]
 mod crosscheck;
 mod odaq_calls;
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs::{self, File};
-use std::os::unix::fs::OpenOptionsExt;
+use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, ExitCode, Stdio};
+use verifyzimtohrli::odaq::{Manifest, validate_manifest};
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -91,61 +94,257 @@ fn silent(cmd: &mut Command, root: &Path) -> Result {
     Ok(())
 }
 
-fn torch(root: &Path) -> Result {
+// The producer's inventory reader requires a trial/file ID, 42 votes and a
+// valid MOS. Assign opaque IDs and constant placeholders. Never serialize the
+// source objects (which can contain additional private fields).
+fn inputs(root: &Path, pin: &str) -> Result<(Manifest, String)> {
+    let stage = root.join("odaq");
+    let raw = fs::read(stage.join("manifest.json"))?;
+    if format!("{:x}", Sha256::digest(&raw)) != pin {
+        return Err("wrong ODAQ manifest pin".into());
+    }
+    let study: Manifest = serde_json::from_slice(&raw)?;
+    validate_manifest(&study).map_err(|_| "invalid ODAQ manifest")?;
+    let dir = root.join("blind-input");
+    fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    let mut trials = HashMap::new();
+    let mut copied = HashSet::new();
+    let mut rows = Vec::new();
+    for (i, pair) in study.pairs.iter().enumerate() {
+        let (trial, _) = pair.id.split_once('/').ok_or("invalid trial")?;
+        let next = trials.len();
+        let group = trials.entry(trial).or_insert(next);
+        rows.push(json!({
+            "id": format!("trial{group}/row{i}.wav"),
+            "reference_sha256": pair.reference_sha256, "estimate_sha256": pair.estimate_sha256,
+            "channels": pair.channels, "samples_per_channel": pair.samples_per_channel,
+            "ratings": 42, "mos": 0
+        }));
+        for hash in [&pair.reference_sha256, &pair.estimate_sha256] {
+            if copied.insert(hash) {
+                let name = format!("{hash}.f32le");
+                let source = stage.join(&name);
+                if !fs::symlink_metadata(&source)?.is_file() {
+                    return Err("expected regular ODAQ PCM".into());
+                }
+                let pcm = fs::read(source)?;
+                if format!("{:x}", Sha256::digest(&pcm)) != *hash {
+                    return Err("wrong ODAQ PCM digest".into());
+                }
+                private(&dir.join(name))?.write_all(&pcm)?;
+            }
+        }
+    }
+    let raw = serde_json::to_vec(&json!({
+        "version": study.version, "sample_rate": study.sample_rate, "pairs": rows
+    }))?;
+    private(&dir.join("manifest.json"))?.write_all(&raw)?;
+    Ok((study, format!("{:x}", Sha256::digest(raw))))
+}
+
+// Use the same pinned image and device selection as run_controls, without
+// the diagnostic native answers or traces. The launcher checks the absolute
+// venv and wheel origins. Mount only the selected interpreter and venv parts.
+struct Sandbox {
+    image: String,
+    user: String,
+    runtime: PathBuf,
+    workspace: PathBuf,
+}
+
+impl Sandbox {
+    fn new(venv: &Path) -> Result<Self> {
+        let pins: Value = serde_json::from_str(include_str!("../adapters/reference/pins.json"))?;
+        let image = pins["image"].as_str().ok_or("missing image")?;
+        let uid = text(Command::new("id").arg("-u"))?;
+        let gid = text(Command::new("id").arg("-g"))?;
+        let managed = PathBuf::from(text(Command::new("uv").args(["python", "dir", "--offline"]))?)
+            .canonicalize()?;
+        let python = venv.join("bin/python").canonicalize()?;
+        let runtime = python.parent().and_then(Path::parent).ok_or("Python home")?;
+        if uid == "0" || runtime.parent() != Some(managed.as_path()) || !image.contains("@sha256:") {
+            return Err("expected non-root worker, managed Python and pinned image".into());
+        }
+        Ok(Self {
+            image: image.into(),
+            user: format!("{uid}:{gid}"),
+            runtime: runtime.into(),
+            workspace: env::current_dir()?,
+        })
+    }
+
+    fn container(&self, root: &Path, wheel: &str, device: &str) -> Command {
+        let venv = root.join("candidate-wheel");
+        let mut docker = Command::new("docker");
+        docker.args([
+            "run", "--rm", "--pull=never", "--network=none", "--read-only",
+            "--log-driver=none", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+            "--user", &self.user, "--tmpfs", "/tmp:rw,nodev,nosuid,mode=1777",
+            "--workdir", "/tmp", "-e", "HOME=/tmp", "-e", "OMP_NUM_THREADS=1",
+            "-e", "MKL_NUM_THREADS=1", "-e", "ZIMT_OBSERVE_CALLS=1",
+            "-e", &format!("VIRTUAL_ENV={}", venv.display()),
+            "-e", &format!("ZIMT_WHEEL_SHA256={wheel}"),
+            "-e", &format!("ZIMT_ODAQ_DEVICE={device}"),
+        ]);
+        if device == "cuda" {
+            docker.args(["--gpus", "device=0"]);
+        }
+        let mut readonly = |src: &Path, dst: &Path| {
+            docker.arg("--mount").arg(format!(
+                "type=bind,src={},dst={},readonly", src.display(), dst.display()
+            ));
+        };
+        readonly(&self.runtime, &self.runtime);
+        for name in [
+            "bin", "pyvenv.cfg", "lib/python3.13/site-packages",
+            "torchzimtohrli-0.9.0-py3-none-any.whl", "verify-wheel.py", "odaq_device.py",
+        ] {
+            let path = venv.join(name);
+            readonly(&path, &path);
+        }
+        readonly(&self.workspace.join("candidate/benchmarks/odaq.py"), Path::new("/odaq.py"));
+        readonly(&root.join("blind-input"), Path::new("/input"));
+        docker.arg("--mount").arg(format!(
+            "type=bind,src={},dst=/output", root.join("blind-output").display()
+        ));
+        docker.arg(&self.image);
+        docker
+    }
+}
+
+// Probe actual reads with the same sandbox, uid and mounts as the scorer.
+// A missing command, Docker failure or signal is not a denied read.
+fn readable(cmd: &mut Command, path: &Path) -> Result<bool> {
+    let result = cmd.args(["/usr/bin/head", "-c", "1"]).arg(path).output()?;
+    match (result.status.code(), result.stdout.len()) {
+        (Some(0), 1) => Ok(true),
+        (Some(1), 0) if !result.stderr.is_empty() => Ok(false),
+        _ => Err("invalid ODAQ read probe".into()),
+    }
+}
+
+fn predict(root: &Path, wheel: &str, device: &str, blind_pin: &str) -> Result {
+    let venv = root.join("candidate-wheel");
+    let sandbox = Sandbox::new(&venv)?;
+    let container = || sandbox.container(root, wheel, device);
+    let output = root.join("blind-output");
+    fs::DirBuilder::new().mode(0o700).create(&output)?;
+    let canary = root.join("odaq-canary");
+    private(&canary)?.write_all(b"withheld")?;
+    let visible = root.join("blind-input/canary");
+    fs::copy(&canary, &visible)?;
+    if !readable(&mut container(), Path::new("/input/canary"))? {
+        return Err("ODAQ canary positive control failed".into());
+    }
+    fs::remove_file(visible)?;
+    for path in [
+        canary,
+        root.join("odaq/manifest.json"),
+        root.join("zimt/odaq.json"),
+        root.join("zimt/fixtures.json"),
+        sandbox.workspace.join("fixtures/comparison/policy.json"),
+        "/input/canary".into(),
+        "/input/decoder.json".into(),
+        "/native.json".into(),
+        "/stage/v07-v08.json".into(),
+    ] {
+        if readable(&mut container(), &path)? {
+            return Err("withheld ODAQ file readable".into());
+        }
+    }
+    if !readable(&mut container(), Path::new("/input/manifest.json"))? {
+        return Err("ODAQ input unavailable".into());
+    }
+    println!("ODAQ {device} file access controls passed. Network disabled separately.");
+    silent(
+        container()
+            .arg(venv.join("bin/python"))
+            .arg("-IB")
+            .arg(venv.join("verify-wheel.py"))
+            .args(["/odaq.py", "/input", blind_pin, "/output/torch.pending", "--device", device]),
+        root,
+    )?;
+
+    freeze(root, &output)
+}
+
+// Docker has exited. Never let a container-created path or link become
+// the verifier's evidence. Freeze all three streams before comparison.
+fn freeze(root: &Path, output: &Path) -> Result {
+    for name in ["torch.pending", "torch.pending.calls.json", "torch.pending.installed.json"] {
+        let source = output.join(name);
+        let info = fs::symlink_metadata(&source)?;
+        if !info.is_file() || info.len() > 1_048_576 {
+            return Err("invalid ODAQ output file".into());
+        }
+        private(&root.join(name))?.write_all(&fs::read(source)?)?;
+    }
+    Ok(())
+}
+
+// Validate installed-odaq-v1 against the exact *blind* bytes. Passing
+// --installed for the joined file would falsely attribute the original IDs,
+// manifest pin and reserialization to the observer. Keep both files private.
+fn join(
+    root: &Path,
+    study: &Manifest,
+    pin: &str,
+    blind_pin: &str,
+    wheel: &str,
+    device: &str,
+) -> Result {
+    let pending = root.join("torch.pending");
+    let calls = root.join("torch.pending.calls.json");
+    let receipt = root.join("torch.pending.installed.json");
+    let blind = root.join("blind-input");
+    if digest(&blind.join("manifest.json"))? != blind_pin {
+        return Err("changed blind manifest".into());
+    }
+    odaq_calls::check(&blind, &pending, &calls)?;
+    let raw = fs::read(&pending)?;
+    let mut scores: Value = serde_json::from_slice(&raw)?;
+    let installed: Value = serde_json::from_slice(&fs::read(&receipt)?)?;
+    if wheel.len() != 64
+        || !wheel.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        || !matches!(device, "cpu" | "cuda")
+        || scores["device"] != device
+        || installed != json!({
+            "schema":"installed-odaq-v1", "qualification":"UNMEASURED",
+            "manifest_sha256":blind_pin, "wheel_sha256":wheel, "device":device,
+            "channels":420, "predictions_sha256":format!("{:x}", Sha256::digest(&raw))
+        })
+    {
+        return Err("installed blind replay mismatch".into());
+    }
+
+    // The reader checked every opaque ID in order. Restore only identity
+    // fields, then recheck every channel bit and call against the real study.
+    scores["manifest_sha256"] = json!(pin);
+    for (i, pair) in study.pairs.iter().enumerate() {
+        scores["rows"][i]["id"] = json!(pair.id);
+    }
+    let joined = root.join("torch.joined");
+    serde_json::to_writer(private(&joined)?, &scores)?;
+    odaq_calls::check(&root.join("odaq"), &joined, &calls)?;
+    serde_json::to_writer(private(&root.join("torch-join.json"))?, &json!({
+        "schema": "blind-odaq-join-v1", "manifest_sha256": pin,
+        "blind_manifest_sha256": blind_pin, "installed_sha256": digest(&receipt)?,
+        "calls_sha256": digest(&calls)?, "joined_sha256": digest(&joined)?
+    }))?;
+    fs::hard_link(joined, root.join("torch.json"))?;
+    Ok(())
+}
+
+fn torch(root: &Path, device: &str) -> Result {
     let pin = fs::read_to_string(root.join("manifest.sha256"))?;
     let pin = pin.trim_end_matches('\n');
     let archive: Value = serde_json::from_slice(&fs::read(root.join("match.json"))?)?;
-    let wheel = archive["wheel_sha256"]
-        .as_str()
-        .ok_or("missing wheel digest")?;
-    let venv = root.join("candidate-wheel");
-    let pending = root.join("torch.pending");
-    let uid = text(Command::new("id").arg("-u"))?;
-    let gid = text(Command::new("id").arg("-g"))?;
-    let mut replay = Command::new("sudo");
-    replay
-        .args([
-            "unshare",
-            "--net",
-            "--",
-            "setpriv",
-            "--reuid",
-            &uid,
-            "--regid",
-            &gid,
-            "--clear-groups",
-            "--no-new-privs",
-            "env",
-            "-i",
-        ])
-        .arg(format!("HOME={}", env::var("HOME")?))
-        .arg(format!("PATH={}", env::var("PATH")?))
-        .args(["OMP_NUM_THREADS=1", "MKL_NUM_THREADS=1"])
-        .arg(format!("VIRTUAL_ENV={}", venv.display()))
-        .arg(format!("ZIMT_WHEEL_SHA256={wheel}"))
-        .arg("ZIMT_ODAQ_DEVICE=cpu")
-        .arg("ZIMT_OBSERVE_CALLS=1")
-        .arg(venv.join("bin/python"))
-        .arg("-IB")
-        .arg(venv.join("verify-wheel.py"))
-        .arg("candidate/benchmarks/odaq.py")
-        .arg(root.join("odaq"))
-        .arg(pin)
-        .arg(&pending);
-    silent(&mut replay, root)?;
-
-    // The launcher observed the calls. Independently check the operands
-    // and exact returned channels before accepting its pending predictions.
-    odaq_calls::check(
-        &root.join("odaq"),
-        &pending,
-        &root.join("torch.pending.calls.json"),
-    )?;
-    let receipt = root.join("torch.pending.installed.json");
-    let proof = digest(&receipt)?;
-    let score = root.join("torch.json");
-    fs::hard_link(pending, &score)?;
+    let wheel = archive["wheel_sha256"].as_str().ok_or("missing wheel digest")?;
+    let (study, blind_pin) = inputs(root, pin)?;
+    predict(root, wheel, device, &blind_pin)?;
+    join(root, &study, pin, &blind_pin, wheel, device)?;
     let manifest = root.join("odaq/manifest.json");
+    let score = root.join("torch.json");
     checked(
         Command::new("target/debug/odaq")
             .arg(&manifest)
@@ -160,12 +359,7 @@ fn torch(root: &Path) -> Result {
             .arg(pin)
             .arg(root.join("zimt/odaq.json"))
             .arg(score)
-            .arg(root.join("odaq-worst.json"))
-            .arg("--installed")
-            .arg(receipt)
-            .arg(proof)
-            .arg(wheel)
-            .arg("cpu"),
+            .arg(root.join("odaq-worst.json")),
     )
 }
 
@@ -179,7 +373,10 @@ fn main() -> Result<ExitCode> {
                 return Ok(ExitCode::from(2));
             }
         }
-        Some("torch") => torch(&root)?,
+        Some(mode @ ("torch" | "torch-cuda")) => {
+            let device = if mode == "torch" { "cpu" } else { "cuda" };
+            torch(&root.canonicalize()?, device)?;
+        }
         Some("crosscheck") => {
             if let Err(reason) = crosscheck::check(
                 &root,
@@ -190,7 +387,7 @@ fn main() -> Result<ExitCode> {
                 return Ok(ExitCode::FAILURE);
             }
         }
-        _ => return Err("usage: check_adapters python|receipts|torch|crosscheck".into()),
+        _ => return Err("usage: check_adapters python|receipts|torch|torch-cuda|crosscheck".into()),
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -243,6 +440,120 @@ mod tests {
         fs::write(root.join("match.json"), r#"{"identity":"MATCH"}"#)?;
         assert!(!receipts(root)?);
         Ok(())
+    }
+
+    #[test]
+    fn blind_study_and_restored_join() -> Result {
+        for device in ["cpu", "cuda"] {
+            let dir = support::Scratch::new();
+            let root = &dir.0;
+            let stage = root.join("odaq");
+            fs::create_dir(&stage)?;
+            let pcm = [0u8; 8];
+            let hash = format!("{:x}", Sha256::digest(pcm));
+            fs::write(stage.join(format!("{hash}.f32le")), pcm)?;
+            fs::write(stage.join("answers.json"), "private")?;
+            let pairs: Vec<_> = (0..210).map(|i| json!({
+                "id": format!("private{}/file{i}.wav", i % 30),
+                "reference_sha256": hash, "estimate_sha256": hash, "channels": 2,
+                "samples_per_channel": 1, "mos": 97.125, "ratings": 42, "extra": "private"
+            })).collect();
+            let manifest = stage.join("manifest.json");
+            fs::write(&manifest, serde_json::to_vec(&json!({
+                "version": "odaq-v1-bsu", "sample_rate": 48000, "pairs": pairs,
+                "answers": "private"
+            }))?)?;
+            let pin = digest(&manifest)?;
+            assert!(inputs(root, "wrong").is_err());
+            let (study, blind_pin) = inputs(root, &pin)?;
+            let blind = root.join("blind-input");
+            assert_eq!(fs::read_dir(&blind)?.count(), 2);
+            let raw = fs::read_to_string(blind.join("manifest.json"))?;
+            assert!(!raw.contains("private") && !raw.contains("97.125"));
+            let masked: Manifest = serde_json::from_str(&raw)?;
+            assert!(masked.pairs.iter().all(|p| p.mos == 0.0));
+            let rows: Vec<_> = masked.pairs.iter().enumerate().map(|(i, p)| {
+                json!({"id": p.id, "distances": [i as f64 / 256.0, -0.0]})
+            }).collect();
+            let scores = json!({
+                "version": masked.version, "profile": "torch", "device": device,
+                "manifest_sha256": blind_pin, "rows": rows
+            });
+            let calls: Vec<_> = rows.chunks(14).map(|batch| json!({
+                "fs": 48000, "dtype": "torch.float32",
+                "preds": vec![&hash; 14], "target": vec![&hash; 14],
+                "distances": batch.iter().map(|r| &r["distances"]).collect::<Vec<_>>()
+            })).collect();
+            let pending = root.join("torch.pending");
+            let receipt = root.join("torch.pending.installed.json");
+            let wheel = "a".repeat(64);
+            fs::write(&pending, scores.to_string())?;
+            fs::write(root.join("torch.pending.calls.json"), serde_json::to_vec(&calls)?)?;
+            let installed = json!({
+                "schema":"installed-odaq-v1", "qualification":"UNMEASURED",
+                "manifest_sha256":blind_pin, "wheel_sha256":wheel, "device":device,
+                "channels":420, "predictions_sha256":digest(&pending)?
+            });
+            let check = || join(root, &study, &pin, &blind_pin, &wheel, device);
+            assert!(check().is_err());
+            fs::write(&receipt, installed.to_string())?;
+            fs::write(&pending, format!("{scores}\n"))?;
+            assert!(check().is_err());
+            let mut swapped = scores.clone();
+            swapped["rows"].as_array_mut().unwrap().swap(0, 1);
+            fs::write(&pending, swapped.to_string())?;
+            assert_eq!(check().unwrap_err().to_string(), "wrong ODAQ output ID, order or channel value");
+            assert!(!root.join("torch.json").exists());
+            fs::write(&pending, scores.to_string())?;
+            check()?;
+            let joined: Value = serde_json::from_slice(&fs::read(root.join("torch.json"))?)?;
+            assert_eq!(joined["manifest_sha256"], pin);
+            for (i, pair) in pairs.iter().enumerate() {
+                assert_eq!(joined["rows"][i]["id"], pair["id"]);
+                assert_eq!(joined["rows"][i]["distances"], rows[i]["distances"]);
+            }
+            assert_eq!(digest(&pending)?, installed["predictions_sha256"]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn probe_detects_readable_canary_and_freeze_rejects_links() -> Result {
+        let dir = support::Scratch::new();
+        let root = &dir.0;
+        let canary = root.join("answer");
+        let output = root.join("out");
+        fs::create_dir(&output)?;
+        fs::write(&canary, "withheld")?;
+        assert!(readable(&mut Command::new("env"), &canary)?);
+        std::os::unix::fs::symlink(&canary, output.join("torch.pending"))?;
+        assert!(freeze(root, &output).is_err());
+        assert!(!root.join("torch.pending").exists());
+        fs::remove_file(&canary)?;
+        assert!(!readable(&mut Command::new("env"), &canary)?);
+        Ok(())
+    }
+
+    #[test]
+    fn cpu_and_cuda_mount_only_the_projected_inputs_and_runtime() {
+        let sandbox = Sandbox {
+            user: "123:123".into(), image: "pinned".into(),
+            runtime: "/python".into(), workspace: "/repo".into()
+        };
+        for device in ["cpu", "cuda"] {
+            let command = sandbox.container(Path::new("/worker"), "wheel", device);
+            let args: Vec<_> = command.get_args().map(|s| s.to_str().unwrap()).collect();
+            assert_eq!(args.contains(&"--gpus"), device == "cuda");
+            assert!(args.contains(&"--network=none"));
+            assert!(args.contains(&"type=bind,src=/worker/blind-input,dst=/input,readonly"));
+            let mounts: Vec<_> = args.iter().filter(|a| a.starts_with("type=bind")).collect();
+            assert_eq!(mounts.len(), 10);
+            assert_eq!(mounts.iter().filter(|a| !a.ends_with(",readonly")).count(), 1);
+            assert!(args.contains(&"type=bind,src=/worker/blind-output,dst=/output"));
+            for forbidden in ["src=/worker,", "src=/repo,", "/zimt/", "/odaq/", "policy", "fixtures"] {
+                assert!(mounts.iter().all(|a| !a.contains(forbidden)));
+            }
+        }
     }
 
     #[test]
