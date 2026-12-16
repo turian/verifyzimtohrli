@@ -66,7 +66,7 @@ fn staging(root: &Path, child: &Path) {
     fs::copy(child, root.join("bin/ffmpeg")).unwrap();
     fs::write(root.join("ODAQ.zip"), b"private-archive").unwrap();
 
-    let script = step("--decoder-pin");
+    let script = step("ODAQ.zip BSU.zip odaq");
     let (pin, _) = script.split_once("python3 -I \"$importer\" ODAQ.zip").unwrap();
     quiet(run(root, pin, ""), 0);
     let digest = fs::read_to_string(root.join("decoder.sha256")).unwrap();

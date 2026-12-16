@@ -8,7 +8,7 @@ Its header identifies revision `6c3827d`. We test the separately pinned
 
 ## Inputs and permissions
 
-We obtain both files directly from their publishers for a permitted use.
+We use these two publisher releases for permitted research.
 
 | File | Source | SHA-256 |
 | --- | --- | --- |
@@ -25,6 +25,21 @@ sources. The [119-row subset](https://github.com/turian/verifyzimtohrli/issues/6
 has a different denominator. We run the full study only where the terms
 allow it. We exclude the recordings, ratings and individual observations
 from published artifacts, packages and ordinary CI.
+
+## Select the input source in [Native references](../.github/workflows/reference.yml)
+
+For a Hub run we set `odaq_source` to the full 40-character dataset commit
+from [the mirror publication](https://github.com/turian/ODAQ/issues/5).
+We keep `odaq_source=zenodo` as the default until we verify a public revision.
+A failed Hub check stops the run. To retry from the original archives we
+select `zenodo` explicitly.
+
+The [shared reader](https://github.com/turian/torchzimtohrli/blob/5fbaf1bf30a3ecb42384e8ad6705c1fd4fd935ae/benchmarks/odaq_collection.py)
+fetches 240 WAVs, 42 XML responses and two notices from the 2024 cohorts.
+We check paths, file hashes and each cohort’s counts and sums before pooling.
+We require the historical decoded manifest. Its ZIP hashes identify the
+original releases. On the Hub path we log the dataset commit and both
+source digests separately because we never download the ZIPs.
 
 ## What we measure
 
