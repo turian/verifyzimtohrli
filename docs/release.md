@@ -108,11 +108,14 @@ the archive and bind every result to the same wheel digest.
    zero contribution to benchmark counts. We check intermediate operands,
    branches and paths, retain the first divergence and replay a deliberate
    failure and restoration offline. We report challenge compatibility separately.
-4. We check that gradient requests preserve the graph on short windows and
-   require [actual audio-factors replay](https://github.com/turian/verifyzimtohrli/issues/21)
-   on the same wheel in isolation. The downstream version update comes
-   after release. We defer accelerated backward and the broader
+4. We check that gradient requests preserve the graph on short windows.
+   We defer accelerated backward and the broader
    [derivative study](gradient.md).
+
+The `v20-review-v2` receipt covers the released artifacts. It makes no claim
+about downstream compatibility. Before adopting the wheel, we run the
+[application replay](application.md) in
+[audio-factors](https://github.com/turian-2027/audio-factors/issues/7315).
 
 We record the freeze pins, suite and reference revisions, inventory and
 policy digests, environments, run IDs and first outstanding step on

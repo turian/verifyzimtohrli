@@ -733,7 +733,7 @@ mod tests {
         let (policy, _, _, _) = fixture(&budget);
         let reg = write(&budget, "registration.json", &policy);
         let url = |id| format!("https://github.com/{REPO}/actions/runs/{id}/attempts/1");
-        let mut review = json!({"schema":"v20-review-v1", "ref":REF, "ci":url(11),"native":url(12),
+        let mut review = json!({"schema":"v20-review-v2", "ref":REF, "ci":url(11),"native":url(12),
             "verdict":"PASS","files":{},"checks":{}});
         let mut manifest =
             json!({"schema":"torchzimtohrli-distributions-v1","commit":SOURCE,"artifacts":[]});
@@ -754,7 +754,6 @@ mod tests {
             "reference",
             "controls",
             "gradients",
-            "application",
             "cpu-timing",
             "cuda-timing",
         ] {
@@ -793,6 +792,9 @@ mod tests {
             .0
         };
         assert_eq!(run(&mut review, &report, wheel), 0);
+        let mut prior = review.clone();
+        prior["schema"] = json!("v20-review-v1");
+        assert_eq!(run(&mut prior, &report, wheel), 2);
         assert_eq!(run(&mut review, &report, &"f".repeat(64)), 2);
         let mut failed = report.clone();
         failed["devices"]["cuda"]["captures"][1]["scaling"]["changed_branches"] = json!(1);
@@ -805,7 +807,7 @@ mod tests {
         review["checks"]["gradients"]["verdict"] = json!("FAIL");
         assert_eq!(run(&mut review, &report, wheel), 1);
         review["checks"]["gradients"]["verdict"] = json!("PASS");
-        fs::write(dir.join("application"), b"changed").unwrap();
+        fs::write(dir.join("cpu-timing"), b"changed").unwrap();
         assert_eq!(run(&mut review, &report, wheel), 2);
         assert!(parse(&["--ref", REF, "--v20", "dir", "a", "b", "--suite-only"]).is_err());
     }

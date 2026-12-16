@@ -37,7 +37,7 @@ pub(super) fn check(
     let report = json("odaq-private.json")?;
     let pins = &report["pins"];
     if raw.strip_suffix(b"\n").unwrap_or(&raw) != review.to_string().as_bytes()
-        || review["schema"] != "v20-review-v1"
+        || review["schema"] != "v20-review-v2"
         || review["ref"] != revision
         || pushes.len() < 2
         || review["ci"] != pushes[0]
@@ -163,7 +163,6 @@ pub(super) fn check(
         "reference",
         "controls",
         "gradients",
-        "application",
         "cpu-timing",
         "cuda-timing",
     ] {
