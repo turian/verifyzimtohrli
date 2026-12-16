@@ -5,6 +5,11 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      odaq_source:
+        description: "Full Hugging Face dataset commit for turian/ODAQ-Collection, or zenodo for the original archives"
+        type: string
+        required: true
+        default: zenodo
       torch_controls:
         description: "Compare the pinned Torch package with the native regression controls"
         type: boolean
@@ -107,7 +112,7 @@ jobs:
           python3 -I adapters/reference/stage.py "$RUNNER_TEMP/zimt" --replay --fixtures "$RUNNER_TEMP/inputs"
           target/debug/native_repeat "$RUNNER_TEMP/zimt" "$RUNNER_TEMP/inputs"
       - name: Stage both original archives on this worker only
-        if: inputs.full_odaq || inputs.google_variation
+        if: (inputs.full_odaq || inputs.google_variation) && inputs.odaq_source == 'zenodo'
         run: |
           umask 077
           cd "$RUNNER_TEMP"
@@ -119,6 +124,31 @@ jobs:
           python3 -I "$importer" --decoder-pin > decoder.sha256
           python3 -I "$importer" ODAQ.zip BSU.zip odaq --decoder-sha256 "$(cat decoder.sha256)" > manifest.sha256
           python3 -I "$importer" --verify-receipt odaq --decoder-sha256 "$(cat decoder.sha256)" --manifest-sha256 "$(cat manifest.sha256)"
+      - name: Fetch the shared ODAQ collection reader
+        if: &hub (inputs.full_odaq || inputs.google_variation) && inputs.odaq_source != 'zenodo'
+        working-directory: ${{ runner.temp }}
+        run: umask 077 && curl --proto '=https' -fsSL -o collection.py https://raw.githubusercontent.com/turian/torchzimtohrli/5fbaf1bf30a3ecb42384e8ad6705c1fd4fd935ae/benchmarks/odaq_collection.py
+      - if: *hub
+        working-directory: ${{ runner.temp }}
+        run: echo '6fe39832b43b94cf38b684eff626a6ca160ee06c7a556dcda8b301aed2a690a6  collection.py' | sha256sum -c -
+      - name: Freeze the decoder before fetching the Hub inputs
+        if: *hub
+        working-directory: ${{ runner.temp }}
+        run: umask 077 && python3 -I "$GITHUB_WORKSPACE/adapters/odaq/stage.py" --decoder-pin > decoder.sha256 2>stage.stderr
+      - name: Stage the two 2024 cohorts from a pinned Hub revision
+        if: *hub
+        working-directory: ${{ runner.temp }}
+        env:
+          REVISION: ${{ inputs.odaq_source }}
+        run: umask 077 && python3 -I collection.py --decoder-sha256 "$(cat decoder.sha256)" -- "$REVISION" "$GITHUB_WORKSPACE/adapters/odaq/stage.py" odaq 2>stage.stderr
+      - name: Require the historical decoded manifest
+        if: *hub
+        working-directory: ${{ runner.temp }}
+        run: umask 077 && echo '42ad571d4e6d04da2bc067e900d860efbe989fd999d06a306703d695ffc5ab6d' > manifest.sha256
+      - name: Check the Hub stage against both frozen pins
+        if: *hub
+        working-directory: ${{ runner.temp }}
+        run: python3 -I "$GITHUB_WORKSPACE/adapters/odaq/stage.py" --verify-receipt odaq --decoder-sha256 "$(cat decoder.sha256)" --manifest-sha256 "$(cat manifest.sha256)" 2>>stage.stderr
       - name: Validate and bind the full Google study before preparing the candidate
         id: native_study
         if: inputs.full_odaq || inputs.google_variation
