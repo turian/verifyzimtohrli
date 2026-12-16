@@ -4,7 +4,10 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, fs, path::Path};
-use verifyzimtohrli::odaq::{Manifest, Pair, VERSION, valid_distance, validate_manifest};
+use verifyzimtohrli::{
+    json::parse_unique_value,
+    odaq::{Manifest, Pair, VERSION, valid_distance, validate_manifest},
+};
 
 // Derived structs also accept positional arrays. Require named fields and
 // preserve duplicate keys for the derived deserializers to reject.
@@ -75,8 +78,8 @@ pub fn restore(
     let raw = read("torch.pending")?;
     verify(&blind, &raw, &calls)?;
     let receipt = read("torch.pending.installed.json")?;
-    let installed: Value = serde_json::from_slice(&receipt)?;
-    let mut scores: Value = serde_json::from_slice(&raw)?;
+    let installed: Value = parse_unique_value(&receipt)?;
+    let mut scores: Value = parse_unique_value(&raw)?;
     if wheel.len() != 64
         || !wheel.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
         || !matches!(device, "cpu" | "cuda")

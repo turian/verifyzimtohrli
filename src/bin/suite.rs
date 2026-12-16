@@ -90,6 +90,7 @@ fn required(workflow: &str) -> (&'static str, &'static [&'static str]) {
             "Offline Rust tests and Lean model",
             &[
                 "Run the checked-in fixtures without dependency downloads",
+                "Check Lake package metadata and independent consumer import",
                 "Replay the model and reject a weaker theorem in a clean sandbox",
             ],
         ),
@@ -462,6 +463,65 @@ mod tests {
             let source = if code == 0 { "test-full" } else { "steps" };
             assert_eq!(lines[lines.len() - 2], format!("{source}: {label} {code} run={RUNS}12 sha={HEAD}"));
             assert_eq!(lines.contains(&receipt("12").trim_end().to_owned()), code == 0);
+        }
+    }
+
+    #[test]
+    fn require_the_lake_check_step_on_the_same_run_before_emitting_pass() {
+        let view = finished("ci", "11").unwrap();
+        let lake = "step\tCheck Lake package metadata and independent consumer import\tcompleted\tsuccess\n";
+        for (evidence, expected) in [
+            (None, BLOCKED),
+            (Some(view.replace(HEAD, OTHER)), BLOCKED),
+            (Some(view.replace(lake, "")), BLOCKED),
+            (Some(format!("{view}{lake}")), BLOCKED),
+            (Some(view.replace(lake, &lake.replace("success", "skipped"))), BLOCKED),
+            (Some(view.replace(lake, &lake.replace("success", "cancelled"))), BLOCKED),
+            (Some(view.replace(lake, &lake.replace("success", "failure"))), FAIL),
+            (Some(view.replace(lake, &lake.replace("success", "timed_out"))), FAIL),
+            (Some(view.replace("1\tcompleted", "1\tin_progress")), PENDING),
+            (Some(view.replace("push\tmain", "pull_request\tfeature")), 0),
+            (Some(view.clone()), 0),
+        ] {
+            let mut calls = vec![];
+            let mut lines = vec![];
+            let code = report(
+                "verify",
+                clean,
+                |name| {
+                    calls.push(name.to_owned());
+                    Some((0, receipt(if name == "ci" { "11" } else { "12" })))
+                },
+                |name, id| {
+                    if name == "ci" {
+                        assert_eq!(id, "11");
+                        evidence.clone()
+                    } else {
+                        finished(name, id)
+                    }
+                },
+                unexpected_push,
+                |line| lines.push(line.to_owned()),
+            );
+            assert_eq!(code, expected);
+            if code == 0 {
+                assert_eq!(calls, ["ci", "Native references"]);
+                assert!(lines.contains(&receipt("11").trim_end().to_owned()));
+                assert!(lines.contains(&receipt("12").trim_end().to_owned()));
+            } else {
+                assert_eq!(calls, ["ci"]);
+                let label = LABELS[code as usize];
+                assert_eq!(
+                    lines[lines.len() - 2],
+                    format!("steps: {label} {code} run={RUNS}11 sha={HEAD}")
+                );
+                assert!(!lines.contains(&receipt("11").trim_end().to_owned()));
+            }
+            let label = LABELS[code as usize];
+            assert_eq!(
+                lines.last().unwrap(),
+                &format!("suite: {label} {code} target=verify sha={HEAD}")
+            );
         }
     }
 

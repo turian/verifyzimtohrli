@@ -11,7 +11,8 @@ use verifyzimtohrli::{
     budgets::{self, RegisteredPolicy},
     compare::Budget,
     holdout::read_pinned,
-    odaq::{Manifest, TRIALS, VERSION, google_rank_key, valid_distance, validate_manifest},
+    json::parse_unique_value,
+    odaq::{Manifest, TRIALS, VERSION, checked_google_rank_key, valid_distance, validate_manifest},
 };
 
 #[derive(Deserialize)]
@@ -75,7 +76,11 @@ fn stereo_rms([a, b]: [f64; 2]) -> f64 {
 
 fn check_google_ranks(rows: &[Observation]) -> Result<(), &'static str> {
     // The integer squared norms are at most 2^49, so the cast preserves every tie and gap.
-    let keys: Vec<_> = rows.iter().map(|row| google_rank_key(row.channels) as f64).collect();
+    let keys = rows
+        .iter()
+        .map(|row| checked_google_rank_key(row.channels).map(|key| key as f64))
+        .collect::<Option<Vec<_>>>()
+        .ok_or("invalid channel distance for scoring profile")?;
     let rms: Vec<_> = rows.iter().map(|row| row.rms).collect();
     if centered_ranks(&rms) != centered_ranks(&keys) {
         return Err("Google RMS midranks disagree with exact channel norms");
@@ -155,7 +160,7 @@ impl Violations {
             return Err("score budget overflow".into());
         }
         let diff = (google - torch).abs();
-        if diff > limit {
+        if !(diff <= limit) {
             self.count += 1;
             self.first.get_or_insert_with(|| json!({
                 "id": id, "index": index, "google": google, "torch": torch,
@@ -382,7 +387,7 @@ fn run() -> Result<Value, String> {
             };
             let root = Path::new(root);
             let record = fs::read(root.join("torch-join.json")).map_err(|_| "missing blind join")?;
-            let join: Value = serde_json::from_slice(&record).map_err(|_| "invalid blind join")?;
+            let join: Value = parse_unique_value(&record).map_err(|_| "invalid blind join")?;
             let blind_pin = join["blind_manifest_sha256"].as_str().ok_or("missing blind pin")?;
             let (joined, expected) = odaq_calls::restore(root, pin, blind_pin, wheel, device)
                 .map_err(|_| "cannot verify blind replay")?;
@@ -395,7 +400,7 @@ fn run() -> Result<Value, String> {
                 return Err("expected installed receipt, digest, wheel digest and device".into());
             };
             let raw = read_pinned(Path::new(path), digest).map_err(|_| "cannot verify installed replay")?;
-            let session: Value = serde_json::from_slice(&raw).map_err(|_| "invalid installed replay")?;
+            let session: Value = parse_unique_value(&raw).map_err(|_| "invalid installed replay")?;
             if wheel.len() != 64 || !wheel.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
                 || !matches!(device.as_str(), "cpu" | "cuda")
                 || torch.device.as_ref() != Some(device)
@@ -703,5 +708,30 @@ mod tests {
             assert_eq!(error, expected, "fault {fault}");
         }
         assert!(serde_json::from_str::<Row>(r#"{"id":"bad","distances":[1]}"#).is_err());
+    }
+
+    #[test]
+    fn violations_check_rejects_nan_differences_and_invalid_google_rank_channels() {
+        let rule = Budget {
+            field: "channel_distance".into(),
+            units: "dimensionless".into(),
+            absolute: 0.125,
+            relative: 0.0,
+        };
+        let mut violations = Violations::default();
+        violations
+            .check(&rule, "trial0/file0.wav", Some(0), 0.5, f64::NAN)
+            .unwrap();
+        assert_eq!(violations.count, 1);
+        assert!(violations.first.is_some());
+
+        let invalid = [Observation {
+            channels: [256.0, 0.0],
+            rms: 0.0,
+        }];
+        assert_eq!(
+            check_google_ranks(&invalid),
+            Err("invalid channel distance for scoring profile")
+        );
     }
 }
