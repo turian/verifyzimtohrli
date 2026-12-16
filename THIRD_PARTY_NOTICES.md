@@ -10,7 +10,9 @@ Copyright 2025 The Zimtohrli Authors. All Rights Reserved.
 We adapted algorithms from [Google Zimtohrli at
 `bca3c9c`](https://github.com/google/zimtohrli/tree/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94)
 for independent checks, including a Rust model of the alignment walk and
-counterexamples. The [upstream license](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/LICENSE)
+counterexamples. Our [alignment observer](fixtures/alignment/trace.py) adds
+trace points and controlled changes to a temporary copy of the Google source.
+The [upstream license](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/LICENSE)
 is Apache-2.0. Our changes and hypotheses are ours alone.
 
 ## Publication
