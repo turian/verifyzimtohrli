@@ -237,7 +237,8 @@ theorem runWalk_local {c c' : Grid} {a b : Nat}
   | succ fuel ih =>
     intro i j hi hj
     by_cases edge : i = a ∨ j = b
-    · rw [runWalk_succ c a b fuel i j, runWalk_succ c' a b fuel i j, if_pos edge, if_pos edge]
+    · rw [runWalk_succ c a b fuel i j, runWalk_succ c' a b fuel i j, ite_eq_left edge,
+        ite_eq_left edge]
     · have hd : c (i + 1) (j + 1) = c' (i + 1) (j + 1) :=
         agree _ _ (by omega) (by omega) (by omega)
       have hr : c (i + 1) j = c' (i + 1) j := agree _ _ (by omega) (by omega) (by omega)
@@ -247,8 +248,8 @@ theorem runWalk_local {c c' : Grid} {a b : Nat}
       have s : Step c a b i j p.1 p.2 := ⟨by omega, by omega, m, choose_spec _ _ _, rfl⟩
       obtain ⟨hk, hl, _⟩ := step_bounds s
       have tail := ih p.1 p.2 hk hl
-      rw [runWalk_succ c a b fuel i j, runWalk_succ c' a b fuel i j, if_neg edge, if_neg edge,
-        ← hd, ← hr, ← he]
+      rw [runWalk_succ c a b fuel i j, runWalk_succ c' a b fuel i j, ite_eq_right edge,
+        ite_eq_right edge, ← hd, ← hr, ← he]
       exact congrArg (List.cons (i, j)) tail
 
 -- The far corner is read: agreement on [0,a) × [0,b) is not enough.
@@ -319,19 +320,19 @@ theorem runWalk_fuel_stable (c : Grid) (a b : Nat) :
   | zero =>
     intro i j hi hj h
     have edge : i = a ∨ j = b := by omega
-    exact (runWalk_succ c a b 0 i j).trans (if_pos edge)
+    exact (runWalk_succ c a b 0 i j).trans (ite_eq_left edge)
   | succ fuel ih =>
     intro i j hi hj h
     by_cases edge : i = a ∨ j = b
-    · rw [runWalk_succ c a b (fuel + 1) i j, runWalk_succ c a b fuel i j, if_pos edge,
-        if_pos edge]
+    · rw [runWalk_succ c a b (fuel + 1) i j, runWalk_succ c a b fuel i j, ite_eq_left edge,
+        ite_eq_left edge]
     · let m := choose (c (i + 1) (j + 1)) (c (i + 1) j) (c i (j + 1))
       let p := advance i j m
       have s : Step c a b i j p.1 p.2 := ⟨by omega, by omega, m, choose_spec _ _ _, rfl⟩
       obtain ⟨hk, hl, progress⟩ := step_bounds s
       have tail := ih p.1 p.2 hk hl (by omega)
-      rw [runWalk_succ c a b (fuel + 1) i j, runWalk_succ c a b fuel i j, if_neg edge,
-        if_neg edge]
+      rw [runWalk_succ c a b (fuel + 1) i j, runWalk_succ c a b fuel i j, ite_eq_right edge,
+        ite_eq_right edge]
       exact congrArg (List.cons (i, j)) tail
 
 -- On a 3 × 3 grid the walk takes a + b - 1 = 3 moves. Fuel 3 suffices and fuel 2
