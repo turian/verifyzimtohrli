@@ -263,3 +263,34 @@ fn witness_cli_replays_the_frozen_file() {
     assert_eq!(report["alignment"]["path"], serde_json::json!(AXIAL_B));
     assert_eq!(report["reverse_path"], serde_json::json!(DIAGONAL));
 }
+
+#[test]
+fn align_promotes_before_differencing_large_finite_operands() {
+    let a = [vec![0.0_f32], vec![2e38_f32]];
+    let b = [vec![0.0_f32], vec![-2e38_f32]];
+    assert!((a[1][0] - b[1][0]).is_infinite());
+    let trace = align(&a, &b).unwrap();
+    assert_eq!(trace.path, [(0, 0), (1, 1)]);
+    let diff = f64::from(2e38_f32) - f64::from(-2e38_f32);
+    let expected = (diff * diff).powf(f64::from(0.32264042946823823_f32));
+    assert!(trace.cells[0].local.is_finite());
+    assert_eq!(trace.cells[0].local, expected);
+}
+
+#[test]
+fn nsim_rejects_out_of_domain_unvisited_frames() {
+    let clean = [vec![0.0_f32], vec![0.0_f32]];
+    let route = [(0, 0)];
+    assert_eq!(nsim(&clean, &clean, &route).unwrap().distance, 0.0);
+    for bad in [-1.0_f32, -f32::MIN_POSITIVE, 2e15_f32] {
+        let dirty = [vec![0.0_f32], vec![bad]];
+        assert_eq!(
+            nsim(&dirty, &clean, &route).unwrap_err(),
+            "outside the nonnegative NSIM probe domain"
+        );
+        assert_eq!(
+            nsim(&clean, &dirty, &route).unwrap_err(),
+            "outside the nonnegative NSIM probe domain"
+        );
+    }
+}

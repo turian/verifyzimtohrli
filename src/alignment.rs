@@ -59,7 +59,7 @@ fn bands(a: &Frames, b: &Frames) -> Result<usize, &'static str> {
     Ok(width)
 }
 
-/// Supply already pair-scaled frames. Compute binary32 differences before promotion.
+/// Supply already pair-scaled frames. Promote operands to binary64 before differencing.
 pub fn align(a: &Frames, b: &Frames) -> Result<Alignment, &'static str> {
     bands(a, b)?;
     let mut local = Vec::new();
@@ -69,7 +69,7 @@ pub fn align(a: &Frames, b: &Frames) -> Result<Alignment, &'static str> {
                 .iter()
                 .zip(estimate)
                 .map(|(&x, &y)| {
-                    let diff = f64::from(x - y);
+                    let diff = f64::from(x) - f64::from(y);
                     diff * diff
                 })
                 .sum();
@@ -192,6 +192,12 @@ pub struct Similarity {
 pub fn nsim(a: &Frames, b: &Frames, path: &[Position]) -> Result<Similarity, &'static str> {
     let width = bands(a, b)?;
     check_grid(path.len(), width)?;
+    if a.iter()
+        .chain(b)
+        .any(|frame| frame.iter().any(|v| !(0.0..=1e15).contains(v)))
+    {
+        return Err("outside the nonnegative NSIM probe domain");
+    }
     let height = path.len();
     let (steps, channels) = (height.min(8), width.min(5));
     let factor = (1.0 / (steps * channels) as f64) as f32;
@@ -201,9 +207,6 @@ pub fn nsim(a: &Frames, b: &Frames, path: &[Position]) -> Result<Similarity, &'s
             return Err("path outside spectrogram");
         }
         for (&x, &y) in a[i].iter().zip(&b[j]) {
-            if !(0.0..=1e15).contains(&x) || !(0.0..=1e15).contains(&y) {
-                return Err("outside the nonnegative NSIM probe domain");
-            }
             samples.push([x, y]);
         }
     }

@@ -64,6 +64,85 @@ fn projection_uses_each_rounded_displacement() {
 }
 
 #[test]
+fn linear_function_with_asymmetric_binary32_rounding_agrees() {
+    let n = 4096;
+    let x = vec![0.5_f32; n];
+    let g = vec![1.0_f32; n];
+    let mut d = vec![2.0_f32.powi(-14); n];
+    d[0] = 1.0;
+
+    let linear = |v: &[f32], kink: f64, offset: f64| -> Result<Observation, Error> {
+        let delta: f64 = v
+            .iter()
+            .zip(&x)
+            .zip(&g)
+            .map(|((&vi, &xi), &gi)| f64::from(gi) * (f64::from(vi) - f64::from(xi)))
+            .sum();
+        let t = f64::from(v[0]) - f64::from(x[0]);
+        let bump = if t == 0.0 { offset } else { 0.0 };
+        Ok(Observation {
+            distance: (0.5 + delta + kink * t.abs() + bump) as f32,
+            branch: Branch {
+                frames: [1, 1],
+                bands: 1,
+                maxima: [0, 0],
+                scale: Scale::Unscaled,
+                path: vec![(0, 0)],
+                nonlinear: vec![1],
+            },
+            margin: 1.0,
+        })
+    };
+
+    // At h = 2^-11, x + h*d rounds back to 0.5 on coordinates 1..n while x - h*d is exact.
+    let result = probe(&x, &d, &g, true, |v| linear(v, 0.0, 0.0)).unwrap();
+    let fine = &result.differences[STEPS.len() - 2..];
+    assert_eq!(
+        fine[1].projected_changes[0] + fine[1].projected_changes[1],
+        -(n as f64 - 1.0) * 2.0_f64.powi(-25)
+    );
+    for diff in &result.differences {
+        assert_eq!(diff.one_sided_gap, 0.0);
+        assert_eq!(diff.slope, diff.projection);
+    }
+    assert_eq!(result.verdict, Verdict::Agreement);
+
+    // Balanced opposite signs keep the fine chord slopes close while still triggering
+    // one-sided binary32 rounding asymmetry on 4094 coordinates.
+    let mut alternating = vec![0.0_f32; n];
+    alternating[0] = 1.0;
+    alternating[1..2049].fill(2.0_f32.powi(-14));
+    alternating[2049..4095].fill(-2.0_f32.powi(-14));
+    let alt = probe(&x, &alternating, &g, true, |v| linear(v, 0.0, 0.0)).unwrap();
+    assert_eq!(alt.verdict, Verdict::Agreement);
+    for diff in &alt.differences {
+        assert_eq!(diff.one_sided_gap, 0.0);
+    }
+
+    // Wrong gradient, kinks and stale center scores still fail under asymmetric rounding.
+    let mut wrong = g.clone();
+    wrong[0] = 0.0;
+    assert_eq!(
+        probe(&x, &d, &wrong, true, |v| linear(v, 0.0, 0.0))
+            .unwrap()
+            .verdict,
+        Verdict::Mismatch
+    );
+    assert_eq!(
+        probe(&x, &d, &g, true, |v| linear(v, 0.125, 0.0))
+            .unwrap()
+            .verdict,
+        Verdict::Unresolved
+    );
+    assert_eq!(
+        probe(&x, &d, &g, true, |v| linear(v, 0.0, 1.0 / 1024.0))
+            .unwrap()
+            .verdict,
+        Verdict::Unresolved
+    );
+}
+
+#[test]
 fn checks_both_sides_even_if_the_forward_values_match_the_control() {
     for sign in [-1.0, 1.0] {
         for fault in 0..6 {

@@ -24,9 +24,19 @@ pub fn valid_distance(d: f64, google: bool) -> bool {
 /// RMS values differ by at least 2^-49. Dividing by the sum of the roots
 /// (at most 2) leaves a gap of at least 2^-50, wider than a binary64
 /// rounding interval on [0, 1]. Thus rounding the roots preserves order.
-pub fn google_rank_key(channels: [f64; 2]) -> u64 {
+/// Returns `None` if either channel lies outside the Google distance domain.
+pub fn checked_google_rank_key(channels: [f64; 2]) -> Option<u64> {
+    if !channels.iter().all(|&d| valid_distance(d, true)) {
+        return None;
+    }
     let [l, r] = channels.map(|d| (d * GOOGLE_SCALE) as u64);
-    l * l + r * r
+    Some(l * l + r * r)
+}
+
+/// Panicking wrapper around [`checked_google_rank_key`] for already-validated
+/// Google channel distances.
+pub fn google_rank_key(channels: [f64; 2]) -> u64 {
+    checked_google_rank_key(channels).expect("valid Google channel distances")
 }
 
 #[derive(Deserialize)]
@@ -142,7 +152,7 @@ pub fn score_policy(raw: &[u8]) -> Result<ScorePolicy, &'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{google_rank_key, valid_distance};
+    use super::{checked_google_rank_key, google_rank_key, valid_distance};
 
     #[test]
     fn raw_distance_domains() {
@@ -178,5 +188,32 @@ mod tests {
         assert_eq!(google_rank_key(b), (1 << 48) + 1);
         assert_eq!(google_rank_key(b), google_rank_key([b[1], b[0]]));
         assert_eq!(google_rank_key([1.0; 2]), 1 << 49);
+    }
+
+    #[test]
+    fn checked_google_rank_key_rejects_invalid_and_overflowing_channels() {
+        assert_eq!(checked_google_rank_key([0.0, 0.0]), Some(0));
+        assert_eq!(checked_google_rank_key([2.0_f64.powi(-24), 0.0]), Some(1));
+        assert_eq!(checked_google_rank_key([1.0, 0.0]), Some(1 << 48));
+        assert_eq!(checked_google_rank_key([1.0, 1.0]), Some(1 << 49));
+        for bad in [
+            256.0,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            -1.0,
+            f64::NAN,
+            2.0_f64.powi(-25),
+            f64::from(1.0_f32.next_up()),
+            0.5_f64.next_up(),
+        ] {
+            assert_eq!(checked_google_rank_key([bad, 0.0]), None, "{bad}");
+            assert_eq!(checked_google_rank_key([0.0, bad]), None, "{bad}");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "valid Google channel distances")]
+    fn google_rank_key_panics_on_invalid_channels() {
+        let _ = google_rank_key([256.0, 0.0]);
     }
 }
