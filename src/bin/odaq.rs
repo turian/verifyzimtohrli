@@ -11,6 +11,7 @@ use verifyzimtohrli::{
     budgets::{self, RegisteredPolicy},
     compare::Budget,
     holdout::read_pinned,
+    json::parse_unique_value,
     odaq::{Manifest, TRIALS, VERSION, google_rank_key, valid_distance, validate_manifest},
 };
 
@@ -382,7 +383,7 @@ fn run() -> Result<Value, String> {
             };
             let root = Path::new(root);
             let record = fs::read(root.join("torch-join.json")).map_err(|_| "missing blind join")?;
-            let join: Value = serde_json::from_slice(&record).map_err(|_| "invalid blind join")?;
+            let join: Value = parse_unique_value(&record).map_err(|_| "invalid blind join")?;
             let blind_pin = join["blind_manifest_sha256"].as_str().ok_or("missing blind pin")?;
             let (joined, expected) = odaq_calls::restore(root, pin, blind_pin, wheel, device)
                 .map_err(|_| "cannot verify blind replay")?;
@@ -395,7 +396,7 @@ fn run() -> Result<Value, String> {
                 return Err("expected installed receipt, digest, wheel digest and device".into());
             };
             let raw = read_pinned(Path::new(path), digest).map_err(|_| "cannot verify installed replay")?;
-            let session: Value = serde_json::from_slice(&raw).map_err(|_| "invalid installed replay")?;
+            let session: Value = parse_unique_value(&raw).map_err(|_| "invalid installed replay")?;
             if wheel.len() != 64 || !wheel.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
                 || !matches!(device.as_str(), "cpu" | "cuda")
                 || torch.device.as_ref() != Some(device)
