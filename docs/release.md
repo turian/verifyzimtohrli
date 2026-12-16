@@ -69,7 +69,7 @@ The final `suite: PASS 0` covers hosted checks only.
 In the hosted Lean log we count seven phases. We check the original, reject
 three weaker theorems, a changed selector and an extra axiom, then recheck the
 original. We estimate the time left from the first completed phase onward.
-For [standalone Torch scoring](https://github.com/turian/torchzimtohrli/blob/5b5c3fb92dcda5988163187390eb6ed8ea4bea3c/docs/odaq.md#diagnose-a-private-run)
+For [standalone Torch scoring](https://github.com/turian/torchzimtohrli/blob/main/docs/odaq.md#diagnose-a-private-run)
 we use `--progress` when redirecting stderr. The private replay stays silent.
 
 ## Qualify the exact artifacts

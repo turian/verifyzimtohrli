@@ -1,7 +1,8 @@
 # Which public channel differs first?
 
 We use the [Rust recount](../src/bin/controls.rs) to check the
-[installed CPU scorer’s report](https://github.com/turian/torchzimtohrli/blob/5b5c3fb92dcda5988163187390eb6ed8ea4bea3c/tools/replay_controls.py).
+installed CPU scorer’s report. We use `tools/replay_controls.py` at the
+[workflow’s producer revision](../.github/workflows/reference.yml).
 We compare raw channel distances for [129 regression pairs](synthetic.md).
 These contribute zero pairs to the listening benchmark.
 
@@ -77,7 +78,7 @@ digests and require the [observed Google digest](https://github.com/turian/verif
 We require matching Torch CPU dispatch labels from the x86 list in the
 [reader](../src/bin/controls.rs). We reject duplicate module names before
 hashing. We bind the host observation and both reported module maps to
-the [eleven Python files](https://github.com/turian/torchzimtohrli/tree/5b5c3fb92dcda5988163187390eb6ed8ea4bea3c/src/torchzimtohrli)
+the eleven Python files under `src/torchzimtohrli` at that revision
 by hashing the compact JSON object of base names and lowercase file
 SHA-256 digests in sorted key order, without a trailing newline. We
 omit arbitrary environment strings from the public report.
