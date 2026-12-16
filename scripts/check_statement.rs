@@ -124,12 +124,12 @@ fn require_rejection(status: ExitStatus, action: &str, output: &str, expected: &
 fn progress(start: Instant, done: u64, phase: &str) {
     let clock = |s: u64| format!("{}m{:02}s", s / 60, s % 60);
     let elapsed = start.elapsed().as_secs();
-    let eta = (elapsed * (5 - done))
+    let eta = (elapsed * (7 - done))
         .checked_div(done)
         .map(clock)
         .unwrap_or("unknown".into());
     eprintln!(
-        "Lean {done}/5 complete | {phase} | elapsed {} | ETA {eta}",
+        "Lean {done}/7 complete | {phase} | elapsed {} | ETA {eta}",
         clock(elapsed)
     );
 }
@@ -147,8 +147,23 @@ fn replace_once(source: &str, old: &str, new: &str) -> Result<String> {
 const SOURCE: &str = "VerifyZimtohrli.lean";
 const THEOREM: &str = "\ntheorem diagonal_priority (d r e : Nat)";
 
-fn weaker(source: &str) -> Result<String> {
-    replace_once(source, THEOREM, &format!("{THEOREM} (_same : r = e)"))
+// Each extra hypothesis narrows the claim while leaving the proof valid.
+const WEAKENINGS: [(&str, &str, &str); 3] = [
+    ("diagonal_priority", THEOREM, " (_same : r = e)"),
+    (
+        "mutual_zero_substitution",
+        "(ba : d b a = 0)",
+        " (_sym : ∀ x y, d x y = d y x)",
+    ),
+    (
+        "ranking_cycle_obstruction",
+        "(lt : S → S → Prop)",
+        " (_total : ∀ x y, x = y ∨ lt x y ∨ lt y x)",
+    ),
+];
+
+fn weaker(source: &str, anchor: &str, hypothesis: &str) -> Result<String> {
+    replace_once(source, anchor, &format!("{anchor}{hypothesis}"))
 }
 
 fn changed_selector(source: &str) -> Result<String> {
@@ -205,16 +220,18 @@ fn check(work: &Path) -> Result {
     progress(start, 0, "original statement");
     replay(work)?;
 
-    progress(start, 1, "weaker theorem");
-    fs::write(&target, weaker(&source)?)?;
-    run(Command::new("lake").current_dir(work).arg("check"))?;
-    reject(
-        work,
-        "comparator",
-        "theorem statement do not match: 'VerifyZimtohrli.diagonal_priority'",
-    )?;
+    for (i, (name, anchor, hypothesis)) in WEAKENINGS.into_iter().enumerate() {
+        progress(start, i as u64 + 1, &format!("weaker {name}"));
+        fs::write(&target, weaker(&source, anchor, hypothesis)?)?;
+        run(Command::new("lake").current_dir(work).arg("check"))?;
+        reject(
+            work,
+            "comparator",
+            &format!("theorem statement do not match: 'VerifyZimtohrli.{name}'"),
+        )?;
+    }
 
-    progress(start, 2, "changed selector");
+    progress(start, 4, "changed selector");
     fs::write(&target, changed_selector(&source)?)?;
     run(Command::new("lake").current_dir(work).arg("check"))?;
     reject(
@@ -223,7 +240,7 @@ fn check(work: &Path) -> Result {
         "Const does not match between challenge and target 'VerifyZimtohrli.choose'",
     )?;
 
-    progress(start, 3, "extra axiom");
+    progress(start, 5, "extra axiom");
     fs::write(&target, extra_axiom(&source)?)?;
     reject(
         work,
@@ -232,12 +249,12 @@ fn check(work: &Path) -> Result {
     )?;
     reject(work, "comparator", "VerifyZimtohrli.fourth")?;
 
-    progress(start, 4, "restore and recheck");
+    progress(start, 6, "restore and recheck");
     fs::write(target, source)?;
     replay(work)?;
-    progress(start, 5, "verified");
+    progress(start, 7, "verified");
     println!(
-        "Rejected a weaker theorem, changed selector and fourth axiom, then rechecked the original."
+        "Rejected three weaker claims, changed selector and fourth axiom, then rechecked the original."
     );
     Ok(())
 }
@@ -245,16 +262,19 @@ fn check(work: &Path) -> Result {
 #[test]
 fn independent_mutations() {
     let original = include_str!("../VerifyZimtohrli.lean");
-    let weak = weaker(original).unwrap();
-    assert_eq!(weak.replace(" (_same : r = e)", ""), original);
     let changed = changed_selector(original).unwrap();
+    for (name, anchor, hypothesis) in WEAKENINGS {
+        let weak = weaker(original, anchor, hypothesis).unwrap();
+        assert_eq!(weak.replace(hypothesis, ""), original);
+        assert!(weaker(&original.repeat(2), anchor, hypothesis).is_err());
+        assert!(changed.contains(&format!("theorem {name} ")));
+    }
     assert!(changed.contains("if reference < diagonal then\n    .reference\n"));
     assert!(changed.contains("example : choose 3 2 1 = .reference := by decide"));
     assert!(!changed.contains("theorem axial_priority"));
     let axiom = extra_axiom(original).unwrap();
     assert!(axiom.contains("axiom fourth : False\ntheorem diagonal_priority"));
     assert!(axiom.contains("choose d r e = .diagonal := by\n  exact False.elim fourth\n"));
-    assert!(weaker(&original.repeat(2)).is_err());
     assert!(extra_axiom(&original.replace("  simp [choose,", "  simp only [choose,")).is_err());
 }
 
