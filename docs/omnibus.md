@@ -39,8 +39,8 @@ frozen results without changing the package release criteria.
 ## Working in this checkout
 
 We use `make help` for the front door. We use the [pinned Rust toolchain](../rust-toolchain.toml)
-to compile just the [receipt reader](../src/bin/suite.rs) in a temporary
-directory. Local checks need `rustc`, Git, `bakery ci-wait` and GitHub read
+to compile just the [receipt reader](../src/bin/suite.rs) to `target/suite`.
+Local checks need `rustc`, Git, `bakery ci-wait`, `gh` and GitHub read
 access. When we use rustup from this checkout, its proxy selects the pinned
 compiler unless an explicit override takes precedence. We check
 `rustup show active-toolchain` and `rustc --version --verbose`. With an
@@ -108,17 +108,17 @@ We run `target/debug/check_statement` with Lean 4.36.0.
 We follow [Lean Eval’s sandbox setup](https://github.com/leanprover/lean-eval/blob/063acb7e9c63ae1c1a6b40fcecd58c5406796994/scripts/install_bwrap.sh)
 and grant namespace creation only to the pinned binary on the temporary worker. We build the default model from source in a
 fresh directory and run `lake check`. We use `lake comparator --paranoid`
-to compare [VerifyZimtohrli.diagonal_priority](../VerifyZimtohrli.lean) against the independent
-[challenge](../Challenge.lean), including the definitions in the statement.
-We restrict the [axioms](../comparator.json) to `propext`, `Quot.sound`
-and `Classical.choice`. We require all bundled checkers, including nanoda,
-to accept the proof.
+to compare the [diagonal tie rule and two score implications](../VerifyZimtohrli.lean)
+against the independent [challenge](../Challenge.lean), including the definitions
+in the statements. We restrict the [axioms](../comparator.json) to `propext`,
+`Quot.sound` and `Classical.choice`. We require all bundled checkers, including
+nanoda, to accept the proofs.
 
-We restrict the two axial costs to equality, then separately change the
-selector so it overlooks a cheaper estimate. Both copies still pass
-`lake check`. We require Comparator to reject the changed
-statement and the changed definition respectively. A third copy proves
-the original claim using a forbidden fourth axiom. We require rejection
+We test five separate copies. Three weaken one statement each by requiring equal
+axial costs, adding symmetry or adding totality. A fourth changes the selector
+to overlook a cheaper estimate. All four pass `lake check`, and we require
+Comparator to reject each weakened statement and the changed definition. A fifth
+proves `diagonal_priority` with a forbidden fourth axiom. We require rejection
 of that dependency and replay the original with all six kernels.
 
 We [check the same three-axiom policy](../scripts/check_axioms.rs) in the

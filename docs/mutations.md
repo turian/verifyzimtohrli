@@ -106,7 +106,7 @@ refers to the [installed wheel](https://github.com/turian/verifyzimtohrli/issues
 | DTW cost exponent | Change the ramp decision with exponent ½ | Record powered costs without altering the exponent. The zero and unit tie costs cannot distinguish positive exponents. | Unmeasured |
 | Traversal direction | Trace predecessors on the same 5 × 5 costs | Score a supplied alternative path alongside the forward path. We do not replace the native walker with a traceback. | Unmeasured |
 | NSIM centering | Reuse the final mean | Check the moments at each step. We vary window length and retain the centering rule. | Unmeasured |
-| NSIM structure floor | Check the reconstructed clamp and returned power separately | Check the clamped ratio and record the powered term. We do not alter the native floor. | Unmeasured |
+| NSIM structure floor | Check the reconstructed clamp and returned power separately | Bypass the native floor with `V09_NO_FLOOR=1`, check the first difference at `structure_clamped` and restore. | Unmeasured |
 
 On a staged build worker we run `cargo test --locked --offline --test mutations`.
 These probes check the supplied operands and comparison runner. We still
