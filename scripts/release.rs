@@ -1,4 +1,5 @@
 //! Read exact-main CI receipts from the repository root. This never publishes.
+mod reviewed;
 use serde_json::Value;
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::mpsc;
@@ -471,6 +472,7 @@ struct Args<'a> {
     run: Option<i128>,
     tag: Option<&'a str>,
     suite_only: bool,
+    reviewed: Option<[&'a str; 3]>,
     cpu: Option<[&'a str; 3]>,
 }
 
@@ -483,6 +485,7 @@ fn check(args: &Args, run: &mut Runner, stage: &mut &'static str) -> Result<Stat
         println!("tag={tag} ref={revision} extraction={source}");
         gates.push((&source, &EXTRACTION, None));
     }
+    let mut pushes = Vec::new();
     for (commit, gate, pin) in gates {
         *stage = gate.workflow;
         let (status, evidence) = hosted_gate(run, commit, gate, pin)?;
@@ -494,6 +497,11 @@ fn check(args: &Args, run: &mut Runner, stage: &mut &'static str) -> Result<Stat
         if status != Pass {
             return Ok(status);
         }
+        pushes.push(evidence);
+    }
+    if let Some(input) = args.reviewed {
+        *stage = "V20-review";
+        return reviewed::check(input, revision, &pushes);
     }
     if let Some(cpu) = args.cpu {
         *stage = "V20-CPU-controls";
@@ -522,7 +530,7 @@ fn check(args: &Args, run: &mut Runner, stage: &mut &'static str) -> Result<Stat
     Ok(Blocked)
 }
 
-const USAGE: &str = "usage: release --ref REF [--run RUN] [--tag TAG] [--cpu-replay DIR WHEEL_SHA256 REPLAY_SHA256 | --suite-only]";
+const USAGE: &str = "usage: release --ref REF [--run RUN] [--tag TAG] [--cpu-replay DIR WHEEL_SHA256 REPLAY_SHA256 | --v20 DIR WHEEL_SHA256 REVIEW_SHA256 | --suite-only]";
 const HELP: &str = "Read the suite's exact-main CI receipts and identify the next release handoff.
 
   --ref REF          full merged verifier commit
@@ -530,6 +538,8 @@ const HELP: &str = "Read the suite's exact-main CI receipts and identify the nex
   --tag TAG          also replay the clean local suite tag and its applicable extraction
   --cpu-replay DIR WHEEL_SHA256 REPLAY_SHA256
                      recount independently pinned installed CPU controls only
+  --v20 DIR WHEEL_SHA256 REVIEW_SHA256
+                     check independently reviewed private evidence against these pins
   --suite-only       report shared correctness CI only
   -h, --help         show this help";
 
@@ -557,10 +567,14 @@ fn parse<'a>(argv: &[&'a str]) -> std::result::Result<Option<Args<'a>>, &'static
                         .map_err(|_| "--run requires an integer")?,
                 )
             }
+            "--v20" if inline.is_none() => args.reviewed = Some([next()?, next()?, next()?]),
             "--cpu-replay" if inline.is_none() => args.cpu = Some([next()?, next()?, next()?]),
             "--suite-only" if inline.is_none() => args.suite_only = true,
             _ => return Err("unrecognized argument"),
         }
+    }
+    if args.reviewed.is_some() && (args.suite_only || args.cpu.is_some()) {
+        return Err("--v20 requires exclusive use");
     }
     if args.suite_only && args.cpu.is_some() {
         return Err("--cpu-replay and --suite-only are mutually exclusive");
@@ -595,11 +609,15 @@ fn cli(argv: &[&str], run: &mut Runner) -> (u8, String) {
     } else {
         "suite-ci"
     };
+    let wheel = match (args.reviewed, stage, status) {
+        (Some([_, wheel, _]), "V20-review", Pass | Fail) => wheel,
+        _ => "UNMEASURED",
+    };
     let code = status as u8;
     (
         code,
         format!(
-            "{scope} {} {code} ref={} stage={stage} wheel=UNMEASURED",
+            "{scope} {} {code} ref={} stage={stage} wheel={wheel}",
             status.label(),
             args.revision
         ),
@@ -621,6 +639,10 @@ fn main() -> ExitCode {
 #[cfg(test)]
 #[path = "../tests/support/mod.rs"]
 mod support;
+
+#[cfg(test)]
+#[path = "../tests/support/registration.rs"]
+mod registration;
 
 #[cfg(test)]
 mod tests {
@@ -699,6 +721,93 @@ mod tests {
         });
         assert_eq!(replies.next(), None);
         result
+    }
+
+    #[test]
+    fn review_binds_the_installed_wheel_and_both_fresh_device_runs() {
+        use super::registration::{fixture, write};
+        let tmp = support::Scratch::new();
+        let dir = &tmp.0;
+        let budget = dir.join("budgets");
+        fs::create_dir(&budget).unwrap();
+        let (policy, _, _, _) = fixture(&budget);
+        let reg = write(&budget, "registration.json", &policy);
+        let url = |id| format!("https://github.com/{REPO}/actions/runs/{id}/attempts/1");
+        let mut review = json!({"schema":"v20-review-v1", "ref":REF, "ci":url(11),"native":url(12),
+            "verdict":"PASS","files":{},"checks":{}});
+        let mut manifest =
+            json!({"schema":"torchzimtohrli-distributions-v1","commit":SOURCE,"artifacts":[]});
+        for suffix in [".tar.gz", "-py3-none-any.whl"] {
+            let name = format!("torchzimtohrli-{}{suffix}", env!("CARGO_PKG_VERSION"));
+            let digest = write(dir, &name, &json!(suffix));
+            review["files"][&name] = json!(digest);
+            manifest["artifacts"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"filename":name,"sha256":digest}));
+        }
+        let wheel = manifest["artifacts"][1]["sha256"].as_str().unwrap();
+        let dist = write(dir, "manifest.json", &manifest);
+        review["files"]["manifest.json"] = json!(dist);
+        for role in [
+            "inventory",
+            "reference",
+            "controls",
+            "gradients",
+            "application",
+            "cpu-timing",
+            "cuda-timing",
+        ] {
+            review["files"][role] = json!(write(dir, role, &json!(role)));
+            review["checks"][role] = json!({"run":"fixture","verdict":"PASS"});
+        }
+        let mut report = json!({"archive":{"identity":"MATCH","commit":SOURCE,"manifest_sha256":dist,
+            "sdist_sha256":manifest["artifacts"][0]["sha256"],"wheel_sha256":wheel},
+            "pins":{"product":SOURCE,"verifier":REF,"observer":SOURCE,"wheel":wheel,
+            "distribution":dist,"registration":reg,"manifest":policy["manifest_sha256"]},"devices":{}});
+        for device in ["cpu", "cuda"] {
+            let mut captures = vec![];
+            for pid in [1, 2] {
+                let path = dir.join(device).join(pid.to_string());
+                fs::create_dir_all(&path).unwrap();
+                let audit = write(&path, "audit.tgz", &json!([device, pid]));
+                captures.push(json!({"pid":pid,"reader":{"exit":0,"audit_sha256":audit},
+                    "comparison":{"channels":420,"pairs":210,"registration_sha256":reg,"device":device,
+                        "policy_sha256":policy[format!("{device}_vs_google")]["policy_sha256"]},
+                    "scaling":{"device":device,"channels":420,"peaks":840,"changed_shape_pairs":0,
+                        "changed_guards":0,"changed_peak_indices":0,"changed_branches":0},
+                    "rank_changes":{"reversals":0,"new_ties":0,"split_ties":0,"changed_midranks":0}}));
+            }
+            report["devices"][device] = json!({"runtime":{"python":"3","torch":"2","count":usize::from(device=="cuda")},"sandbox":device,"captures":captures,
+                "repeat":{"torch.pending":true,"torch.pending.paths":true,"torch.pending.calls.json":true,
+                "torch.pending.installed.json":true,"independent":true,"dispatch":true}});
+        }
+        let run = |review: &mut Value, report: &Value, wheel: &str| {
+            review["files"]["odaq-private.json"] = json!(write(dir, "odaq-private.json", report));
+            let pin = write(dir, "review.json", review);
+            invoke(
+                &["--v20", dir.to_str().unwrap(), wheel, &pin],
+                suite(),
+                &mut |_, _| panic!(),
+            )
+            .0
+        };
+        assert_eq!(run(&mut review, &report, wheel), 0);
+        assert_eq!(run(&mut review, &report, &"f".repeat(64)), 2);
+        let mut failed = report.clone();
+        failed["devices"]["cuda"]["captures"][1]["scaling"]["changed_branches"] = json!(1);
+        assert_eq!(run(&mut review, &failed, wheel), 1);
+        failed["devices"]["cuda"]["captures"]
+            .as_array_mut()
+            .unwrap()
+            .pop();
+        assert_eq!(run(&mut review, &failed, wheel), 2);
+        review["checks"]["gradients"]["verdict"] = json!("FAIL");
+        assert_eq!(run(&mut review, &report, wheel), 1);
+        review["checks"]["gradients"]["verdict"] = json!("PASS");
+        fs::write(dir.join("application"), b"changed").unwrap();
+        assert_eq!(run(&mut review, &report, wheel), 2);
+        assert!(parse(&["--ref", REF, "--v20", "dir", "a", "b", "--suite-only"]).is_err());
     }
 
     fn expect(args: &[&str], replies: Vec<Value>, code: u8, prefix: &str, stage: &str) {
