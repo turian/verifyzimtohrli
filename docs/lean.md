@@ -154,6 +154,48 @@ We require rejection for the message location even though the text
 matches the report format. A compiler error fails either control.
 We then recheck the unchanged reports.
 
+## What the statements require
+
+Lean 4.36.0 [binds an unknown name in a statement](https://github.com/leanprover/lean4/blob/v4.36.0/src/Lean/Elab/AutoBound.lean#L17-L25)
+as a new implicit variable by default. A mistyped name would then weaken
+a claim without an error. The [lakefile](../lakefile.toml) turns this off
+for every library, and the audit passes the same options to `lean`.
+The score theorems declare `X`, `D` and `S` with `variable`, so the
+setting leaves their elaborated statements unchanged. In
+[the stress file](../Stress.lean) a guarded example uses a mistyped name.
+The guard requires the error. The audit also elaborates that file with
+Lean's defaults and requires exactly that guard to fail. We reject
+`partial`, `unsafe`, `implemented_by`, `extern`, `opaque`, `native_decide`
+and either auto-bound option in the code of the model, the challenge,
+the channel model and the stress file.
+
+For each theorem with hypotheses we exhibit values that satisfy all of
+them. For each hypothesis we refute the statement without it. The classes
+`OfNat`, `Add` and `LE` carry no laws, and `mutual_zero_substitution` needs
+only its displayed laws. Distances between halves of natural numbers
+satisfy them with $d(0,1)=0$ and $d(0,2)=1$. Each of the six hypotheses is
+necessary. A truncated difference shows that zero distance in one direction
+is not enough. An addition with a one-sided zero breaks the substitution on
+the other side. For `ranking_cycle_obstruction` a cyclic triad on three
+points satisfies every hypothesis, and each of the six is necessary.
+The fuel bound in `walk_exists` is redundant because the fuel does not occur
+in the conclusion, so `walk_exists_any` drops it.
+
+From a start in the rectangle, the walk reads only cells of
+$[0,a] \times [0,b]$ other than the origin. `runWalk_local` proves that two
+grids that agree there give the same list for every fuel. The far row
+and column matter. Changing only the corner of a $2 \times 2$ grid changes
+the route. From a start outside the rectangle the model reads beyond it,
+but no theorem uses such a start.
+
+A rectangle has at least one cell because $a$ and $b$ are last indices.
+A single row or column returns the origin for every cost and fuel. From
+an interior cell a complete walk makes at most $a+b-1-i-j$ moves, so
+`runWalk_spec` spends one unit of fuel more than it needs. With
+$0<a$ and $0<b$ the returned list has at most $a+b$ cells. On a
+$3 \times 3$ grid we attain both bounds and show that fuel 2 truncates
+the route.
+
 ## Use the model in another project
 
 In an existing Lean 4.36.0 project we add one line to `lakefile.lean`.

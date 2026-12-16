@@ -98,7 +98,7 @@ private def controlCounts (completed : List Fault) : IO (Nat × Nat) := do
     throw <| IO.userError s!"expected one tie and one stop control, got {ties} and {stops}"
   return (ties, stops)
 
-private def requireRejection (action : IO α) (reason : String) : IO Unit := do
+private def requireRejection {α : Type} (action : IO α) (reason : String) : IO Unit := do
   match ← action.toBaseIO with
   | .ok _ => throw <| IO.userError s!"expected rejection: {reason}"
   | .error err => unless err.toString == reason do throw err
