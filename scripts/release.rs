@@ -23,6 +23,7 @@ const CORE: Gate = Gate {
     job: "Offline Rust tests and Lean model",
     steps: &[
         "Run the checked-in fixtures without dependency downloads",
+        "Check Lake package metadata and independent consumer import",
         "Replay the model and reject a weaker theorem in a clean sandbox",
     ],
 };
@@ -196,17 +197,26 @@ fn packages<'a>(text: &'a str, header: &str) -> Option<Vec<(&'a str, &'a str)>> 
     Some(result)
 }
 
-fn check_versions(manifest: &str, lock: &str, version: &str) -> Result<()> {
-    const MISMATCH: Error = Tag("suite and lockfile must match the tag");
+#[derive(serde::Deserialize)]
+struct LakeHeader {
+    name: String,
+    version: String,
+}
+
+fn check_versions(manifest: &str, lock: &str, lake: &str, version: &str) -> Result<()> {
+    const MISMATCH: Error = Tag("suite, lockfile and lakefile must match the tag");
     let suite = "verifyzimtohrli";
     let project = packages(manifest, "[package]");
     let locked = packages(lock, "[[package]]").ok_or(MISMATCH)?;
+    let lake: LakeHeader = toml::from_str(lake).map_err(|_| MISMATCH)?;
     if project.as_deref() != Some(&[(suite, version)][..])
         || !locked
             .iter()
             .filter(|p| p.0 == suite)
             .map(|p| p.1)
             .eq([version])
+        || lake.name != suite
+        || lake.version != version
     {
         return Err(MISMATCH);
     }
@@ -289,7 +299,12 @@ fn tag_source(run: &mut Runner, revision: &str, tag: &str) -> Result<String> {
         return Err(Tag("expected a clean checkout of the named tag"));
     }
     let mut show = |file: &str| git(run, &["show", &format!("{revision}:{file}")]);
-    check_versions(&show("Cargo.toml")?, &show("Cargo.lock")?, version)?;
+    check_versions(
+        &show("Cargo.toml")?,
+        &show("Cargo.lock")?,
+        &show("lakefile.toml")?,
+        version,
+    )?;
     check_date(&show("CITATION.cff")?)?;
     let workflow = show(".github/workflows/extraction.yml")?;
     let paths = extraction_inputs(&workflow)?;
@@ -1021,8 +1036,9 @@ mod tests {
             ("/jobs", json!([])),
             ("/jobs", json!([job, job])),
             ("/jobs/0/conclusion", json!("cancelled")),
-            ("/jobs/0/steps", json!([steps[0], steps[1], steps[0]])),
+            ("/jobs/0/steps", json!([steps[0], steps[1], steps[2], steps[0]])),
             ("/jobs/0/steps/1/conclusion", json!("skipped")),
+            ("/jobs/0/steps/2/conclusion", json!("skipped")),
         ] {
             let mut changed = view.clone();
             *changed.pointer_mut(path).unwrap() = value;
@@ -1091,6 +1107,48 @@ mod tests {
     }
 
     #[test]
+    fn lake_step_rejection_and_restored_receipt() {
+        let mut replies = suite();
+        let steps = replies[1]["jobs"][0]["steps"].as_array_mut().unwrap();
+        let lake = steps.remove(1);
+        assert_eq!(
+            lake["name"],
+            "Check Lake package metadata and independent consumer import"
+        );
+        for (states, code, prefix) in [
+            (vec![], 2, "suite-ci BLOCKED"),
+            (vec!["success", "success"], 2, "suite-ci BLOCKED"),
+            (vec!["cancelled"], 2, "suite-ci BLOCKED"),
+            (vec!["skipped"], 2, "suite-ci BLOCKED"),
+            (vec!["failure"], 1, "suite-ci FAIL"),
+            (vec!["timed_out"], 1, "suite-ci FAIL"),
+            (vec!["success"], 0, "suite-ci PASS"),
+        ] {
+            let mut changed = replies.clone();
+            for state in states {
+                let mut step = lake.clone();
+                step["conclusion"] = json!(state);
+                changed[1]["jobs"][0]["steps"]
+                    .as_array_mut()
+                    .unwrap()
+                    .insert(1, step);
+            }
+            let consumed = if code == 0 {
+                changed
+            } else {
+                changed[..2].to_vec()
+            };
+            expect(
+                &["--suite-only"],
+                consumed,
+                code,
+                prefix,
+                if code == 0 { "complete" } else { "ci.yml" },
+            );
+        }
+    }
+
+    #[test]
     fn receipt_readers_track_the_hosted_names() {
         let rust = fs::read_to_string("src/bin/suite.rs").unwrap();
         let rust = rust.split("#[cfg(test)]").next().unwrap();
@@ -1149,6 +1207,7 @@ mod tests {
                             let text = match file {
                                 "Cargo.toml" => manifest.as_str(),
                                 "Cargo.lock" => lock.as_str(),
+                                "lakefile.toml" => package,
                                 "CITATION.cff" => "date-released: 2026-12-15",
                                 ".github/workflows/extraction.yml" => workflow.as_str(),
                                 _ => panic!("unexpected file"),
@@ -1186,6 +1245,8 @@ mod tests {
             ("Cargo.toml", &manifest.replace("0.9.0", "0.9.0-dev.0")),
             ("Cargo.lock", &lock.replace("0.9.0", "0.8.0")),
             ("Cargo.lock", &format!("{lock}\n{lock}")),
+            ("lakefile.toml", &package.replace("0.9.0", "0.8.0")),
+            ("lakefile.toml", &package.replace("verifyzimtohrli", "other")),
             ("CITATION.cff", ""),
             ("CITATION.cff", "date-released: 2026-02-30"),
             (
@@ -1222,8 +1283,10 @@ mod tests {
     fn tag_metadata_and_cli_refusals() {
         let manifest = fs::read_to_string("Cargo.toml").unwrap();
         let lock = fs::read_to_string("Cargo.lock").unwrap();
+        let lake = fs::read_to_string("lakefile.toml").unwrap();
         let project = packages(&manifest, "[package]").unwrap();
-        check_versions(&manifest, &lock, project[0].1).unwrap();
+        check_versions(&manifest, &lock, &lake, project[0].1).unwrap();
+        assert!(check_versions(&manifest, &lock, &lake.replace(project[0].1, "0.0.0"), project[0].1).is_err());
         check_date("date-released: '2000-02-29'").unwrap();
         check_date("date-released: \"2024-02-29\"").unwrap();
         assert!(check_date("date-released: 1900-02-29").is_err());

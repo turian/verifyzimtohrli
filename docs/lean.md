@@ -180,25 +180,32 @@ In [the stress file](../Stress.lean) a guarded example uses a mistyped
 name in the second position. The guard requires the error. The audit
 also elaborates that file with Lean's defaults and requires exactly that
 guard to fail. We also scan the code of the model, the challenge, the
-channel model and the stress file for 21 escape, placeholder and
+channel model and the stress file for 25 escape, placeholder and
 metaprogramming forms: `partial`, `unsafe`, `implemented_by`, `extern`,
 `opaque`, `native_decide`, `native`, `autoImplicit`,
-`relaxedAutoImplicit`, `sorry`, `sorryAx`, `admit`, `run_cmd`, `elab`,
+`relaxedAutoImplicit`, `axiom`, `skipKernelTC`, `ofReduceBool`,
+`ofReduceNat`, `sorry`, `sorryAx`, `admit`, `run_cmd`, `elab`,
 `elab_rules`, `macro`, `macro_rules`, `syntax`, `initialize`,
 `builtin_initialize` and `#eval` (allowing whitespace between `#` and
-`eval`). While masking comments and literals, `code_only` exposes
-single-word guillemet identifiers and scans `{...}` expressions inside
-double-quoted strings as live code. This lexical scan covers only these
-four files, not the imported libraries, and it does not catch every
-evasion.
+`eval`). Before matching word boundaries, the scan unwraps
+guillemet-quoted identifiers such as `«autoImplicit»` without re-lexing
+punctuation inside them as comments or strings, and scans `{...}`
+expressions inside double-quoted strings as live code. This lexical scan
+covers only these four files, not the imported libraries, and it does not
+catch every evasion.
 
 We treat eight theorems: `mutual_zero_substitution`,
 `ranking_cycle_obstruction`, `diagonal_priority`, `axial_priority`,
 `interior_step`, `walk_exists`, `runWalk_route` and `zero_fuel_rejected`.
 For each we exhibit values that satisfy all hypotheses, and for each
-hypothesis we refute the statement without it, with one exception. The
-fuel bound of `walk_exists` is redundant. The existing `zero_fuel_rejected`
-refutes `runWalk_route` without its fuel bound. We have not treated the
+hypothesis we refute the statement without it, with one exception. Each
+refutation family uses a parameterized statement whose all-enabled instance
+is checked definitionally equal (`rfl`) to the theorem's type, so changing
+a theorem statement makes its refutation fail to build. The fuel bound of
+`walk_exists` is redundant. The existing `zero_fuel_rejected` refutes
+`runWalk_route` without its fuel bound, and `(a, b, i, j) = (1, 1, 0, 0)`
+(as used in `fuel_required`) satisfies all hypotheses of both
+`interior_step` and `zero_fuel_rejected` at once. We have not treated the
 relational premises of `preferred_unique`, `step_unique`, `step_bounds`,
 `walk_bounds`, `route_unique` and `route_walk`. The classes
 `OfNat`, `Add` and `LE` carry no laws, and `mutual_zero_substitution` needs

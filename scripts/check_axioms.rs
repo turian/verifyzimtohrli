@@ -11,6 +11,7 @@ const MODEL: &str = "VerifyZimtohrli.lean";
 const CHANNELS: &str = "PaperChannels.lean";
 const STRESS: &str = "Stress.lean";
 const CHALLENGE: &str = "Challenge.lean";
+const SOURCES: [&str; 4] = [MODEL, CHANNELS, STRESS, CHALLENGE];
 const ALLOWED: [&str; 3] = ["propext", "Classical.choice", "Quot.sound"];
 const CONFIGS: [&str; 2] = ["comparator.json", "extraction/comparator.json"];
 
@@ -59,9 +60,9 @@ const STRESS_CLAIMS: &[&str] = &[
     "VerifyZimtohrli.Stress.runWalk_fuel_stable",
 ];
 
-// Each word bypasses the kernel, hides an implementation, reopens auto-bound names
-// or invokes metaprogramming commands.
-const ESCAPES: [&str; 20] = [
+// Each word bypasses the kernel, hides an implementation, adds an axiom, reopens
+// auto-bound names or invokes metaprogramming commands.
+const ESCAPES: [&str; 24] = [
     "partial",
     "unsafe",
     "implemented_by",
@@ -71,6 +72,10 @@ const ESCAPES: [&str; 20] = [
     "native",
     "autoImplicit",
     "relaxedAutoImplicit",
+    "axiom",
+    "skipKernelTC",
+    "ofReduceBool",
+    "ofReduceNat",
     "sorry",
     "sorryAx",
     "admit",
@@ -273,7 +278,11 @@ fn mask(code: &mut String, slice: &str) {
     code.extend(slice.chars().map(|c| if c == '\n' { c } else { ' ' }));
 }
 
-fn scan_interp<'a>(mut text: &'a str, code: &mut String) -> Audit<&'a str> {
+fn scan_interp<'a>(
+    mut text: &'a str,
+    code: &mut String,
+    mask_multiword_guillemets: bool,
+) -> Audit<&'a str> {
     code.push(' ');
     text = &text[1..];
     while let Some(c) = text.chars().next() {
@@ -292,7 +301,7 @@ fn scan_interp<'a>(mut text: &'a str, code: &mut String) -> Audit<&'a str> {
             }
             '{' => {
                 code.push(' ');
-                text = scan_code(&text[1..], code, true)?;
+                text = scan_code(&text[1..], code, true, mask_multiword_guillemets)?;
             }
             _ => {
                 code.push(if c == '\n' { '\n' } else { ' ' });
@@ -303,7 +312,12 @@ fn scan_interp<'a>(mut text: &'a str, code: &mut String) -> Audit<&'a str> {
     Err("unterminated Lean string".into())
 }
 
-fn scan_code<'a>(mut text: &'a str, code: &mut String, stop_on_brace: bool) -> Audit<&'a str> {
+fn scan_code<'a>(
+    mut text: &'a str,
+    code: &mut String,
+    stop_on_brace: bool,
+    mask_multiword_guillemets: bool,
+) -> Audit<&'a str> {
     let mut boundary = true;
     let mut braces = 0usize;
     while let Some(c) = text.chars().next() {
@@ -322,10 +336,11 @@ fn scan_code<'a>(mut text: &'a str, code: &mut String, stop_on_brace: bool) -> A
             && let Some(end) = rest.find('»')
         {
             let inner = &rest[..end];
-            if inner.chars().any(char::is_whitespace) {
+            if mask_multiword_guillemets && inner.chars().any(char::is_whitespace) {
                 let len = '«'.len_utf8() + end + '»'.len_utf8();
                 mask(code, &text[..len]);
             } else {
+                // Unwrap guillemets without re-lexing inner punctuation as comments or strings.
                 code.push(' ');
                 code.push_str(inner);
                 code.push(' ');
@@ -340,7 +355,7 @@ fn scan_code<'a>(mut text: &'a str, code: &mut String, stop_on_brace: bool) -> A
             boundary = true;
             text = &text[n..];
         } else if text.starts_with('"') {
-            text = scan_interp(text, code)?;
+            text = scan_interp(text, code, mask_multiword_guillemets)?;
             boundary = true;
         } else {
             code.push(c);
@@ -354,11 +369,15 @@ fn scan_code<'a>(mut text: &'a str, code: &mut String, stop_on_brace: bool) -> A
     Ok(text)
 }
 
+fn strip_noncode(text: &str, mask_multiword_guillemets: bool) -> Audit<String> {
+    let mut code = String::with_capacity(text.len());
+    scan_code(text, &mut code, false, mask_multiword_guillemets)?;
+    Ok(code)
+}
+
 /// Mask comments, quoted multi-word identifiers and literals without moving Lean positions.
 pub fn code_only(text: &str) -> Audit<String> {
-    let mut code = String::with_capacity(text.len());
-    scan_code(text, &mut code, false)?;
-    Ok(code)
+    strip_noncode(text, true)
 }
 
 fn short(name: &str) -> &str {
@@ -412,7 +431,7 @@ fn has_hash_eval(code: &str) -> bool {
 }
 
 fn escape_free(name: &str, text: &str) -> Audit<()> {
-    let code = code_only(text)?;
+    let code = strip_noncode(text, false)?;
     for escape in ESCAPES {
         if code.match_indices(escape).any(|(i, _)| {
             !code[..i].ends_with(word) && !code[i + escape.len()..].starts_with(word)
@@ -427,7 +446,7 @@ fn escape_free(name: &str, text: &str) -> Audit<()> {
 }
 
 fn check_escapes() -> Audit<()> {
-    for name in [MODEL, CHANNELS, STRESS, CHALLENGE] {
+    for name in SOURCES {
         let source = read(Path::new(name))?;
         escape_free(name, &source)?;
         for escape in ESCAPES {
@@ -441,7 +460,9 @@ fn check_escapes() -> Audit<()> {
         ] {
             require_rejection(escape_free(name, &altered), &format!("{name}: uses #eval"))?;
         }
-        let masked = format!("{source}\n-- partial\n/- opaque -/\ndef _masked := \"unsafe\"\n");
+        let masked = format!(
+            "{source}\n-- partial\n/- opaque -/\ndef _masked := \"unsafe\"\n-- «autoImplicit»\n"
+        );
         escape_free(name, &masked)?;
     }
     Ok(())
@@ -741,8 +762,9 @@ fn audit() -> Audit<()> {
     check(stress, &stress_messages, STRESS_CLAIMS)?;
     let total = messages.len() + channel_messages.len() + stress_messages.len();
     println!(
-        "Audited {total} Lean theorems. Rejected extra and shadowed axioms, missing and fake reports and auto-bound names. Scanned four sources for {} escape and meta-command forms.",
-        ESCAPES.len() + 1
+        "Audited {total} Lean theorems. Rejected extra and shadowed axioms, missing and fake reports and auto-bound names. Scanned {} sources for {} escape and meta-command forms.",
+        SOURCES.len(),
+        ESCAPES.len() + 1,
     );
     Ok(())
 }
@@ -912,6 +934,103 @@ mod tests {
             assert!(escape_free("t", sample).is_err(), "{sample}");
         }
         assert!(escape_free("t", "def evaluate := 1\ndef macro_name := 2").is_ok());
+    }
+
+    #[test]
+    fn reject_quoted_auto_implicit() {
+        require_rejection(
+            escape_free("t", "set_option «autoImplicit» true"),
+            "t: uses autoImplicit",
+        )
+        .unwrap();
+        require_rejection(
+            escape_free("t", "set_option «relaxedAutoImplicit» true"),
+            "t: uses relaxedAutoImplicit",
+        )
+        .unwrap();
+        require_rejection(
+            escape_free(
+                "t",
+                "def «\"» := 0\nset_option autoImplicit true\ndef «\"» := 0",
+            ),
+            "t: uses autoImplicit",
+        )
+        .unwrap();
+        require_rejection(
+            escape_free(
+                "t",
+                "def «/-» := 0\nset_option autoImplicit true\ndef «-/» := 0",
+            ),
+            "t: uses autoImplicit",
+        )
+        .unwrap();
+        assert!(escape_free("t", "-- set_option «autoImplicit» true\n").is_ok());
+    }
+
+    #[test]
+    fn reject_axiom_declaration() {
+        require_rejection(escape_free("t", "axiom extra : True"), "t: uses axiom").unwrap();
+        require_rejection(
+            escape_free("t", "private axiom extra : True"),
+            "t: uses axiom",
+        )
+        .unwrap();
+        assert!(escape_free("t", "#print axioms VerifyZimtohrli.from_origin").is_ok());
+        assert!(escape_free("t", "theorem axiom_free : True := trivial").is_ok());
+    }
+
+    #[test]
+    fn reject_skip_kernel_tc() {
+        require_rejection(
+            escape_free("t", "set_option debug.skipKernelTC true"),
+            "t: uses skipKernelTC",
+        )
+        .unwrap();
+        require_rejection(
+            escape_free("t", "set_option debug.«skipKernelTC» true"),
+            "t: uses skipKernelTC",
+        )
+        .unwrap();
+        require_rejection(
+            escape_free("t", "set_option «debug».«skipKernelTC» true"),
+            "t: uses skipKernelTC",
+        )
+        .unwrap();
+        require_rejection(
+            escape_free("t", "set_option «debug.skipKernelTC» true"),
+            "t: uses skipKernelTC",
+        )
+        .unwrap();
+        assert!(escape_free("t", "-- set_option debug.skipKernelTC true\n").is_ok());
+    }
+
+    #[test]
+    fn reject_of_reduce_bool() {
+        require_rejection(
+            escape_free("t", "example : Bool := Lean.ofReduceBool true"),
+            "t: uses ofReduceBool",
+        )
+        .unwrap();
+        require_rejection(
+            escape_free("t", "example : Bool := Lean.«ofReduceBool» true"),
+            "t: uses ofReduceBool",
+        )
+        .unwrap();
+        require_rejection(
+            escape_free("t", "example : Nat := Lean.ofReduceNat 0"),
+            "t: uses ofReduceNat",
+        )
+        .unwrap();
+        require_rejection(
+            escape_free("t", "example : False := «sorryAx» False false"),
+            "t: uses sorryAx",
+        )
+        .unwrap();
+        require_rejection(
+            escape_free("t", "example : False := «sorry»"),
+            "t: uses sorry",
+        )
+        .unwrap();
     }
 
     #[test]
