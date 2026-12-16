@@ -1,4 +1,4 @@
-//! Audit the Lean axiom reports for the alignment and channel models.
+//! Audit the Lean axiom reports for the score, alignment and channel models.
 
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,6 +13,8 @@ const CONFIGS: [&str; 2] = ["comparator.json", "extraction/comparator.json"];
 
 // Keep the inventories independent of both declarations and #print commands.
 const REQUIRED: &[&str] = &[
+    "VerifyZimtohrli.mutual_zero_substitution",
+    "VerifyZimtohrli.ranking_cycle_obstruction",
     "VerifyZimtohrli.diagonal_priority",
     "VerifyZimtohrli.axial_priority",
     "VerifyZimtohrli.choose_spec",

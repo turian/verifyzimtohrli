@@ -2,7 +2,9 @@
   "challenge_module": "Challenge",
   "solution_module": "VerifyZimtohrli",
   "theorem_names": [
-    "VerifyZimtohrli.diagonal_priority"
+    "VerifyZimtohrli.diagonal_priority",
+    "VerifyZimtohrli.mutual_zero_substitution",
+    "VerifyZimtohrli.ranking_cycle_obstruction"
   ],
   "permitted_axioms": [
     "propext",
