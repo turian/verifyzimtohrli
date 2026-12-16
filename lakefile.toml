@@ -6,6 +6,11 @@ license = "Apache-2.0"
 licenseFiles = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 defaultTargets = ["VerifyZimtohrli", "PaperChannels"]
 
+# Lean 4.36.0 binds unknown names in a statement as implicit variables by default.
+[leanOptions]
+autoImplicit = false
+relaxedAutoImplicit = false
+
 [[lean_lib]]
 name = "VerifyZimtohrli"
 
@@ -14,3 +19,7 @@ name = "PaperChannels"
 
 [[lean_lib]]
 name = "Challenge"
+
+# Statement controls, kept out of the default targets that Comparator checks.
+[[lean_lib]]
+name = "Stress"

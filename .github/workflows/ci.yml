@@ -39,9 +39,10 @@ jobs:
           (cd "$RUNNER_TEMP/fixtures" && ./bin/synthetic check)
           lean --version
           lake build
+          lake build Stress
           target/debug/check_axioms
           cargo run --locked --offline --bin walk_bridge > "$RUNNER_TEMP/walks.txt"
-          lake env lean --run scripts/WalkBridge.lean "$RUNNER_TEMP/walks.txt"
+          lake env lean -DautoImplicit=false -DrelaxedAutoImplicit=false --run scripts/WalkBridge.lean "$RUNNER_TEMP/walks.txt"
           git diff --exit-code -- Cargo.lock lake-manifest.json
       - name: Replay the model and reject a weaker theorem in a clean sandbox
         run: target/debug/check_statement

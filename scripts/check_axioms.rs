@@ -3,11 +3,13 @@
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Output};
 use std::{env, fs};
 
 const MODEL: &str = "VerifyZimtohrli.lean";
 const CHANNELS: &str = "PaperChannels.lean";
+const STRESS: &str = "Stress.lean";
+const CHALLENGE: &str = "Challenge.lean";
 const ALLOWED: [&str; 3] = ["propext", "Classical.choice", "Quot.sound"];
 const CONFIGS: [&str; 2] = ["comparator.json", "extraction/comparator.json"];
 
@@ -38,6 +40,35 @@ const CHANNEL_CLAIMS: &[&str] = &[
     "PaperChannels.rms_mean_gap",
     "PaperChannels.duplicated_channel",
     "PaperChannels.unequal_channels",
+];
+
+const STRESS_CLAIMS: &[&str] = &[
+    "VerifyZimtohrli.Stress.halfDist_tri",
+    "VerifyZimtohrli.Stress.half_substitution",
+    "VerifyZimtohrli.Stress.cyclic_obstruction",
+    "VerifyZimtohrli.Stress.runWalk_succ",
+    "VerifyZimtohrli.Stress.step_local",
+    "VerifyZimtohrli.Stress.walk_local",
+    "VerifyZimtohrli.Stress.runWalk_local",
+    "VerifyZimtohrli.Stress.single_row",
+    "VerifyZimtohrli.Stress.single_column",
+    "VerifyZimtohrli.Stress.walk_exists_any",
+    "VerifyZimtohrli.Stress.walk_moves_tight",
+    "VerifyZimtohrli.Stress.runWalk_length",
+    "VerifyZimtohrli.Stress.runWalk_fuel_stable",
+];
+
+// Each word bypasses the kernel, hides an implementation or reopens auto-bound names.
+const ESCAPES: [&str; 9] = [
+    "partial",
+    "unsafe",
+    "implemented_by",
+    "extern",
+    "opaque",
+    "native_decide",
+    "native",
+    "autoImplicit",
+    "relaxedAutoImplicit",
 ];
 
 type Audit<T> = Result<T, String>;
@@ -273,6 +304,33 @@ fn inventory(text: &str, required: &[&str]) -> Audit<Commands> {
     Ok(commands)
 }
 
+fn escape_free(name: &str, text: &str) -> Audit<()> {
+    let code = code_only(text)?;
+    for escape in ESCAPES {
+        if code.match_indices(escape).any(|(i, _)| {
+            !code[..i].ends_with(word) && !code[i + escape.len()..].starts_with(word)
+        }) {
+            return Err(format!("{name}: uses {escape}"));
+        }
+    }
+    Ok(())
+}
+
+fn check_escapes() -> Audit<()> {
+    for name in [MODEL, CHANNELS, STRESS, CHALLENGE] {
+        let source = read(Path::new(name))?;
+        escape_free(name, &source)?;
+        for escape in ESCAPES {
+            let altered = format!("{source}\n{escape}\n");
+            let reason = format!("{name}: uses {escape}");
+            require_rejection(escape_free(name, &altered), &reason)?;
+        }
+        let masked = format!("{source}\n-- partial\n/- opaque -/\n#eval \"unsafe\"\n");
+        escape_free(name, &masked)?;
+    }
+    Ok(())
+}
+
 fn report(data: &str) -> Option<(&str, Option<&str>)> {
     let (name, tail) = data
         .trim_end_matches('\n')
@@ -348,13 +406,21 @@ pub fn check(source: &Path, messages: &[Value], required: &[&str]) -> Audit<()> 
     Ok(())
 }
 
-fn lean(source: &Path, full_names: bool) -> Audit<Vec<Value>> {
-    let out = Command::new("lake")
+// Match the lakefile, which `lake env lean` does not apply.
+const STRICT: [&str; 2] = ["-DautoImplicit=false", "-DrelaxedAutoImplicit=false"];
+
+fn lean_output(source: &Path, full_names: bool, options: &[&str]) -> Audit<Output> {
+    Command::new("lake")
         .args(["env", "lean", "--json", "-DwarningAsError=true"])
         .arg(format!("-Dpp.fullNames={full_names}"))
+        .args(options)
         .arg(source)
         .output()
-        .map_err(|e| format!("lake env lean: {e}"))?;
+        .map_err(|e| format!("lake env lean: {e}"))
+}
+
+fn lean(source: &Path, full_names: bool) -> Audit<Vec<Value>> {
+    let out = lean_output(source, full_names, &STRICT)?;
     if !out.status.success() {
         eprint!(
             "{}{}",
@@ -367,6 +433,10 @@ fn lean(source: &Path, full_names: bool) -> Audit<Vec<Value>> {
             out.status
         ));
     }
+    lean_messages(out)
+}
+
+fn lean_messages(out: Output) -> Audit<Vec<Value>> {
     // Include diagnostics written to stderr in the same strict audit.
     let mut messages = Vec::new();
     for bytes in [out.stdout, out.stderr] {
@@ -396,6 +466,7 @@ private theorem hidden : True := trivial
     for (path, required, name) in [
         (MODEL, REQUIRED, "runWalk_spec"),
         (CHANNELS, CHANNEL_CLAIMS, "unequal_channels"),
+        (STRESS, STRESS_CLAIMS, "runWalk_fuel_stable"),
     ] {
         let source = read(Path::new(path))?;
         inventory(&source, required)?;
@@ -470,16 +541,42 @@ end Audit
     )
 }
 
+// With Lean's default options the stress guard must fail, and only the guard.
+fn implicit_control() -> Audit<()> {
+    let out = lean_output(Path::new(STRESS), true, &[])?;
+    let failed = !out.status.success();
+    let errors: Vec<_> = lean_messages(out)?
+        .into_iter()
+        .filter(|m| m["severity"] == "error")
+        .collect();
+    let guard = "Docstring on `#guard_msgs` does not match";
+    let only_guard = errors
+        .iter()
+        .all(|m| m["data"].as_str().is_some_and(|s| s.contains(guard)));
+    if !failed || errors.is_empty() || !only_guard {
+        return Err(format!(
+            "expected only the auto-bound guard to fail by default: {errors:?}"
+        ));
+    }
+    println!("With Lean's default options, {STRESS} binds a mistyped name and its guard fails");
+    Ok(())
+}
+
 fn audit() -> Audit<()> {
     check_configs(None)?;
     check_inventory()?;
+    check_escapes()?;
     let model = Path::new(MODEL);
     let channels = Path::new(CHANNELS);
     let messages = lean(model, true)?;
     check(model, &messages, REQUIRED)?;
     let channel_messages = lean(channels, true)?;
     check(channels, &channel_messages, CHANNEL_CLAIMS)?;
-    for m in messages.iter().chain(&channel_messages) {
+    let stress = Path::new(STRESS);
+    let stress_messages = lean(stress, true)?;
+    check(stress, &stress_messages, STRESS_CLAIMS)?;
+    implicit_control()?;
+    for m in messages.iter().chain(&channel_messages).chain(&stress_messages) {
         println!("{}", m["data"].as_str().unwrap());
     }
     let mut incomplete = messages.clone();
@@ -502,9 +599,10 @@ fn audit() -> Audit<()> {
 
     check(model, &messages, REQUIRED)?;
     check(channels, &channel_messages, CHANNEL_CLAIMS)?;
-    let total = messages.len() + channel_messages.len();
+    check(stress, &stress_messages, STRESS_CLAIMS)?;
+    let total = messages.len() + channel_messages.len() + stress_messages.len();
     println!(
-        "Audited {total} Lean theorems. Rejected extra and shadowed axioms, missing and fake reports."
+        "Audited {total} Lean theorems. Rejected extra and shadowed axioms, missing and fake reports and auto-bound names. Scanned four sources for nine escape words."
     );
     Ok(())
 }
@@ -555,6 +653,17 @@ mod tests {
         assert_eq!(commands[&(2, 7)], "A.x'");
         assert!(inventory(&format!("{code}\ntheorem x' : True := trivial"), &["A.x'"]).is_err());
         assert!(code_only("/- /- -/").is_err());
+    }
+
+    #[test]
+    fn reject_escapes_outside_comments_and_strings() {
+        check_escapes().unwrap();
+        assert!(escape_free("t", "theorem unsafe_name : True := trivial").is_ok());
+        assert!(escape_free("t", "@[implemented_by f] def g := 0").is_err());
+        assert!(escape_free("t", "set_option autoImplicit true").is_err());
+        assert!(escape_free("t", "set_option relaxedAutoImplicit true").is_err());
+        assert!(escape_free("t", "example : True := by native_decide").is_err());
+        assert!(escape_free("t", "example : True := by decide +native").is_err());
     }
 
     #[test]

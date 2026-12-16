@@ -599,3 +599,67 @@ fn file_replay_checks_bytes_and_recomputes_the_verdict() {
     fs::write(dir.join("file_canary"), encode(G)).unwrap();
     assert_eq!(check(&good, 0, "AGREEMENT"), report);
 }
+
+// Every operand reaches the decisions as binary32 or binary64. A NaN makes each
+// `>` comparison false, so a guard must reject it before any verdict.
+#[test]
+fn nonfinite_operands_never_reach_a_directional_verdict() {
+    use sha2::{Digest, Sha256};
+    let digest = |x: &[f32]| {
+        let mut hash = Sha256::new();
+        for v in x {
+            hash.update(v.to_le_bytes());
+        }
+        format!("{:x}", hash.finalize())
+    };
+    fn run(r: &[f32], x: &[f32], d: &[f32], g: &[f32], s: &RecordedSweep) -> Result<Verdict, Error> {
+        replay_probe(r, x, d, g, true, s).map(|probe| probe.verdict)
+    }
+    let sweep = analytic_sweep();
+    assert_eq!(run(&REFERENCE, &X, &EARLY, &G, &sweep), Ok(Verdict::Agreement));
+    for v in [f32::NAN, -f32::NAN, f32::from_bits(0x7f80_0001), f32::INFINITY, f32::NEG_INFINITY] {
+        for row in 0..sweep.rows.len() {
+            let mut bad = sweep.clone();
+            bad.rows[row].observation.distance = v;
+            assert_eq!(run(&REFERENCE, &X, &EARLY, &G, &bad), Err(Error::InvalidDistance));
+            let mut bad = sweep.clone();
+            bad.rows[row].observation.margin = f64::from(v);
+            assert_eq!(run(&REFERENCE, &X, &EARLY, &G, &bad), Err(Error::InvalidTrace));
+        }
+        // Rebind each digest so only the numerical guard can reject the operand.
+        for k in 0..3 {
+            let (mut r, mut x, mut d, mut g) = (REFERENCE, X, EARLY, G);
+            r[k] = v;
+            x[k] = v;
+            d[k] = v;
+            g[k] = v;
+            let mut s = sweep.clone();
+            s.reference_sha256 = digest(&r);
+            assert_eq!(run(&r, &X, &EARLY, &G, &s), Err(Error::InvalidInput(k)));
+            assert_eq!(run(&REFERENCE, &x, &EARLY, &G, &sweep), Err(Error::InvalidInput(k)));
+            let mut s = sweep.clone();
+            s.direction_sha256 = digest(&d);
+            assert_eq!(run(&REFERENCE, &X, &d, &G, &s), Err(Error::InvalidDirection));
+            let mut s = sweep.clone();
+            s.gradient_sha256 = digest(&g);
+            assert_eq!(run(&REFERENCE, &X, &EARLY, &g, &s), Err(Error::NonfiniteGradient(k)));
+        }
+    }
+    // Finite specials are valid words. Only the original and the two finest steps
+    // enter the numerical decisions, as docs/gradient.md states. A signed zero
+    // margin is a tie and marks the sweep unstable.
+    for v in [-0.0, f32::from_bits(1)] {
+        for row in 0..sweep.rows.len() {
+            let mut bad = sweep.clone();
+            bad.rows[row].observation.distance = v;
+            let verdict = run(&REFERENCE, &X, &EARLY, &G, &bad).unwrap();
+            let decisive = row == 0 || row >= 5;
+            assert_eq!(verdict == Verdict::Agreement, !decisive, "row {row}: {verdict:?}");
+        }
+    }
+    for row in 0..sweep.rows.len() {
+        let mut bad = sweep.clone();
+        bad.rows[row].observation.margin = -0.0;
+        assert_eq!(run(&REFERENCE, &X, &EARLY, &G, &bad), Ok(Verdict::BranchUnstable));
+    }
+}

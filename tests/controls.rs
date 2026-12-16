@@ -273,6 +273,33 @@ fn cli_requires_bound_repeat_and_frozen_inputs_before_reporting_scores() {
     reject(&repeat, &changed, "control identity, order or samples");
     // A plausible-looking success receipt cannot promote all-zero dummy scores.
     reject(&repeat, &cpu, "native score digest");
+
+    // Control: MISMATCH written once is read and rejected.
+    let mut mismatch = repeat.clone();
+    mismatch["cross_run"]["status"] = json!("MISMATCH");
+    reject_file(&mismatch, "native repeatability receipt");
+    // A repeated key inside a dynamically typed receipt object keeps its last
+    // value, so a first-value reader would see MISMATCH. We pin the current
+    // acceptance: the run passes the receipt check and stops at the score digest.
+    // Flip this to a format rejection when
+    // https://github.com/turian/verifyzimtohrli/issues/253 is fixed.
+    let ambiguous = repeat.to_string().replacen(
+        r#""cross_run":{"#,
+        r#""cross_run":{"status":"MISMATCH","#,
+        1,
+    );
+    assert_ne!(ambiguous, repeat.to_string());
+    fs::write(root.join("repeat"), ambiguous).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_controls"))
+        .args(["native", "repeat", "first", "candidate"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap().trim(),
+        "BLOCKED native score digest"
+    );
 }
 
 // Only the order check can succeed with dummy scores. The separate native
