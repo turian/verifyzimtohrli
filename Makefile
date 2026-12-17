@@ -1,5 +1,7 @@
 .DEFAULT_GOAL := help
-.PHONY: help test verify check deploy
+.PHONY: help test verify check deploy release-verify
+
+OUT_DIR ?=
 
 # Compile only the dependency-free receipt reader. Cargo runs on the worker.
 help test verify deploy: target/suite
@@ -20,9 +22,14 @@ check: verify
 verify-extraction:
 	@bakery ci-wait -workflow "Rust alignment step extraction"
 
+release-verify:
+	@test "$$(uname -s)" = "Linux" || { echo "BLOCKED make release-verify runs on a Linux devbox or CI worker, not $$(uname -s); run it through devbox run or use make verify" >&2; exit 2; }
+	@OUT_DIR="$(OUT_DIR)" cargo run --locked --bin release_verify
+
 .PHONY: maintenance-help
 help: maintenance-help
 maintenance-help:
+	@echo "make release-verify runs offline Rust tests, Lean model/checks, extraction and native smoke on a Linux devbox and writes a SHA-256-pinned receipt."
 	@echo "make verify-extraction reads the separate hosted proof on changes to the alignment step."
 	@echo "make check-deps checks update rules. make audit queries GitHub and OSV for advisories."
 	@echo "make cite prints BibTeX for this commit. make update-citation refreshes the citation."
