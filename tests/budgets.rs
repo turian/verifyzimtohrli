@@ -180,3 +180,51 @@ fn a_replacement_policy_and_registration_cannot_supply_their_own_pin() {
     write(dir, "registration.json", &registration);
     assert_eq!(run(dir, &pin, None), baseline);
 }
+
+#[test]
+fn silence_cancellation_floor_and_stock_cross_isa_dispersion_stay_distinct_from_pinned_sse2() {
+    use verifyzimtohrli::budgets::{
+        SILENCE_CANCELLATION_FLOOR, SILENCE_CANCELLATION_FLOOR_BITS, STOCK_CROSS_ISA_DISPERSION,
+    };
+
+    assert_eq!(SILENCE_CANCELLATION_FLOOR_BITS, 0x3380_0000);
+    assert_eq!(SILENCE_CANCELLATION_FLOOR, 2.0_f32.powi(-24));
+    assert_eq!(1.0_f32 - 1.0_f32.next_down(), SILENCE_CANCELLATION_FLOOR);
+
+    // Pinned static SSE2 (-ffp-contract=off) has 0 ULP spread, separate from stock cross-ISA dispersion.
+    assert_eq!(STOCK_CROSS_ISA_DISPERSION.pinned_baseline_target, "SSE2");
+    assert_eq!(STOCK_CROSS_ISA_DISPERSION.pinned_sse2_ulp_spread, 0);
+    assert_eq!(STOCK_CROSS_ISA_DISPERSION.stock_quantum_bits, SILENCE_CANCELLATION_FLOOR_BITS);
+    assert_eq!(STOCK_CROSS_ISA_DISPERSION.stock_max_quantum_steps, 2);
+}
+
+#[test]
+fn prefix_sum_leading_spike_characterizes_strict_parity_against_exact_window_oracle() {
+    use verifyzimtohrli::budgets::characterize_prefix_sum_spike;
+
+    // 16x1 leading-spike witness from torchzimtohrli#289 / verifyzimtohrli#307:
+    // step 0 = 1e4f, quiet alternating {0.0f, 1.0f} tail, window = 8.
+    let mut values = [0.0_f32; 16];
+    values[0] = 1.0e4_f32;
+    for (i, slot) in values.iter_mut().enumerate().skip(1) {
+        *slot = if i % 2 == 1 { 1.0_f32 } else { 0.0_f32 };
+    }
+
+    let obs = characterize_prefix_sum_spike(&values, 8);
+    // Exact active-window oracle O and direct binary32 summation yield 0.25 at step 15.
+    assert!((obs.exact_f64_variance - 0.25).abs() < 1e-12);
+    assert_eq!(obs.direct_window_variance, 0.25_f32);
+    // Prefix-sum subtraction (Google C++ WindowMean R and torchzimtohrli _TrailingSum T)
+    // collapses step-15 variance to exact 0.0 (T == R and R != O).
+    assert_eq!(obs.prefix_sum_variance, 0.0_f32);
+    assert!((f64::from(obs.prefix_sum_variance) - obs.exact_f64_variance).abs() >= 0.25);
+
+    // Planted-mistake negative control: removing the expired leading spike removes the R != O gap,
+    // proving the divergence is caused specifically by prefix-sum absorption of the expired spike.
+    let mut no_spike = values;
+    no_spike[0] = 0.0_f32;
+    let clean = characterize_prefix_sum_spike(&no_spike, 8);
+    assert_eq!(clean.prefix_sum_variance, 0.25_f32);
+    assert_eq!(clean.direct_window_variance, 0.25_f32);
+    assert!((clean.exact_f64_variance - 0.25).abs() < 1e-12);
+}

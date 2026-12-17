@@ -5,6 +5,7 @@ import importlib
 import json
 import platform
 import re
+import resource
 import shutil
 import subprocess
 import sys
@@ -19,6 +20,38 @@ STAGE = Path("/stage")
 MODULES = {"challenge_era": "zimtohrli", "google_latest": "pyohrli"}
 EXT = "_pyohrli" + sysconfig.get_config_var("EXT_SUFFIX")
 MANIFEST = STAGE / "built.json"
+NATIVE_RLIMIT_AS_BYTES = 2 * 1024**3
+WORKER_RLIMIT_AS_BYTES = 4 * 1024**3
+NATIVE_TIMEOUT_SECS = 60
+WORKER_TIMEOUT_SECS = 120
+
+
+def rlimit_as_preexec(limit_bytes):
+    if limit_bytes <= 0:
+        raise ValueError("RLIMIT_AS limit must be positive")
+    if sys.platform != "linux":
+        return None
+
+    def _apply():
+        resource.setrlimit(resource.RLIMIT_AS, (limit_bytes, limit_bytes))
+
+    return _apply
+
+
+def check_waveform_preconditions(signal, name, np, *, allow_empty=False):
+    """Fail closed before crossing into uninstrumented Google C++ FFI."""
+    if signal.ndim != 1:
+        raise ValueError(f"{name}: expected 1D waveform")
+    if signal.dtype != np.dtype("<f4") and signal.dtype != np.float32:
+        raise ValueError(f"{name}: expected binary32 waveform")
+    if signal.size == 0:
+        if not allow_empty:
+            raise ValueError(f"{name}: empty waveform")
+        return
+    if not bool(np.isfinite(signal).all()):
+        raise ValueError(f"{name}: nonfinite waveform sample")
+    if float(np.abs(signal).max()) > 1.0:
+        raise ValueError(f"{name}: sample outside [-1, 1]")
 
 
 def digest(data):
@@ -217,7 +250,11 @@ def measure_odaq(directory, expected):
 def score_odaq(metric, np, directory, expected):
     rows = []
     for key, ref, est in odaq_pairs(np, directory, expected):
-        distances = [float(metric.distance(a, b)) for a, b in zip(ref, est, strict=True)]
+        distances = []
+        for a, b in zip(ref, est, strict=True):
+            check_waveform_preconditions(a, "ODAQ reference", np)
+            check_waveform_preconditions(b, "ODAQ estimate", np)
+            distances.append(float(metric.distance(a, b)))
         if not np.isfinite(distances).all():
             raise ValueError("google_latest: nonfinite ODAQ distance")
         rows.append({"id": key, "distances": distances})
@@ -234,6 +271,8 @@ def worker(profile, fixtures):
     rows = []
     for key, ref, est in synthetic(np, fixtures) if fixtures else smoke(np):
         for channel, (a, b) in enumerate(zip(ref, est, strict=True)):
+            check_waveform_preconditions(a, f"{profile}: reference", np)
+            check_waveform_preconditions(b, f"{profile}: estimate", np)
             row = {
                 "id": key,
                 "channel": channel,
@@ -253,6 +292,8 @@ def worker(profile, fixtures):
     if profile == "google_latest" and not fixtures:
         # Probe the public waveform boundary separately from scored fixtures.
         clips = {n: np.zeros(n, dtype="<f4") for n in (0, 1, 564, 565)}
+        for n, x in clips.items():
+            check_waveform_preconditions(x, f"{profile}: clip({n})", np, allow_empty=True)
         result["clip_boundaries"] = {
             "shapes": {str(n): list(metric.analyze(x).shape) for n, x in clips.items()},
             "distances": {
@@ -285,12 +326,24 @@ def measure(fixtures):
         "filter_sha256": digest((STAGE / "v07-v08.json").read_bytes()),
         "dispatch_sha256": digest((STAGE / "dispatch.json").read_bytes()),
         "negative_controls": controls(built["files"]),
-        "alignment": json.loads(subprocess.check_output([STAGE / "native"])),
+        "alignment": json.loads(
+            subprocess.check_output(
+                [STAGE / "native"],
+                timeout=NATIVE_TIMEOUT_SECS,
+                preexec_fn=rlimit_as_preexec(NATIVE_RLIMIT_AS_BYTES),
+            )
+        ),
     }
     inputs = None
     for profile in MODULES:
         cmd = [sys.executable, "-I", "-B", __file__, "--worker", profile, *fixtures]
-        child = subprocess.run(cmd, stdout=subprocess.PIPE, check=False)
+        child = subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE,
+            check=False,
+            timeout=WORKER_TIMEOUT_SECS,
+            preexec_fn=rlimit_as_preexec(WORKER_RLIMIT_AS_BYTES),
+        )
         if child.returncode:
             raise RuntimeError(f"{profile}: worker exited {child.returncode}")
         evidence = json.loads(child.stdout)
