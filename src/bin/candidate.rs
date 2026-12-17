@@ -22,6 +22,7 @@ const MODULES: [&str; 11] = [
     "metric.py",
 ];
 const LICENSES: [&str; 2] = ["LICENSE", "THIRD_PARTY_NOTICES.md"];
+const PY_TYPED: &str = "py.typed";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -58,10 +59,33 @@ struct Archive {
 struct Metadata {
     name: String,
     version: String,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_present_extras",
+        skip_serializing_if = "Option::is_none"
+    )]
+    provides_extra: Option<Vec<String>>,
     requires_python: String,
-    requires_dist: [String; 2],
+    requires_dist: Vec<String>,
     license: String,
     licenses_sha256: BTreeMap<String, String>,
+}
+
+fn deserialize_present_extras<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Vec::<String>::deserialize(deserializer).map(Some)
+}
+
+fn is_metrics_extra_requirement(req: &str) -> bool {
+    matches!(
+        req,
+        r#"torchmetrics>=1.9; extra == "metrics""#
+            | "torchmetrics>=1.9; extra == 'metrics'"
+            | r#"torchmetrics>=1.9 ; extra == "metrics""#
+            | "torchmetrics>=1.9 ; extra == 'metrics'"
+    )
 }
 
 fn hex(s: &str, len: usize) -> bool {
@@ -86,13 +110,31 @@ fn pinned(root: &Path, name: &'static str, pin: &str) -> Result<Vec<u8>, String>
     Ok(bytes)
 }
 
-fn files(wheel: bool) -> Vec<String> {
+fn empty_marker(root: &Path, name: &'static str) -> Result<(), String> {
+    let path = root.join(name);
+    let info = path
+        .symlink_metadata()
+        .map_err(|_| format!("{name}: missing or inaccessible file"))?;
+    if !info.is_file() || info.len() != 0 {
+        return Err(format!("{name}: expected a regular empty file"));
+    }
+    let bytes = fs::read(path).map_err(|_| format!("{name}: cannot read file"))?;
+    if !bytes.is_empty() {
+        return Err(format!("{name}: expected a regular empty file"));
+    }
+    Ok(())
+}
+
+fn files(wheel: bool, typed_marker: bool) -> Vec<String> {
     let package = if wheel {
         "torchzimtohrli"
     } else {
         "src/torchzimtohrli"
     };
     let mut files = MODULES.map(|name| format!("{package}/{name}")).to_vec();
+    if typed_marker {
+        files.push(format!("{package}/{PY_TYPED}"));
+    }
     if wheel {
         let info = "torchzimtohrli-0.9.0.dist-info";
         files.extend(["METADATA", "RECORD", "WHEEL"].map(|f| format!("{info}/{f}")));
@@ -113,7 +155,7 @@ fn files(wheel: bool) -> Vec<String> {
     files
 }
 
-fn validate(row: &Archive, name: &'static str, pin: &str) -> Result<(), String> {
+fn validate(row: &Archive, name: &'static str, pin: &str) -> Result<bool, String> {
     if row.filename != name {
         return Err(format!("{name}: unexpected archive name or order"));
     }
@@ -122,7 +164,34 @@ fn validate(row: &Archive, name: &'static str, pin: &str) -> Result<(), String> 
             "{name}: manifest digest disagrees with archive pin"
         ));
     }
-    let expected = files(name == WHEEL);
+    let metadata = &row.metadata;
+    let optional_metrics = match metadata.provides_extra.as_deref() {
+        None => false,
+        Some([extra]) if extra.as_str() == "metrics" => true,
+        Some(_) => return Err(format!("{name}: unexpected release metadata")),
+    };
+    let valid_requirements = match metadata.requires_dist.as_slice() {
+        [torch, metrics] if torch.as_str() == "torch>=2.14.1" => {
+            if optional_metrics {
+                is_metrics_extra_requirement(metrics.as_str())
+            } else {
+                metrics.as_str() == "torchmetrics>=1.9"
+            }
+        }
+        _ => false,
+    };
+    if metadata.name != "torchzimtohrli"
+        || metadata.version != "0.9.0"
+        || metadata.license != "Apache-2.0"
+        || !matches!(
+            metadata.requires_python.as_str(),
+            "<3.16,>=3.12" | ">=3.12,<3.16"
+        )
+        || !valid_requirements
+    {
+        return Err(format!("{name}: unexpected release metadata"));
+    }
+    let expected = files(name == WHEEL, optional_metrics);
     if expected != row.files {
         let i = expected
             .iter()
@@ -140,7 +209,6 @@ fn validate(row: &Archive, name: &'static str, pin: &str) -> Result<(), String> 
     {
         return Err(format!("{name}: missing installed test evidence"));
     }
-    let metadata = &row.metadata;
     for (kind, digests, names) in [
         ("module", &row.module_sha256, MODULES.as_slice()),
         ("license", &metadata.licenses_sha256, LICENSES.as_slice()),
@@ -151,23 +219,15 @@ fn validate(row: &Archive, name: &'static str, pin: &str) -> Result<(), String> 
             return Err(format!("{name}: invalid {kind} digests"));
         }
     }
-    if metadata.name != "torchzimtohrli"
-        || metadata.version != "0.9.0"
-        || metadata.license != "Apache-2.0"
-        || !matches!(
-            metadata.requires_python.as_str(),
-            "<3.16,>=3.12" | ">=3.12,<3.16"
-        )
-        || metadata.requires_dist[0] != "torch>=2.14.1"
-        || metadata.requires_dist[1] != "torchmetrics>=1.9"
-    {
-        return Err(format!("{name}: unexpected release metadata"));
-    }
-    Ok(())
+    Ok(optional_metrics)
 }
 
 // The workflow supplies a separate, immutable source snapshot. Never join a manifest key.
-fn check_source(dir: &Path, declarations: &BTreeMap<String, String>) -> Result<(), String> {
+fn check_source(
+    dir: &Path,
+    declarations: &BTreeMap<String, String>,
+    typed_marker: bool,
+) -> Result<(), String> {
     let dir = dir.components().as_path();
     let invalid = "expected the reviewed source module directory";
     if !dir.symlink_metadata().map_err(|_| invalid)?.is_dir() {
@@ -175,13 +235,19 @@ fn check_source(dir: &Path, declarations: &BTreeMap<String, String>) -> Result<(
     }
     for entry in fs::read_dir(dir).map_err(|_| invalid)? {
         let name = entry.map_err(|_| invalid)?.file_name();
-        if !name.to_str().is_some_and(|n| MODULES.contains(&n)) {
+        let allowed = name
+            .to_str()
+            .is_some_and(|n| MODULES.contains(&n) || (typed_marker && n == PY_TYPED));
+        if !allowed {
             return Err("unexpected source module inventory".into());
         }
     }
     for name in MODULES {
         let digest = declarations.get(name).ok_or("missing module digest")?;
         pinned(dir, name, digest)?;
+    }
+    if typed_marker {
+        empty_marker(dir, PY_TYPED)?;
     }
     Ok(())
 }
@@ -232,9 +298,12 @@ fn run() -> Result<Value, String> {
         return Err("expected the reviewed Linux CPU build matrix".into());
     }
     let [sdist, wheel] = &report.artifacts;
-    validate(sdist, SDIST, sdist_pin)?;
-    validate(wheel, WHEEL, wheel_pin)?;
-    if sdist.metadata != wheel.metadata || sdist.module_sha256 != wheel.module_sha256 {
+    let sdist_typed = validate(sdist, SDIST, sdist_pin)?;
+    let wheel_typed = validate(wheel, WHEEL, wheel_pin)?;
+    if sdist.metadata != wheel.metadata
+        || sdist.module_sha256 != wheel.module_sha256
+        || sdist_typed != wheel_typed
+    {
         return Err("archive metadata or module digest disagreement".into());
     }
     if sdist_pin == wheel_pin {
@@ -249,7 +318,7 @@ fn run() -> Result<Value, String> {
     });
     if let Some(dir) = source {
         // validate() has checked both complete maps and we already required equality.
-        check_source(dir, &sdist.module_sha256)?;
+        check_source(dir, &sdist.module_sha256, sdist_typed)?;
         result["source_modules_checked"] = json!(MODULES.len());
     }
     Ok(result)

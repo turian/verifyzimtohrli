@@ -80,20 +80,65 @@ fn u64_le(bytes: &[u8], offset: usize) -> Option<u64> {
     ))
 }
 
-fn check_extra_fields(mut extra: &[u8]) -> Result<Option<&[u8]>> {
+fn check_extra_fields(mut extra: &[u8], central: bool) -> Result<Option<&[u8]>> {
     let mut zip64 = None;
+    let mut seen_ut = false;
+    let mut seen_ux = false;
     while !extra.is_empty() {
         let id = u16_le(extra, 0).ok_or("invalid ZIP member")?;
         let len = usize::from(u16_le(extra, 2).ok_or("invalid ZIP member")?);
         let next = 4usize.checked_add(len).ok_or("invalid ZIP member")?;
-        if !matches!(id, 0x0001 | 0x5455 | 0x7875) || next > extra.len() {
+        if next > extra.len() {
             return Err("invalid ZIP member");
         }
-        if id == 0x0001 {
-            if zip64.is_some() {
-                return Err("invalid ZIP member");
+        let body = &extra[4..next];
+        match id {
+            0x0001 => {
+                if zip64.is_some() {
+                    return Err("invalid ZIP member");
+                }
+                zip64 = Some(body);
             }
-            zip64 = Some(&extra[4..next]);
+            0x5455 => {
+                if seen_ut || body.is_empty() {
+                    return Err("invalid ZIP member");
+                }
+                seen_ut = true;
+                let flags = body[0];
+                if (flags & !0x07) != 0 {
+                    return Err("invalid ZIP member");
+                }
+                let timestamps = if central {
+                    usize::from((flags & 0x01) != 0)
+                } else {
+                    usize::try_from((flags & 0x07).count_ones())
+                        .map_err(|_| "invalid ZIP member")?
+                };
+                if body.len() != 1 + 4 * timestamps {
+                    return Err("invalid ZIP member");
+                }
+            }
+            0x7875 => {
+                if seen_ux {
+                    return Err("invalid ZIP member");
+                }
+                seen_ux = true;
+                if !(central && body.is_empty()) {
+                    if body.len() < 3 || body[0] != 1 {
+                        return Err("invalid ZIP member");
+                    }
+                    let uid_len = usize::from(body[1]);
+                    let gid_pos = 2usize.checked_add(uid_len).ok_or("invalid ZIP member")?;
+                    let gid_len = usize::from(*body.get(gid_pos).ok_or("invalid ZIP member")?);
+                    if !(1..=8).contains(&uid_len)
+                        || !(1..=8).contains(&gid_len)
+                        || body.len() != 3 + uid_len + gid_len
+                    {
+                        return Err("invalid ZIP member");
+                    }
+                }
+            }
+            _ => return Err("invalid ZIP member"),
         }
         extra = &extra[next..];
     }
@@ -184,6 +229,47 @@ fn local_header_sizes(uncomp32: u32, comp32: u32, zip64: Option<&[u8]>) -> Resul
     Ok((uncomp, comp))
 }
 
+fn check_end_records(
+    tail: &[u8],
+    cd_end: u64,
+    dir_start: u64,
+    cd_size: u64,
+    entry_count: u64,
+) -> bool {
+    if tail.starts_with(b"PK\x05\x06") && tail.len() == 22 {
+        u16_le(tail, 4) == Some(0)
+            && u16_le(tail, 6) == Some(0)
+            && u16_le(tail, 8).filter(|&n| n != u16::MAX).map(u64::from) == Some(entry_count)
+            && u16_le(tail, 10).filter(|&n| n != u16::MAX).map(u64::from) == Some(entry_count)
+            && u32_le(tail, 12).filter(|&n| n != u32::MAX).map(u64::from) == Some(cd_size)
+            && u32_le(tail, 16).filter(|&n| n != u32::MAX).map(u64::from) == Some(dir_start)
+            && u16_le(tail, 20) == Some(0)
+    } else if tail.starts_with(b"PK\x06\x06") && tail.len() == 98 {
+        let eocd64_ok = u64_le(tail, 4) == Some(44)
+            && u32_le(tail, 16) == Some(0)
+            && u32_le(tail, 20) == Some(0)
+            && u64_le(tail, 24) == Some(entry_count)
+            && u64_le(tail, 32) == Some(entry_count)
+            && u64_le(tail, 40) == Some(cd_size)
+            && u64_le(tail, 48) == Some(dir_start);
+        let locator_ok = tail.get(56..60) == Some(b"PK\x06\x07".as_slice())
+            && u32_le(tail, 60) == Some(0)
+            && u64_le(tail, 64) == Some(cd_end)
+            && u32_le(tail, 72) == Some(1);
+        let eocd32_ok = tail.get(76..80) == Some(b"PK\x05\x06".as_slice())
+            && u16_le(tail, 80) == Some(0)
+            && u16_le(tail, 82) == Some(0)
+            && u16_le(tail, 84).is_some_and(|n| n == u16::MAX || u64::from(n) == entry_count)
+            && u16_le(tail, 86).is_some_and(|n| n == u16::MAX || u64::from(n) == entry_count)
+            && u32_le(tail, 88).is_some_and(|n| n == u32::MAX || u64::from(n) == cd_size)
+            && u32_le(tail, 92).is_some_and(|n| n == u32::MAX || u64::from(n) == dir_start)
+            && u16_le(tail, 96) == Some(0);
+        eocd64_ok && locator_ok && eocd32_ok
+    } else {
+        false
+    }
+}
+
 impl Stage<'_> {
     fn member(
         &mut self,
@@ -233,20 +319,20 @@ impl Stage<'_> {
 
     fn wheel(&mut self, raw: &[u8]) -> Result<()> {
         let mut archive = ZipArchive::new(Cursor::new(raw)).map_err(|_| UNREADABLE)?;
+        if archive.has_duplicate_names() {
+            return Err("duplicate member");
+        }
         if archive.offset() != 0 || !archive.comment().is_empty() {
             return Err("invalid ZIP archive");
         }
         let dir_start = archive.central_directory_start();
+        let entry_count = archive.len() as u64;
         let mut next = dir_start;
         let mut spans = Vec::with_capacity(archive.len());
+        let mut members = Vec::with_capacity(archive.len());
         for index in 0..archive.len() {
-            let mut file = archive.by_index(index).map_err(|_| UNREADABLE)?;
-            // zip 6 indexes by name and replaces earlier duplicates. Check that
-            // the retained headers cover the directory from its first byte.
-            if file.central_header_start() != next {
-                return Err("duplicate member");
-            }
-            let cd_pos = usize::try_from(next).map_err(|_| UNREADABLE)?;
+            let cd_start = next;
+            let cd_pos = usize::try_from(cd_start).map_err(|_| UNREADABLE)?;
             let cd = raw.get(cd_pos..).ok_or(UNREADABLE)?;
             if !cd.starts_with(b"PK\x01\x02") {
                 return Err("invalid ZIP archive");
@@ -275,37 +361,30 @@ impl Stage<'_> {
             if cd_comment_len != 0 {
                 return Err("invalid ZIP member");
             }
-            let cd_zip64 = check_extra_fields(cd_extra)?;
+            let cd_zip64 = check_extra_fields(cd_extra, true)?;
             let (cd_uncomp, cd_comp, cd_offset, cd_disk) =
                 central_header_values(cd_uncomp32, cd_comp32, cd_offset32, cd_disk16, cd_zip64)?;
             let name = std::str::from_utf8(cd_name).map_err(|_| "invalid ZIP member")?;
             let directory = name.ends_with('/');
-            let external = file.get_metadata().external_attributes;
-            let kind = (external >> 16) & 0o170000;
+            let kind = (cd_external >> 16) & 0o170000;
             let expected = if directory { 0o040000 } else { 0o100000 };
             if cd_disk != 0
-                || cd_external != external
-                || cd_name != file.name_raw()
-                || name != file.name()
                 || cd_name.contains(&0)
+                || (!cd_name.is_ascii() && (cd_flags & 0x0800) == 0)
                 || (kind != 0 && kind != expected)
-                || (!directory && (external & 0x10) != 0)
+                || (!directory && (cd_external & 0x10) != 0)
             {
                 return Err("invalid ZIP member");
             }
             // Read the stored local header directly so local/central metadata,
             // extra fields and byte spans cannot diverge from the archive bytes.
-            let header_start = file.header_start();
-            if cd_offset != header_start {
-                return Err("invalid ZIP member");
-            }
-            let local_pos = usize::try_from(header_start).map_err(|_| UNREADABLE)?;
+            let local_pos = usize::try_from(cd_offset).map_err(|_| UNREADABLE)?;
             let local = raw.get(local_pos..).ok_or(UNREADABLE)?;
             if !local.starts_with(b"PK\x03\x04") {
                 return Err("invalid ZIP archive");
             }
             let local_flags = u16_le(local, 6).ok_or(UNREADABLE)?;
-            if ((local_flags | cd_flags) & 0x0009) != 0 {
+            if ((local_flags | cd_flags) & (0x0001 | 0x0008 | 0x0040 | 0x2000)) != 0 {
                 return Err("invalid ZIP archive");
             }
             let local_method = u16_le(local, 8).ok_or(UNREADABLE)?;
@@ -329,30 +408,46 @@ impl Stage<'_> {
                     "invalid ZIP member"
                 });
             }
-            let local_zip64 = check_extra_fields(local_extra)?;
+            let local_zip64 = check_extra_fields(local_extra, false)?;
             let (local_uncomp, local_comp) =
                 local_header_sizes(local_uncomp32, local_comp32, local_zip64)?;
             if local_flags != cd_flags
                 || local_method != cd_method
+                || !matches!(cd_method, 0 | 8)
                 || local_crc != cd_crc
-                || cd_crc != file.crc32()
                 || local_comp != cd_comp
                 || local_uncomp != cd_uncomp
+                || local_comp32 != cd_comp32
+                || local_uncomp32 != cd_uncomp32
+            {
+                return Err("invalid ZIP member");
+            }
+            let data_start = cd_offset
+                .checked_add(local_extra_end as u64)
+                .ok_or(UNREADABLE)?;
+
+            let file = archive.by_index_raw(index).map_err(|_| UNREADABLE)?;
+            if file.central_header_start() != cd_start {
+                return Err("duplicate member");
+            }
+            let file_name = file.name().map_err(|_| "invalid ZIP member")?;
+            if cd_offset != file.header_start()
+                || cd_external != file.get_metadata().external_attributes
+                || cd_name != file.name_raw()
+                || name != file_name.as_ref()
+                || !file.comment().is_empty()
+                || cd_crc != file.crc32()
                 || cd_comp != file.compressed_size()
                 || cd_uncomp != file.size()
             {
                 return Err("invalid ZIP member");
             }
-            let data_start = header_start
-                .checked_add(local_extra_end as u64)
-                .ok_or(UNREADABLE)?;
-            if data_start != file.data_start() {
+            if file.data_start() != Some(data_start) {
                 return Err("invalid ZIP archive");
             }
             let span_end = data_start.checked_add(cd_comp).ok_or(UNREADABLE)?;
-            spans.push((header_start, span_end));
-
-            self.member(name, directory, file.size(), &mut file)?;
+            spans.push((cd_offset, span_end));
+            members.push((index, name.to_owned(), directory));
         }
         spans.sort_unstable_by_key(|&(start, _)| start);
         let mut cursor = 0u64;
@@ -369,32 +464,15 @@ impl Stage<'_> {
         let tail = raw
             .get(usize::try_from(next).map_err(|_| UNREADABLE)?..)
             .ok_or(UNREADABLE)?;
-        let valid_eocd = if tail.starts_with(b"PK\x05\x06") && tail.len() == 22 {
-            u16_le(tail, 4) == Some(0)
-                && u16_le(tail, 6) == Some(0)
-                && u32_le(tail, 12).map(u64::from) == Some(cd_size)
-                && u32_le(tail, 16).map(u64::from) == Some(dir_start)
-                && u16_le(tail, 20) == Some(0)
-        } else if tail.starts_with(b"PK\x06\x06") && tail.len() >= 56 {
-            u64_le(tail, 4)
-                .and_then(|n| usize::try_from(n).ok())
-                .filter(|&n| n == 44)
-                .and_then(|n| 12usize.checked_add(n))
-                .and_then(|loc| Some((loc, loc.checked_add(20)?)))
-                .and_then(|(loc, eocd)| Some((loc, eocd, eocd.checked_add(22)?)))
-                .is_some_and(|(loc, eocd, total)| {
-                    tail.len() == total
-                        && tail.get(loc..loc + 4) == Some(b"PK\x06\x07".as_slice())
-                        && tail.get(eocd..eocd + 4) == Some(b"PK\x05\x06".as_slice())
-                        && u16_le(tail, eocd + 20) == Some(0)
-                        && u64_le(tail, 40) == Some(cd_size)
-                        && u64_le(tail, 48) == Some(dir_start)
-                })
-        } else {
-            false
-        };
-        if !valid_eocd {
+        if !check_end_records(tail, next, dir_start, cd_size, entry_count) {
             return Err("invalid ZIP archive");
+        }
+        archive
+            .validate_header_consistency()
+            .map_err(|_| "invalid ZIP member")?;
+        for (index, name, directory) in members {
+            let mut file = archive.by_index(index).map_err(|_| UNREADABLE)?;
+            self.member(&name, directory, file.size(), &mut file)?;
         }
         Ok(())
     }
