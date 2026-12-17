@@ -161,6 +161,43 @@ fn crosscheck(root: &Path, child: &Path) {
                              torch 210 complete stereo rows, signed and absolute rank checks passed\n");
 }
 
+fn source_guard(root: &Path) {
+    let script = step("ODAQ acquisition failed: bad_revision");
+    let check = |revision: &str| {
+        Command::new("/bin/bash")
+            .args(["--noprofile", "--norc", "-eo", "pipefail", "-c", &script])
+            .env_clear()
+            .env("LC_ALL", "C")
+            .env("REVISION", revision)
+            .current_dir(root)
+            .output()
+            .unwrap()
+    };
+    let ok = check(verifyzimtohrli::odaq::DEFAULT_HUB_REVISION);
+    assert!(ok.status.success() && ok.stdout.is_empty() && ok.stderr.is_empty());
+
+    let short = &verifyzimtohrli::odaq::DEFAULT_HUB_REVISION[..39];
+    let long = format!("{}0", verifyzimtohrli::odaq::DEFAULT_HUB_REVISION);
+    let upper = verifyzimtohrli::odaq::DEFAULT_HUB_REVISION.to_uppercase();
+    let newline = format!("{}\n", verifyzimtohrli::odaq::DEFAULT_HUB_REVISION);
+    for bad in [
+        "",
+        "main",
+        verifyzimtohrli::odaq::EXPLICIT_ZENODO_SOURCE,
+        verifyzimtohrli::odaq::DEFAULT_HUB_TAG,
+        "ZENODO",
+        short,
+        &long,
+        &upper,
+        &newline,
+    ] {
+        let out = check(bad);
+        assert_eq!(out.status.code(), Some(2), "unexpected exit for {bad:?}");
+        assert!(out.stdout.is_empty());
+        assert_eq!(out.stderr, b"ODAQ acquisition failed: bad_revision\n");
+    }
+}
+
 #[test]
 fn hosted_odaq_failures_keep_both_streams_private() {
     let scratch = Scratch::new();
@@ -177,6 +214,7 @@ fn hosted_odaq_failures_keep_both_streams_private() {
         .status()
         .unwrap()
         .success());
+    source_guard(&root);
     staging(&root, &child);
     native(&root, &child);
     crosscheck(&root, &child);

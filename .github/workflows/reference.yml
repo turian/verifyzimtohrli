@@ -6,10 +6,10 @@ on:
   workflow_dispatch:
     inputs:
       odaq_source:
-        description: "Full Hugging Face dataset commit for turian/ODAQ-Collection, or zenodo for the original archives"
+        description: "Primary: pinned 40-char turian/ODAQ-Collection Hub commit; explicit opt-in fallback: zenodo (disabled by default)"
         type: string
         required: true
-        default: zenodo
+        default: 64f2f2e7f8bc43a788d534a6c95a1372eacccf3b
       torch_controls:
         description: "Compare the pinned Torch package with the native regression controls"
         type: boolean
@@ -42,6 +42,12 @@ jobs:
       LOCK: 44aa79f28ceae093f5d10318bb05586e2ddc165008da9fa206a26cb4bba02076
     timeout-minutes: ${{ (inputs.full_odaq || inputs.google_variation) && 75 || 15 }}
     steps:
+      - name: Reject a non-commit Hub source before fetching audio
+        if: &hub (inputs.full_odaq || inputs.google_variation) && inputs.odaq_source != 'zenodo'
+        env:
+          LC_ALL: C
+          REVISION: ${{ inputs.odaq_source }}
+        run: '[[ "$REVISION" =~ ^[0-9a-f]{40}$ ]] || (echo "ODAQ acquisition failed: bad_revision" >&2 && exit 2)'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -117,21 +123,8 @@ jobs:
           mv "$RUNNER_TEMP/zimt/fixtures.json" "$RUNNER_TEMP/zimt/first.json"
           python3 -I adapters/reference/stage.py "$RUNNER_TEMP/zimt" --replay --fixtures "$RUNNER_TEMP/inputs"
           target/debug/native_repeat "$RUNNER_TEMP/zimt" "$RUNNER_TEMP/inputs"
-      - name: Stage both original archives on this worker only
-        if: (inputs.full_odaq || inputs.google_variation) && inputs.odaq_source == 'zenodo'
-        run: |
-          umask 077
-          cd "$RUNNER_TEMP"
-          curl --proto '=https' --proto-redir '=https' -fsSL -o ODAQ.zip https://zenodo.org/api/records/10405774/files/ODAQ.zip/content
-          curl --proto '=https' --proto-redir '=https' -fsSL -o BSU.zip https://zenodo.org/api/records/13377284/files/ODAQ_v1_BSU.zip/content
-          # Decoder and archive errors can contain private member names.
-          exec >stage.stdout 2>stage.stderr
-          importer="$GITHUB_WORKSPACE/adapters/odaq/stage.py"
-          python3 -I "$importer" --decoder-pin > decoder.sha256
-          python3 -I "$importer" ODAQ.zip BSU.zip odaq --decoder-sha256 "$(cat decoder.sha256)" > manifest.sha256
-          python3 -I "$importer" --verify-receipt odaq --decoder-sha256 "$(cat decoder.sha256)" --manifest-sha256 "$(cat manifest.sha256)"
       - name: Fetch the shared ODAQ collection reader
-        if: &hub (inputs.full_odaq || inputs.google_variation) && inputs.odaq_source != 'zenodo'
+        if: *hub
         working-directory: ${{ runner.temp }}
         run: umask 077 && curl --proto '=https' --proto-redir '=https' -fsSL -o collection.py https://raw.githubusercontent.com/turian/torchzimtohrli/5fbaf1bf30a3ecb42384e8ad6705c1fd4fd935ae/benchmarks/odaq_collection.py
       - if: *hub
@@ -141,7 +134,7 @@ jobs:
         if: *hub
         working-directory: ${{ runner.temp }}
         run: umask 077 && python3 -I "$GITHUB_WORKSPACE/adapters/odaq/stage.py" --decoder-pin > decoder.sha256 2>stage.stderr
-      - name: Stage the two 2024 cohorts from a pinned Hub revision
+      - name: Stage the two 2024 cohorts from the pinned Hub revision
         if: *hub
         working-directory: ${{ runner.temp }}
         env:
@@ -155,6 +148,19 @@ jobs:
         if: *hub
         working-directory: ${{ runner.temp }}
         run: python3 -I "$GITHUB_WORKSPACE/adapters/odaq/stage.py" --verify-receipt odaq --decoder-sha256 "$(cat decoder.sha256)" --manifest-sha256 "$(cat manifest.sha256)" 2>>stage.stderr
+      - name: Stage both original archives on this worker only (explicit opt-in fallback)
+        if: (inputs.full_odaq || inputs.google_variation) && inputs.odaq_source == 'zenodo'
+        run: |
+          umask 077
+          cd "$RUNNER_TEMP"
+          curl --proto '=https' --proto-redir '=https' -fsSL -o ODAQ.zip https://zenodo.org/api/records/10405774/files/ODAQ.zip/content
+          curl --proto '=https' --proto-redir '=https' -fsSL -o BSU.zip https://zenodo.org/api/records/13377284/files/ODAQ_v1_BSU.zip/content
+          # Decoder and archive errors can contain private member names.
+          exec >stage.stdout 2>stage.stderr
+          importer="$GITHUB_WORKSPACE/adapters/odaq/stage.py"
+          python3 -I "$importer" --decoder-pin > decoder.sha256
+          python3 -I "$importer" ODAQ.zip BSU.zip odaq --decoder-sha256 "$(cat decoder.sha256)" > manifest.sha256
+          python3 -I "$importer" --verify-receipt odaq --decoder-sha256 "$(cat decoder.sha256)" --manifest-sha256 "$(cat manifest.sha256)"
       - name: Validate and bind the full Google study before preparing the candidate
         id: native_study
         if: inputs.full_odaq || inputs.google_variation

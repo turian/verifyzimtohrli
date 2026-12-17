@@ -28,11 +28,16 @@ from published artifacts, packages and ordinary CI.
 
 ## Select the input source in [Native references](../.github/workflows/reference.yml)
 
-For a Hub run we set `odaq_source` to the full 40-character dataset commit
-from [the mirror publication](https://github.com/turian/ODAQ/issues/5).
-We keep `odaq_source=zenodo` as the default until we verify a public revision.
-A failed Hub check stops the run. To retry from the original archives we
-select `zenodo` explicitly.
+By default, the workflow fetches the two 2024 cohorts from the verified public
+Hugging Face mirror `turian/ODAQ-Collection` at full 40-character commit
+`64f2f2e7f8bc43a788d534a6c95a1372eacccf3b` (tag `zenodo-23425817`, verified
+signed out in [the mirror publication](https://github.com/turian/ODAQ/issues/5)).
+Direct Zenodo downloads are disabled by default and never run automatically on
+failure: a failed Hub check stops the run. To opt in to downloading the
+original Zenodo archives instead, we pass `odaq_source=zenodo` explicitly.
+We can also select another verified 40-character Hub commit through
+`odaq_source`; any non-commit value other than `zenodo` fails before fetching
+audio.
 
 The [shared reader](https://github.com/turian/torchzimtohrli/blob/5fbaf1bf30a3ecb42384e8ad6705c1fd4fd935ae/benchmarks/odaq_collection.py)
 fetches 240 WAVs, 42 XML responses and two notices from the 2024 cohorts.
@@ -83,17 +88,29 @@ confirmation. That run predates the decoder receipt below.
 On an approved little-endian Linux worker we use Python 3.11 or later and
 FFmpeg. Python's WAV reader returns native-order samples. We require two-byte
 signed shorts and four-byte floats and reject other layouts before decoding.
-We set
-`DATA` to the download directory, `OUT` to a private scratch directory and
-`NATIVE` to the [staged reference build](../adapters/reference/README.md).
+We set `READER` to the pinned shared reader above, `OUT` to a private scratch
+directory and `NATIVE` to the
+[staged reference build](../adapters/reference/README.md). By default we fetch
+the verified public Hub commit `64f2f2e7f8bc43a788d534a6c95a1372eacccf3b`
+(`turian/ODAQ-Collection`):
 
 ```sh
 umask 077
+echo "6fe39832b43b94cf38b684eff626a6ca160ee06c7a556dcda8b301aed2a690a6  $READER" | sha256sum -c -
 decoder=$(python3 -I adapters/odaq/stage.py --decoder-pin)
-pin=$(python3 -I adapters/odaq/stage.py "$DATA/ODAQ.zip" "$DATA/ODAQ_v1_BSU.zip" "$OUT/odaq" --decoder-sha256 "$decoder")
+python3 -I "$READER" --decoder-sha256 "$decoder" -- 64f2f2e7f8bc43a788d534a6c95a1372eacccf3b adapters/odaq/stage.py "$OUT/odaq" 2>"$OUT/stage.stderr"
+pin=42ad571d4e6d04da2bc067e900d860efbe989fd999d06a306703d695ffc5ab6d
 python3 -I adapters/odaq/stage.py --verify-receipt "$OUT/odaq" --decoder-sha256 "$decoder" --manifest-sha256 "$pin"
 python3 -I adapters/reference/stage.py "$NATIVE" --replay --odaq "$OUT/odaq" --manifest-sha256 "$pin"
 cargo run --locked --offline --bin odaq -- "$OUT/odaq/manifest.json" "$pin" "$NATIVE/odaq.json"
+```
+
+To decode from a local copy of the original Zenodo archives instead (explicit
+opt-in fallback), set `DATA` to the download directory and replace the Hub
+staging and `pin=` lines above with:
+
+```sh
+pin=$(python3 -I adapters/odaq/stage.py "$DATA/ODAQ.zip" "$DATA/ODAQ_v1_BSU.zip" "$OUT/odaq" --decoder-sha256 "$decoder")
 ```
 
 ## Hosted decoder controls
