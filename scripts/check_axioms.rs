@@ -1127,6 +1127,99 @@ mod tests {
         );
         assert!(report("'A.x' depends on axioms: []").is_none());
         assert!(report("'A.x' depends on axioms: [propext] extra").is_none());
+        assert!(report("'' does not depend on any axioms").is_none());
+        assert!(report("'A x' does not depend on any axioms").is_none());
+        assert!(report("'A!' depends on axioms: [propext]").is_none());
+    }
+
+    #[test]
+    fn lexer_escapes_nested_braces_word_boundaries_and_qualified_commands() {
+        // Escaped quotes, multibyte escapes, and multiline literals in plain and interpolated strings.
+        let escaped_plain = r#"def s := "a \"sorry\" b""#;
+        let masked = code_only(escaped_plain).unwrap();
+        assert_eq!(masked, "def s :=                ");
+        escape_free("t", escaped_plain).unwrap();
+
+        let escaped_utf8 = "def s := \"\\α\"";
+        assert_eq!(code_only(escaped_utf8).unwrap(), "def s :=     ");
+
+        let multiline = "def s := \"a\nb\"\n#print axioms A.x";
+        assert_eq!(
+            code_only(multiline).unwrap(),
+            "def s :=   \n  \n#print axioms A.x"
+        );
+
+        let escaped_interp = r#"let x := s!"a \"sorry\" {sorry} b""#;
+        let masked_interp = code_only(escaped_interp).unwrap();
+        assert_eq!(masked_interp.chars().count(), escaped_interp.chars().count());
+        assert_eq!(
+            masked_interp,
+            "let x := s!              sorry    "
+        );
+        require_rejection(escape_free("t", escaped_interp), "t: uses sorry").unwrap();
+
+        // Nested braces inside interpolated strings (depth 2 before trailing code).
+        let nested_braces = r#"let x := s!"a { { { 1 } } sorry } b""#;
+        let masked_nested = code_only(nested_braces).unwrap();
+        assert_eq!(masked_nested.chars().count(), nested_braces.chars().count());
+        assert!(masked_nested.contains("sorry"), "{masked_nested:?}");
+        assert!(!masked_nested.contains('a') && !masked_nested.contains('b'));
+        require_rejection(escape_free("t", nested_braces), "t: uses sorry").unwrap();
+        escape_free("t", r#"let x := s!"a { { 1 } } b""#).unwrap();
+
+        // Char literal escapes and newline rejection inside char escapes.
+        let escaped_chars = r#"let a := '\''; let b := '\n'; by sorry"#;
+        assert_eq!(
+            code_only(escaped_chars).unwrap(),
+            "let a :=     ; let b :=     ; by sorry"
+        );
+        let newline_char_escape = "let a := '\\\n'; by sorry";
+        assert_eq!(code_only(newline_char_escape).unwrap(), newline_char_escape);
+
+        // Nested block comment where inner /- occurs at odd offset != 2 without making end -= 2 loop.
+        assert_eq!(code_only("/-   /- -/ -/ x").unwrap(), "              x");
+
+        // Multi-word guillemet masking preserves exact column width.
+        assert_eq!(
+            code_only("«a b»  #print axioms A.x").unwrap(),
+            "       #print axioms A.x"
+        );
+
+        // Word-boundary check on `theorem` ignores both prefix and suffix compounds.
+        let compounds =
+            "def my_theorem := 0\ndef theorem_helper := 1\ntheorem x : True := trivial\n";
+        inventory(compounds, &["A.x"]).unwrap();
+
+        // Qualified `#print axioms Namespace.theorem` passes check().
+        let dir = TempDir::new().unwrap();
+        let file = dir.0.join("Qualified.lean");
+        fs::write(
+            &file,
+            "namespace Audit\ntheorem thm : True := trivial\nend Audit\n#print axioms Audit.thm\n",
+        )
+        .unwrap();
+        let msg = json!({
+            "fileName": file.to_string_lossy(),
+            "severity": "information",
+            "pos": {"line": 4, "column": 0},
+            "data": "'Audit.thm' does not depend on any axioms\n",
+        });
+        check(&file, &[msg], &["Audit.thm"]).unwrap();
+
+        // Direct checks for require_rejection error matching, names formatting, and lean_messages.
+        assert_eq!(
+            require_rejection::<()>(Err("wrong".into()), "expected"),
+            Err("wrong".into())
+        );
+        assert_eq!(names(["a", "b"].into_iter()), "['a', 'b']");
+        let ok_status = Command::new("true").status().unwrap();
+        let parsed = lean_messages(Output {
+            status: ok_status,
+            stdout: b"\n{\"a\":1}\n  \n".to_vec(),
+            stderr: b"\n".to_vec(),
+        })
+        .unwrap();
+        assert_eq!(parsed, vec![json!({"a": 1})]);
     }
 
     #[test]

@@ -927,3 +927,105 @@ fn accept_0_9_1_optional_metrics_and_reject_legacy_or_mixed_versions() {
         expected
     );
 }
+
+#[test]
+fn reject_malformed_hex_digests_metadata_and_build_matrix_fields() {
+    let dir = Scratch::new();
+    let root = &dir.0;
+    let original = control(root);
+    let pin = save(root, &original);
+    check(root, &pin, None);
+
+    // Malformed commit and uv_lock_sha256 even when manifest and CLI pin agree.
+    for bad_commit in ["a".repeat(39), "A".repeat(40), "g".repeat(40)] {
+        let mut changed = original.clone();
+        changed["commit"] = json!(bad_commit);
+        let new_pin = save(root, &changed);
+        let out = Command::new(env!("CARGO_BIN_EXE_candidate"))
+            .arg(root)
+            .arg(&new_pin)
+            .arg(&bad_commit)
+            .arg(hash(b"lock"))
+            .arg(hash(SOURCE.as_bytes()))
+            .arg(hash(WHEEL.as_bytes()))
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(
+            report["detail"]
+                .as_str()
+                .unwrap()
+                .contains("source commit"),
+            "{report}"
+        );
+    }
+    for bad_lock in ["a".repeat(63), "A".repeat(64), "g".repeat(64)] {
+        let mut changed = original.clone();
+        changed["uv_lock_sha256"] = json!(bad_lock);
+        let new_pin = save(root, &changed);
+        let out = Command::new(env!("CARGO_BIN_EXE_candidate"))
+            .arg(root)
+            .arg(&new_pin)
+            .arg(COMMIT)
+            .arg(&bad_lock)
+            .arg(hash(SOURCE.as_bytes()))
+            .arg(hash(WHEEL.as_bytes()))
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(
+            report["detail"].as_str().unwrap().contains("uv.lock"),
+            "{report}"
+        );
+    }
+
+    // Malformed module_sha256 and licenses_sha256 digests (matching across both archives).
+    for bad_digest in ["a".repeat(63), "A".repeat(64), "g".repeat(64)] {
+        let mut bad_mod = original.clone();
+        for row in bad_mod["artifacts"].as_array_mut().unwrap() {
+            row["module_sha256"]["metric.py"] = json!(bad_digest);
+        }
+        check(root, &save(root, &bad_mod), Some("invalid module digests"));
+
+        let mut bad_lic = original.clone();
+        for row in bad_lic["artifacts"].as_array_mut().unwrap() {
+            row["metadata"]["licenses_sha256"]["LICENSE"] = json!(bad_digest);
+        }
+        check(root, &save(root, &bad_lic), Some("invalid license digests"));
+    }
+
+    // Single-field metadata and build matrix tampering.
+    for (field, value) in [
+        ("name", json!("other")),
+        ("license", json!("MIT")),
+        ("requires_python", json!(">=3.11")),
+    ] {
+        let mut changed = original.clone();
+        for row in changed["artifacts"].as_array_mut().unwrap() {
+            row["metadata"][field] = value.clone();
+        }
+        check(
+            root,
+            &save(root, &changed),
+            Some("unexpected release metadata"),
+        );
+    }
+    for (pointer, value) in [
+        ("/build/python", json!("3.11.0")),
+        ("/build/system", json!("Darwin")),
+        ("/build/machine", json!("aarch64")),
+    ] {
+        let mut changed = original.clone();
+        *changed.pointer_mut(pointer).unwrap() = value;
+        check(
+            root,
+            &save(root, &changed),
+            Some("expected the reviewed Linux CPU build matrix"),
+        );
+    }
+
+    assert_eq!(save(root, &original), pin);
+    check(root, &pin, None);
+}

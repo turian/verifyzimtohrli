@@ -5,7 +5,7 @@ use serde::de::{Error, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Number, Value, json};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, env, fs, path::Path, process::ExitCode};
+use std::{collections::BTreeMap, env, fs, path::Path, process::ExitCode, sync::OnceLock};
 use verifyzimtohrli::{
     json::{UniqueValue, deserialize_unique_value, parse_unique_value},
     odaq::valid_distance,
@@ -160,7 +160,7 @@ struct Difference {
     absolute_error: f64,
 }
 
-fn check_native(raw: &[u8], native: &Native, repeat: &Repeat) -> Check<()> {
+fn check_native(raw: &[u8], native: &Native, repeat: &Repeat, google_pin: &str) -> Check<()> {
     let pins = include_bytes!("../../adapters/reference/pins.json");
     if sha(pins) != PINS
         || native.build.inputs != parse_unique_value(pins).map_err(|_| "build pins")?
@@ -185,7 +185,7 @@ fn check_native(raw: &[u8], native: &Native, repeat: &Repeat) -> Check<()> {
         || repeat.profiles.google_latest.0
             != json!({
                 "scored":154, "unsupported":0, "changed":0, "max_abs":0, "max_ulp":0,
-                "score_sha256":GOOGLE,
+                "score_sha256":google_pin,
             })
     {
         return Err("native repeatability receipt");
@@ -201,48 +201,67 @@ fn inventory_bytes() -> Check<&'static [u8]> {
     Ok(raw)
 }
 
+type ExpectedChannel = (String, usize, usize, String, String);
+
+fn expected_channels() -> Check<&'static [ExpectedChannel]> {
+    static EXPECTED: OnceLock<Check<Vec<ExpectedChannel>>> = OnceLock::new();
+    EXPECTED
+        .get_or_init(|| {
+            inventory_bytes()?;
+            let pairs = synthetic::generate().map_err(|_| "cannot regenerate controls")?;
+            synthetic::validate(&pairs).map_err(|_| "frozen controls changed")?;
+            let mut out = Vec::with_capacity(154);
+            for pair in pairs {
+                let x = &pair.fixture.reference;
+                let y = &pair.fixture.estimate;
+                let samples = x.shape[1];
+                for channel in 0..x.shape[0] {
+                    let digest = |words: &[String]| -> Check<String> {
+                        let mut hash = Sha256::new();
+                        for w in &words[channel * samples..(channel + 1) * samples] {
+                            hash.update(
+                                u32::from_str_radix(w, 16)
+                                    .map_err(|_| "input word")?
+                                    .to_le_bytes(),
+                            );
+                        }
+                        Ok(format!("{:x}", hash.finalize()))
+                    };
+                    out.push((
+                        pair.id.clone(),
+                        channel,
+                        samples,
+                        digest(&x.words)?,
+                        digest(&y.words)?,
+                    ));
+                }
+            }
+            if out.len() != 154 {
+                return Err("unexpected channels");
+            }
+            Ok(out)
+        })
+        .as_deref()
+        .map_err(|&e| e)
+}
+
 fn check_inputs(runs: &[&[Row]]) -> Check<()> {
-    inventory_bytes()?;
     if runs.iter().any(|rows| rows.len() != 154) {
         return Err("control coverage");
     }
-    let pairs = synthetic::generate().map_err(|_| "cannot regenerate controls")?;
-    synthetic::validate(&pairs).map_err(|_| "frozen controls changed")?;
-    let mut i = 0;
-    for pair in pairs {
-        let x = &pair.fixture.reference;
-        let y = &pair.fixture.estimate;
-        let samples = x.shape[1];
-        for channel in 0..x.shape[0] {
-            let digest = |words: &[String]| -> Check<String> {
-                let mut hash = Sha256::new();
-                for w in &words[channel * samples..(channel + 1) * samples] {
-                    hash.update(
-                        u32::from_str_radix(w, 16)
-                            .map_err(|_| "input word")?
-                            .to_le_bytes(),
-                    );
-                }
-                Ok(format!("{:x}", hash.finalize()))
-            };
-            let reference = digest(&x.words)?;
-            let estimate = digest(&y.words)?;
-            for rows in runs {
-                let row = rows.get(i).ok_or("missing channel")?;
-                if row.id != pair.id
-                    || row.channel != channel
-                    || row.samples != samples
-                    || row.reference_sha256 != reference
-                    || row.estimate_sha256 != estimate
-                {
-                    return Err("control identity, order or samples");
-                }
+    let expected = expected_channels()?;
+    for (i, (id, channel, samples, reference, estimate)) in expected.iter().enumerate() {
+        for rows in runs {
+            let row = rows.get(i).ok_or("missing channel")?;
+            if row.id != *id
+                || row.channel != *channel
+                || row.samples != *samples
+                || row.reference_sha256 != *reference
+                || row.estimate_sha256 != *estimate
+            {
+                return Err("control identity, order or samples");
             }
-            i += 1;
         }
-    }
-    if i != 154 {
-        return Err("unexpected channels");
     }
     Ok(())
 }
@@ -291,7 +310,10 @@ fn check_order(raw: &[u8], score: &str) -> Check<()> {
     for (index, pair) in pairs.iter().enumerate() {
         groups.entry(pair.shape).or_insert_with(Vec::new).push(index);
     }
-    if pairs.len() != 129 || groups.len() != 20 || order.calls.len() != groups.len() {
+    if (pairs.len(), groups.len()) != (129, 20) {
+        return Err("batch order coverage");
+    }
+    if order.calls.len() != groups.len() {
         return Err("batch order coverage");
     }
     let mut groups: Vec<_> = groups.into_iter().collect();
@@ -464,7 +486,13 @@ fn energy_report(raw: &str) -> Check<Value> {
 
 // The independently retained receipt digest pins the complete session, including
 // the build manifest. A candidate cannot nominate its own verifier or wheel.
-fn replay(root: &Path, verifier: &str, wheel: &str, pin: &str) -> Check<(Value, bool)> {
+fn replay(
+    root: &Path,
+    verifier: &str,
+    wheel: &str,
+    pin: &str,
+    google_pin: &str,
+) -> Check<(Value, bool)> {
     let read = |name: &str| {
         let path = root.join(name);
         if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
@@ -516,12 +544,12 @@ fn replay(root: &Path, verifier: &str, wheel: &str, pin: &str) -> Check<(Value, 
     let order = root.join("candidate-controls-batched.json.batch-order.json");
     let native = root.join("zimt/fixtures.json");
     let repeat = root.join("zimt/repeat.json");
-    let (native, receipt) = read_native(&native, &repeat)?;
+    let (native, receipt) = read_native(&native, &repeat, google_pin)?;
     check_distinct(&first, &second)?;
     check_distinct(&first, &batched)?;
     check_distinct(&second, &batched)?;
-    let (scalar, same) = compare_with_native(&native, &receipt, &first, &second)?;
-    let (batch, permuted) = compare_with_native(&native, &receipt, &first, &batched)?;
+    let (scalar, same) = compare_with_native(&native, &receipt, &first, &second, google_pin)?;
+    let (batch, permuted) = compare_with_native(&native, &receipt, &first, &batched, google_pin)?;
     let sidecar = check_batches(&batched, &order)?;
     if session["receipts_sha256"] != json!({
         "first":scalar["candidate_sha256"],
@@ -566,8 +594,13 @@ fn run() -> Check<(Value, bool)> {
     if let [mode, root, verifier, wheel, pin] = args.as_slice()
         && mode == "check-replay"
     {
-        return replay(Path::new(root), verifier.to_str().ok_or("verifier")?,
-            wheel.to_str().ok_or("wheel")?, pin.to_str().ok_or("receipt")?);
+        return replay(
+            Path::new(root),
+            verifier.to_str().ok_or("verifier")?,
+            wheel.to_str().ok_or("wheel")?,
+            pin.to_str().ok_or("receipt")?,
+            GOOGLE,
+        );
     }
     let [native, repeat, first, second] = args.as_slice() else {
         return Err("usage: controls NATIVE REPEAT CANDIDATE_FIRST CANDIDATE_SECOND");
@@ -601,14 +634,14 @@ fn check_distinct(first: &Path, second: &Path) -> Check<()> {
     Ok(())
 }
 
-fn read_native(native: &Path, repeat: &Path) -> Check<(Native, Vec<u8>)> {
+fn read_native(native: &Path, repeat: &Path, google_pin: &str) -> Check<(Native, Vec<u8>)> {
     let raw = fs::read(native).map_err(|_| "missing native rows")?;
     parse_unique_value(&raw).map_err(|_| "native format")?;
     let native: Native = serde_json::from_slice(&raw).map_err(|_| "native format")?;
     let receipt = fs::read(repeat).map_err(|_| "missing repeatability receipt")?;
     parse_unique_value(&receipt).map_err(|_| "repeatability format")?;
     let repeat: Repeat = serde_json::from_slice(&receipt).map_err(|_| "repeatability format")?;
-    check_native(&raw, &native, &repeat)?;
+    check_native(&raw, &native, &repeat, google_pin)?;
     Ok((native, receipt))
 }
 
@@ -617,6 +650,7 @@ fn compare_with_native(
     receipt: &[u8],
     first: &Path,
     second: &Path,
+    google_pin: &str,
 ) -> Check<(Value, bool)> {
     check_distinct(first, second)?;
     let (a, first_bytes) = read_candidate(first)?;
@@ -626,8 +660,8 @@ fn compare_with_native(
     }
     let google = &native.profiles.google_latest.rows;
     check_inputs(&[google, &a.rows, &b.rows])?;
-    let first_actual = recount(google, &a.rows, GOOGLE)?;
-    let second_actual = recount(google, &b.rows, GOOGLE)?;
+    let first_actual = recount(google, &a.rows, google_pin)?;
+    let second_actual = recount(google, &b.rows, google_pin)?;
     let (mut summary, valid) = report(&first_actual, &a.comparison, receipt, &first_bytes);
     summary["cpu_dispatch"] = json!(a.environment.cpu_dispatch);
     let (repeat, repeated) = compare_runs(
@@ -642,8 +676,17 @@ fn compare_with_native(
 }
 
 fn compare_files(native: &Path, repeat: &Path, first: &Path, second: &Path) -> Check<(Value, bool)> {
-    let (native, receipt) = read_native(native, repeat)?;
-    compare_with_native(&native, &receipt, first, second)
+    let (native, receipt) = read_native(native, repeat, GOOGLE)?;
+    compare_with_native(&native, &receipt, first, second, GOOGLE)
+}
+
+fn ulp_rank(bits: u32) -> i64 {
+    let magnitude = i64::from(bits & 0x7fff_ffff);
+    if bits >> 31 == 0 {
+        magnitude
+    } else {
+        -magnitude
+    }
 }
 
 fn compare_runs(
@@ -660,14 +703,6 @@ fn compare_runs(
     let mut witness = None;
     let (mut max_abs, mut max_abs_at) = (0.0_f64, None);
     let (mut max_ulp, mut max_ulp_at) = (0_u64, None);
-    let rank = |bits: u32| {
-        let magnitude = i64::from(bits & 0x7fff_ffff);
-        if bits >> 31 == 0 {
-            magnitude
-        } else {
-            -magnitude
-        }
-    };
     for (a, b) in first.iter().zip(second) {
         let (x, y) = (a.word(false)?, b.word(false)?);
         if x != y {
@@ -679,7 +714,7 @@ fn compare_runs(
                 })
             });
             let abs = (f64::from(f32::from_bits(x)) - f64::from(f32::from_bits(y))).abs();
-            let ulp = rank(x).abs_diff(rank(y));
+            let ulp = ulp_rank(x).abs_diff(ulp_rank(y));
             if abs > max_abs {
                 (max_abs, max_abs_at) = (abs, Some((&a.id, a.channel)));
             }
@@ -736,6 +771,10 @@ fn main() -> ExitCode {
 }
 
 #[cfg(test)]
+#[path = "../../tests/support/mod.rs"]
+mod support;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -749,6 +788,15 @@ mod tests {
         let report = energy_report(&line).unwrap();
         assert_eq!(report["energy"], data);
         assert!(!report.to_string().contains("private"));
+        // Exact full-coverage counts (different == total) must pass.
+        let full = json!({
+            "frames":1280, "frames_different":1280, "frames_max_abs":0.5,
+            "carry":640, "carry_different":640, "carry_max_abs":0.25,
+        });
+        assert_eq!(
+            energy_report(&format!("CPU_FRAME_ENERGY {full}\n")).unwrap()["energy"],
+            full
+        );
         assert!(energy_report("").is_err());
         assert!(energy_report(&line.repeat(2)).is_err());
         for (field, fault) in [
@@ -867,6 +915,27 @@ mod tests {
             assert!(recount(&native, &rows(0., bad), pin).is_err());
         }
         assert!(recount(&native, &rows(0., -0.), pin).unwrap() == restored);
+
+        // Nonzero distances distinguish subtraction from addition in absolute_error and max_abs.
+        let half = rows(0.5, 0.25);
+        let quarter = rows(0.25, 0.25);
+        let half_pin = score_digest(&half, true).unwrap();
+        let diff = recount(&half, &quarter, &half_pin).unwrap();
+        assert_eq!(diff.channel_differences.len(), 1);
+        assert_eq!(diff.channel_differences[0].absolute_error, 0.25);
+        let (repeat, valid) = compare_runs(&half, &quarter, &diff, &diff, &[]).unwrap();
+        assert!(!valid);
+        assert_eq!(repeat["max_abs"], 0.25);
+
+        // Signed ULP ranking preserves sign and orders across zero.
+        assert_eq!(ulp_rank(0.0_f32.to_bits()), 0);
+        assert_eq!(ulp_rank((-0.0_f32).to_bits()), 0);
+        assert_eq!(ulp_rank(f32::from_bits(1).to_bits()), 1);
+        assert_eq!(ulp_rank((-f32::from_bits(1)).to_bits()), -1);
+        assert_eq!(
+            ulp_rank(1.0_f32.to_bits()).abs_diff(ulp_rank((-1.0_f32).to_bits())),
+            2 * u64::from(1.0_f32.to_bits())
+        );
     }
 
     #[test]
@@ -918,5 +987,404 @@ mod tests {
             assert_ne!(mutated, base_native);
             assert!(serde_json::from_str::<Native>(&mutated).is_err(), "{new}");
         }
+    }
+
+    #[test]
+    fn native_candidate_and_replay_verdict_controls() {
+        let scratch = support::Scratch::new();
+        let root = &scratch.0;
+        let pins: Value =
+            serde_json::from_slice(include_bytes!("../../adapters/reference/pins.json")).unwrap();
+        let rows_json: Vec<Value> = expected_channels()
+            .unwrap()
+            .iter()
+            .map(|(id, ch, samples, reference, estimate)| {
+                json!({
+                    "id": id,
+                    "channel": ch,
+                    "samples": samples,
+                    "reference_sha256": reference,
+                    "estimate_sha256": estimate,
+                    "distance": 0.0,
+                })
+            })
+            .collect();
+        let parsed_rows: Vec<Row> = serde_json::from_value(json!(rows_json)).unwrap();
+        let dummy_pin = score_digest(&parsed_rows, true).unwrap();
+        assert_eq!(
+            dummy_pin,
+            "304d5f98bd7d34bf9a847cd1ce923eb188a168d654f58ac7534bae14f4758763"
+        );
+
+        let native_json = json!({
+            "schema": "native-smoke-v1",
+            "sample_rate": 48000,
+            "dtype": "f32le",
+            "build": {"inputs": pins, "google_dispatch": "Highway static SSE2"},
+            "profiles": {"google_latest": {"exit_status": 0, "rows": rows_json}},
+        });
+        let native_bytes = serde_json::to_vec(&native_json).unwrap();
+        let native_sha = sha(&native_bytes);
+        let repeat_json = json!({
+            "schema": "native-repeat-v1",
+            "result": "PASS",
+            "pins_sha256": PINS,
+            "inventory_sha256": INVENTORY,
+            "receipt_sha256": [&native_sha, &native_sha],
+            "score_version": VERSION,
+            "baseline_revision": "217f45e2ec3a92c26873258f1630d1dab09da94d",
+            "cross_run": {"status": "MATCH", "changed_profiles": []},
+            "profiles": {"google_latest": {
+                "scored": 154, "unsupported": 0, "changed": 0,
+                "max_abs": 0, "max_ulp": 0, "score_sha256": dummy_pin,
+            }},
+            "first_difference": null,
+        });
+        let native_val: Native = serde_json::from_slice(&native_bytes).unwrap();
+        let repeat_val: Repeat = serde_json::from_value(repeat_json.clone()).unwrap();
+        check_native(&native_bytes, &native_val, &repeat_val, &dummy_pin).unwrap();
+
+        // Single-field tampering on Native and Repeat.
+        for (pointer, fault) in [
+            ("/build/inputs", json!({})),
+            ("/build/google_dispatch", json!("AVX2")),
+            ("/schema", json!("other")),
+            ("/sample_rate", json!(44100)),
+            ("/dtype", json!("f64le")),
+            ("/profiles/google_latest/exit_status", json!(1)),
+        ] {
+            let mut bad = native_json.clone();
+            *bad.pointer_mut(pointer).unwrap() = fault;
+            let parsed: Native = serde_json::from_value(bad).unwrap();
+            assert_eq!(
+                check_native(&native_bytes, &parsed, &repeat_val, &dummy_pin),
+                Err("native build or profile"),
+                "{pointer}"
+            );
+        }
+        for (pointer, fault) in [
+            ("/schema", json!("other")),
+            ("/result", json!("FAIL")),
+            ("/receipt_sha256/1", json!("0".repeat(64))),
+            ("/inventory_sha256", json!("0".repeat(64))),
+            ("/pins_sha256", json!("0".repeat(64))),
+            ("/score_version", json!("other")),
+            ("/baseline_revision", json!("0".repeat(40))),
+            ("/first_difference", json!({"id": "first-1"})),
+            ("/cross_run/status", json!("MISMATCH")),
+            ("/profiles/google_latest/changed", json!(1)),
+        ] {
+            let mut bad = repeat_json.clone();
+            *bad.pointer_mut(pointer).unwrap() = fault;
+            let parsed: Repeat = serde_json::from_value(bad).unwrap();
+            assert_eq!(
+                check_native(&native_bytes, &native_val, &parsed, &dummy_pin),
+                Err("native repeatability receipt"),
+                "{pointer}"
+            );
+        }
+
+        // Single-field tampering on check_inputs (samples and reference_sha256).
+        let mut bad_samples: Vec<Row> = serde_json::from_value(json!(rows_json)).unwrap();
+        bad_samples[0].samples += 1;
+        assert_eq!(
+            check_inputs(&[&bad_samples]),
+            Err("control identity, order or samples")
+        );
+        let mut bad_ref: Vec<Row> = serde_json::from_value(json!(rows_json)).unwrap();
+        bad_ref[0].reference_sha256 = "0".repeat(64);
+        assert_eq!(
+            check_inputs(&[&bad_ref]),
+            Err("control identity, order or samples")
+        );
+
+        let env_json = json!({
+            "machine": "x86_64",
+            "threads": 1,
+            "python": "3.13.18",
+            "torch": "2.14.1+cpu",
+            "cpu_dispatch": "AVX2",
+            "module_sha256": {
+                "__init__.py": "d61f10470ea3f1494bb8a7339da38991ad4f5788dc85eb36231e48c564419a0f",
+                "_alignment.py": "a45fc629f64c9d65771a23aeb6a913cd3f0bb23f994d6c4e345659661cd564ba",
+                "_api.py": "dbea482b825f2c22c04764e63a30ef014e1747c3b82f40614aa729601808f3b4",
+                "_cuda_fused.py": "a84aa52cc3a287a081fb689a70ee4811b049bdeabff1406b0a07fb58901a0680",
+                "_filterbank.py": "63a5a1ebaec9daf01d58330433402da7f3f493066d768e6adf1eae19d3aea7e5",
+                "_inputs.py": "8e8423eed78624a911050bcaae1f7adc2e77a408980b2a6a819661bf8fdea9b5",
+                "_nsim.py": "bb4124e05221a0398df8bdf316a16a0beed4d2ef95c9576233291529f59790f2",
+                "_perceptual.py": "e8a54fa61a7db0606300f02c258ae0aea8a9a7f0692b52592eea08055596c6ea",
+                "_resonator.py": "9d66ab6aa9410a9da01e08b67a927ba49d8b180265a37af23b66de02f7a5ba7b",
+                "functional.py": "48009d55714216cfa12b67fdade5875d9c0a4242f7379c969e1b3c1909e8226c",
+                "metric.py": "24ff8ae6911414ae9563a28bb7a7596e5bbf16d859447fced00a7571e9c72a63",
+            },
+        });
+        let cpu_json = json!({
+            "schema": "torch-cpu-controls-v1",
+            "inventory_sha256": INVENTORY,
+            "sample_rate": 48000,
+            "dtype": "f32le",
+            "pairs": 129,
+            "channels": 154,
+            "benchmark_pairs": 0,
+            "environment": env_json,
+            "rows": rows_json,
+            "comparison": {
+                "target_profile": PROFILE,
+                "target_score_sha256": dummy_pin,
+                "candidate_score_sha256": dummy_pin,
+                "exact_digest_match": true,
+                "channel_differences": [],
+            },
+        });
+
+        // Single-field tampering on read_candidate.
+        let probe_path = root.join("probe-candidate.json");
+        for (pointer, fault) in [
+            ("/schema", json!("other")),
+            ("/inventory_sha256", json!("0".repeat(64))),
+            ("/sample_rate", json!(44100)),
+            ("/dtype", json!("f64le")),
+            ("/pairs", json!(128)),
+            ("/channels", json!(153)),
+            ("/benchmark_pairs", json!(1)),
+            ("/environment/machine", json!("aarch64")),
+            ("/environment/threads", json!(2)),
+            ("/environment/python", json!("3.12.16")),
+            ("/environment/torch", json!("2.13.0+cpu")),
+            ("/environment/cpu_dispatch", json!("NEON")),
+        ] {
+            let mut bad = cpu_json.clone();
+            *bad.pointer_mut(pointer).unwrap() = fault;
+            fs::write(&probe_path, bad.to_string()).unwrap();
+            assert_eq!(
+                read_candidate(&probe_path).err(),
+                Some("candidate profile or coverage"),
+                "{pointer}"
+            );
+        }
+
+        // Independent valid && repeated checks in compare_with_native.
+        let repeat_bytes = serde_json::to_vec(&repeat_json).unwrap();
+        let first_path = root.join("candidate-controls-first.json");
+        let second_path = root.join("candidate-controls-second.json");
+        let batched_path = root.join("candidate-controls-batched.json");
+        let order_path = root.join("candidate-controls-batched.json.batch-order.json");
+        let cpu_bytes = serde_json::to_vec(&cpu_json).unwrap();
+        let mut bad_claim_cpu = cpu_json.clone();
+        bad_claim_cpu["comparison"]["exact_digest_match"] = json!(false);
+        let bad_claim_bytes = serde_json::to_vec(&bad_claim_cpu).unwrap();
+
+        fs::write(&first_path, &cpu_bytes).unwrap();
+        fs::write(&second_path, &cpu_bytes).unwrap();
+        let (ok_summary, ok_verdict) =
+            compare_with_native(&native_val, &repeat_bytes, &first_path, &second_path, &dummy_pin)
+                .unwrap();
+        assert!(ok_verdict);
+        assert_eq!(ok_summary["candidate_report"], "MATCH");
+        assert_eq!(ok_summary["candidate_repeat"]["candidate_report"], "MATCH");
+
+        // valid = false, repeated = true must return false.
+        fs::write(&first_path, &bad_claim_bytes).unwrap();
+        let (first_bad, verdict) =
+            compare_with_native(&native_val, &repeat_bytes, &first_path, &second_path, &dummy_pin)
+                .unwrap();
+        assert!(!verdict);
+        assert_eq!(first_bad["candidate_report"], "MISMATCH");
+        assert_eq!(first_bad["candidate_repeat"]["candidate_report"], "MATCH");
+
+        // valid = true, repeated = false must return false.
+        fs::write(&first_path, &cpu_bytes).unwrap();
+        fs::write(&second_path, &bad_claim_bytes).unwrap();
+        let (second_bad, verdict) =
+            compare_with_native(&native_val, &repeat_bytes, &first_path, &second_path, &dummy_pin)
+                .unwrap();
+        assert!(!verdict);
+        assert_eq!(second_bad["candidate_report"], "MATCH");
+        assert_eq!(second_bad["candidate_repeat"]["candidate_report"], "MISMATCH");
+
+        // Build batch-order sidecar and full replay directory.
+        #[derive(Deserialize)]
+        struct ShapePair {
+            shape: [usize; 2],
+        }
+        let inv_pairs: Vec<ShapePair> = serde_json::from_slice(inventory_bytes().unwrap()).unwrap();
+        let mut groups: BTreeMap<[usize; 2], Vec<usize>> = BTreeMap::new();
+        for (idx, p) in inv_pairs.iter().enumerate() {
+            groups.entry(p.shape).or_default().push(idx);
+        }
+        let mut ordered_groups: Vec<_> = groups.into_iter().collect();
+        ordered_groups.sort_unstable_by_key(|(_, idxs)| idxs[0]);
+        let calls: Vec<_> = ordered_groups
+            .into_iter()
+            .map(|([c, s], mut idxs)| {
+                idxs.rotate_left(1);
+                json!({"shape": [idxs.len(), c, s], "indices": idxs})
+            })
+            .collect();
+        let order_json = json!({
+            "schema": "torch-cpu-batch-order-v1",
+            "inventory_sha256": INVENTORY,
+            "candidate_score_sha256": dummy_pin,
+            "calls": calls,
+        });
+        let order_bytes = serde_json::to_vec(&order_json).unwrap();
+
+        let zimt = root.join("zimt");
+        fs::create_dir(&zimt).unwrap();
+        fs::write(zimt.join("fixtures.json"), &native_bytes).unwrap();
+        fs::write(zimt.join("repeat.json"), &repeat_bytes).unwrap();
+        fs::write(&first_path, &cpu_bytes).unwrap();
+        fs::write(&second_path, &cpu_bytes).unwrap();
+        fs::write(&batched_path, &cpu_bytes).unwrap();
+        fs::write(&order_path, &order_bytes).unwrap();
+
+        let verifier = "a".repeat(40);
+        let wheel = "3".repeat(64);
+        let archive = json!({
+            "schema": "candidate-identity-v1",
+            "identity": "MATCH",
+            "qualification": "UNMEASURED",
+            "source_modules_checked": 11,
+            "commit": "b".repeat(40),
+            "manifest_sha256": "1".repeat(64),
+            "uv_lock_sha256": "2".repeat(64),
+            "wheel_sha256": wheel,
+            "sdist_sha256": "4".repeat(64),
+        });
+        let make_session = |arch: &Value, f: &[u8], s: &[u8], b: &[u8], env_v: &Value| {
+            json!({
+                "schema": "installed-wheel-replay-v1",
+                "qualification": "UNMEASURED",
+                "verifier": verifier,
+                "run_id": "42",
+                "attempt": "2",
+                "runner_os": "Linux",
+                "device": "cpu",
+                "module": "torchzimtohrli/__init__.py",
+                "origin": "verified-local-wheel",
+                "inventory_sha256": INVENTORY,
+                "benchmark_pairs": 0,
+                "archive": arch,
+                "receipts_sha256": {
+                    "first": sha(f),
+                    "second": sha(s),
+                    "batched": sha(b),
+                    "batch_order": sha(&order_bytes),
+                },
+                "environment": env_v,
+            })
+        };
+        let base_session = make_session(&archive, &cpu_bytes, &cpu_bytes, &cpu_bytes, &env_json);
+
+        let write_session = |arch: &Value, sess: &Value| -> String {
+            fs::write(root.join("match.json"), arch.to_string()).unwrap();
+            let raw = serde_json::to_vec(sess).unwrap();
+            let pin = sha(&raw);
+            fs::write(root.join("candidate-wheel-replay.json"), &raw).unwrap();
+            pin
+        };
+
+        // Pre-native archive and session single-field negative controls (fast, fail before read_native).
+        for (pointer, fault) in [
+            ("/schema", json!("other")),
+            ("/identity", json!("MISMATCH")),
+            ("/qualification", json!("MEASURED")),
+            ("/source_modules_checked", json!(10)),
+            ("/commit", json!("b".repeat(39))),
+            ("/commit", json!("B".repeat(40))),
+            ("/commit", json!("g".repeat(40))),
+            ("/manifest_sha256", json!("A".repeat(64))),
+            ("/uv_lock_sha256", json!("z".repeat(64))),
+            ("/wheel_sha256", json!("5".repeat(64))),
+            ("/sdist_sha256", json!(wheel)),
+        ] {
+            let mut bad_arch = archive.clone();
+            *bad_arch.pointer_mut(pointer).unwrap() = fault;
+            let mut sess = base_session.clone();
+            sess["archive"] = bad_arch.clone();
+            let pin = write_session(&bad_arch, &sess);
+            assert_eq!(
+                replay(root, &verifier, &wheel, &pin, &dummy_pin).err(),
+                Some("CPU wheel identity"),
+                "archive {pointer}"
+            );
+        }
+        // Session archive disagrees with match.json.
+        {
+            let mut other_arch = archive.clone();
+            other_arch["commit"] = json!("c".repeat(40));
+            let pin = write_session(&other_arch, &base_session);
+            assert_eq!(
+                replay(root, &verifier, &wheel, &pin, &dummy_pin).err(),
+                Some("CPU wheel identity")
+            );
+        }
+        // Session context single-field faults (including malformed verifier hex and positive ints).
+        for (pointer, fault, arg_verifier) in [
+            ("/schema", json!("other"), verifier.as_str()),
+            ("/qualification", json!("MEASURED"), verifier.as_str()),
+            ("/verifier", json!("c".repeat(40)), verifier.as_str()),
+            ("/verifier", json!("A".repeat(40)), "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"),
+            ("/run_id", json!("0"), verifier.as_str()),
+            ("/run_id", json!("1a"), verifier.as_str()),
+            ("/attempt", json!("0"), verifier.as_str()),
+            ("/attempt", json!("-1"), verifier.as_str()),
+            ("/runner_os", json!("Darwin"), verifier.as_str()),
+            ("/device", json!("cuda"), verifier.as_str()),
+            ("/module", json!("other.py"), verifier.as_str()),
+            ("/origin", json!("pypi"), verifier.as_str()),
+            ("/inventory_sha256", json!("0".repeat(64)), verifier.as_str()),
+            ("/benchmark_pairs", json!(1), verifier.as_str()),
+        ] {
+            let mut bad_sess = base_session.clone();
+            *bad_sess.pointer_mut(pointer).unwrap() = fault;
+            let pin = write_session(&archive, &bad_sess);
+            assert_eq!(
+                replay(root, arg_verifier, &wheel, &pin, &dummy_pin).err(),
+                Some("CPU replay context"),
+                "session {pointer}"
+            );
+        }
+
+        // End-to-end passing replay past line 525.
+        let pin = write_session(&archive, &base_session);
+        let (report, passed) = replay(root, &verifier, &wheel, &pin, &dummy_pin).unwrap();
+        assert!(passed);
+        assert_eq!(report["cpu_controls"], "MATCH");
+
+        // Post-comparison receipts_sha256 mismatch must fail.
+        let mut bad_receipts = base_session.clone();
+        bad_receipts["receipts_sha256"]["first"] = json!("0".repeat(64));
+        let pin = write_session(&archive, &bad_receipts);
+        assert_eq!(
+            replay(root, &verifier, &wheel, &pin, &dummy_pin).err(),
+            Some("CPU replay file digests")
+        );
+
+        // Post-comparison environment mismatch must fail.
+        let mut bad_env = base_session.clone();
+        bad_env["environment"]["threads"] = json!(2);
+        let pin = write_session(&archive, &bad_env);
+        assert_eq!(
+            replay(root, &verifier, &wheel, &pin, &dummy_pin).err(),
+            Some("CPU replay environment")
+        );
+
+        // same = true, permuted = false must return FAIL and verdict false.
+        fs::write(&batched_path, &bad_claim_bytes).unwrap();
+        let sess = make_session(&archive, &cpu_bytes, &cpu_bytes, &bad_claim_bytes, &env_json);
+        let pin = write_session(&archive, &sess);
+        let (report, passed) = replay(root, &verifier, &wheel, &pin, &dummy_pin).unwrap();
+        assert!(!passed);
+        assert_eq!(report["cpu_controls"], "FAIL");
+
+        // same = false, permuted = true must return FAIL and verdict false.
+        fs::write(&batched_path, &cpu_bytes).unwrap();
+        fs::write(&second_path, &bad_claim_bytes).unwrap();
+        let sess = make_session(&archive, &cpu_bytes, &bad_claim_bytes, &cpu_bytes, &env_json);
+        let pin = write_session(&archive, &sess);
+        let (report, passed) = replay(root, &verifier, &wheel, &pin, &dummy_pin).unwrap();
+        assert!(!passed);
+        assert_eq!(report["cpu_controls"], "FAIL");
     }
 }
