@@ -1,0 +1,726 @@
+name: NSan native-kernel smoke trial (#307)
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/nsan-smoke-trial.yml
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  nsan-smoke:
+    name: Native-kernel Ubuntu 24.04 NSan smoke gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Verify native Linux x86_64 kernel and address space (no RLIMIT_AS)
+        run: |
+          set -euo pipefail
+          echo "=== uname -a ==="
+          uname -a
+          echo "=== /proc/version ==="
+          cat /proc/version
+          if grep -qi gvisor /proc/version; then
+            echo "ERROR: running under gVisor; native Linux kernel required" >&2
+            exit 1
+          fi
+          echo "=== ulimit -v (must be unlimited for 48 TiB NSan shadow) ==="
+          ulimit -v
+          echo "=== CPU info ==="
+          lscpu | grep -E 'Model name|Architecture|CPU\(s\):|Flags' || true
+          echo "=== libc.so mapping sample ==="
+          grep 'libc\.so' /proc/self/maps | head -n 5 || true
+
+      - name: Install clang-20, llvm-20, and libclang-rt-20-dev
+        run: |
+          set -euo pipefail
+          t0=$(date +%s.%N)
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang-20 llvm-20 libclang-rt-20-dev
+          t1=$(date +%s.%N)
+          python3 -c "print(f'MEASURED apt_install_seconds={float(\"$t1\") - float(\"$t0\"):.3f}')"
+          clang++-20 --version
+          which llvm-symbolizer-20
+          echo "=== NSan runtime libraries ==="
+          find /usr/lib/llvm-20 /usr/lib/clang -name '*nsan*' -ls 2>/dev/null || true
+          test -n "$(find /usr/lib/llvm-20 /usr/lib/clang -name 'libclang_rt.nsan-x86_64.*' 2>/dev/null | head -n 1)"
+
+      - name: Planted-mistake positive control (NSan init + cancel + spike + clean)
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/nsan-trial"
+          mkdir -p "$WORK"
+          cat << 'CPPEOF' > "$WORK/control.cc"
+          #include <cstdio>
+          #include <cstdlib>
+          #include <cstring>
+          #include <vector>
+
+          __attribute__((noinline))
+          float cancel_simple(float big, float small_val) {
+            float sum = big + small_val;
+            return sum - big;
+          }
+
+          __attribute__((noinline))
+          float prefix_sum_spike(float spike, float tiny, int n, int w) {
+            std::vector<float> p(static_cast<size_t>(n + 1), 0.0f);
+            p[1] = spike;
+            for (int i = 1; i < n; ++i) {
+              p[static_cast<size_t>(i + 1)] = p[static_cast<size_t>(i)] + tiny;
+            }
+            return p[static_cast<size_t>(n)] - p[static_cast<size_t>(n - w)];
+          }
+
+          __attribute__((noinline))
+          float clean_sum(float val, int n) {
+            float acc = 0.0f;
+            for (int i = 0; i < n; ++i) {
+              acc += val;
+            }
+            return acc;
+          }
+
+          int main(int argc, char** argv) {
+            if (argc < 2) return 2;
+            if (std::strcmp(argv[1], "cancel") == 0) {
+              float big = std::strtof(argv[2], nullptr);
+              float small_val = std::strtof(argv[3], nullptr);
+              float r = cancel_simple(big, small_val);
+              std::printf("RESULT cancel=%.9g\n", static_cast<double>(r));
+              return 0;
+            }
+            if (std::strcmp(argv[1], "spike") == 0) {
+              float spike = std::strtof(argv[2], nullptr);
+              float tiny = std::strtof(argv[3], nullptr);
+              int n = std::atoi(argv[4]);
+              int w = std::atoi(argv[5]);
+              float r = prefix_sum_spike(spike, tiny, n, w);
+              std::printf("RESULT spike=%.9g\n", static_cast<double>(r));
+              return 0;
+            }
+            if (std::strcmp(argv[1], "clean") == 0) {
+              float val = std::strtof(argv[2], nullptr);
+              int n = std::atoi(argv[3]);
+              float r = clean_sum(val, n);
+              std::printf("RESULT clean=%.9g\n", static_cast<double>(r));
+              return 0;
+            }
+            return 2;
+          }
+          CPPEOF
+
+          t0=$(date +%s.%N)
+          clang++-20 -std=c++17 -fsanitize=numerical -g -O2 -fno-omit-frame-pointer -ffp-contract=off \
+            "$WORK/control.cc" -o "$WORK/control_nsan"
+          t1=$(date +%s.%N)
+          python3 -c "print(f'MEASURED control_compile_seconds={float(\"$t1\") - float(\"$t0\"):.3f}')"
+
+          SYM=$(which llvm-symbolizer-20)
+          OPTS="halt_on_error=0:check_nan=1:external_symbolizer_path=$SYM"
+
+          echo "=== Control (a): cancel_simple(1e8f, 1.0f) ==="
+          NSAN_OPTIONS="$OPTS" "$WORK/control_nsan" cancel 1e8 1.0 2>&1 | tee "$WORK/ctrl_cancel.log"
+          grep -q "WARNING: NumericalStabilitySanitizer:" "$WORK/ctrl_cancel.log"
+          grep -q "cancel_simple" "$WORK/ctrl_cancel.log"
+
+          echo "=== Control (b): prefix_sum_spike(1e4f, 1e-4f, 1000, 100) ==="
+          NSAN_OPTIONS="$OPTS" "$WORK/control_nsan" spike 1e4 1e-4 1000 100 2>&1 | tee "$WORK/ctrl_spike.log"
+          grep -q "WARNING: NumericalStabilitySanitizer:" "$WORK/ctrl_spike.log"
+          grep -q "prefix_sum_spike" "$WORK/ctrl_spike.log"
+
+          echo "=== Control (c): clean_sum(1.0f, 100) ==="
+          NSAN_OPTIONS="$OPTS" "$WORK/control_nsan" clean 1.0 100 2>&1 | tee "$WORK/ctrl_clean.log"
+          if grep -q "WARNING: NumericalStabilitySanitizer:" "$WORK/ctrl_clean.log"; then
+            echo "ERROR: false positive on clean_sum!" >&2
+            exit 1
+          fi
+          echo "PLANTED_CONTROL_VERDICT=PASS (cancel=CAUGHT, spike=CAUGHT, clean=0_WARNINGS)"
+
+      - name: Fetch and SHA-256 verify pinned Google zimtohrli and Highway
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/nsan-trial"
+          mkdir -p "$WORK/dl" "$WORK/src/third_party/highway"
+
+          GOOGLE_URL="https://codeload.github.com/google/zimtohrli/tar.gz/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94"
+          GOOGLE_SHA="1b0c4aa97f306eab1d8773e1e9aaa201a713e4436aa0dee70e0b9a9e7b8a5e91"
+          HWY_URL="https://codeload.github.com/google/highway/tar.gz/7fff3c667fb62475cdfb2b6c441452c8223c1a67"
+          HWY_SHA="609c611e6445bb7bf80a6c426a771ecb34b91fbc9cc207b21f81df31af93cc56"
+
+          t0=$(date +%s.%N)
+          curl -fsSL --proto '=https' "$GOOGLE_URL" -o "$WORK/dl/google.tar.gz"
+          curl -fsSL --proto '=https' "$HWY_URL" -o "$WORK/dl/highway.tar.gz"
+          echo "$GOOGLE_SHA  $WORK/dl/google.tar.gz" | sha256sum -c -
+          echo "$HWY_SHA  $WORK/dl/highway.tar.gz" | sha256sum -c -
+          tar -xzf "$WORK/dl/google.tar.gz" -C "$WORK/src" --strip-components=1
+          tar -xzf "$WORK/dl/highway.tar.gz" -C "$WORK/src/third_party/highway" --strip-components=1
+          t1=$(date +%s.%N)
+          python3 -c "print(f'MEASURED fetch_verify_unpack_seconds={float(\"$t1\") - float(\"$t0\"):.3f}')"
+
+      - name: Compile baseline and NSan Google C++ zimtohrli builds and inspect __nsan_* symbols
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/nsan-trial"
+          SRC="$WORK/src"
+
+          cat << 'CPPEOF' > "$WORK/nsan_driver.cc"
+          #include "hwy/detect_targets.h"
+          #include "hwy/targets.h"
+          #include "zimt/zimtohrli.h"
+
+          #include <time.h>
+
+          #include <cmath>
+          #include <cstdint>
+          #include <cstdio>
+          #include <cstdlib>
+          #include <cstring>
+          #include <string>
+          #include <utility>
+          #include <vector>
+
+          namespace {
+
+          constexpr float kSampleRate = 48000.0f;
+          constexpr float kTwoPi = 6.28318530717958647692f;
+
+          std::int64_t NowNanos() {
+            timespec t{};
+            clock_gettime(CLOCK_MONOTONIC, &t);
+            return t.tv_sec * 1000000000LL + t.tv_nsec;
+          }
+
+          __attribute__((no_sanitize("numerical")))
+          std::vector<float> MakeTone(size_t n, float freq, float amp) {
+            std::vector<float> s(n);
+            const double w = 6.28318530717958647692 * static_cast<double>(freq) / 48000.0;
+            for (size_t i = 0; i < n; ++i) {
+              s[i] = static_cast<float>(static_cast<double>(amp) * std::sin(w * static_cast<double>(i)));
+            }
+            return s;
+          }
+
+          __attribute__((no_sanitize("numerical")))
+          std::vector<float> MakeLoudBurstTail(float burst_amp, float tail_freq) {
+            const size_t n_burst = 2400;  // 0.05s at 48 kHz
+            const size_t n_tail = 21600;  // 0.45s at 48 kHz
+            std::vector<float> s(n_burst + n_tail);
+            const double wb = 6.28318530717958647692 * 1000.0 / 48000.0;
+            const double wt = 6.28318530717958647692 * static_cast<double>(tail_freq) / 48000.0;
+            for (size_t i = 0; i < n_burst; ++i) {
+              s[i] = static_cast<float>(static_cast<double>(burst_amp) * std::sin(wb * static_cast<double>(i)));
+            }
+            for (size_t i = 0; i < n_tail; ++i) {
+              s[n_burst + i] = static_cast<float>(1e-4 * std::sin(wt * static_cast<double>(i)));
+            }
+            return s;
+          }
+
+          __attribute__((no_sanitize("numerical")))
+          std::vector<float> MakeImpulse(size_t n, size_t pos) {
+            std::vector<float> s(n, 0.0f);
+            if (pos < n) s[pos] = 1.0f;
+            return s;
+          }
+
+          uint32_t FloatBits(float v) {
+            uint32_t b = 0;
+            std::memcpy(&b, &v, sizeof(b));
+            return b;
+          }
+
+          int RunAudioPair(const char* name, const std::vector<float>& a,
+                           const std::vector<float>& b, int reps) {
+            const zimtohrli::Zimtohrli model;
+            float dist = 0.0f;
+            double total_s = 0.0;
+            for (int r = 0; r < reps; ++r) {
+              const std::int64_t t0 = NowNanos();
+              auto sa = model.Analyze({a.data(), a.size()});
+              auto sb = model.Analyze({b.data(), b.size()});
+              dist = model.Distance(sa, sb);
+              const std::int64_t t1 = NowNanos();
+              total_s += static_cast<double>(t1 - t0) * 1e-9;
+            }
+            std::printf("CASE=%s TARGET=%s REPS=%d MEAN_S=%.6f DIST=%.10g HEX=0x%08x\n",
+                        name, hwy::TargetName(HWY_STATIC_TARGET), reps,
+                        total_s / reps, static_cast<double>(dist), FloatBits(dist));
+            return std::isfinite(dist) ? 0 : 1;
+          }
+
+          int RunWindowMeanSpike(int reps) {
+            constexpr size_t kSteps = 16;
+            constexpr size_t kCh = 1;
+            std::vector<float> vals(kSteps * kCh, 0.0f);
+            vals[0] = 1e4f;
+            for (size_t t = 1; t < kSteps; ++t) {
+              vals[t] = (t % 2 == 0) ? 0.0f : 1.0f;
+            }
+            float var_last = 0.0f;
+            double total_s = 0.0;
+            for (int r = 0; r < reps; ++r) {
+              const std::int64_t t0 = NowNanos();
+              auto mean = zimtohrli::WindowMean(
+                  kSteps, kCh, 8, 1,
+                  [&](size_t s, size_t c) { return vals[s * kCh + c]; });
+              auto mean_sq = zimtohrli::WindowMean(
+                  kSteps, kCh, 8, 1, [&](size_t s, size_t c) {
+                    float v = vals[s * kCh + c];
+                    return v * v;
+                  });
+              float m = mean[kSteps - 1][0];
+              float ms = mean_sq[kSteps - 1][0];
+              var_last = ms - m * m;
+              const std::int64_t t1 = NowNanos();
+              total_s += static_cast<double>(t1 - t0) * 1e-9;
+            }
+            std::printf("CASE=window_mean_spike_ch1 TARGET=%s REPS=%d MEAN_S=%.6f DIST=%.10g HEX=0x%08x\n",
+                        hwy::TargetName(HWY_STATIC_TARGET), reps,
+                        total_s / reps, static_cast<double>(var_last), FloatBits(var_last));
+            return std::isfinite(var_last) ? 0 : 1;
+          }
+
+          int RunWindowMeanNsimSpike(int reps) {
+            constexpr size_t kSteps = 16;
+            constexpr size_t kCh = 5;
+            zimtohrli::Spectrogram sa(kSteps, kCh);
+            zimtohrli::Spectrogram sb(kSteps, kCh);
+            for (size_t c = 0; c < kCh; ++c) {
+              sa[0][c] = 1e4f;
+              sb[0][c] = 1e4f;
+            }
+            for (size_t t = 1; t < kSteps; ++t) {
+              float va = (t % 2 == 0) ? 0.0f : 2.0f;
+              float vb = (t % 2 == 0) ? 2.0f : 0.0f;
+              for (size_t c = 0; c < kCh; ++c) {
+                sa[t][c] = va;
+                sb[t][c] = vb;
+              }
+            }
+            std::vector<std::pair<size_t, size_t>> pairs;
+            pairs.reserve(kSteps);
+            for (size_t t = 0; t < kSteps; ++t) pairs.emplace_back(t, t);
+
+            float dist = 0.0f;
+            double total_s = 0.0;
+            for (int r = 0; r < reps; ++r) {
+              const std::int64_t t0 = NowNanos();
+              float nsim = zimtohrli::NSIM(sa, sb, pairs, 8, 5);
+              dist = 1.0f - nsim;
+              const std::int64_t t1 = NowNanos();
+              total_s += static_cast<double>(t1 - t0) * 1e-9;
+            }
+            std::printf("CASE=window_mean_spike_ch5_nsim TARGET=%s REPS=%d MEAN_S=%.6f DIST=%.10g HEX=0x%08x\n",
+                        hwy::TargetName(HWY_STATIC_TARGET), reps,
+                        total_s / reps, static_cast<double>(dist), FloatBits(dist));
+            return std::isfinite(dist) ? 0 : 1;
+          }
+
+          }  // namespace
+
+          int main(int argc, char** argv) {
+            if (argc < 2) return 2;
+            const std::string c = argv[1];
+            const int reps = (argc >= 3) ? std::atoi(argv[2]) : 1;
+            if (c == "tones_05s") {
+              return RunAudioPair(c.c_str(), MakeTone(24000, 440.0f, 0.5f),
+                                  MakeTone(24000, 445.0f, 0.5f), reps);
+            }
+            if (c == "silence_zero") {
+              std::vector<float> z(24000, 0.0f);
+              return RunAudioPair(c.c_str(), z, z, reps);
+            }
+            if (c == "loud_burst_quiet_tail") {
+              return RunAudioPair(c.c_str(), MakeLoudBurstTail(1.0f, 440.0f),
+                                  MakeLoudBurstTail(1.0f, 445.0f), reps);
+            }
+            if (c == "loud_burst_100x") {
+              return RunAudioPair(c.c_str(), MakeLoudBurstTail(100.0f, 440.0f),
+                                  MakeLoudBurstTail(100.0f, 445.0f), reps);
+            }
+            if (c == "impulse") {
+              return RunAudioPair(c.c_str(), MakeImpulse(24000, 1000),
+                                  MakeImpulse(24000, 1005), reps);
+            }
+            if (c == "len_564_exact_block") {
+              return RunAudioPair(c.c_str(), MakeTone(564, 440.0f, 0.5f),
+                                  MakeTone(564, 445.0f, 0.5f), reps);
+            }
+            if (c == "window_mean_spike_ch1") {
+              return RunWindowMeanSpike(reps);
+            }
+            if (c == "window_mean_spike_ch5_nsim") {
+              return RunWindowMeanNsimSpike(reps);
+            }
+            std::fprintf(stderr, "unknown case: %s\n", c.c_str());
+            return 2;
+          }
+          CPPEOF
+
+          SRCS=(
+            "$SRC/cpp/zimt/zimtohrli.cc"
+            "$SRC/third_party/highway/hwy/abort.cc"
+            "$SRC/third_party/highway/hwy/aligned_allocator.cc"
+            "$SRC/third_party/highway/hwy/nanobenchmark.cc"
+            "$SRC/third_party/highway/hwy/per_target.cc"
+            "$SRC/third_party/highway/hwy/perf_counters.cc"
+            "$SRC/third_party/highway/hwy/print.cc"
+            "$SRC/third_party/highway/hwy/profiler.cc"
+            "$SRC/third_party/highway/hwy/stats.cc"
+            "$SRC/third_party/highway/hwy/targets.cc"
+            "$SRC/third_party/highway/hwy/timer.cc"
+            "$WORK/nsan_driver.cc"
+          )
+
+          build_variant() {
+            local name="$1"
+            shift
+            local objdir="$WORK/obj_$name"
+            mkdir -p "$objdir"
+            local t0=$(date +%s.%N)
+            local objs=()
+            local pids=()
+            for s in "${SRCS[@]}"; do
+              local base=$(basename "$s" .cc)
+              local obj="$objdir/${base}.o"
+              objs+=("$obj")
+              clang++-20 -std=c++17 -O2 -g -fno-omit-frame-pointer -ffp-contract=off \
+                "$@" -I"$SRC/cpp" -I"$SRC/third_party/highway" -c "$s" -o "$obj" &
+              pids+=($!)
+            done
+            for pid in "${pids[@]}"; do
+              wait "$pid"
+            done
+            clang++-20 -std=c++17 -O2 -g -fno-omit-frame-pointer -ffp-contract=off \
+              "$@" "${objs[@]}" -o "$WORK/driver_$name"
+            local t1=$(date +%s.%N)
+            python3 -c "print(f'MEASURED compile_${name}_seconds={float(\"$t1\") - float(\"$t0\"):.3f}')"
+          }
+
+          build_variant base_sse2 -DHWY_COMPILE_ONLY_STATIC -march=x86-64
+          build_variant nsan_sse2 -DHWY_COMPILE_ONLY_STATIC -march=x86-64 -fsanitize=numerical
+          build_variant nsan_emu128 -DHWY_COMPILE_ONLY_EMU128 -march=x86-64 -fsanitize=numerical
+
+          echo "=== Static __nsan_* relocation counts in zimtohrli.o ==="
+          for variant in nsan_sse2 nsan_emu128; do
+            echo "--- $variant ---"
+            llvm-objdump-20 -r "$WORK/obj_${variant}/zimtohrli.o" \
+              | grep -o '__nsan_[a-zA-Z0-9_]*' \
+              | sort | uniq -c | sort -rn
+            TOTAL=$(llvm-objdump-20 -r "$WORK/obj_${variant}/zimtohrli.o" | grep -c '__nsan_' || true)
+            echo "MEASURED ${variant}_zimtohrli_o_nsan_relocs=$TOTAL"
+            test "$TOTAL" -gt 0
+          done
+
+      - name: Run NSan native-kernel measurements, threshold sweep, and site localization
+        run: |
+          set -euo pipefail
+          python3 - << 'PYEOF'
+          import os
+          import re
+          import shutil
+          import statistics
+          import subprocess
+          import time
+          from collections import Counter, defaultdict
+
+          WORK = os.path.join(os.environ["RUNNER_TEMP"], "nsan-trial")
+          SYM = shutil.which("llvm-symbolizer-20")
+          BASE_SSE2 = os.path.join(WORK, "driver_base_sse2")
+          NSAN_SSE2 = os.path.join(WORK, "driver_nsan_sse2")
+          NSAN_EMU128 = os.path.join(WORK, "driver_nsan_emu128")
+
+          CASES = [
+              "tones_05s",
+              "silence_zero",
+              "loud_burst_quiet_tail",
+              "loud_burst_100x",
+              "impulse",
+              "len_564_exact_block",
+              "window_mean_spike_ch1",
+              "window_mean_spike_ch5_nsim",
+          ]
+
+          def run_cmd(binary, case, reps=1, nsan_opts=None, timeout=60):
+              env = os.environ.copy()
+              if nsan_opts is not None:
+                  env["NSAN_OPTIONS"] = nsan_opts
+              else:
+                  env.pop("NSAN_OPTIONS", None)
+              t0 = time.perf_counter()
+              try:
+                  p = subprocess.run(
+                      [binary, case, str(reps)],
+                      env=env,
+                      stdout=subprocess.PIPE,
+                      stderr=subprocess.PIPE,
+                      text=True,
+                      timeout=timeout,
+                  )
+                  wall = time.perf_counter() - t0
+                  return p.returncode, p.stdout, p.stderr, wall, False
+              except subprocess.TimeoutExpired as e:
+                  wall = time.perf_counter() - t0
+                  out = e.stdout.decode("utf-8", "replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+                  err = e.stderr.decode("utf-8", "replace") if isinstance(e.stderr, bytes) else (e.stderr or "")
+                  return -1, out, err, wall, True
+
+          def parse_case_line(stdout):
+              m = re.search(
+                  r"CASE=(\S+)\s+TARGET=(\S+)\s+REPS=(\d+)\s+MEAN_S=([0-9.eE+-]+)\s+DIST=(\S+)\s+HEX=(0x[0-9a-fA-F]+)",
+                  stdout,
+              )
+              if not m:
+                  return None
+              return {
+                  "case": m.group(1),
+                  "target": m.group(2),
+                  "reps": int(m.group(3)),
+                  "mean_s": float(m.group(4)),
+                  "dist": m.group(5),
+                  "hex": m.group(6),
+              }
+
+          def parse_stats_output(text):
+              """Parse NSan Stats::Print() output into structured warning entries and load stats."""
+              entries = []
+              lines = text.splitlines()
+              i = 0
+              warn_re = re.compile(
+                  r"^warned (\d+) times out of (\d+) ([a-zA-Z0-9 -]+) checks(?: \(max relative error: ([0-9.eE+-]+|inf|nan|INF|NAN)%\))? at:$"
+              )
+              load_total_re = re.compile(
+                  r"^There were (\d+)/(\d+) floating-point loads where the shadow type was invalid/unknown\.$"
+              )
+              load_site_re = re.compile(
+                  r"^invalid/unknown type for (\d+)/(\d+) loads at:$"
+              )
+              load_totals = None
+              load_sites = []
+
+              while i < len(lines):
+                  m = warn_re.match(lines[i].strip())
+                  if m:
+                      warns = int(m.group(1))
+                      checks = int(m.group(2))
+                      kind = m.group(3)
+                      max_rel_pct = float(m.group(4)) if m.group(4) is not None else 0.0
+                      frames = []
+                      i += 1
+                      while i < len(lines) and lines[i].lstrip().startswith("#"):
+                          frames.append(lines[i].strip())
+                          i += 1
+                      entries.append({
+                          "warns": warns,
+                          "checks": checks,
+                          "kind": kind,
+                          "max_rel_pct": max_rel_pct,
+                          "frames": frames,
+                      })
+                      continue
+                  m2 = load_site_re.match(lines[i].strip())
+                  if m2:
+                      inv, unk = int(m2.group(1)), int(m2.group(2))
+                      frames = []
+                      i += 1
+                      while i < len(lines) and lines[i].lstrip().startswith("#"):
+                          frames.append(lines[i].strip())
+                          i += 1
+                      load_sites.append({"invalid": inv, "unknown": unk, "frames": frames})
+                      continue
+                  m3 = load_total_re.match(lines[i].strip())
+                  if m3:
+                      load_totals = (int(m3.group(1)), int(m3.group(2)))
+                  i += 1
+              return entries, load_totals, load_sites
+
+          def short_frame(frames):
+              """Return first meaningful zimtohrli/highway/driver frame (preferring zimtohrli.cc/.h)."""
+              if not frames:
+                  return "<no-frames>"
+              for f in frames:
+                  if "zimtohrli.cc" in f or "zimtohrli.h" in f:
+                      return re.sub(r"^#\d+\s+0x[0-9a-f]+\s+in\s+", "", f).replace(WORK + "/src/", "")
+              return re.sub(r"^#\d+\s+0x[0-9a-f]+\s+in\s+", "", frames[0]).replace(WORK + "/src/", "")
+
+          def top_frame_raw(frames):
+              if not frames:
+                  return "<no-frames>"
+              return re.sub(r"^#\d+\s+0x[0-9a-f]+\s+in\s+", "", frames[0]).replace(WORK + "/src/", "")
+
+          print("====================================================================")
+          print("PASS A: RUNTIME OVERHEAD (baseline -O2 vs NSan -O2 disable_warnings=1)")
+          print("====================================================================")
+          print(f"{'case':28s} | {'base_s':>9s} | {'nsan_s':>9s} | {'overhead':>8s} | {'base_hex':>10s} | {'nsan_hex':>10s} | match")
+          print("-" * 98)
+          timing_opts = f"halt_on_error=0:check_nan=1:disable_warnings=1:external_symbolizer_path={SYM}"
+          base_totals = []
+          nsan_totals = []
+          for case in CASES:
+              b_times = []
+              n_times = []
+              b_res = n_res = None
+              for _ in range(3):
+                  rc, out, err, wall, to = run_cmd(BASE_SSE2, case, reps=1)
+                  assert rc == 0 and not to, f"base failed on {case}: rc={rc} err={err}"
+                  b_res = parse_case_line(out)
+                  b_times.append(b_res["mean_s"])
+                  rc, out, err, wall, to = run_cmd(NSAN_SSE2, case, reps=1, nsan_opts=timing_opts)
+                  assert rc == 0 and not to, f"nsan failed on {case}: rc={rc} err={err}"
+                  n_res = parse_case_line(out)
+                  n_times.append(n_res["mean_s"])
+              bm = statistics.median(b_times)
+              nm = statistics.median(n_times)
+              base_totals.append(bm)
+              nsan_totals.append(nm)
+              ratio = nm / bm if bm > 0 else 0.0
+              print(f"{case:28s} | {bm:9.6f} | {nm:9.6f} | {ratio:7.2f}x | {b_res['hex']:>10s} | {n_res['hex']:>10s} | {b_res['hex'] == n_res['hex']} (dist={b_res['dist']})")
+          print(f"TOTAL_COMPUTE_SUM: base={sum(base_totals):.6f}s nsan={sum(nsan_totals):.6f}s ratio={sum(nsan_totals)/sum(base_totals):.2f}x")
+
+          print("\n=== PASS A2: NSan EMU128 runtime on selected cases ===")
+          for case in ["tones_05s", "loud_burst_quiet_tail", "loud_burst_100x", "window_mean_spike_ch1"]:
+              rc, out, err, wall, to = run_cmd(NSAN_EMU128, case, reps=1, nsan_opts=timing_opts)
+              res = parse_case_line(out)
+              print(f"emu128 {case:28s}: rc={rc} to={to} mean_s={res['mean_s'] if res else -1:.6f} dist={res['dist'] if res else 'ERR'} hex={res['hex'] if res else 'ERR'}")
+
+          print("\n====================================================================")
+          print("PASS B: EXHAUSTIVE WARNING & MAX-REL-ERR STATS (SSE2)")
+          print("====================================================================")
+          CONFIGS = [
+              ("default_rel19_resume1", f"halt_on_error=0:check_nan=1:disable_warnings=1:enable_warning_stats=1:print_stats_on_exit=1:log2_max_relative_error=19:resume_after_warning=1:external_symbolizer_path={SYM}"),
+              ("tight_rel22_resume1",   f"halt_on_error=0:check_nan=1:disable_warnings=1:enable_warning_stats=1:print_stats_on_exit=1:log2_max_relative_error=22:resume_after_warning=1:external_symbolizer_path={SYM}"),
+              ("mod_rel10_resume1",     f"halt_on_error=0:check_nan=1:disable_warnings=1:enable_warning_stats=1:print_stats_on_exit=1:log2_max_relative_error=10:resume_after_warning=1:external_symbolizer_path={SYM}"),
+              ("severe_rel4_resume1",   f"halt_on_error=0:check_nan=1:disable_warnings=1:enable_warning_stats=1:print_stats_on_exit=1:log2_max_relative_error=4:resume_after_warning=1:external_symbolizer_path={SYM}"),
+              ("default_rel19_resume0", f"halt_on_error=0:check_nan=1:disable_warnings=1:enable_warning_stats=1:print_stats_on_exit=1:log2_max_relative_error=19:resume_after_warning=0:external_symbolizer_path={SYM}"),
+              ("severe_rel4_resume0",   f"halt_on_error=0:check_nan=1:disable_warnings=1:enable_warning_stats=1:print_stats_on_exit=1:log2_max_relative_error=4:resume_after_warning=0:external_symbolizer_path={SYM}"),
+          ]
+
+          for cfg_name, opts in CONFIGS:
+              print(f"\n--- Config: {cfg_name} ---")
+              agg_sites = defaultdict(lambda: {"warns": 0, "max_rel_pct": 0.0, "kinds": set(), "cases": set(), "sample_frames": []})
+              for case in CASES:
+                  rc, out, err, wall, to = run_cmd(NSAN_SSE2, case, reps=1, nsan_opts=opts, timeout=60)
+                  entries, _, _ = parse_stats_output(err)
+                  total_w = sum(e["warns"] for e in entries)
+                  worst_rel = max((e["max_rel_pct"] for e in entries), default=0.0)
+                  print(f"  {case:28s}: rc={rc} wall={wall:6.3f}s to={to} total_warns={total_w:10d} unique_stacks={len(entries):4d} max_rel_err={worst_rel:10.4f}%")
+                  if cfg_name == "default_rel19_resume1" and case == "loud_burst_quiet_tail":
+                      raw_lines = err.splitlines()
+                      print(f"    [debug] raw stderr lines for loud_burst_quiet_tail={len(raw_lines)}; first 25:")
+                      for rl in raw_lines[:25]:
+                          print("      | " + rl.replace(WORK + "/src/", ""))
+                  for e in entries:
+                      key = (short_frame(e["frames"]), top_frame_raw(e["frames"]))
+                      rec = agg_sites[key]
+                      rec["warns"] += e["warns"]
+                      if e["max_rel_pct"] > rec["max_rel_pct"]:
+                          rec["max_rel_pct"] = e["max_rel_pct"]
+                      rec["kinds"].add(e["kind"])
+                      rec["cases"].add(case)
+                      if not rec["sample_frames"]:
+                          rec["sample_frames"] = e["frames"][:5]
+              print(f"  >> Unique (zimt_frame, top_frame) sites in {cfg_name}: {len(agg_sites)}")
+              ranked = sorted(agg_sites.items(), key=lambda kv: (-kv[1]["max_rel_pct"], -kv[1]["warns"]))
+              for idx, ((zframe, tframe), rec) in enumerate(ranked[:25], 1):
+                  kinds = ",".join(sorted(rec["kinds"]))
+                  cases_s = ",".join(sorted(rec["cases"]))
+                  print(f"    [{idx:2d}] max_rel={rec['max_rel_pct']:10.4f}% warns={rec['warns']:9d} kind=[{kinds}] cases=[{cases_s}]")
+                  print(f"         zimt: {zframe}")
+                  if tframe != zframe:
+                      print(f"         top : {tframe}")
+
+          print("\n====================================================================")
+          print("PASS B2: EMU128 WARNING STATS COMPARISON (default_rel19_resume1 & resume0)")
+          print("====================================================================")
+          for cfg_name in ["default_rel19_resume1", "default_rel19_resume0", "severe_rel4_resume0"]:
+              opts = dict(CONFIGS)[cfg_name]
+              print(f"\n--- EMU128 Config: {cfg_name} ---")
+              for case in ["tones_05s", "loud_burst_quiet_tail", "loud_burst_100x", "window_mean_spike_ch1", "window_mean_spike_ch5_nsim"]:
+                  rc, out, err, wall, to = run_cmd(NSAN_EMU128, case, reps=1, nsan_opts=opts, timeout=60)
+                  entries, _, _ = parse_stats_output(err)
+                  total_w = sum(e["warns"] for e in entries)
+                  worst_rel = max((e["max_rel_pct"] for e in entries), default=0.0)
+                  print(f"  {case:28s}: rc={rc} wall={wall:6.3f}s to={to} total_warns={total_w:10d} unique_stacks={len(entries):4d} max_rel_err={worst_rel:10.4f}%")
+                  for e in sorted(entries, key=lambda x: (-x["max_rel_pct"], -x["warns"]))[:8]:
+                      print(f"      warns={e['warns']:8d} max_rel={e['max_rel_pct']:10.4f}% kind={e['kind']} | {short_frame(e['frames'])}")
+
+          print("\n====================================================================")
+          print("PASS C: SHADOW LOAD-TRACKING AUDIT (SSE2 vs EMU128)")
+          print("====================================================================")
+          lt_opts = f"halt_on_error=0:check_nan=1:disable_warnings=1:enable_loadtracking_stats=1:print_stats_on_exit=1:external_symbolizer_path={SYM}"
+          for label, binary in [("SSE2", NSAN_SSE2), ("EMU128", NSAN_EMU128)]:
+              for case in ["len_564_exact_block", "loud_burst_quiet_tail", "window_mean_spike_ch1"]:
+                  rc, out, err, wall, to = run_cmd(binary, case, reps=1, nsan_opts=lt_opts, timeout=60)
+                  _, load_totals, load_sites = parse_stats_output(err)
+                  print(f"{label:6s} {case:24s}: rc={rc} wall={wall:5.2f}s to={to} invalid/unknown_loads={load_totals} unique_load_sites={len(load_sites)}")
+                  for ls in sorted(load_sites, key=lambda x: -(x["invalid"] + x["unknown"]))[:5]:
+                      print(f"    inv={ls['invalid']} unk={ls['unknown']} | {short_frame(ls['frames'])} (top: {top_frame_raw(ls['frames'])})")
+
+          print("\n====================================================================")
+          print("PASS D: SAMPLE RAW WARNINGS (values, shadow, ULP, full stack)")
+          print("====================================================================")
+          RAW_PROBES = [
+              ("window_mean_spike_ch1", 19, 1),
+              ("window_mean_spike_ch5_nsim", 19, 1),
+              ("loud_burst_quiet_tail", 10, 0),
+              ("loud_burst_100x", 10, 0),
+              ("impulse", 10, 0),
+              ("tones_05s", 10, 0),
+              ("silence_zero", 19, 1),
+          ]
+          for case, rel_bits, resume in RAW_PROBES:
+              opts = f"halt_on_error=0:check_nan=1:disable_warnings=0:log2_max_relative_error={rel_bits}:resume_after_warning={resume}:external_symbolizer_path={SYM}"
+              print(f"\n--- RAW: {case} (log2_rel={rel_bits}, resume={resume}) ---")
+              env = os.environ.copy()
+              env["NSAN_OPTIONS"] = opts
+              p = subprocess.Popen(
+                  [NSAN_SSE2, case, "1"],
+                  env=env,
+                  stdout=subprocess.PIPE,
+                  stderr=subprocess.STDOUT,
+                  text=True,
+              )
+              blocks = []
+              cur = []
+              total_blocks = 0
+              t0 = time.perf_counter()
+              try:
+                  for line in p.stdout:
+                      if line.startswith("WARNING: NumericalStabilitySanitizer:"):
+                          if cur:
+                              total_blocks += 1
+                              if len(blocks) < 6:
+                                  blocks.append("".join(cur))
+                          cur = [line]
+                          if total_blocks >= 50 or (time.perf_counter() - t0) > 15.0:
+                              p.terminate()
+                              break
+                      elif line.startswith("CASE="):
+                          print("  " + line.strip())
+                      else:
+                          if cur:
+                              cur.append(line)
+                  if cur:
+                      total_blocks += 1
+                      if len(blocks) < 6:
+                          blocks.append("".join(cur))
+              finally:
+                  try:
+                      p.wait(timeout=5)
+                  except subprocess.TimeoutExpired:
+                      p.kill()
+              print(f"  captured_blocks={len(blocks)} (stopped_at_total={total_blocks}, elapsed={time.perf_counter()-t0:.2f}s)")
+              for idx, b in enumerate(blocks, 1):
+                  print(f"  -- sample #{idx} --")
+                  for bl in b.splitlines()[:10]:
+                      print("    " + bl.replace(WORK + "/src/", ""))
+          PYEOF
