@@ -190,6 +190,6 @@ and the carry and energy differences in `native_carry_control`.
 
 We infer the complex accumulator states between emissions. Per-update
 phasors, later boundaries, pair scaling and the opaque challenge
-extension remain outside this probe. [V07](https://github.com/turian/verifyzimtohrli/issues/5)
-and [V08](https://github.com/turian/verifyzimtohrli/issues/16) track the
+extension remain outside this probe. [Filter states](https://github.com/turian/verifyzimtohrli/issues/5)
+and [resonator and mapping](https://github.com/turian/verifyzimtohrli/issues/16) track the
 remaining inputs and observations.

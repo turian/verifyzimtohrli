@@ -183,7 +183,7 @@ def check_tap_command(header, resonator_digest):
         bad = subprocess.run(command, capture_output=True)
         if (
             bad.returncode != 1 or bad.stdout
-            or not bad.stderr.rstrip().endswith(b"ValueError: V07: changed Google header")
+            or not bad.stderr.rstrip().endswith(b"ValueError: filter trace: changed Google header")
         ):
             raise ValueError("unexpected taps command result for a changed header")
         path.write_bytes(header)

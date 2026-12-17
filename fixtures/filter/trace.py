@@ -111,7 +111,7 @@ def tap_word(token):
     x = Fraction(token)
     magnitude = abs(x)
     if not Fraction(1, 1 << 126) <= magnitude < 2:
-        raise ValueError("V07: outside the FIR coefficient domain")
+        raise ValueError("filter trace: outside the FIR coefficient domain")
     exponent = magnitude.numerator.bit_length() - magnitude.denominator.bit_length()
     if magnitude < Fraction(2) ** exponent:
         exponent -= 1
@@ -126,7 +126,7 @@ def via_binary64(token):
 
 def tap_kernels(header):
     if digest(header) != HEADER:
-        raise ValueError("V07: changed Google header")
+        raise ValueError("filter trace: changed Google header")
     # At 1 + 2^-24 the lower neighbor is even. An increment of 10^-24
     # changes the exact answer but disappears when rounded to binary64.
     for token, direct, indirect in (
@@ -137,7 +137,7 @@ def tap_kernels(header):
         ("0.9999999701976776123046875", 0x3F800000, 0x3F800000),
     ):
         if (tap_word(token), via_binary64(token)) != (direct, indirect):
-            raise ValueError("V07: failed FIR rounding control")
+            raise ValueError("filter trace: failed FIR rounding control")
 
     expected = {
         "reso_fir": "d195a8464bb8e0ed2d4a6a69ad4506ca869ddda0ce6479cabf6b95d81cd21f4d",
@@ -150,13 +150,13 @@ def tap_kernels(header):
         )
         tokens = re.findall(r"(-?\d+\.\d+)f", block)
         if len(tokens) != 32:
-            raise ValueError(f"V07: operand {field}: incomplete FIR")
+            raise ValueError(f"filter trace: operand {field}: incomplete FIR")
         direct = struct.pack("<32I", *map(tap_word, tokens))
         indirect = struct.pack("<32I", *map(via_binary64, tokens))
         if direct != indirect:
-            raise ValueError(f"V07: operand {field}: unexpected double rounding")
+            raise ValueError(f"filter trace: operand {field}: unexpected double rounding")
         if digest(direct) != expected[field]:
-            raise ValueError(f"V07: operand {field}: changed coefficient digest")
+            raise ValueError(f"filter trace: operand {field}: changed coefficient digest")
         kernels[field] = direct
         report[field] = {
             "count": len(tokens),
@@ -169,7 +169,7 @@ def tap_kernels(header):
 def instrument(source, target):
     raw = source.read_bytes()
     if digest(raw) != SOURCE:
-        raise ValueError("V07: changed Google analyzer")
+        raise ValueError("filter trace: changed Google analyzer")
     for old, new in [
         (ORIGINAL, OBSERVED),
         (INITIAL, CAPTURE_INITIAL),
@@ -178,7 +178,7 @@ def instrument(source, target):
         (SWAP, CAPTURE_CARRY),
     ]:
         if raw.count(old.encode()) != 1:
-            raise ValueError("V07: missing or ambiguous observer site")
+            raise ValueError("filter trace: missing or ambiguous observer site")
         raw = raw.replace(old.encode(), new.encode())
     target.write_bytes(raw)
 
@@ -207,7 +207,7 @@ def unpack(np, raw):
     end = start + 6 * BANDS * 4
     tail = end + len(FIELDS) * 4
     if len(raw) != tail + BANDS * 4:
-        raise ValueError("V07: incomplete or extra rotator observations")
+        raise ValueError("filter trace: incomplete or extra rotator observations")
     init = np.frombuffer(raw[:init_end], "<f4").reshape(BANDS, 8)
     block = np.frombuffer(raw[start:end], "<f4").reshape(6, BANDS)
     state = np.vstack((init.T, block[2:]))
@@ -280,7 +280,7 @@ def phasor_error(np, state, expected):
         and (state[3] > 0).all()
         and ((state[2] > 0) & (state[2] < 1)).all()
     ):
-        raise ValueError("V07: invalid rotator parameters or state")
+        raise ValueError("filter trace: invalid rotator parameters or state")
     return None
 
 
@@ -291,10 +291,10 @@ def check_constants(np, state, expected):
         altered.view("<u4")[PHASOR_FIELDS.index(field), 0] ^= 1
         error = phasor_error(np, altered, expected)
         if not error or error["field"] != field or error["band"] != 0:
-            raise ValueError(f"V07: operand {field}: missed changed constructor word")
+            raise ValueError(f"filter trace: operand {field}: missed changed constructor word")
         controls.append(error)
     if phasor_error(np, state, expected):
-        raise ValueError("V07: failure to restore constructor observations")
+        raise ValueError("filter trace: failure to restore constructor observations")
     return controls
 
 
@@ -349,14 +349,14 @@ def overlap_weights(np):
 
 def loudness_parameters(np, source):
     if digest(source) != SOURCE:
-        raise ValueError("V07: changed loudness source")
+        raise ValueError("filter trace: changed loudness source")
     text = source.decode()
 
     def table(name, count):
         raw = text.split(f"{name}[{count}] = {{", 1)[1].split("};", 1)[0]
         values = np.fromstring(raw.rstrip().rstrip(","), sep=",", dtype="<f4")
         if values.size != count:
-            raise ValueError(f"V07: incomplete {name} table")
+            raise ValueError(f"filter trace: incomplete {name} table")
         return values
 
     slope = table("kBaseNoiseSlope", 32)
@@ -371,7 +371,7 @@ def replay_energy(np, drive, weights, phasors, *, drop_carry=False):
     # One full block and a one-sample tail. Keep the three complex states
     # separate so the new drive cannot affect this sample's squared magnitude.
     if len(drive) != BLOCK + 1:
-        raise ValueError("V07: operand drive: expected one block and one tail sample")
+        raise ValueError("filter trace: operand drive: expected one block and one tail sample")
     first, second, third = np.zeros((3, 2, BANDS), dtype="<f4")
     energy = np.zeros((3, BANDS), dtype="<f4")
     decay = phasors["decay"]
@@ -423,7 +423,7 @@ def words(values):
 
 def require_frames(name, actual, expected):
     if actual != expected:
-        raise ValueError(f"V07: operand frames: {name} frame bytes differ")
+        raise ValueError(f"filter trace: operand frames: {name} frame bytes differ")
 
 
 def check_tail_reset(np, signal, rows, silence_tail, kernels, prediction, energy):
@@ -433,17 +433,17 @@ def check_tail_reset(np, signal, rows, silence_tail, kernels, prediction, energy
     altered[BLOCK] = silence_tail
     x, drive, weight = map(FIELDS.index, ("x_before", "drive", "weight"))
     if altered[BLOCK, drive] == rows[BLOCK, drive]:
-        raise ValueError("V07: operand drive: reset did not alter the tail")
+        raise ValueError("filter trace: operand drive: reset did not alter the tail")
     replay, _ = replay_energy(np, altered[:, drive], altered[:, weight], prediction)
     if replay.tobytes() != energy.tobytes():
-        raise ValueError("V07: operand drive: final drive leaked into energy")
+        raise ValueError("filter trace: operand drive: final drive leaked into energy")
     try:
         validate(np, "delayed", signal, altered.tobytes(), kernels)
     except ValueError as error:
         if not str(error).startswith(f"delayed x_before[{BLOCK}]:"):
             raise
     else:
-        raise ValueError("V07: operand x_before: accepted a boundary reset")
+        raise ValueError("filter trace: operand x_before: accepted a boundary reset")
     witness = {
         "case": "delayed",
         "fault": "reset_resonator",
@@ -456,7 +456,7 @@ def check_tail_reset(np, signal, rows, silence_tail, kernels, prediction, energy
     altered[BLOCK] = rows[BLOCK]
     restored = validate(np, "delayed", signal, altered.tobytes(), kernels)
     if restored.tobytes() != rows.tobytes():
-        raise ValueError("V07: operand x_before: failed to restore the tail")
+        raise ValueError("filter trace: operand x_before: failed to restore the tail")
     return witness
 
 
@@ -466,11 +466,11 @@ def check_signed_zero(np, signal, rows, kernels, frames):
     altered = rows.copy()
     column = FIELDS.index("drive")
     if altered[0, column] != 0:
-        raise ValueError("V07: operand drive: expected silence")
+        raise ValueError("filter trace: operand drive: expected silence")
     altered.view("<u4")[0, column] ^= 0x80000000
     checked = validate(np, "silence", signal, altered.tobytes(), kernels)
     if checked.tobytes() == rows.tobytes() or checked.tobytes() != altered.tobytes():
-        raise ValueError("V07: operand drive: lost zero sign")
+        raise ValueError("filter trace: operand drive: lost zero sign")
     altered[0, column] = np.finfo(np.float32).tiny
     try:
         validate(np, "silence", signal, altered.tobytes(), kernels)
@@ -478,7 +478,7 @@ def check_signed_zero(np, signal, rows, kernels, frames):
         if not str(error).startswith("silence drive[0]:"):
             raise
     else:
-        raise ValueError("V07: operand drive: accepted nonzero silence")
+        raise ValueError("filter trace: operand drive: accepted nonzero silence")
 
     # Use a constructed pair of full frames. Silence may map to nonzero dB.
     pair = frames.copy()
@@ -490,7 +490,7 @@ def check_signed_zero(np, signal, rows, kernels, frames):
     except ValueError:
         pass
     else:
-        raise ValueError("V07: operand frames: ignored zero sign")
+        raise ValueError("filter trace: operand frames: ignored zero sign")
     pair[0, 0] = 0.0
     require_frames("restored", pair.tobytes(), positive)
     validate(np, "silence", signal, rows.tobytes(), kernels)
@@ -505,16 +505,16 @@ def check(target):
     try:
         tap_kernels(header + b" ")
     except ValueError as error:
-        if str(error) != "V07: changed Google header":
+        if str(error) != "filter trace: changed Google header":
             raise
     else:
-        raise ValueError("V07: accepted a changed Google header")
+        raise ValueError("filter trace: accepted a changed Google header")
     taps, tap_report = tap_kernels(header)
     kernels = [np.frombuffer(raw, dtype="<f4") for raw in taps.values()]
     table = header.decode().split("kFreq[130] = {", 1)[1].split("};", 1)[0]
     frequencies = np.fromstring(table.rstrip().rstrip(","), sep=",", dtype="<f4")
     if frequencies.shape != (BANDS + 2,):
-        raise ValueError("V07: incomplete frequency table")
+        raise ValueError("filter trace: incomplete frequency table")
     prediction = phasor_expectations(np, frequencies)
     parameters = loudness_parameters(np, Path("cpp/zimt/zimtohrli.cc").read_bytes())
     model = pyohrli.Pyohrli()
@@ -546,7 +546,7 @@ def check(target):
             silence_tail = rows[BLOCK].copy()
         if error := phasor_error(np, state, prediction):
             raise ValueError(
-                f"V07: operand {error['field']}: {name} phasor mismatch: {error}"
+                f"filter trace: operand {error['field']}: {name} phasor mismatch: {error}"
             )
         if phasors is None:
             constant_controls = check_constants(np, state, prediction)
@@ -561,11 +561,11 @@ def check(target):
         )
         energy, carry = replay_energy(*inputs)
         if error := word_error(np, observed_energy, energy):
-            raise ValueError(f"V07: operand frames: {name} energy mismatch: {error}")
+            raise ValueError(f"filter trace: operand frames: {name} energy mismatch: {error}")
         if error := word_error(np, observed_carry[None], carry[None]):
-            raise ValueError(f"V07: operand frames: {name} carry mismatch: {error}")
+            raise ValueError(f"filter trace: operand frames: {name} carry mismatch: {error}")
         if error := frame_error(np, frames, energy, parameters):
-            raise ValueError(f"V07: operand frames: {name} replay mismatch: {error}")
+            raise ValueError(f"filter trace: operand frames: {name} replay mismatch: {error}")
         split, split_raw = run("observed", samples, split=True)
         if (
             split != expected
@@ -577,7 +577,7 @@ def check(target):
             for field, raw_taps in taps.items():
                 observed_taps = rows[:32, FIELDS.index(field)][::-1].tobytes()
                 if observed_taps != raw_taps:
-                    raise ValueError(f"V07: operand {field}: native tap words differ")
+                    raise ValueError(f"filter trace: operand {field}: native tap words differ")
                 tap_report[field]["observed_sha256"] = digest(observed_taps)
             swapped = rows.copy()
             swapped[[281, 282], FIELDS.index("weight")] = swapped[
@@ -589,7 +589,7 @@ def check(target):
                 if not str(error).startswith("delayed weight[281]:"):
                     raise
             else:
-                raise ValueError("V07: operand weight: swapped midpoint weights passed")
+                raise ValueError("filter trace: operand weight: swapped midpoint weights passed")
             validate(np, name, signal, drive, kernels)
             reset_control = check_tail_reset(
                 np, signal, rows, silence_tail, kernels, prediction, energy
@@ -598,11 +598,11 @@ def check(target):
             error = frame_error(np, frames, dropped, parameters)
             if not error or error["step"] != 1:
                 raise ValueError(
-                    "V07: operand frames: missing carry was not isolated to the tail"
+                    "filter trace: operand frames: missing carry was not isolated to the tail"
                 )
             carry_control = {"case": name, "fault": "drop_carry", **error}
             if frame_error(np, frames, replay_energy(*inputs)[0], parameters):
-                raise ValueError("V07: operand frames: failed to restore carry")
+                raise ValueError("filter trace: operand frames: failed to restore carry")
             lost, lost_raw = run("observed", samples, fault="V07_DROP_CARRY")
             lost_drive, lost_state, lost_energy, lost_carry = unpack(np, lost_raw)
             lost_frames = np.frombuffer(lost, "<f4").reshape(frames.shape)
@@ -619,7 +619,7 @@ def check(target):
                 or lost_energy.tobytes() != dropped.tobytes()
                 or frame_error(np, lost_frames, dropped, parameters)
             ):
-                raise ValueError("V07: operand frames: unexpected native carry effect")
+                raise ValueError("filter trace: operand frames: unexpected native carry effect")
             native_carry_control = {
                 "case": name,
                 "fault": "drop_carry",
@@ -629,12 +629,12 @@ def check(target):
                 **mismatch,
             }
             if run("observed", samples) != (expected, raw):
-                raise ValueError("V07: operand frames: failed to restore native carry")
+                raise ValueError("filter trace: operand frames: failed to restore native carry")
             altered, altered_raw = run("observed", samples, fault="V07_DROP_LINEAR")
             altered_drive, *_ = unpack(np, altered_raw)
             if altered == expected or len(altered) != len(expected):
                 raise ValueError(
-                    "V07: perturbation did not change the completed frames"
+                    "filter trace: perturbation did not change the completed frames"
                 )
             try:
                 validate(np, name, signal, altered_drive, kernels)
@@ -642,7 +642,7 @@ def check(target):
                 if not str(error).startswith("delayed drive[0]:"):
                     raise
             else:
-                raise ValueError("V07: missing linear path passed")
+                raise ValueError("filter trace: missing linear path passed")
             control = {
                 "case": name,
                 "fault": "omit_linear",
@@ -664,11 +664,11 @@ def check(target):
                 or mutant[-2:].tobytes() != state[-4:-2].tobytes()
             ):
                 raise ValueError(
-                    "V07: skipped normalization changed unrelated observations"
+                    "filter trace: skipped normalization changed unrelated observations"
                 )
             error = phasor_error(np, mutant, prediction)
             if not error or error["field"] not in ("after_re", "after_im"):
-                raise ValueError("V07: skipped normalization escaped detection")
+                raise ValueError("filter trace: skipped normalization escaped detection")
             renorm_control = {
                 "case": name,
                 "fault": "skip_renorm",
@@ -676,7 +676,7 @@ def check(target):
                 **error,
             }
             if run("observed", samples) != (expected, raw):
-                raise ValueError("V07: failure to restore observer")
+                raise ValueError("filter trace: failure to restore observer")
         cases.append(
             {
                 "id": name,

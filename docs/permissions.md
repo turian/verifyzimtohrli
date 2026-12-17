@@ -1,7 +1,7 @@
 # Which bytes can travel with a result?
 
 We publish the source repositories. We keep release builds, private measurements and restricted recordings separate. A successful
-inventory check permits no upload. For [V04](https://github.com/turian/verifyzimtohrli/issues/14)
+inventory check permits no upload. For [distribution permissions](https://github.com/turian/verifyzimtohrli/issues/14)
 we distinguish the public source suite, the Torch wheel and sdist, and a
 possible public receipt or Pages site. No recording, permission record or
 published figure is approved for packaging here.

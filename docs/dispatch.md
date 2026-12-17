@@ -1,6 +1,6 @@
 # Which target executed the scoring code?
 
-For [V03](https://github.com/turian/verifyzimtohrli/issues/2) we check the
+For the [pristine build checks](https://github.com/turian/verifyzimtohrli/issues/2) we check the
 [Google extension and direct probe](../adapters/reference/build.rs) on the
 hosted worker. The probe's own compiler flags alone cannot establish which
 target setuptools selected for the extension.

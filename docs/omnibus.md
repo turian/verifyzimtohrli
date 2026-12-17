@@ -1,28 +1,28 @@
 # Research guide
 
 The [verification roadmap](https://github.com/turian/verifyzimtohrli/issues/1)
-tracks dependencies and open work. Each identifier below links to the
+tracks dependencies and open work. Each link below points to the
 corresponding question, acceptance criteria and evidence requirements.
 
 ## Keep the readings independent
 
-Start the [V01 · source audit](https://github.com/turian/verifyzimtohrli/issues/13) and [V02 · publication specification](https://github.com/turian/verifyzimtohrli/issues/3) separately.
+Start the [source audit](https://github.com/turian/verifyzimtohrli/issues/13) and [publication specification](https://github.com/turian/verifyzimtohrli/issues/3) separately.
 A reader working from the paper should freeze that interpretation before
 opening implementation traces. We can then compare predictions, observed
-behavior and unresolved ambiguities in the [V05 · profile ledger](https://github.com/turian/verifyzimtohrli/issues/15).
+behavior and unresolved ambiguities in the [profile ledger](https://github.com/turian/verifyzimtohrli/issues/15).
 
 ## Follow a comparison
 
 | Question | Work items |
 | --- | --- |
-| What ran and what can we share? | [V03 · Pristine builds](https://github.com/turian/verifyzimtohrli/issues/2) and [V04 · Distribution permissions](https://github.com/turian/verifyzimtohrli/issues/14) |
-| How do we represent measurements? | [V06 · Portable schemas](https://github.com/turian/verifyzimtohrli/issues/4) and [V10 · Numerical budgets](https://github.com/turian/verifyzimtohrli/issues/17) |
-| Where do two executions first differ? | [V07 · Filter states](https://github.com/turian/verifyzimtohrli/issues/5), [V08 · Resonator and mapping](https://github.com/turian/verifyzimtohrli/issues/16) and [V09 · Paths and similarity](https://github.com/turian/verifyzimtohrli/issues/7) |
-| Which inputs distinguish the alternatives? | [V11 · Synthetic cases](https://github.com/turian/verifyzimtohrli/issues/18) and [V12 · Full ODAQ replay with BSU ratings](https://github.com/turian/verifyzimtohrli/issues/6) |
-| Would the comparison catch a wrong implementation? | [V13 · Independent checker](https://github.com/turian/verifyzimtohrli/issues/19) and [V14 · Mutation controls](https://github.com/turian/verifyzimtohrli/issues/20) |
-| Do the integrated results preserve channel semantics? | [V15 · Application replay](https://github.com/turian/verifyzimtohrli/issues/21) |
-| Which local derivatives did we check? | [V18 · Gradient protocol](https://github.com/turian/verifyzimtohrli/issues/8) |
-| What may we report for the release? | [Prerelease runbook](release.md) and [V20 · Exact-wheel qualification](https://github.com/turian/verifyzimtohrli/issues/9) |
+| What ran and what can we share? | [Pristine builds](https://github.com/turian/verifyzimtohrli/issues/2) and [Distribution permissions](https://github.com/turian/verifyzimtohrli/issues/14) |
+| How do we represent measurements? | [Portable schemas](https://github.com/turian/verifyzimtohrli/issues/4) and [Numerical budgets](https://github.com/turian/verifyzimtohrli/issues/17) |
+| Where do two executions first differ? | [Filter states](https://github.com/turian/verifyzimtohrli/issues/5), [Resonator and mapping](https://github.com/turian/verifyzimtohrli/issues/16) and [Paths and similarity](https://github.com/turian/verifyzimtohrli/issues/7) |
+| Which inputs distinguish the alternatives? | [Synthetic cases](https://github.com/turian/verifyzimtohrli/issues/18) and [Full ODAQ replay with BSU ratings](https://github.com/turian/verifyzimtohrli/issues/6) |
+| Would the comparison catch a wrong implementation? | [Independent checker](https://github.com/turian/verifyzimtohrli/issues/19) and [Mutation controls](https://github.com/turian/verifyzimtohrli/issues/20) |
+| Do the integrated results preserve channel semantics? | [Application replay](https://github.com/turian/verifyzimtohrli/issues/21) |
+| Which local derivatives did we check? | [Gradient protocol](https://github.com/turian/verifyzimtohrli/issues/8) |
+| What may we report for the release? | [Prerelease runbook](release.md) and [Exact-wheel qualification](https://github.com/turian/verifyzimtohrli/issues/9) |
 
 ## Separate research work
 
@@ -31,9 +31,9 @@ We compare the [complete route on 689 grids](walk-bridge.md) and check
 The second study uses the same Lean release with a pinned extraction backend. On revisions changing
 the step, use `make verify-extraction` to read its hosted result.
 
-[V16 · Alignment semantics](https://github.com/turian/verifyzimtohrli/issues/10) and [V17 · Resonator bounds](https://github.com/turian/verifyzimtohrli/issues/22) have independent
+[Alignment semantics](https://github.com/turian/verifyzimtohrli/issues/10) and [Resonator bounds](https://github.com/turian/verifyzimtohrli/issues/22) have independent
 budgets. Their conclusions must name the precise model and assumptions.
-[V19 · Research publication](https://github.com/turian/verifyzimtohrli/issues/11) and [V21 · A future JAX adapter](https://github.com/turian/verifyzimtohrli/issues/12) can consume
+[Research publication](https://github.com/turian/verifyzimtohrli/issues/11) and [A future JAX adapter](https://github.com/turian/verifyzimtohrli/issues/12) can consume
 frozen results without changing the package release criteria.
 
 ## Working in this checkout

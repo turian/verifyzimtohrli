@@ -103,7 +103,7 @@ CUDA, the prefix-cost recurrence or listener preferences.
 
 ## How we audit the proof
 
-We budget ten minutes for this [V16](https://github.com/turian/verifyzimtohrli/issues/10)
+We budget ten minutes for this [alignment semantics](https://github.com/turian/verifyzimtohrli/issues/10)
 modeling pass. We check [one Rust transition](extraction.md) separately
 with the [paired extraction tools](../extraction.toml). That check
 uses the same independent `Step` relation and assumes that the caller
