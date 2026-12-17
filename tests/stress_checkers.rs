@@ -180,12 +180,13 @@ fn budgets_reject_invalid_allowances_and_overflow() {
     assert!(report.detail.ends_with("budget overflow"));
     assert_eq!(judged(&overflow, same, same).verdict, Verdict::Pass);
 
-    // A zero budget is numerical: it equates signed zeros, but not a subnormal.
+    // A zero budget matches exact mode: it rejects a sign flip on zero and a subnormal.
     for absolute in ["0", "-0", "0.0"] {
         let zero = policy(&budget("distance", absolute, "0"));
         let negative = |b: &mut Bundle| set_word(b, "8000000000000000");
         let tiny = |b: &mut Bundle| set_word(b, "0000000000000001");
-        assert_eq!(judged(&zero, same, negative).verdict, Verdict::Pass, "{absolute}");
+        assert_eq!(judged(&zero, same, negative).verdict, Verdict::Fail, "{absolute}");
+        assert_eq!(judged(&zero, negative, negative).verdict, Verdict::Pass, "{absolute}");
         assert_eq!(judged(&zero, same, tiny).verdict, Verdict::Fail, "{absolute}");
     }
 }

@@ -23,6 +23,10 @@ on:
         type: boolean
         default: false
 
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 permissions:
   contents: read
 
@@ -73,10 +77,10 @@ jobs:
           curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 -o "$RUNNER_TEMP/validator.tar.gz" https://github.com/Stranger6667/jsonschema/releases/download/cli-v0.61.2/jsonschema-cli-x86_64-unknown-linux-gnu.tar.gz
           echo "098f94604d32a7ef063079ea72b32e2c635b2929202dc69d827f8b0debf27640  $RUNNER_TEMP/validator.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/validator.tar.gz" -C "$RUNNER_TEMP/validator" jsonschema-cli
-          curl -fsSL --retry 2 -o "$RUNNER_TEMP/cff.json" https://raw.githubusercontent.com/citation-file-format/citation-file-format/396f738fb025b1d8acdb02a56ffc923f95dc8999/schema.json
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 -o "$RUNNER_TEMP/cff.json" https://raw.githubusercontent.com/citation-file-format/citation-file-format/396f738fb025b1d8acdb02a56ffc923f95dc8999/schema.json
           PATH="$RUNNER_TEMP/validator:$PATH" target/debug/citation --check --schema "$RUNNER_TEMP/cff.json"
-          UV_OFFLINE=1 make cite | grep -F "/tree/$(git rev-parse HEAD)"
-          UV_OFFLINE=1 make check-deps
+          CARGO_NET_OFFLINE=true UV_OFFLINE=1 make cite | grep -F "/tree/$(git rev-parse HEAD)"
+          CARGO_NET_OFFLINE=true UV_OFFLINE=1 make check-deps
       - name: Fetch the observer independently of the wheel source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -104,7 +108,6 @@ jobs:
       - name: Replay the independent synthetic corpus
         run: |
           python3 -I -m py_compile observers/tools/verification/*.py
-          cargo fetch --locked
           target/debug/resonator | python3 -I -B scripts/resonator.py "$RUNNER_TEMP/zimt/source/cpp/zimt/zimtohrli.h" --check --stage "$RUNNER_TEMP/zimt"
           target/debug/synthetic export "$RUNNER_TEMP/inputs"
           python3 -I adapters/reference/stage.py "$RUNNER_TEMP/zimt" --replay --fixtures "$RUNNER_TEMP/inputs"
@@ -119,8 +122,8 @@ jobs:
         run: |
           umask 077
           cd "$RUNNER_TEMP"
-          curl --proto '=https' -fsSL -o ODAQ.zip https://zenodo.org/api/records/10405774/files/ODAQ.zip/content
-          curl --proto '=https' -fsSL -o BSU.zip https://zenodo.org/api/records/13377284/files/ODAQ_v1_BSU.zip/content
+          curl --proto '=https' --proto-redir '=https' -fsSL -o ODAQ.zip https://zenodo.org/api/records/10405774/files/ODAQ.zip/content
+          curl --proto '=https' --proto-redir '=https' -fsSL -o BSU.zip https://zenodo.org/api/records/13377284/files/ODAQ_v1_BSU.zip/content
           # Decoder and archive errors can contain private member names.
           exec >stage.stdout 2>stage.stderr
           importer="$GITHUB_WORKSPACE/adapters/odaq/stage.py"
@@ -130,7 +133,7 @@ jobs:
       - name: Fetch the shared ODAQ collection reader
         if: &hub (inputs.full_odaq || inputs.google_variation) && inputs.odaq_source != 'zenodo'
         working-directory: ${{ runner.temp }}
-        run: umask 077 && curl --proto '=https' -fsSL -o collection.py https://raw.githubusercontent.com/turian/torchzimtohrli/5fbaf1bf30a3ecb42384e8ad6705c1fd4fd935ae/benchmarks/odaq_collection.py
+        run: umask 077 && curl --proto '=https' --proto-redir '=https' -fsSL -o collection.py https://raw.githubusercontent.com/turian/torchzimtohrli/5fbaf1bf30a3ecb42384e8ad6705c1fd4fd935ae/benchmarks/odaq_collection.py
       - if: *hub
         working-directory: ${{ runner.temp }}
         run: echo '6fe39832b43b94cf38b684eff626a6ca160ee06c7a556dcda8b301aed2a690a6  collection.py' | sha256sum -c -
