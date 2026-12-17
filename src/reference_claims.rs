@@ -297,7 +297,7 @@ pub fn check_pin_summary(
         || !mirror.backends.iter().any(|b| b == "cuda_fused")
         || mirror.cpu_cases == 0
         || mirror.cuda_cases == 0
-        || mirror.cases_total != mirror.cpu_cases + mirror.cuda_cases
+        || mirror.cpu_cases.checked_add(mirror.cuda_cases) != Some(mirror.cases_total)
         || !mirror.public_cases_rejected_or_bounded
         || mirror.public_hangs_or_ooms != 0
         || mirror.public_unexpected_nans != 0
