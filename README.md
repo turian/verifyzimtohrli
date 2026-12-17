@@ -393,7 +393,7 @@ Maintainers use [`make verify`](docs/omnibus.md#working-in-this-checkout) with
 For a local audit we can
 [read the paper, reference and verifier together](docs/omnibus.md#read-the-sources-together).
 
-[Research guide](docs/omnibus.md) · [All issues](https://github.com/turian/verifyzimtohrli/issues) · [PyTorch roadmap](https://github.com/turian/torchzimtohrli/issues/1)
+[Research guide](docs/omnibus.md) · [Reference bugs](docs/reference-bugs.md) · [All issues](https://github.com/turian/verifyzimtohrli/issues) · [PyTorch roadmap](https://github.com/turian/torchzimtohrli/issues/1)
 
 ## Citation and license
 
