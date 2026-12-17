@@ -108,13 +108,16 @@ members. We reject duplicate or unsafe paths, links and unlisted files.
 We accept empty directory entries only for parents of reviewed files.
 For a wheel we read the stored central and local ZIP headers directly from the
 archive bytes. We reject non-UTF-8 raw names, NUL bytes, nonzero per-entry
-comments, extra fields outside the allowlist (`0x0001`, `0x5455`, `0x7875`,
-rejecting `0x7075`, `0x6375` and unknown IDs), local-to-central mismatches in
-name, flags, compression method, CRC-32, compressed size or uncompressed size,
-and non-directory entries carrying the DOS directory attribute (`0x10`)
-(`BLOCKED invalid ZIP member`, or `BLOCKED invalid ZIP directory` for a
-directory name mismatch). We also require zero archive offset, an empty
-archive comment, no encryption or data-descriptor flags (`0x0001`, `0x0008`),
+comments, nonzero disk numbers, extra fields outside the allowlist (`0x0001`,
+`0x5455`, `0x7875`, rejecting `0x7075`, `0x6375` and unknown IDs), non-spec
+ZIP64 (`0x0001`) extra fields (rejected whenever no 32-bit or 16-bit sentinel
+requires them, or when their length does not match the sentinel fields),
+mismatches between the stored central relative offset and the reader's local
+header offset, local-to-central mismatches in name, flags, compression method,
+CRC-32, compressed size or uncompressed size, and non-directory entries
+carrying the DOS directory attribute (`0x10`) (`BLOCKED invalid ZIP member`, or
+`BLOCKED invalid ZIP directory` for a directory name mismatch). We also require
+zero archive offset, an empty archive comment, no encryption or data-descriptor flags (`0x0001`, `0x0008`),
 contiguous local entry spans covering `[0, central_directory_start)` without
 gaps or prefix bytes, and central directory headers terminating directly at
 the end-of-central-directory record (or standard 44-byte ZIP64 end record,
@@ -137,7 +140,8 @@ In the [controls](../tests/permissions.rs) we first reject damaged bytes
 against the original archive digest. We then pin those same bytes to
 exercise the parser. For wheels we also test NUL bytes in filenames, non-UTF-8
 raw names, disallowed extra fields (`0x7075`, `0x6375` and an unknown ID),
-nonzero archive and entry comments, local-to-central mismatches (file and
+non-spec ZIP64 extra fields and mismatched central offsets (`zip64-offset`,
+`zip64-shape`), nonzero archive and entry comments, local-to-central mismatches (file and
 directory names, flags, compression method, CRC-32, compressed size and
 uncompressed size), the DOS directory attribute on a regular file, raw and
 offset-shifted prefix bytes before the first local header, and unindexed bytes

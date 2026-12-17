@@ -61,8 +61,8 @@ const STRESS_CLAIMS: &[&str] = &[
 ];
 
 // Each word bypasses the kernel, hides an implementation, adds an axiom, reopens
-// auto-bound names or invokes metaprogramming commands.
-const ESCAPES: [&str; 24] = [
+// auto-bound names or invokes metaprogramming commands or attributes.
+const ESCAPES: [&str; 40] = [
     "partial",
     "unsafe",
     "implemented_by",
@@ -80,13 +80,29 @@ const ESCAPES: [&str; 24] = [
     "sorryAx",
     "admit",
     "run_cmd",
+    "run_elab",
+    "run_meta",
+    "run_tac",
+    "by_elab",
     "elab",
     "elab_rules",
+    "command_elab",
+    "builtin_command_elab",
+    "term_elab",
+    "builtin_term_elab",
+    "doElem_elab",
+    "builtin_doElem_elab",
+    "tactic",
+    "builtin_tactic",
     "macro",
     "macro_rules",
+    "builtin_macro",
     "syntax",
+    "declare_syntax_cat",
     "initialize",
     "builtin_initialize",
+    "init",
+    "builtin_init",
 ];
 
 type Audit<T> = Result<T, String>;
@@ -278,6 +294,25 @@ fn mask(code: &mut String, slice: &str) {
     code.extend(slice.chars().map(|c| if c == '\n' { c } else { ' ' }));
 }
 
+const AMBIGUOUS_STRING: &str = "ambiguous Lean string";
+
+fn scan_plain_string(text: &str) -> Audit<&str> {
+    let mut rest = &text[1..];
+    while let Some(c) = rest.chars().next() {
+        match c {
+            '"' => return Ok(&rest[1..]),
+            '\\' => {
+                let mut chars = rest.chars();
+                chars.next();
+                let next = chars.next().ok_or("unterminated Lean string")?;
+                rest = &rest[1 + next.len_utf8()..];
+            }
+            _ => rest = &rest[c.len_utf8()..],
+        }
+    }
+    Err("unterminated Lean string".into())
+}
+
 fn scan_interp<'a>(
     mut text: &'a str,
     code: &mut String,
@@ -355,7 +390,12 @@ fn scan_code<'a>(
             boundary = true;
             text = &text[n..];
         } else if text.starts_with('"') {
-            text = scan_interp(text, code, mask_multiword_guillemets)?;
+            let plain = scan_plain_string(text)?;
+            let interp = scan_interp(text, code, mask_multiword_guillemets)?;
+            if plain.len() != interp.len() {
+                return Err(AMBIGUOUS_STRING.into());
+            }
+            text = interp;
             boundary = true;
         } else {
             code.push(c);
@@ -457,9 +497,14 @@ fn check_escapes() -> Audit<()> {
         for altered in [
             format!("{source}\n#eval 0\n"),
             format!("{source}\n# eval 0\n"),
+            format!("{source}\n#eval! 0\n"),
         ] {
             require_rejection(escape_free(name, &altered), &format!("{name}: uses #eval"))?;
         }
+        let attr = format!("{source}\n@[init] def _attr_control : IO Unit := pure ()\n");
+        require_rejection(escape_free(name, &attr), &format!("{name}: uses init"))?;
+        let ambiguous = format!("{source}\ndef _open := \"{{\"\ndef _close := \"}}\"\n");
+        require_rejection(escape_free(name, &ambiguous), AMBIGUOUS_STRING)?;
         let masked = format!(
             "{source}\n-- partial\n/- opaque -/\ndef _masked := \"unsafe\"\n-- «autoImplicit»\n"
         );
@@ -855,19 +900,33 @@ mod tests {
             "let a :=       ; let b :=         ; let c :=    ; by sorry"
         );
 
-        let interp = r#"let x := s!"hello {let y := "world"; sorry} end""#;
+        let interp = r#"let x := s!"hello {sorry} end""#;
         let masked = code_only(interp).unwrap();
         assert_eq!(masked.chars().count(), interp.chars().count());
         assert!(masked.contains("sorry"), "{masked:?}");
-        assert!(!masked.contains("world") && !masked.contains("hello"));
+        assert!(!masked.contains("hello") && !masked.contains("end"));
 
-        let nested = r#"let x := s!"{"}"}"; by sorry"#;
-        let masked = code_only(nested).unwrap();
-        assert_eq!(masked.chars().count(), nested.chars().count());
-        assert!(masked.ends_with("; by sorry"), "{masked:?}");
+        let nested_quote = r#"let x := s!"hello {let y := "world"; sorry} end""#;
+        require_rejection(code_only(nested_quote), AMBIGUOUS_STRING).unwrap();
+        let nested_brace = r#"let x := s!"{"}"}"; by sorry"#;
+        require_rejection(code_only(nested_brace), AMBIGUOUS_STRING).unwrap();
 
         assert!(code_only(r#"let x := s!"unterminated"#).is_err());
         assert!(code_only(r#"let x := s!"{unterminated""#).is_err());
+    }
+
+    #[test]
+    fn reject_ambiguous_string_boundaries() {
+        let split_escape = "def _a := \"{\"\nunsafe def _b := 0\ndef _c := \"}\"";
+        require_rejection(escape_free("t", split_escape), AMBIGUOUS_STRING).unwrap();
+        require_rejection(code_only(split_escape), AMBIGUOUS_STRING).unwrap();
+
+        let split_theorem = "def _a := \"{\"\ntheorem extra : True := trivial\ndef _c := \"}\"";
+        require_rejection(inventory(split_theorem, &[]), AMBIGUOUS_STRING).unwrap();
+
+        let split_comment = "def _a := \"{/- \"\nby sorry\ndef _b := \" -/}\"";
+        require_rejection(code_only(split_comment), AMBIGUOUS_STRING).unwrap();
+        require_rejection(escape_free("t", split_comment), AMBIGUOUS_STRING).unwrap();
     }
 
     #[test]
@@ -921,19 +980,42 @@ mod tests {
         for sample in [
             "#eval 1",
             "# eval 1",
+            "#eval! 1",
             "#\n  eval 1",
             "run_cmd pure ()",
+            "run_elab pure ()",
+            "run_meta pure ()",
+            "example : True := by run_tac pure ()",
+            "def x : Nat := by_elab pure (Lean.mkNatLit 0)",
             r#"elab "cmd" : command => pure ()"#,
             "elab_rules | `(command| cmd) => pure ()",
+            "@[command_elab k] def f := 0",
+            "@[builtin_command_elab k] def f := 0",
+            "@[term_elab k] def f := 0",
+            "@[builtin_term_elab k] def f := 0",
+            "@[doElem_elab k] def f := 0",
+            "@[builtin_doElem_elab k] def f := 0",
+            "@[tactic k] def f := 0",
+            "@[builtin_tactic k] def f := 0",
             r#"macro "cmd" : term => `(0)"#,
             "macro_rules | `(cmd) => `(0)",
+            "@[builtin_macro k] def f := 0",
             r#"syntax "cmd" : term"#,
+            "declare_syntax_cat custom_cat",
             "initialize pure ()",
             "builtin_initialize pure ()",
+            "@[init] def f : IO Unit := pure ()",
+            "@[builtin_init] def f : IO Unit := pure ()",
         ] {
             assert!(escape_free("t", sample).is_err(), "{sample}");
         }
-        assert!(escape_free("t", "def evaluate := 1\ndef macro_name := 2").is_ok());
+        assert!(
+            escape_free(
+                "t",
+                "def evaluate := 1\ndef macro_name := 2\ndef initial := 3\ndef tactical := 4"
+            )
+            .is_ok()
+        );
     }
 
     #[test]

@@ -189,6 +189,26 @@ fn pack_archive(archive: &Path, fault: &str) {
                 let pos = find_zip_header(&raw, b"PK\x01\x02", 46, target.as_bytes());
                 append_cd_extra(&mut raw, pos, target.len(), &[0xef, 0xbe, 0x02, 0x00, 1, 2]);
             }
+            "zip64-offset" | "zip64-shape" => {
+                let target = format!("{prefix}LICENSE");
+                let pos = find_zip_header(&raw, b"PK\x01\x02", 46, target.as_bytes());
+                let comp = u32::from_le_bytes(raw[pos + 20..pos + 24].try_into().unwrap());
+                let uncomp = u32::from_le_bytes(raw[pos + 24..pos + 28].try_into().unwrap());
+                let rel = u32::from_le_bytes(raw[pos + 42..pos + 46].try_into().unwrap());
+                let stored_rel = if fault == "zip64-offset" {
+                    rel ^ 1
+                } else {
+                    u32::MAX
+                };
+                raw[pos + 42..pos + 46].copy_from_slice(&stored_rel.to_le_bytes());
+                let mut field = Vec::with_capacity(28);
+                field.extend_from_slice(&0x0001u16.to_le_bytes());
+                field.extend_from_slice(&24u16.to_le_bytes());
+                field.extend_from_slice(&u64::from(uncomp).to_le_bytes());
+                field.extend_from_slice(&u64::from(comp).to_le_bytes());
+                field.extend_from_slice(&u64::from(rel).to_le_bytes());
+                append_cd_extra(&mut raw, pos, target.len(), &field);
+            }
             "entry-comment" => {
                 let target = format!("{prefix}LICENSE");
                 let pos = find_zip_header(&raw, b"PK\x01\x02", 46, target.as_bytes());
@@ -461,6 +481,8 @@ fn private_archives_require_unique_regular_members_and_reviewed_notice_bytes() {
             reject("unicode-path", "invalid ZIP member");
             reject("unicode-comment", "invalid ZIP member");
             reject("extra-unknown", "invalid ZIP member");
+            reject("zip64-offset", "invalid ZIP member");
+            reject("zip64-shape", "invalid ZIP member");
             reject("entry-comment", "invalid ZIP member");
             reject("local-file", "invalid ZIP member");
             reject("local-flags", "invalid ZIP member");

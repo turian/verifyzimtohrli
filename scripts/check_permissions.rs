@@ -100,29 +100,87 @@ fn check_extra_fields(mut extra: &[u8]) -> Result<Option<&[u8]>> {
     Ok(zip64)
 }
 
-fn header_sizes(
+fn central_header_values(
     uncomp32: u32,
     comp32: u32,
+    offset32: u32,
+    disk16: u16,
     zip64: Option<&[u8]>,
-    local: bool,
-) -> Result<(u64, u64)> {
-    if uncomp32 != u32::MAX && comp32 != u32::MAX {
-        return Ok((u64::from(uncomp32), u64::from(comp32)));
+) -> Result<(u64, u64, u64, u32)> {
+    let need_uncomp = uncomp32 == u32::MAX;
+    let need_comp = comp32 == u32::MAX;
+    let need_offset = offset32 == u32::MAX;
+    let need_disk = disk16 == u16::MAX;
+    let expected = usize::from(need_uncomp) * 8
+        + usize::from(need_comp) * 8
+        + usize::from(need_offset) * 8
+        + usize::from(need_disk) * 4;
+    if expected == 0 {
+        if zip64.is_some() {
+            return Err("invalid ZIP member");
+        }
+        return Ok((
+            u64::from(uncomp32),
+            u64::from(comp32),
+            u64::from(offset32),
+            u32::from(disk16),
+        ));
     }
     let data = zip64.ok_or("invalid ZIP member")?;
+    if data.len() != expected {
+        return Err("invalid ZIP member");
+    }
     let mut offset = 0usize;
-    let uncomp = if local || uncomp32 == u32::MAX {
+    let uncomp = if need_uncomp {
         let value = u64_le(data, offset).ok_or("invalid ZIP member")?;
         offset += 8;
         value
     } else {
         u64::from(uncomp32)
     };
-    let comp = if local || comp32 == u32::MAX {
-        u64_le(data, offset).ok_or("invalid ZIP member")?
+    let comp = if need_comp {
+        let value = u64_le(data, offset).ok_or("invalid ZIP member")?;
+        offset += 8;
+        value
     } else {
         u64::from(comp32)
     };
+    let rel_offset = if need_offset {
+        let value = u64_le(data, offset).ok_or("invalid ZIP member")?;
+        offset += 8;
+        value
+    } else {
+        u64::from(offset32)
+    };
+    let disk = if need_disk {
+        let value = u32_le(data, offset).ok_or("invalid ZIP member")?;
+        offset += 4;
+        value
+    } else {
+        u32::from(disk16)
+    };
+    if offset != data.len() {
+        return Err("invalid ZIP member");
+    }
+    Ok((uncomp, comp, rel_offset, disk))
+}
+
+fn local_header_sizes(uncomp32: u32, comp32: u32, zip64: Option<&[u8]>) -> Result<(u64, u64)> {
+    if uncomp32 != u32::MAX && comp32 != u32::MAX {
+        if zip64.is_some() {
+            return Err("invalid ZIP member");
+        }
+        return Ok((u64::from(uncomp32), u64::from(comp32)));
+    }
+    if uncomp32 != u32::MAX || comp32 != u32::MAX {
+        return Err("invalid ZIP member");
+    }
+    let data = zip64.ok_or("invalid ZIP member")?;
+    if data.len() != 16 {
+        return Err("invalid ZIP member");
+    }
+    let uncomp = u64_le(data, 0).ok_or("invalid ZIP member")?;
+    let comp = u64_le(data, 8).ok_or("invalid ZIP member")?;
     Ok((uncomp, comp))
 }
 
@@ -201,6 +259,9 @@ impl Stage<'_> {
             let cd_name_len = usize::from(u16_le(cd, 28).ok_or(UNREADABLE)?);
             let cd_extra_len = usize::from(u16_le(cd, 30).ok_or(UNREADABLE)?);
             let cd_comment_len = usize::from(u16_le(cd, 32).ok_or(UNREADABLE)?);
+            let cd_disk16 = u16_le(cd, 34).ok_or(UNREADABLE)?;
+            let cd_external = u32_le(cd, 38).ok_or(UNREADABLE)?;
+            let cd_offset32 = u32_le(cd, 42).ok_or(UNREADABLE)?;
             let cd_name_end = 46usize.checked_add(cd_name_len).ok_or(UNREADABLE)?;
             let cd_extra_end = cd_name_end.checked_add(cd_extra_len).ok_or(UNREADABLE)?;
             let cd_len = cd_extra_end.checked_add(cd_comment_len).ok_or(UNREADABLE)?;
@@ -215,13 +276,16 @@ impl Stage<'_> {
                 return Err("invalid ZIP member");
             }
             let cd_zip64 = check_extra_fields(cd_extra)?;
-            let (cd_uncomp, cd_comp) = header_sizes(cd_uncomp32, cd_comp32, cd_zip64, false)?;
+            let (cd_uncomp, cd_comp, cd_offset, cd_disk) =
+                central_header_values(cd_uncomp32, cd_comp32, cd_offset32, cd_disk16, cd_zip64)?;
             let name = std::str::from_utf8(cd_name).map_err(|_| "invalid ZIP member")?;
             let directory = name.ends_with('/');
             let external = file.get_metadata().external_attributes;
             let kind = (external >> 16) & 0o170000;
             let expected = if directory { 0o040000 } else { 0o100000 };
-            if cd_name != file.name_raw()
+            if cd_disk != 0
+                || cd_external != external
+                || cd_name != file.name_raw()
                 || name != file.name()
                 || cd_name.contains(&0)
                 || (kind != 0 && kind != expected)
@@ -232,6 +296,9 @@ impl Stage<'_> {
             // Read the stored local header directly so local/central metadata,
             // extra fields and byte spans cannot diverge from the archive bytes.
             let header_start = file.header_start();
+            if cd_offset != header_start {
+                return Err("invalid ZIP member");
+            }
             let local_pos = usize::try_from(header_start).map_err(|_| UNREADABLE)?;
             let local = raw.get(local_pos..).ok_or(UNREADABLE)?;
             if !local.starts_with(b"PK\x03\x04") {
@@ -264,10 +331,11 @@ impl Stage<'_> {
             }
             let local_zip64 = check_extra_fields(local_extra)?;
             let (local_uncomp, local_comp) =
-                header_sizes(local_uncomp32, local_comp32, local_zip64, true)?;
+                local_header_sizes(local_uncomp32, local_comp32, local_zip64)?;
             if local_flags != cd_flags
                 || local_method != cd_method
                 || local_crc != cd_crc
+                || cd_crc != file.crc32()
                 || local_comp != cd_comp
                 || local_uncomp != cd_uncomp
                 || cd_comp != file.compressed_size()
@@ -302,7 +370,9 @@ impl Stage<'_> {
             .get(usize::try_from(next).map_err(|_| UNREADABLE)?..)
             .ok_or(UNREADABLE)?;
         let valid_eocd = if tail.starts_with(b"PK\x05\x06") && tail.len() == 22 {
-            u32_le(tail, 12).map(u64::from) == Some(cd_size)
+            u16_le(tail, 4) == Some(0)
+                && u16_le(tail, 6) == Some(0)
+                && u32_le(tail, 12).map(u64::from) == Some(cd_size)
                 && u32_le(tail, 16).map(u64::from) == Some(dir_start)
                 && u16_le(tail, 20) == Some(0)
         } else if tail.starts_with(b"PK\x06\x06") && tail.len() >= 56 {

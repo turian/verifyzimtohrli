@@ -180,17 +180,25 @@ In [the stress file](../Stress.lean) a guarded example uses a mistyped
 name in the second position. The guard requires the error. The audit
 also elaborates that file with Lean's defaults and requires exactly that
 guard to fail. We also scan the code of the model, the challenge, the
-channel model and the stress file for 25 escape, placeholder and
+channel model and the stress file for 41 escape, placeholder and
 metaprogramming forms: `partial`, `unsafe`, `implemented_by`, `extern`,
 `opaque`, `native_decide`, `native`, `autoImplicit`,
 `relaxedAutoImplicit`, `axiom`, `skipKernelTC`, `ofReduceBool`,
-`ofReduceNat`, `sorry`, `sorryAx`, `admit`, `run_cmd`, `elab`,
-`elab_rules`, `macro`, `macro_rules`, `syntax`, `initialize`,
-`builtin_initialize` and `#eval` (allowing whitespace between `#` and
-`eval`). Before matching word boundaries, the scan unwraps
-guillemet-quoted identifiers such as `«autoImplicit»` without re-lexing
-punctuation inside them as comments or strings, and scans `{...}`
-expressions inside double-quoted strings as live code. This lexical scan
+`ofReduceNat`, `sorry`, `sorryAx`, `admit`, `run_cmd`, `run_elab`,
+`run_meta`, `run_tac`, `by_elab`, `elab`, `elab_rules`, `command_elab`,
+`builtin_command_elab`, `term_elab`, `builtin_term_elab`, `doElem_elab`,
+`builtin_doElem_elab`, `tactic`, `builtin_tactic`, `macro`, `macro_rules`,
+`builtin_macro`, `syntax`, `declare_syntax_cat`, `initialize`,
+`builtin_initialize`, `init`, `builtin_init` and `#eval` (including
+`#eval!` and optional whitespace between `#` and `eval`). Before matching
+word boundaries, the escape scan unwraps every guillemet-quoted identifier
+such as `«autoImplicit»` without re-lexing punctuation inside it as
+comments or strings, whereas `code_only` (used by the theorem inventory
+and the extraction check) exposes single-word guillemet identifiers and
+masks multi-word ones to preserve line and column positions. Both paths
+scan `{...}` expressions inside double-quoted strings as live code and
+fail closed (`ambiguous Lean string`) whenever plain and brace-aware
+readings of a string disagree about where it ends. This lexical scan
 covers only these four files, not the imported libraries, and it does not
 catch every evasion.
 
