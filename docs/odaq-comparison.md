@@ -20,8 +20,9 @@ the manifest. This comparison reads their predictions. It cannot
 independently establish which bytes an adapter actually scored.
 
 We compare channel 0 with 0 and 1 with 1 before taking the binary64 RMS
-of each pair of distances. We count unequal values after decoding, with
-positive and negative zero equal. Standard output reports the
+of each pair of distances. We count unequal bit patterns after decoding,
+so a sign flip on zero increments `different_channels` even when its
+absolute difference is zero. Standard output reports the
 denominators (`pairs`, `channels`), counts (`different_channels`,
 `different_rms`) and maximum absolute differences (`max_abs_channel`,
 `max_abs_rms`). We also report aggregate rank changes.
@@ -31,7 +32,8 @@ we completed the comparison, with no claim of parity or qualification.
 
 The private file binds `manifest_sha256` to the worst `channel` (ID and
 zero-based index) and `rms` (ID). Ties use manifest order, then channel
-order. A null entry means every corresponding difference was zero.
+order. A null entry means every corresponding absolute difference was
+zero, even if a sign flip on zero incremented `different_channels`.
 We keep this file off the logs and discard it with the predictions.
 
 ## Do different distances change the ranking?

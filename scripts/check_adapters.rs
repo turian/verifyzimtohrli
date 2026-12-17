@@ -419,6 +419,14 @@ mod tests {
         )?;
         assert!(receipts(root).is_err());
         assert!(wheel_sha256(root).is_err());
+        for bad_match in [
+            format!("{archive} trailing"),
+            r#"{"identity":"MATCH","wheel_sha256":"wheel","overflow":1e999}"#.into(),
+        ] {
+            fs::write(&match_path, bad_match)?;
+            assert!(receipts(root).is_err());
+            assert!(wheel_sha256(root).is_err());
+        }
         fs::write(&match_path, archive.to_string())?;
         assert_eq!(wheel_sha256(root)?, "wheel");
         let dup_replay = replay.to_string().replacen(
@@ -435,6 +443,17 @@ mod tests {
         );
         fs::write(&path, nested_dup_replay)?;
         assert!(receipts(root).is_err());
+        for bad_replay in [
+            format!("{replay} trailing"),
+            replay.to_string().replacen(
+                r#""schema":"installed-wheel-replay-v1""#,
+                r#""schema":"installed-wheel-replay-v1","overflow":1e999"#,
+                1,
+            ),
+        ] {
+            fs::write(&path, bad_replay)?;
+            assert!(receipts(root).is_err());
+        }
         fs::write(&path, replay.to_string())?;
         assert!(receipts(root)?);
         fs::write(&match_path, r#"{"identity":"MATCH"}"#)?;

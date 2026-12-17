@@ -110,10 +110,11 @@ unchecked. Equal layouts still use the ordered numerical walk.
 We compare exact words by default, including the sign of zero. Integer
 fields such as paths and branch choices always use this rule. For each
 floating field explicitly named in the [example policy](../fixtures/comparison/policy.json),
-we accept a submitted value $y$ when
-$|y-x| \leq a+r|x|$ for reference value $x$, absolute budget $a$ in
+we accept a submitted value $y$ when the allowance $a+r|x|$ is positive
+and $|y-x| \leq a+r|x|$ for reference value $x$, absolute budget $a$ in
 the field's units and dimensionless relative budget $r$. At zero only
-the absolute term remains. We reject duplicate, unknown, negative or
+the absolute term remains. A zero allowance requires the exact word,
+including the sign of zero. We reject duplicate, unknown, negative or
 nonfinite budgets. We hash the exact policy bytes including whitespace.
 Changing a budget requires a fresh policy ID, reviewed reference pin and
 new confirmation. The example uses powers of two to test representable
