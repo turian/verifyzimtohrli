@@ -856,9 +856,10 @@ fn wheel_extra_fields_zip64_and_end_records() {
         .unwrap();
     run(&bad_eocd32_entries, Some("invalid ZIP archive"));
 
-    // Mutated ZIP64 record entry counts (disk and total entries off by one).
+    // Mutated ZIP64 record entry counts (disk and total entries off by one, both
+    // individually on exact EOCD32 and together on sentinel EOCD32).
     for offset in [24usize, 32] {
-        let mut mutated = zip64_sentinel.clone();
+        let mut mutated = zip64_exact.clone();
         mutated[cd_end + offset..cd_end + offset + 8]
             .copy_from_slice(&(entries + 1).to_le_bytes());
         ZipArchive::new(Cursor::new(&mutated))
@@ -867,6 +868,14 @@ fn wheel_extra_fields_zip64_and_end_records() {
             .unwrap();
         run(&mutated, Some("invalid ZIP archive"));
     }
+    let mut bad_zip64_counts = zip64_sentinel.clone();
+    bad_zip64_counts[cd_end + 24..cd_end + 32].copy_from_slice(&(entries + 1).to_le_bytes());
+    bad_zip64_counts[cd_end + 32..cd_end + 40].copy_from_slice(&(entries + 1).to_le_bytes());
+    ZipArchive::new(Cursor::new(&bad_zip64_counts))
+        .unwrap()
+        .validate_header_consistency()
+        .unwrap();
+    run(&bad_zip64_counts, Some("invalid ZIP archive"));
 
     // Mutated ZIP64 central-directory size and offset.
     let mut bad_zip64_size = zip64_sentinel.clone();
@@ -880,7 +889,20 @@ fn wheel_extra_fields_zip64_and_end_records() {
     let mut bad_zip64_offset = zip64_exact.clone();
     bad_zip64_offset[cd_end + 48..cd_end + 56]
         .copy_from_slice(&((cd_start + 1) as u64).to_le_bytes());
+    ZipArchive::new(Cursor::new(&bad_zip64_offset))
+        .unwrap()
+        .validate_header_consistency()
+        .unwrap();
     run(&bad_zip64_offset, Some("invalid ZIP archive"));
+
+    // Mutated ZIP64 locator total disk count.
+    let mut bad_total_disks = zip64_exact;
+    bad_total_disks[cd_end + 72..cd_end + 76].copy_from_slice(&2_u32.to_le_bytes());
+    ZipArchive::new(Cursor::new(&bad_total_disks))
+        .unwrap()
+        .validate_header_consistency()
+        .unwrap();
+    run(&bad_total_disks, Some("invalid ZIP archive"));
 
     // Trailing bytes after ZIP64 EOCD32.
     let mut trailing_zip64 = zip64_sentinel;
