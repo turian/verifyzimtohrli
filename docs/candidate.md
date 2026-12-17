@@ -32,16 +32,24 @@ cargo run --locked --offline --bin candidate -- --source-modules "$MODULE_DIR" \
 ```
 
 We hash the original manifest bytes before parsing them. We require the
-producer’s v1 encoding with sorted keys, two-space indentation and a final
-newline. We check the Linux CPU build matrix, the exact file inventories
-including `_cuda_fused.py` and positive API, metric and WAV test counts for
-both formats. We require identical release metadata, module hashes and
-license hashes across formats. We then hash both archives at their fixed
-names.
+producer’s `torchzimtohrli-distributions-v1` encoding with sorted keys,
+two-space indentation and a final newline. We accept two exact v1 metadata
+and inventory profiles: the published 0.9.0 profile (omitting `provides_extra`,
+requiring `torchmetrics>=1.9` unconditionally and omitting `py.typed`) and the
+subsequent profile (declaring `provides_extra: ["metrics"]`, gating
+`torchmetrics>=1.9` solely under `extra == "metrics"` or `extra == 'metrics'`,
+and shipping `src/torchzimtohrli/py.typed` in the sdist and
+`torchzimtohrli/py.typed` in the wheel). We check the Linux CPU build matrix,
+the exact file inventories including `_cuda_fused.py` and positive API, metric
+and WAV test counts for both formats. We require identical release metadata,
+module hashes and license hashes across formats. We then hash both archives at
+their fixed names.
 
-We compare both declarations with the eleven fixed source files. We reject
-missing or linked directories, unexpected entries and missing, linked or
-empty modules. We require `source_modules_checked: 11` for release. The
+We compare both declarations with the eleven fixed source files, plus an empty
+regular `py.typed` marker when the manifest declares the optional `metrics`
+profile. We reject missing or linked directories, unexpected entries, missing,
+linked or empty modules, and any absent, linked or non-empty `py.typed`
+marker. We require `source_modules_checked: 11` for release. The
 historical six-argument mode omits this field and can accept two matching
 declarations of the same wrong digest.
 
@@ -73,8 +81,12 @@ We record the Rust toolchain, build the sdist and its wheel and check that
 both digests survive the producer’s installation tests. The Linux x86-64
 CPU workflow uses Python 3.13.18, `torch==2.14.1+cpu`, `torchmetrics==1.9.0`
 and `uv-build==0.13.8`. We check the Python patch release in the manifest.
-Both archives must declare the public minima `torch>=2.14.1` and
-`torchmetrics>=1.9`. We reject the previous ceilings even if both records agree.
+Both archives must declare the public minimum `torch>=2.14.1` and
+`torchmetrics>=1.9` (unconditionally for the pinned 0.9.0 producer, or gated
+under `extra == "metrics"` or `extra == 'metrics'` alongside
+`provides_extra: ["metrics"]` for the next release). We reject the previous
+ceilings, unknown extras, malformed markers and mismatched `py.typed`
+inventories even if both records agree.
 
 We remove the CUDA digest from both records, then separately replace it
 with the same wrong digest in both. We recompute the manifest pin each

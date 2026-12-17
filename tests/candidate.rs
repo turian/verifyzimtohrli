@@ -372,6 +372,29 @@ fn failure_diagnostics_keep_private_arguments_and_manifest_fields_out_of_both_st
     check(root, &save(root, &original), None);
 }
 
+fn control_with_optional_metrics(dir: &Path, metrics_req: &str) -> Value {
+    let mut manifest = control(dir);
+    for (index, marker) in [(0, "src/torchzimtohrli/py.typed"), (1, "torchzimtohrli/py.typed")] {
+        let row = &mut manifest["artifacts"][index];
+        let files = row["files"].as_array_mut().unwrap();
+        files.push(json!(marker));
+        files.sort_by(|a, b| a.as_str().unwrap().cmp(b.as_str().unwrap()));
+        row["metadata"]["provides_extra"] = json!(["metrics"]);
+        row["metadata"]["requires_dist"] = json!(["torch>=2.14.1", metrics_req]);
+    }
+    manifest
+}
+
+fn write_source_dir(source: &Path, py_typed: Option<&[u8]>) {
+    fs::create_dir(source).unwrap();
+    for name in MODULES {
+        fs::write(source.join(format!("{name}.py")), name).unwrap();
+    }
+    if let Some(bytes) = py_typed {
+        fs::write(source.join("py.typed"), bytes).unwrap();
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn reject_symlinks_even_when_the_target_bytes_match() {
@@ -381,4 +404,335 @@ fn reject_symlinks_even_when_the_target_bytes_match() {
     fs::rename(root.join(WHEEL), root.join("copy")).unwrap();
     std::os::unix::fs::symlink("copy", root.join(WHEEL)).unwrap();
     check(root, &pin, Some("regular nonempty file"));
+}
+
+#[test]
+fn accept_optional_metrics_extra_and_empty_py_typed_marker() {
+    let dir = Scratch::new();
+    let root = &dir.0;
+    let source = root.join("private-marker-source");
+    write_source_dir(&source, Some(b""));
+
+    for req in [
+        r#"torchmetrics>=1.9; extra == "metrics""#,
+        "torchmetrics>=1.9; extra == 'metrics'",
+        r#"torchmetrics>=1.9 ; extra == "metrics""#,
+        "torchmetrics>=1.9 ; extra == 'metrics'",
+    ] {
+        let manifest = control_with_optional_metrics(root, req);
+        let pin = save(root, &manifest);
+        check(root, &pin, None);
+        probe(root, &pin, Some(&source), None);
+    }
+
+    // Legacy 0.9.0 manifests without provides_extra or py.typed remain valid for pinned replays.
+    let legacy_source = root.join("private-marker-legacy");
+    write_source_dir(&legacy_source, None);
+    let legacy = control(root);
+    let legacy_pin = save(root, &legacy);
+    check(root, &legacy_pin, None);
+    probe(root, &legacy_pin, Some(&legacy_source), None);
+}
+
+#[test]
+fn reject_invalid_metrics_extra_and_requires_dist_controls() {
+    let dir = Scratch::new();
+    let root = &dir.0;
+    let original = control_with_optional_metrics(root, r#"torchmetrics>=1.9; extra == "metrics""#);
+    let pin = save(root, &original);
+    check(root, &pin, None);
+
+    // Unconditional torchmetrics alongside provides_extra: ["metrics"] must fail closed.
+    let mut hard_dep = original.clone();
+    for row in hard_dep["artifacts"].as_array_mut().unwrap() {
+        row["metadata"]["requires_dist"][1] = json!("torchmetrics>=1.9");
+    }
+    check(
+        root,
+        &save(root, &hard_dep),
+        Some("unexpected release metadata"),
+    );
+
+    // Missing provides_extra with a metrics-extra marker must fail closed.
+    let mut missing_extra = original.clone();
+    for row in missing_extra["artifacts"].as_array_mut().unwrap() {
+        row["metadata"]
+            .as_object_mut()
+            .unwrap()
+            .remove("provides_extra")
+            .unwrap();
+    }
+    check(
+        root,
+        &save(root, &missing_extra),
+        Some("unexpected release metadata"),
+    );
+
+    // Empty, unknown, duplicate, or null provides_extra values must fail closed without leaking.
+    for (extras, reason) in [
+        (json!([]), "unexpected release metadata"),
+        (json!(["other"]), "unexpected release metadata"),
+        (json!(["private-marker"]), "unexpected release metadata"),
+        (json!(["metrics", "other"]), "unexpected release metadata"),
+        (json!(["metrics", "metrics"]), "unexpected release metadata"),
+        (json!(null), "invalid v1 data"),
+    ] {
+        let mut changed = original.clone();
+        for row in changed["artifacts"].as_array_mut().unwrap() {
+            row["metadata"]["provides_extra"] = extras.clone();
+        }
+        check(root, &save(root, &changed), Some(reason));
+    }
+
+    // Unknown fields inside metadata must still fail closed without leaking.
+    let mut unknown_field = original.clone();
+    for row in unknown_field["artifacts"].as_array_mut().unwrap() {
+        row["metadata"]["private-marker"] = json!("metrics");
+    }
+    check(root, &save(root, &unknown_field), Some("invalid v1 data"));
+
+    // Malformed, negated, compound, wrong-extra, mismatched-quote, or capped markers must fail.
+    for bad_req in [
+        r#"torchmetrics>=1.9; extra == "other""#,
+        r#"torchmetrics>=1.9; extra == "private-marker""#,
+        r#"torchmetrics>=1.9; extra != "metrics""#,
+        r#"torchmetrics>=1.9; not (extra == "metrics")"#,
+        r#"torchmetrics>=1.9; extra == "metrics" or python_version >= "3.12""#,
+        r#"torchmetrics>=1.9; extra == "metrics" and python_version >= "3.12""#,
+        r#"torchmetrics>=1.9; extra == "metrics'"#,
+        r##"torchmetrics>=1.9; extra == 'metrics""##,
+        r#"torchmetrics>=1.9; extra == "METRICS""#,
+        r#"torchmetrics>=1.9; extra in "metrics""#,
+        r#"torchmetrics<1.10,>=1.9; extra == "metrics""#,
+        r#"torchmetrics>=1.9; (extra == "metrics")"#,
+        r#"torchmetrics>=1.9; extra == "metrics"; extra == "other""#,
+        r#"torchmetrics>=1.9; extra == "metrics" "#,
+    ] {
+        let mut changed = original.clone();
+        for row in changed["artifacts"].as_array_mut().unwrap() {
+            row["metadata"]["requires_dist"][1] = json!(bad_req);
+        }
+        check(
+            root,
+            &save(root, &changed),
+            Some("unexpected release metadata"),
+        );
+    }
+
+    // Wrong requires_dist arity, reversed order, or capped torch must fail closed.
+    for bad_reqs in [
+        json!(["torch>=2.14.1"]),
+        json!([
+            "torch>=2.14.1",
+            r#"torchmetrics>=1.9; extra == "metrics""#,
+            "numpy>=2"
+        ]),
+        json!([r#"torchmetrics>=1.9; extra == "metrics""#, "torch>=2.14.1"]),
+        json!([
+            "torch<2.15,>=2.14.1",
+            r#"torchmetrics>=1.9; extra == "metrics""#
+        ]),
+    ] {
+        let mut changed = original.clone();
+        for row in changed["artifacts"].as_array_mut().unwrap() {
+            row["metadata"]["requires_dist"] = bad_reqs.clone();
+        }
+        check(
+            root,
+            &save(root, &changed),
+            Some("unexpected release metadata"),
+        );
+    }
+
+    // Disagreement between sdist and wheel metadata profiles or marker quoting must fail closed.
+    let mut mixed_profile = original.clone();
+    mixed_profile["artifacts"][0] = control(root)["artifacts"][0].clone();
+    check(root, &save(root, &mixed_profile), Some("disagreement"));
+
+    let mut mixed_quote = original.clone();
+    mixed_quote["artifacts"][1]["metadata"]["requires_dist"][1] =
+        json!("torchmetrics>=1.9; extra == 'metrics'");
+    check(root, &save(root, &mixed_quote), Some("disagreement"));
+
+    // Restoring the valid manifest recovers cleanly.
+    assert_eq!(save(root, &original), pin);
+    check(root, &pin, None);
+}
+
+#[test]
+fn py_typed_marker_absent_nonempty_and_unexpected_path_controls() {
+    let dir = Scratch::new();
+    let root = &dir.0;
+    let next = control_with_optional_metrics(root, r#"torchmetrics>=1.9; extra == "metrics""#);
+    let next_pin = save(root, &next);
+    let source = root.join("private-marker-typed");
+    write_source_dir(&source, Some(b""));
+    let clean = probe(root, &next_pin, Some(&source), None);
+
+    // Control 1 (py.typed absent):
+    // - On the legacy 0.9.0 profile (no provides_extra), absence is expected and accepted;
+    //   an unexpected py.typed in either archive or in --source-modules is rejected.
+    let legacy = control(root);
+    let legacy_source = root.join("private-marker-legacy");
+    write_source_dir(&legacy_source, None);
+    let legacy_pin = save(root, &legacy);
+    probe(root, &legacy_pin, Some(&legacy_source), None);
+    fs::write(legacy_source.join("py.typed"), b"").unwrap();
+    probe(
+        root,
+        &legacy_pin,
+        Some(&legacy_source),
+        Some("unexpected source module inventory"),
+    );
+    fs::remove_file(legacy_source.join("py.typed")).unwrap();
+    for (index, marker, expected_name) in [
+        (0, "src/torchzimtohrli/py.typed", SOURCE),
+        (1, "torchzimtohrli/py.typed", WHEEL),
+    ] {
+        let mut extra_marker = legacy.clone();
+        let files = extra_marker["artifacts"][index]["files"]
+            .as_array_mut()
+            .unwrap();
+        files.push(json!(marker));
+        files.sort_by(|a, b| a.as_str().unwrap().cmp(b.as_str().unwrap()));
+        check(
+            root,
+            &save(root, &extra_marker),
+            Some(&format!("{expected_name}: inventory mismatch")),
+        );
+    }
+
+    // - On the next-release profile (provides_extra: ["metrics"]), py.typed is required in both
+    //   archives and in --source-modules; absence in either archive, both archives, or source
+    //   is rejected.
+    let remove_marker = |manifest: &mut Value, index: usize, marker: &str| {
+        manifest["artifacts"][index]["files"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|v| v.as_str() != Some(marker));
+    };
+    let mut missing_both = next.clone();
+    remove_marker(&mut missing_both, 0, "src/torchzimtohrli/py.typed");
+    remove_marker(&mut missing_both, 1, "torchzimtohrli/py.typed");
+    check(
+        root,
+        &save(root, &missing_both),
+        Some(&format!("{SOURCE}: inventory mismatch")),
+    );
+
+    let mut wheel_only = next.clone();
+    remove_marker(&mut wheel_only, 0, "src/torchzimtohrli/py.typed");
+    check(
+        root,
+        &save(root, &wheel_only),
+        Some(&format!("{SOURCE}: inventory mismatch")),
+    );
+
+    let mut sdist_only = next.clone();
+    remove_marker(&mut sdist_only, 1, "torchzimtohrli/py.typed");
+    check(
+        root,
+        &save(root, &sdist_only),
+        Some(&format!("{WHEEL}: inventory mismatch")),
+    );
+
+    save(root, &next);
+    fs::remove_file(source.join("py.typed")).unwrap();
+    probe(
+        root,
+        &next_pin,
+        Some(&source),
+        Some("py.typed: missing or inaccessible file"),
+    );
+
+    // Control 2 (py.typed non-empty or non-regular):
+    // - A non-empty py.typed file in --source-modules must be rejected.
+    fs::write(source.join("py.typed"), b"partial\n").unwrap();
+    probe(
+        root,
+        &next_pin,
+        Some(&source),
+        Some("py.typed: expected a regular empty file"),
+    );
+    fs::write(source.join("py.typed"), b"private-marker").unwrap();
+    probe(
+        root,
+        &next_pin,
+        Some(&source),
+        Some("py.typed: expected a regular empty file"),
+    );
+    fs::remove_file(source.join("py.typed")).unwrap();
+
+    // - A directory or symlink at py.typed (even pointing to an empty file) must be rejected.
+    fs::create_dir(source.join("py.typed")).unwrap();
+    probe(
+        root,
+        &next_pin,
+        Some(&source),
+        Some("py.typed: expected a regular empty file"),
+    );
+    fs::remove_dir(source.join("py.typed")).unwrap();
+    #[cfg(unix)]
+    {
+        let empty_target = root.join("empty-target");
+        fs::write(&empty_target, b"").unwrap();
+        std::os::unix::fs::symlink(&empty_target, source.join("py.typed")).unwrap();
+        probe(
+            root,
+            &next_pin,
+            Some(&source),
+            Some("py.typed: expected a regular empty file"),
+        );
+        fs::remove_file(source.join("py.typed")).unwrap();
+    }
+    fs::write(source.join("py.typed"), b"").unwrap();
+
+    // - Declaring py.typed in module_sha256 (empty or non-empty SHA-256) must be rejected.
+    for payload in [b"".as_slice(), b"nonempty".as_slice()] {
+        let mut in_modules = next.clone();
+        for row in in_modules["artifacts"].as_array_mut().unwrap() {
+            row["module_sha256"]["py.typed"] = json!(hash(payload));
+        }
+        check(
+            root,
+            &save(root, &in_modules),
+            Some(&format!("{SOURCE}: invalid module digests")),
+        );
+    }
+
+    // - py.typed at any unexpected path in either archive must be rejected.
+    for (index, old, bad, expected_name) in [
+        (0, "src/torchzimtohrli/py.typed", "py.typed", SOURCE),
+        (0, "src/torchzimtohrli/py.typed", "src/py.typed", SOURCE),
+        (
+            0,
+            "src/torchzimtohrli/py.typed",
+            "src/torchzimtohrli/sub/py.typed",
+            SOURCE,
+        ),
+        (1, "torchzimtohrli/py.typed", "py.typed", WHEEL),
+        (
+            1,
+            "torchzimtohrli/py.typed",
+            "torchzimtohrli/sub/py.typed",
+            WHEEL,
+        ),
+    ] {
+        let mut wrong_path = next.clone();
+        remove_marker(&mut wrong_path, index, old);
+        let files = wrong_path["artifacts"][index]["files"]
+            .as_array_mut()
+            .unwrap();
+        files.push(json!(bad));
+        files.sort_by(|a, b| a.as_str().unwrap().cmp(b.as_str().unwrap()));
+        check(
+            root,
+            &save(root, &wrong_path),
+            Some(&format!("{expected_name}: inventory mismatch")),
+        );
+    }
+
+    // Restoring the valid manifest and empty marker recovers byte-for-byte.
+    assert_eq!(save(root, &next), next_pin);
+    assert_eq!(probe(root, &next_pin, Some(&source), None), clean);
 }
