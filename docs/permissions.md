@@ -91,8 +91,9 @@ uses the GitHub CLI to read the setting without changing it.
 A duplicate member can overwrite an earlier copy during extraction. After
 [checking candidate identity](candidate.md), we run the [archive reader](../scripts/check_permissions.rs)
 once per pinned wheel and sdist on a private Linux worker. We use a separate
-reviewed list for each destination in the format above. We give wheel paths
-from the ZIP root and sdist paths relative to `torchzimtohrli-0.9.0/`.
+reviewed list for each destination in the format above. We accept the
+`0.9.0` and `0.9.1` archive names, giving wheel paths from the ZIP root and
+sdist paths relative to `torchzimtohrli-0.9.0/` or `torchzimtohrli-0.9.1/`.
 We use the archive digest from the freeze and the inventory digest from
 the rights review.
 

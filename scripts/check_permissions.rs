@@ -12,7 +12,6 @@ use std::process::{Command, ExitCode, Stdio};
 use zip::{HasZipMetadata, ZipArchive};
 
 const UNREADABLE: &str = "unreadable archive or inventory";
-const PREFIX: &str = "torchzimtohrli-0.9.0/";
 type Result<T> = std::result::Result<T, &'static str>;
 
 fn pinned(path: &Path, pin: &OsStr) -> Result<Vec<u8>> {
@@ -550,8 +549,11 @@ fn check() -> Result<&'static str> {
     };
     let archive = Path::new(archive);
     let (destination, prefix) = match archive.file_name().and_then(OsStr::to_str) {
-        Some("torchzimtohrli-0.9.0-py3-none-any.whl") => ("wheel", ""),
-        Some("torchzimtohrli-0.9.0.tar.gz") => ("sdist", PREFIX),
+        Some(
+            "torchzimtohrli-0.9.0-py3-none-any.whl" | "torchzimtohrli-0.9.1-py3-none-any.whl",
+        ) => ("wheel", ""),
+        Some("torchzimtohrli-0.9.0.tar.gz") => ("sdist", "torchzimtohrli-0.9.0/"),
+        Some("torchzimtohrli-0.9.1.tar.gz") => ("sdist", "torchzimtohrli-0.9.1/"),
         _ => return Err("unexpected distribution name"),
     };
     let raw = pinned(archive, archive_pin)?;

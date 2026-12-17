@@ -211,7 +211,9 @@ fn absent_or_unbound_evidence_blocks_even_a_plausible_tie_failure() {
         ("/module", json!("checkout/torchzimtohrli/_alignment.py")),
         ("/device", json!("cuda")),
         ("/schema", json!("installed-tie-v0")),
-        ("/version", json!("0.9.1")),
+        ("/version", json!("0.9.2")),
+        ("/version", json!("0.0.0")),
+        ("/version", json!("0.9.1rc1")),
     ] {
         let mut bad = original.clone();
         *bad.pointer_mut(pointer).unwrap() = replacement;
@@ -294,4 +296,30 @@ fn installed_wheel_wrong_move_and_restoration() {
     assert_eq!(wrong["expected"], json!([2, 2]));
     assert_eq!(wrong["actual"], json!([2, 1]));
     assert_eq!(wrong["public_distance"], reports[0]["public_distance"]);
+}
+
+#[test]
+fn accepts_current_0_9_1_and_rejects_unlisted_versions() {
+    let mut original = observation();
+    original["version"] = json!("0.9.1");
+    let pass = check(&original, 0, "PASS");
+    assert_eq!(pass["scope"], "supplied-features");
+    assert_eq!(pass["rows"], 2);
+    assert_eq!(pass["waveform_consistent"], true);
+
+    let mut changed = axial_first();
+    changed["version"] = json!("0.9.1");
+    let fail = check(&changed, 1, "FAIL");
+    assert_eq!(fail["case"], "zero-features-3x128");
+    assert_eq!(fail["field"], "path");
+    assert_eq!(fail["index"], 2);
+    assert_eq!(fail["only_tie_change"], true);
+
+    assert_eq!(check(&original, 0, "PASS"), pass);
+
+    for bad_version in ["0.9.2", "0.0.0", "0.9.1rc1", ""] {
+        let mut rejected = original.clone();
+        rejected["version"] = json!(bad_version);
+        check(&rejected, 2, "BLOCKED");
+    }
 }

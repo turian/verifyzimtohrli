@@ -32,13 +32,23 @@ We keep timing runs on the agreed dedicated hardware free of competing jobs.
 A missing worker leaves its result unmeasured. We schedule publication only
 after both results, the rights review and owner approval of the exact hashes.
 
+When advancing the pair to a new version, we land the `verifyzimtohrli`
+version-compatibility update first so [`src/bin/tie.rs`](../src/bin/tie.rs) and
+[`src/bin/candidate.rs`](../src/bin/candidate.rs) accept both the prior pinned
+release and the target version. Only after that verifier commit merges do we
+update the `verifyzimtohrli` pin in
+[torchzimtohrli’s CI workflow](https://github.com/turian/torchzimtohrli/blob/main/.github/workflows/ci.yml)
+alongside the version bump in `torchzimtohrli`. This order keeps the pinned
+development archive check in `verifyzimtohrli` green while unblocking the
+`torchzimtohrli` release bump.
+
 ## Prepare
 
 We set the target version once and run the checks in the same shell.
 
 ```sh
 set -eu
-VERSION=0.9.0
+VERSION="${next_version:?target release version, e.g. 0.9.1}"
 TAG="v$VERSION"
 REF=$(git rev-parse HEAD)
 cargo run --locked --bin release -- --ref "$REF" --suite-only
@@ -52,6 +62,13 @@ before testing the candidate. We justify tolerances independently of the
 noncommercial material. If any source terms preclude the intended use,
 we report BLOCKED. Neither the 119-row license screen nor eight-second
 timing excerpts can replace the full study.
+
+For ODAQ staging we fetch the two 2024 cohorts from the verified Hugging Face
+dataset [`turian/ODAQ-Collection`](https://huggingface.co/datasets/turian/ODAQ-Collection/tree/64f2f2e7f8bc43a788d534a6c95a1372eacccf3b)
+at full 40-character commit `64f2f2e7f8bc43a788d534a6c95a1372eacccf3b` as the
+primary source (see [ODAQ source selection](odaq.md#select-the-input-source-in-native-references)).
+Direct Zenodo acquisition is strictly opt-in via `odaq_source=zenodo` and never
+runs automatically as a fallback on Hub failure.
 
 We run these checks from a clean merged checkout. Before tagging we match
 the version in the root Cargo package, its lock entry, the Lake package and
@@ -125,6 +142,12 @@ public artifacts.
 
 For timing we use the approved CCX53 and A100-SXM4 40 GB
 [dedicated profiles](https://github.com/turian/torch2fmodel/issues/244).
+We track the custom-CUDA verification matrix (architecture coverage across
+`sm_75..sm_120`, older-driver/newer-NVRTC H200 compatibility,
+`compute-sanitizer` checks and `2×L40S` multi-GPU runs) and independent GPU
+provenance checks in
+[torchzimtohrli#246](https://github.com/turian/torchzimtohrli/issues/246) and
+[verifyzimtohrli#274](https://github.com/turian/verifyzimtohrli/issues/274).
 
 ## Decide
 

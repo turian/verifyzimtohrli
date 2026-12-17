@@ -910,3 +910,164 @@ fn wheel_extra_fields_zip64_and_end_records() {
         .unwrap();
     run(&fake_sentinel, Some("invalid ZIP archive"));
 }
+
+#[test]
+fn accepts_0_9_1_distributions_and_rejects_unlisted_versions() {
+    let scratch = Scratch::new();
+    let license = include_bytes!("../LICENSE").as_slice();
+    let notice = include_bytes!("../THIRD_PARTY_NOTICES.md").as_slice();
+
+    let run = |path: &Path,
+               pin: &str,
+               inventory: &Path,
+               inventory_pin: &str,
+               expected: Result<&str, &str>| {
+        let output = Command::new(env!("CARGO_BIN_EXE_check_permissions"))
+            .arg(CHECKER)
+            .arg(path)
+            .arg(pin)
+            .arg(inventory)
+            .arg(inventory_pin)
+            .output()
+            .unwrap();
+        match expected {
+            Ok(destination) => {
+                assert!(
+                    output.status.success(),
+                    "{destination}: {output:?}: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                assert_eq!(
+                    output.stdout,
+                    format!("Matched private {destination} inventory\n").as_bytes()
+                );
+            }
+            Err(reason) => {
+                assert_eq!(output.status.code(), Some(2), "{reason}: {output:?}");
+                assert_eq!(
+                    output.stderr,
+                    format!("BLOCKED {reason}\n").as_bytes(),
+                    "{reason}: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                assert!(output.stdout.is_empty());
+            }
+        }
+    };
+
+    // Positive 0.9.1 wheel and negative 0.9.2 wheel control.
+    let wheel_prefix = "torchzimtohrli-0.9.1.dist-info/licenses/";
+    let wheel_inventory = scratch.0.join("wheel-inventory.json");
+    let mut wheel_list: Value =
+        serde_json::from_str(include_str!("../rights/notices.json")).unwrap();
+    wheel_list["destination"] = json!("wheel");
+    for file in wheel_list["files"].as_array_mut().unwrap() {
+        file["path"] = json!(format!("{wheel_prefix}{}", file["path"].as_str().unwrap()));
+    }
+    let wheel_reviewed = serde_json::to_vec(&wheel_list).unwrap();
+    let wheel_inv_pin = format!("{:x}", Sha256::digest(&wheel_reviewed));
+    fs::write(&wheel_inventory, &wheel_reviewed).unwrap();
+
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default();
+    zip.add_directory(wheel_prefix, options).unwrap();
+    for (name, data) in [("LICENSE", license), ("THIRD_PARTY_NOTICES.md", notice)] {
+        zip.start_file(format!("{wheel_prefix}{name}"), options)
+            .unwrap();
+        zip.write_all(data).unwrap();
+    }
+    let wheel_bytes = zip.finish().unwrap().into_inner();
+    let wheel_pin = format!("{:x}", Sha256::digest(&wheel_bytes));
+    let wheel_091 = scratch.0.join("torchzimtohrli-0.9.1-py3-none-any.whl");
+    fs::write(&wheel_091, &wheel_bytes).unwrap();
+    run(
+        &wheel_091,
+        &wheel_pin,
+        &wheel_inventory,
+        &wheel_inv_pin,
+        Ok("wheel"),
+    );
+
+    let wheel_092 = scratch.0.join("torchzimtohrli-0.9.2-py3-none-any.whl");
+    fs::write(&wheel_092, &wheel_bytes).unwrap();
+    run(
+        &wheel_092,
+        &wheel_pin,
+        &wheel_inventory,
+        &wheel_inv_pin,
+        Err("unexpected distribution name"),
+    );
+
+    // Positive 0.9.1 sdist, mismatched 0.9.0 prefix inside 0.9.1 sdist, and negative 0.9.2 sdist.
+    let sdist_inventory = scratch.0.join("sdist-inventory.json");
+    let mut sdist_list: Value =
+        serde_json::from_str(include_str!("../rights/notices.json")).unwrap();
+    sdist_list["destination"] = json!("sdist");
+    let sdist_reviewed = serde_json::to_vec(&sdist_list).unwrap();
+    let sdist_inv_pin = format!("{:x}", Sha256::digest(&sdist_reviewed));
+    fs::write(&sdist_inventory, &sdist_reviewed).unwrap();
+
+    let build_sdist = |prefix: &str| -> Vec<u8> {
+        let mut tar = tar::Builder::new(Vec::new());
+        let mut dir = tar::Header::new_gnu();
+        dir.set_entry_type(tar::EntryType::Directory);
+        dir.set_path(prefix).unwrap();
+        dir.set_size(0);
+        dir.set_cksum();
+        tar.append(&dir, b"".as_slice()).unwrap();
+        for (name, data) in [("LICENSE", license), ("THIRD_PARTY_NOTICES.md", notice)] {
+            let mut header = tar::Header::new_gnu();
+            header.set_path(format!("{prefix}{name}")).unwrap();
+            header.set_size(data.len() as u64);
+            header.set_cksum();
+            tar.append(&header, data).unwrap();
+        }
+        let tar_bytes = tar.into_inner().unwrap();
+        let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+        gz.write_all(&tar_bytes).unwrap();
+        gz.finish().unwrap()
+    };
+
+    let sdist_bytes = build_sdist("torchzimtohrli-0.9.1/");
+    let sdist_pin = format!("{:x}", Sha256::digest(&sdist_bytes));
+    let sdist_091 = scratch.0.join("torchzimtohrli-0.9.1.tar.gz");
+    fs::write(&sdist_091, &sdist_bytes).unwrap();
+    run(
+        &sdist_091,
+        &sdist_pin,
+        &sdist_inventory,
+        &sdist_inv_pin,
+        Ok("sdist"),
+    );
+
+    let wrong_prefix_bytes = build_sdist("torchzimtohrli-0.9.0/");
+    let wrong_prefix_pin = format!("{:x}", Sha256::digest(&wrong_prefix_bytes));
+    fs::write(&sdist_091, &wrong_prefix_bytes).unwrap();
+    run(
+        &sdist_091,
+        &wrong_prefix_pin,
+        &sdist_inventory,
+        &sdist_inv_pin,
+        Err("unexpected directory"),
+    );
+
+    let sdist_092 = scratch.0.join("torchzimtohrli-0.9.2.tar.gz");
+    fs::write(&sdist_092, &sdist_bytes).unwrap();
+    run(
+        &sdist_092,
+        &sdist_pin,
+        &sdist_inventory,
+        &sdist_inv_pin,
+        Err("unexpected distribution name"),
+    );
+
+    // Restore valid 0.9.1 sdist and confirm recovery.
+    fs::write(&sdist_091, &sdist_bytes).unwrap();
+    run(
+        &sdist_091,
+        &sdist_pin,
+        &sdist_inventory,
+        &sdist_inv_pin,
+        Ok("sdist"),
+    );
+}

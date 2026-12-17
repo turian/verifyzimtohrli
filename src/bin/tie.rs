@@ -7,6 +7,8 @@ use sha2::{Digest, Sha256};
 use std::{env, fs, process::ExitCode};
 use verifyzimtohrli::alignment::{Position, align, nsim};
 
+const ACCEPTED_VERSIONS: [&str; 2] = ["0.9.0", env!("CARGO_PKG_VERSION")];
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Observation {
@@ -125,7 +127,7 @@ fn run() -> Result<(ExitCode, Value), &'static str> {
         return Err("expected named observation fields");
     }
     if obs.schema != "installed-tie-v1"
-        || obs.version != "0.9.0"
+        || !ACCEPTED_VERSIONS.contains(&obs.version.as_str())
         || obs.device != "cpu"
         || obs.python.trim().is_empty()
         || obs.torch.trim().is_empty()

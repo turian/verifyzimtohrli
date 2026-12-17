@@ -92,6 +92,17 @@ fn check(dir: &Path, pin: &str, failure: Option<&str>) {
 }
 
 fn probe(dir: &Path, pin: &str, source: Option<&Path>, failure: Option<&str>) -> Vec<u8> {
+    probe_versioned(dir, pin, source, SOURCE, WHEEL, failure)
+}
+
+fn probe_versioned(
+    dir: &Path,
+    pin: &str,
+    source: Option<&Path>,
+    sdist_name: &str,
+    wheel_name: &str,
+    failure: Option<&str>,
+) -> Vec<u8> {
     let mut command = Command::new(env!("CARGO_BIN_EXE_candidate"));
     if let Some(path) = source {
         command.arg("--source-modules").arg(path);
@@ -101,8 +112,8 @@ fn probe(dir: &Path, pin: &str, source: Option<&Path>, failure: Option<&str>) ->
         .arg(pin)
         .arg(COMMIT)
         .arg(hash(b"lock"))
-        .arg(hash(SOURCE.as_bytes()))
-        .arg(hash(WHEEL.as_bytes()))
+        .arg(hash(sdist_name.as_bytes()))
+        .arg(hash(wheel_name.as_bytes()))
         .output()
         .unwrap();
     for stream in [&out.stdout, &out.stderr] {
@@ -133,8 +144,8 @@ fn probe(dir: &Path, pin: &str, source: Option<&Path>, failure: Option<&str>) ->
         assert!(out.status.success(), "{report}");
         assert_eq!(report["identity"], "MATCH");
         assert_eq!(report["manifest_sha256"], pin);
-        assert_eq!(report["wheel_sha256"], hash(WHEEL.as_bytes()));
-        assert_eq!(report["sdist_sha256"], hash(SOURCE.as_bytes()));
+        assert_eq!(report["wheel_sha256"], hash(wheel_name.as_bytes()));
+        assert_eq!(report["sdist_sha256"], hash(sdist_name.as_bytes()));
         if source.is_some() {
             assert_eq!(report["source_modules_checked"], 11);
         } else {
@@ -735,4 +746,184 @@ fn py_typed_marker_absent_nonempty_and_unexpected_path_controls() {
     // Restoring the valid manifest and empty marker recovers byte-for-byte.
     assert_eq!(save(root, &next), next_pin);
     assert_eq!(probe(root, &next_pin, Some(&source), None), clean);
+}
+
+fn control_version(dir: &Path, version: &str, metrics_req: &str) -> Value {
+    let sdist = format!("torchzimtohrli-{version}.tar.gz");
+    let wheel = format!("torchzimtohrli-{version}-py3-none-any.whl");
+    let dist_info = format!("torchzimtohrli-{version}.dist-info");
+    let mut hashes = json!({});
+    for module in MODULES {
+        hashes[format!("{module}.py")] = json!(hash(module.as_bytes()));
+    }
+    let mut rows = vec![];
+    for (is_wheel, name) in [(false, sdist.as_str()), (true, wheel.as_str())] {
+        fs::write(dir.join(name), name).unwrap();
+        let (prefix, other) = if !is_wheel {
+            (
+                "src/torchzimtohrli",
+                vec![
+                    "PKG-INFO".to_owned(),
+                    "README.md".to_owned(),
+                    "LICENSE".to_owned(),
+                    "THIRD_PARTY_NOTICES.md".to_owned(),
+                    "pyproject.toml".to_owned(),
+                    "pyproject.toml.orig".to_owned(),
+                ],
+            )
+        } else {
+            (
+                "torchzimtohrli",
+                vec![
+                    format!("{dist_info}/METADATA"),
+                    format!("{dist_info}/RECORD"),
+                    format!("{dist_info}/WHEEL"),
+                    format!("{dist_info}/licenses/LICENSE"),
+                    format!("{dist_info}/licenses/THIRD_PARTY_NOTICES.md"),
+                ],
+            )
+        };
+        let mut files = MODULES.map(|m| format!("{prefix}/{m}.py")).to_vec();
+        files.push(format!("{prefix}/py.typed"));
+        files.extend(other);
+        files.sort();
+        rows.push(json!({
+            "filename": name, "files": files, "sha256": hash(name.as_bytes()),
+            "module_sha256": hashes, "installed_tests": {"test_api": 1, "test_metric": 2, "test_wav": 3},
+            "metadata": {
+                "name": "torchzimtohrli", "version": version, "license": "Apache-2.0",
+                "provides_extra": ["metrics"],
+                "licenses_sha256": {"LICENSE": hash(b"license"), "THIRD_PARTY_NOTICES.md": hash(b"notice")},
+                "requires_python": ">=3.12,<3.16", "requires_dist": ["torch>=2.14.1", metrics_req]
+            }
+        }));
+    }
+    json!({
+        "schema": "torchzimtohrli-distributions-v1", "commit": COMMIT, "uv_lock_sha256": hash(b"lock"),
+        "build": {"python": "3.13.18", "system": "Linux", "machine": "x86_64",
+            "packages": {"torch": "2.14.1+cpu", "torchmetrics": "1.9.0", "uv-build": "0.13.8"}},
+        "artifacts": rows
+    })
+}
+
+#[test]
+fn accept_0_9_1_optional_metrics_and_reject_legacy_or_mixed_versions() {
+    let dir = Scratch::new();
+    let root = &dir.0;
+    let sdist_091 = "torchzimtohrli-0.9.1.tar.gz";
+    let wheel_091 = "torchzimtohrli-0.9.1-py3-none-any.whl";
+    let source = root.join("private-marker-091");
+    write_source_dir(&source, Some(b""));
+
+    for req in [
+        r#"torchmetrics>=1.9; extra == "metrics""#,
+        "torchmetrics>=1.9; extra == 'metrics'",
+        r#"torchmetrics>=1.9 ; extra == "metrics""#,
+        "torchmetrics>=1.9 ; extra == 'metrics'",
+    ] {
+        let manifest = control_version(root, "0.9.1", req);
+        let pin = save(root, &manifest);
+        probe_versioned(root, &pin, None, sdist_091, wheel_091, None);
+        probe_versioned(root, &pin, Some(&source), sdist_091, wheel_091, None);
+    }
+
+    let original = control_version(root, "0.9.1", r#"torchmetrics>=1.9; extra == "metrics""#);
+    let pin = save(root, &original);
+    let expected = probe_versioned(root, &pin, Some(&source), sdist_091, wheel_091, None);
+
+    // 0.9.1 must reject the legacy profile (omitting provides_extra and py.typed).
+    let mut legacy_091 = original.clone();
+    for (index, marker) in [
+        (0, "src/torchzimtohrli/py.typed"),
+        (1, "torchzimtohrli/py.typed"),
+    ] {
+        let row = &mut legacy_091["artifacts"][index];
+        row["metadata"]
+            .as_object_mut()
+            .unwrap()
+            .remove("provides_extra")
+            .unwrap();
+        row["metadata"]["requires_dist"][1] = json!("torchmetrics>=1.9");
+        row["files"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|v| v.as_str() != Some(marker));
+    }
+    probe_versioned(
+        root,
+        &save(root, &legacy_091),
+        None,
+        sdist_091,
+        wheel_091,
+        Some("unexpected release metadata"),
+    );
+
+    // 0.9.1 must reject missing py.typed in either archive or non-empty py.typed in source.
+    let mut missing_typed = original.clone();
+    missing_typed["artifacts"][1]["files"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|v| v.as_str() != Some("torchzimtohrli/py.typed"));
+    probe_versioned(
+        root,
+        &save(root, &missing_typed),
+        None,
+        sdist_091,
+        wheel_091,
+        Some("torchzimtohrli-0.9.1-py3-none-any.whl: inventory mismatch"),
+    );
+    save(root, &original);
+    fs::write(source.join("py.typed"), b"private-marker").unwrap();
+    probe_versioned(
+        root,
+        &pin,
+        Some(&source),
+        sdist_091,
+        wheel_091,
+        Some("py.typed: expected a regular empty file"),
+    );
+    fs::write(source.join("py.typed"), b"").unwrap();
+
+    // Mixed 0.9.1 / 0.9.0 archives, metadata version mismatches, and unlisted 0.9.2 must block.
+    let legacy_090 = control(root);
+    let mut mixed_wheel = original.clone();
+    mixed_wheel["artifacts"][1] = legacy_090["artifacts"][1].clone();
+    probe_versioned(
+        root,
+        &save(root, &mixed_wheel),
+        None,
+        sdist_091,
+        WHEEL,
+        Some("torchzimtohrli-0.9.1-py3-none-any.whl: unexpected archive name or order"),
+    );
+
+    let mut wrong_meta_version = original.clone();
+    for row in wrong_meta_version["artifacts"].as_array_mut().unwrap() {
+        row["metadata"]["version"] = json!("0.9.0");
+    }
+    probe_versioned(
+        root,
+        &save(root, &wrong_meta_version),
+        None,
+        sdist_091,
+        wheel_091,
+        Some("torchzimtohrli-0.9.1.tar.gz: unexpected release metadata"),
+    );
+
+    let unlisted_092 = control_version(root, "0.9.2", r#"torchmetrics>=1.9; extra == "metrics""#);
+    probe_versioned(
+        root,
+        &save(root, &unlisted_092),
+        None,
+        "torchzimtohrli-0.9.2.tar.gz",
+        "torchzimtohrli-0.9.2-py3-none-any.whl",
+        Some("unexpected archive name or order"),
+    );
+
+    // Restoring the valid 0.9.1 manifest recovers byte-for-byte.
+    assert_eq!(save(root, &original), pin);
+    assert_eq!(
+        probe_versioned(root, &pin, Some(&source), sdist_091, wheel_091, None),
+        expected
+    );
 }
