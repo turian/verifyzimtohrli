@@ -380,12 +380,12 @@ fn rename_public_declaration(source: &str) -> Result<String> {
     let renamed = replace_once(
         source,
         "theorem mutual_zero_substitution ",
-        "theorem mutual_zero_substitution_removed ",
+        "theorem renamed_zero_substitution ",
     )?;
     replace_once(
         &renamed,
         "#print axioms mutual_zero_substitution\n",
-        "#print axioms mutual_zero_substitution_removed\n",
+        "#print axioms renamed_zero_substitution\n",
     )
 }
 
@@ -446,9 +446,9 @@ fn require_broken_import_rejection(output: &Output, token: &str) -> Result<Strin
     let witness = combined
         .lines()
         .map(str::trim)
-        .find(|line| line.contains(token))
+        .find(|line| line.starts_with("error:") && line.contains(token))
         .ok_or_else(|| {
-            format!("broken import failure did not mention {token:?}:\n{combined}")
+            format!("broken import failure did not report an error mentioning {token:?}:\n{combined}")
         })?;
     Ok(witness.to_owned())
 }
@@ -1134,12 +1134,11 @@ mod tests {
     fn rename_public_declaration_mutation_is_exact() {
         let original = include_str!("../VerifyZimtohrli.lean");
         let mutated = rename_public_declaration(original).unwrap();
-        assert!(mutated.contains("theorem mutual_zero_substitution_removed "));
-        assert!(mutated.contains("#print axioms mutual_zero_substitution_removed\n"));
-        assert!(!mutated.contains("theorem mutual_zero_substitution "));
-        assert!(!mutated.contains("#print axioms mutual_zero_substitution\n"));
+        assert!(mutated.contains("theorem renamed_zero_substitution "));
+        assert!(mutated.contains("#print axioms renamed_zero_substitution\n"));
+        assert!(!mutated.contains("mutual_zero_substitution"));
         assert_eq!(
-            mutated.replace("mutual_zero_substitution_removed", "mutual_zero_substitution"),
+            mutated.replace("renamed_zero_substitution", "mutual_zero_substitution"),
             original
         );
         assert!(rename_public_declaration(&original.repeat(2)).is_err());
@@ -1221,6 +1220,17 @@ mod tests {
         };
         assert!(
             require_broken_import_rejection(&passed_unexpectedly, "missing_public_declaration")
+                .is_err()
+        );
+
+        let info_only_failure = Output {
+            status: ExitStatus::from_raw(1 << 8),
+            stdout: b"info: VerifyZimtohrli.lean:38:0: 'VerifyZimtohrli.missing_public_declaration' does not depend on any axioms\nerror: unrelated failure\n"
+                .to_vec(),
+            stderr: Vec::new(),
+        };
+        assert!(
+            require_broken_import_rejection(&info_only_failure, "missing_public_declaration")
                 .is_err()
         );
 
