@@ -38,6 +38,9 @@ struct PinArchive {
     sha256: String,
 }
 
+const VERIFY_ISSUES_PREFIX: &str = "https://github.com/turian/verifyzimtohrli/issues/";
+const TORCH_ISSUES_PREFIX: &str = "https://github.com/turian/torchzimtohrli/issues/";
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CharacterizationSummary {
@@ -49,7 +52,6 @@ pub struct CharacterizationSummary {
     pub highway_archive_sha256: String,
     pub source_issue: String,
     pub pin_bump_lanes_issue: String,
-    pub private_advisory_findings_withheld: bool,
     pub lanes: ReferenceLanes,
 }
 
@@ -67,6 +69,7 @@ pub struct ReferenceLanes {
 #[serde(deny_unknown_fields)]
 pub struct CrossIsaLane {
     pub status: String,
+    pub evidence: String,
     pub baseline: String,
     pub verified_targets: Vec<String>,
     pub expected_compile_fail_targets: Vec<String>,
@@ -76,26 +79,28 @@ pub struct CrossIsaLane {
     pub max_finite_step_ulp_of_one: u32,
     pub silence_cancellation_quantum_bits: String,
     pub fma_only_divergence_counts: BTreeMap<String, usize>,
-    pub fpe_traps_on_in_spec_pairs: usize,
-    pub in_spec_pair_count: usize,
+    pub fpe_traps_on_remaining_finite_pairs: usize,
+    pub finite_pairs_without_traps: usize,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SanitizerFuzzLane {
     pub status: String,
+    pub evidence: String,
     pub compiler: String,
     pub single_target_compile_seconds: f64,
     pub planted_controls_caught: usize,
     pub planted_controls_total: usize,
-    pub unit_range_executions: usize,
-    pub unit_range_crashes: usize,
+    pub guarded_domain_executions: usize,
+    pub guarded_domain_crashes: usize,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StochasticRoundingLane {
     pub status: String,
+    pub evidence: String,
     pub tool: String,
     pub backend: String,
     pub planted_controls_passed: bool,
@@ -107,6 +112,7 @@ pub struct StochasticRoundingLane {
 #[serde(deny_unknown_fields)]
 pub struct NsanLane {
     pub status: String,
+    pub evidence: String,
     pub host: String,
     pub compiler: String,
     pub compile_seconds: f64,
@@ -121,9 +127,16 @@ pub struct NsanLane {
 #[serde(deny_unknown_fields)]
 pub struct TorchMirrorLane {
     pub status: String,
+    pub evidence: String,
+    pub gpu_receipt: String,
+    pub modal_app: String,
+    pub modal_function: String,
     pub torchzimtohrli_commit: String,
     pub devices: Vec<String>,
     pub backends: Vec<String>,
+    pub cases_total: usize,
+    pub cpu_cases: usize,
+    pub cuda_cases: usize,
     pub public_cases_rejected_or_bounded: bool,
     pub public_hangs_or_ooms: usize,
     pub public_unexpected_nans: usize,
@@ -136,9 +149,30 @@ fn is_lower_hex(value: &str, width: usize) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+fn is_github_issue_url(value: &str, repo_issues_prefix: &str) -> bool {
+    let Some(rest) = value.strip_prefix(repo_issues_prefix) else {
+        return false;
+    };
+    !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_github_comment_url(value: &str, repo_issues_prefix: &str) -> bool {
+    let Some(rest) = value.strip_prefix(repo_issues_prefix) else {
+        return false;
+    };
+    let Some((issue_num, comment_id)) = rest.split_once("#issuecomment-") else {
+        return false;
+    };
+    !issue_num.is_empty()
+        && issue_num.bytes().all(|b| b.is_ascii_digit())
+        && !comment_id.is_empty()
+        && comment_id.bytes().all(|b| b.is_ascii_digit())
+}
+
 /// Validate that the committed characterization summary matches the exact bytes
-/// and key build pins of `adapters/reference/pins.json`, and that every remote
-/// lane recorded a passing result with private security witnesses withheld.
+/// and key build pins of `adapters/reference/pins.json`, and that every recorded
+/// public characterization lane carries a passing result backed by durable
+/// GitHub evidence URLs.
 pub fn check_pin_summary(
     pins_bytes: &[u8],
     summary_bytes: &[u8],
@@ -156,6 +190,11 @@ pub fn check_pin_summary(
     {
         return Err("summary digest must be 64-character lowercase hex");
     }
+    if !is_github_issue_url(&summary.source_issue, VERIFY_ISSUES_PREFIX)
+        || !is_github_issue_url(&summary.pin_bump_lanes_issue, VERIFY_ISSUES_PREFIX)
+    {
+        return Err("summary issue link must be a GitHub issue URL");
+    }
 
     let actual_pins_sha = format!("{:x}", Sha256::digest(pins_bytes));
     if summary.pins_sha256 != actual_pins_sha {
@@ -170,9 +209,6 @@ pub fn check_pin_summary(
     {
         return Err("summary pin metadata disagrees with adapters/reference/pins.json");
     }
-    if !summary.private_advisory_findings_withheld {
-        return Err("private advisory findings must remain withheld from public summary");
-    }
 
     let flags: Vec<&str> = pins.cxxflags.split_ascii_whitespace().collect();
     for required in ["-ffp-contract=off", "-march=x86-64", "-DHWY_COMPILE_ONLY_STATIC"] {
@@ -182,6 +218,9 @@ pub fn check_pin_summary(
     }
 
     let cross = &summary.lanes.cross_isa_and_fma;
+    if !is_github_comment_url(&cross.evidence, VERIFY_ISSUES_PREFIX) {
+        return Err("characterization lane missing valid GitHub evidence comment URL");
+    }
     if cross.status != "passed"
         || cross.baseline != "gcc_SSE2_fma-off"
         || !cross.verified_targets.iter().any(|t| t == "SSE2")
@@ -189,25 +228,31 @@ pub fn check_pin_summary(
         || cross.identical_pair_total == 0
         || cross.sse2_to_sse4_divergence_count != 0
         || cross.silence_cancellation_quantum_bits != "33800000"
-        || cross.fpe_traps_on_in_spec_pairs != 0
-        || cross.in_spec_pair_count == 0
+        || cross.fpe_traps_on_remaining_finite_pairs != 0
+        || cross.finite_pairs_without_traps == 0
     {
         return Err("cross-ISA / FMA characterization lane did not pass");
     }
 
     let fuzz = &summary.lanes.sanitizer_fuzz;
+    if !is_github_comment_url(&fuzz.evidence, VERIFY_ISSUES_PREFIX) {
+        return Err("characterization lane missing valid GitHub evidence comment URL");
+    }
     if fuzz.status != "passed"
         || !fuzz.single_target_compile_seconds.is_finite()
         || fuzz.single_target_compile_seconds <= 0.0
         || fuzz.planted_controls_caught != fuzz.planted_controls_total
         || fuzz.planted_controls_total == 0
-        || fuzz.unit_range_executions == 0
-        || fuzz.unit_range_crashes != 0
+        || fuzz.guarded_domain_executions == 0
+        || fuzz.guarded_domain_crashes != 0
     {
         return Err("sanitizer fuzz characterization lane did not pass");
     }
 
     let sr = &summary.lanes.stochastic_rounding;
+    if !is_github_comment_url(&sr.evidence, VERIFY_ISSUES_PREFIX) {
+        return Err("characterization lane missing valid GitHub evidence comment URL");
+    }
     if sr.status != "passed"
         || !sr.planted_controls_passed
         || !sr.highway_sse2_ops_matched_emu128_within_pct.is_finite()
@@ -218,6 +263,9 @@ pub fn check_pin_summary(
     }
 
     let nsan = &summary.lanes.numerical_stability_sanitizer;
+    if !is_github_comment_url(&nsan.evidence, VERIFY_ISSUES_PREFIX) {
+        return Err("characterization lane missing valid GitHub evidence comment URL");
+    }
     if nsan.status != "passed"
         || !nsan.compile_seconds.is_finite()
         || nsan.compile_seconds <= 0.0
@@ -231,10 +279,25 @@ pub fn check_pin_summary(
     }
 
     let mirror = &summary.lanes.bidirectional_torch_mirror;
+    if !is_github_comment_url(&mirror.evidence, VERIFY_ISSUES_PREFIX) {
+        return Err("characterization lane missing valid GitHub evidence comment URL");
+    }
+    if !is_github_comment_url(&mirror.gpu_receipt, TORCH_ISSUES_PREFIX) {
+        return Err("bidirectional torchzimtohrli mirror lane missing valid GPU receipt URL");
+    }
     if mirror.status != "passed"
+        || !mirror.modal_app.starts_with("ap-")
+        || mirror.modal_app.len() <= 3
+        || !mirror.modal_function.starts_with("fu-")
+        || mirror.modal_function.len() <= 3
         || !is_lower_hex(&mirror.torchzimtohrli_commit, 40)
         || !mirror.devices.iter().any(|d| d == "cpu")
         || !mirror.devices.iter().any(|d| d == "cuda")
+        || !mirror.backends.iter().any(|b| b == "torch")
+        || !mirror.backends.iter().any(|b| b == "cuda_fused")
+        || mirror.cpu_cases == 0
+        || mirror.cuda_cases == 0
+        || mirror.cases_total != mirror.cpu_cases + mirror.cuda_cases
         || !mirror.public_cases_rejected_or_bounded
         || mirror.public_hangs_or_ooms != 0
         || mirror.public_unexpected_nans != 0

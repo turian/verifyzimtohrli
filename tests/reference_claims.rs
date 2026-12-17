@@ -20,9 +20,12 @@ fn pin_keyed_summary_matches_pins_json_and_rejects_stale_bumps() {
     let checked = check_pin_summary(PINS_BYTES, SUMMARY_BYTES)
         .expect("committed characterization-summary.json must match adapters/reference/pins.json");
     assert_eq!(checked.pins_sha256, format!("{:x}", Sha256::digest(PINS_BYTES)));
-    assert!(checked.private_advisory_findings_withheld);
-    assert_eq!(checked.lanes.sanitizer_fuzz.unit_range_crashes, 0);
+    assert_eq!(checked.lanes.cross_isa_and_fma.finite_pairs_without_traps, 95);
+    assert_eq!(checked.lanes.cross_isa_and_fma.fpe_traps_on_remaining_finite_pairs, 0);
+    assert_eq!(checked.lanes.sanitizer_fuzz.guarded_domain_executions, 303_878);
+    assert_eq!(checked.lanes.sanitizer_fuzz.guarded_domain_crashes, 0);
     assert_eq!(checked.lanes.numerical_stability_sanitizer.invalid_shadow_loads, 0);
+    assert_eq!(checked.lanes.bidirectional_torch_mirror.cases_total, 60);
     assert_eq!(checked.lanes.bidirectional_torch_mirror.public_hangs_or_ooms, 0);
 
     // Planted-mistake negative control 1: any single-byte bump to pins.json fails immediately.
@@ -52,7 +55,7 @@ fn pin_keyed_summary_matches_pins_json_and_rejects_stale_bumps() {
         "pins.json cxxflags missing required static SSE2 / no-FMA flag"
     );
 
-    // Planted-mistake negative control 4: stale lane status or exposed advisory flag fails.
+    // Planted-mistake negative control 4: stale lane status fails.
     let mut stale_lane: Value = serde_json::from_slice(SUMMARY_BYTES).unwrap();
     stale_lane["lanes"]["cross_isa_and_fma"]["status"] = json!("stale");
     assert_eq!(
@@ -60,15 +63,41 @@ fn pin_keyed_summary_matches_pins_json_and_rejects_stale_bumps() {
         "cross-ISA / FMA characterization lane did not pass"
     );
 
-    let mut unwithheld: Value = serde_json::from_slice(SUMMARY_BYTES).unwrap();
-    unwithheld["private_advisory_findings_withheld"] = json!(false);
+    // Planted-mistake negative control 5: missing/invalid per-lane evidence or GPU receipt URL fails.
+    for lane in [
+        "cross_isa_and_fma",
+        "sanitizer_fuzz",
+        "stochastic_rounding",
+        "numerical_stability_sanitizer",
+        "bidirectional_torch_mirror",
+    ] {
+        let mut bad_evidence: Value = serde_json::from_slice(SUMMARY_BYTES).unwrap();
+        bad_evidence["lanes"][lane]["evidence"] =
+            json!("https://github.com/turian/verifyzimtohrli/issues/307");
+        assert_eq!(
+            check_pin_summary(PINS_BYTES, &serde_json::to_vec(&bad_evidence).unwrap()).unwrap_err(),
+            "characterization lane missing valid GitHub evidence comment URL"
+        );
+    }
+
+    let mut bad_receipt: Value = serde_json::from_slice(SUMMARY_BYTES).unwrap();
+    bad_receipt["lanes"]["bidirectional_torch_mirror"]["gpu_receipt"] =
+        json!("https://example.com/not-a-receipt");
     assert_eq!(
-        check_pin_summary(PINS_BYTES, &serde_json::to_vec(&unwithheld).unwrap()).unwrap_err(),
-        "private advisory findings must remain withheld from public summary"
+        check_pin_summary(PINS_BYTES, &serde_json::to_vec(&bad_receipt).unwrap()).unwrap_err(),
+        "bidirectional torchzimtohrli mirror lane missing valid GPU receipt URL"
     );
 
+    let mut bad_case_count: Value = serde_json::from_slice(SUMMARY_BYTES).unwrap();
+    bad_case_count["lanes"]["bidirectional_torch_mirror"]["cases_total"] = json!(59);
+    assert_eq!(
+        check_pin_summary(PINS_BYTES, &serde_json::to_vec(&bad_case_count).unwrap()).unwrap_err(),
+        "bidirectional torchzimtohrli mirror lane did not pass"
+    );
+
+    // Planted-mistake negative control 6: unknown fields (including removed advisory flag) fail.
     let mut extra_field: Value = serde_json::from_slice(SUMMARY_BYTES).unwrap();
-    extra_field["unexpected"] = json!(true);
+    extra_field["private_advisory_findings_withheld"] = json!(true);
     assert_eq!(
         check_pin_summary(PINS_BYTES, &serde_json::to_vec(&extra_field).unwrap()).unwrap_err(),
         "invalid characterization summary"

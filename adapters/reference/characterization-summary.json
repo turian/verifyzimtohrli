@@ -7,10 +7,10 @@
   "highway_archive_sha256": "609c611e6445bb7bf80a6c426a771ecb34b91fbc9cc207b21f81df31af93cc56",
   "source_issue": "https://github.com/turian/verifyzimtohrli/issues/307",
   "pin_bump_lanes_issue": "https://github.com/turian/verifyzimtohrli/issues/321",
-  "private_advisory_findings_withheld": true,
   "lanes": {
     "cross_isa_and_fma": {
       "status": "passed",
+      "evidence": "https://github.com/turian/verifyzimtohrli/issues/307#issuecomment-7803858077",
       "baseline": "gcc_SSE2_fma-off",
       "verified_targets": ["EMU128", "SSE2", "SSSE3", "SSE4", "AVX2", "AVX3"],
       "expected_compile_fail_targets": ["HWY_COMPILE_ONLY_SCALAR", "gcc_HWY_COMPILE_ONLY_EMU128"],
@@ -26,20 +26,22 @@
         "AVX2": 3,
         "AVX3": 5
       },
-      "fpe_traps_on_in_spec_pairs": 0,
-      "in_spec_pair_count": 95
+      "fpe_traps_on_remaining_finite_pairs": 0,
+      "finite_pairs_without_traps": 95
     },
     "sanitizer_fuzz": {
       "status": "passed",
+      "evidence": "https://github.com/turian/verifyzimtohrli/issues/307#issuecomment-7803194273",
       "compiler": "Ubuntu clang 18.1.3",
       "single_target_compile_seconds": 5.144,
       "planted_controls_caught": 3,
       "planted_controls_total": 3,
-      "unit_range_executions": 303878,
-      "unit_range_crashes": 0
+      "guarded_domain_executions": 303878,
+      "guarded_domain_crashes": 0
     },
     "stochastic_rounding": {
       "status": "passed",
+      "evidence": "https://github.com/turian/verifyzimtohrli/issues/307#issuecomment-7803321600",
       "tool": "verificarlo/verificarlo:v2.7.0",
       "backend": "PRISM SR dynamic",
       "planted_controls_passed": true,
@@ -48,6 +50,7 @@
     },
     "numerical_stability_sanitizer": {
       "status": "passed",
+      "evidence": "https://github.com/turian/verifyzimtohrli/issues/307#issuecomment-7815940171",
       "host": "ubuntu-24.04 native Linux x86_64",
       "compiler": "Ubuntu clang 20.1.2",
       "compile_seconds": 3.71,
@@ -59,9 +62,16 @@
     },
     "bidirectional_torch_mirror": {
       "status": "passed",
+      "evidence": "https://github.com/turian/verifyzimtohrli/issues/307#issuecomment-7818018307",
+      "gpu_receipt": "https://github.com/turian/torchzimtohrli/issues/229#issuecomment-7817831234",
+      "modal_app": "ap-3Dp4wbBITrXRtwBY2DhRfx",
+      "modal_function": "fu-RMLPJ6vdiHLq9hVkxgy6cF",
       "torchzimtohrli_commit": "19f321e3754afcf19075b45278d1df4cc436d95b",
       "devices": ["cpu", "cuda"],
       "backends": ["torch", "cuda_fused"],
+      "cases_total": 60,
+      "cpu_cases": 28,
+      "cuda_cases": 32,
       "public_cases_rejected_or_bounded": true,
       "public_hangs_or_ooms": 0,
       "public_unexpected_nans": 0
