@@ -80,7 +80,7 @@ impl Observation {
                 })
             || branch.nonlinear.is_empty()
             || !self.margin.is_finite()
-            || self.margin < 0.0
+            || self.margin.is_sign_negative()
         {
             return Err(Error::InvalidTrace);
         }

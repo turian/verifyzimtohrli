@@ -156,6 +156,8 @@ fn budgets_reject_invalid_allowances_and_overflow() {
     assert_eq!(judged(&control, same, same).verdict, Verdict::Pass);
     for (absolute, relative, detail) in [
         ("-0.0009765625", "0", "invalid or duplicate budget"),
+        ("-0", "0", "invalid or duplicate budget"),
+        ("0", "-0.0", "invalid or duplicate budget"),
         ("0", "-1e-300", "invalid or duplicate budget"),
         ("1e999", "0", "policy:"),
         ("NaN", "0", "policy:"),
@@ -181,7 +183,7 @@ fn budgets_reject_invalid_allowances_and_overflow() {
     assert_eq!(judged(&overflow, same, same).verdict, Verdict::Pass);
 
     // A zero budget matches exact mode: it rejects a sign flip on zero and a subnormal.
-    for absolute in ["0", "-0", "0.0"] {
+    for absolute in ["0", "0.0"] {
         let zero = policy(&budget("distance", absolute, "0"));
         let negative = |b: &mut Bundle| set_word(b, "8000000000000000");
         let tiny = |b: &mut Bundle| set_word(b, "0000000000000001");
@@ -267,9 +269,8 @@ fn score_policy_and_manifest_readers_on_edge_numbers() {
     assert_eq!(read(&rule("0.5")).unwrap().channel.absolute, 0.5);
     // Integers above 2^53 round to nearest, ties to even, like any decimal.
     assert_eq!(read(&rule("9007199254740993")).unwrap().channel.absolute, 9007199254740992.0);
-    // A negative zero passes the nonnegative check and keeps its sign.
-    assert!(read(&rule("-0")).unwrap().channel.absolute.is_sign_negative());
-    for bad in ["1e999", "-1e-320", "NaN", "\"0\"", "0, \"absolute\": 0"] {
+    // Negative zero is rejected alongside negative and non-finite allowances.
+    for bad in ["-0", "-0.0", "1e999", "-1e-320", "NaN", "\"0\"", "0, \"absolute\": 0"] {
         assert!(read(&rule(bad)).is_err(), "{bad}");
     }
     let good = rule("0");

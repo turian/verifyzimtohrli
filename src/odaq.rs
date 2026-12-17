@@ -107,7 +107,7 @@ pub fn validate_manifest(manifest: &Manifest) -> Result<(), String> {
         let id = &pair.id;
         let trial = trial_id(id).ok_or_else(|| format!("invalid trial/file ID {id}"))?;
         if pair.channels != 2 || pair.samples_per_channel == 0 || pair.ratings != 42
-            || !(0.0..=100.0).contains(&pair.mos)
+            || !(0.0..=100.0).contains(&pair.mos) || pair.mos.is_sign_negative()
             || !digest(&pair.reference_sha256) || !digest(&pair.estimate_sha256)
         {
             return Err(format!("{id}: invalid stereo metadata, digest or ratings"));
@@ -155,8 +155,8 @@ pub fn score_policy(raw: &[u8]) -> Result<ScorePolicy, &'static str> {
         if b.units != "dimensionless"
             || !b.absolute.is_finite()
             || !b.relative.is_finite()
-            || b.absolute < 0.0
-            || b.relative < 0.0
+            || b.absolute.is_sign_negative()
+            || b.relative.is_sign_negative()
         {
             return Err("invalid score units or allowance");
         }
@@ -177,7 +177,8 @@ pub fn score_policy(raw: &[u8]) -> Result<ScorePolicy, &'static str> {
 mod tests {
     use super::{
         DEFAULT_HUB_DATASET, DEFAULT_HUB_REVISION, DEFAULT_HUB_TAG, EXPLICIT_ZENODO_SOURCE,
-        OdaqSource, checked_google_rank_key, is_valid_hub_revision, select_source, valid_distance,
+        Manifest, OdaqSource, Pair, VERSION, checked_google_rank_key, is_valid_hub_revision,
+        score_policy, select_source, valid_distance, validate_manifest,
     };
 
     const STUDY_GATE: &str = "(inputs.full_odaq || inputs.google_variation)";
@@ -522,6 +523,114 @@ mod tests {
         ] {
             assert_eq!(checked_google_rank_key([bad, 0.0]), None, "{bad}");
             assert_eq!(checked_google_rank_key([0.0, bad]), None, "{bad}");
+        }
+    }
+
+    fn valid_manifest() -> Manifest {
+        let pairs = (0..210)
+            .map(|i| Pair {
+                id: format!("trial{}/file{}.wav", i / 7, i % 7),
+                reference_sha256: format!("{:064x}", i / 7 + 1),
+                estimate_sha256: format!("{:064x}", 1000 + i),
+                channels: 2,
+                samples_per_channel: 48_000,
+                mos: 50.0,
+                ratings: 42,
+            })
+            .collect();
+        Manifest {
+            version: VERSION.into(),
+            sample_rate: 48_000,
+            pairs,
+        }
+    }
+
+    #[test]
+    fn validate_manifest_rejects_malformed_short_long_and_uppercase_digests() {
+        let mut manifest = valid_manifest();
+        assert!(validate_manifest(&manifest).is_ok());
+
+        let valid_ref = manifest.pairs[0].reference_sha256.clone();
+        let valid_est = manifest.pairs[0].estimate_sha256.clone();
+        let short = "a".repeat(63);
+        let long = "a".repeat(65);
+        let leading_upper = format!("A{}", "a".repeat(63));
+        let all_upper = "F".repeat(64);
+        let non_hex = format!("g{}", "a".repeat(63));
+
+        for bad in [
+            "",
+            short.as_str(),
+            long.as_str(),
+            leading_upper.as_str(),
+            all_upper.as_str(),
+            non_hex.as_str(),
+        ] {
+            manifest.pairs[0].reference_sha256 = bad.into();
+            let err = validate_manifest(&manifest).unwrap_err();
+            assert!(
+                err.contains("invalid stereo metadata, digest or ratings"),
+                "reference_sha256={bad:?}: {err}"
+            );
+            manifest.pairs[0].reference_sha256 = valid_ref.clone();
+
+            manifest.pairs[0].estimate_sha256 = bad.into();
+            let err = validate_manifest(&manifest).unwrap_err();
+            assert!(
+                err.contains("invalid stereo metadata, digest or ratings"),
+                "estimate_sha256={bad:?}: {err}"
+            );
+            manifest.pairs[0].estimate_sha256 = valid_est.clone();
+        }
+        assert!(validate_manifest(&manifest).is_ok());
+    }
+
+    #[test]
+    fn validate_manifest_and_score_policy_reject_negative_zero() {
+        let mut manifest = valid_manifest();
+        for valid_mos in [0.0_f64, 100.0] {
+            manifest.pairs[0].mos = valid_mos;
+            assert!(validate_manifest(&manifest).is_ok());
+        }
+        for bad_mos in [
+            f64::from_bits(0x8000_0000_0000_0000),
+            -1.0,
+            100.0_f64.next_up(),
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ] {
+            manifest.pairs[0].mos = bad_mos;
+            let err = validate_manifest(&manifest).unwrap_err();
+            assert!(
+                err.contains("invalid stereo metadata, digest or ratings"),
+                "mos={bad_mos:?}: {err}"
+            );
+        }
+        manifest.pairs[0].mos = 50.0;
+        assert!(validate_manifest(&manifest).is_ok());
+
+        let policy_bytes = |absolute: &str, relative: &str| {
+            format!(
+                r#"{{"version":1,"id":"p","budgets":[{{"field":"channel_distance","units":"dimensionless","absolute":{absolute},"relative":{relative}}}]}}"#
+            )
+            .into_bytes()
+        };
+        let ok = score_policy(&policy_bytes("0.0", "0.0")).unwrap();
+        assert_eq!(ok.channel.absolute.to_bits(), 0x0000_0000_0000_0000);
+        assert_eq!(ok.channel.relative.to_bits(), 0x0000_0000_0000_0000);
+        for (abs, rel) in [
+            ("-0.0", "-0.0"),
+            ("-0.0", "0.0"),
+            ("0.0", "-0.0"),
+            ("-1.0", "0.0"),
+            ("0.0", "-1.0"),
+        ] {
+            assert_eq!(
+                score_policy(&policy_bytes(abs, rel)).err(),
+                Some("invalid score units or allowance"),
+                "absolute={abs}, relative={rel}"
+            );
         }
     }
 }

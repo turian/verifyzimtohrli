@@ -203,6 +203,9 @@ impl<'a> Parser<'a> {
             .bytes
             .get(self.pos..self.pos + 4)
             .ok_or("truncated JSON unicode escape")?;
+        if !slice.iter().all(u8::is_ascii_hexdigit) {
+            return Err("invalid JSON unicode escape".into());
+        }
         self.pos += 4;
         let text = std::str::from_utf8(slice)?;
         Ok(u16::from_str_radix(text, 16)?)
@@ -1608,6 +1611,31 @@ mod tests {
         assert_eq!(doc.field("a").unwrap().as_arr().unwrap()[3].as_str().unwrap(), "x\"y\nA");
         assert!(parse_json(r#"{"a": 1, "a": 2}"#).is_err());
         assert!(parse_json(r#"{"a": 1} trailing"#).is_err());
+    }
+
+    #[test]
+    fn json_parser_rejects_signed_and_non_hex_unicode_escapes() {
+        // Exact #316 witness and related invalid RFC 8259 4HEXDIG escapes.
+        for bad in [
+            r#""\u+000""#,
+            r#""\u+041""#,
+            r#""\u-000""#,
+            r#""\u 041""#,
+            r#""\u004g""#,
+            r#""\u004""#,
+            r#""\uD83D\u+C00""#,
+        ] {
+            assert!(parse_json(bad).is_err(), "unexpectedly accepted {bad}");
+        }
+        // Positive controls: uppercase/lowercase 4HEXDIG and surrogate pairs.
+        assert_eq!(
+            parse_json(r#""\u0000\u0041\u004a\u004A""#).unwrap(),
+            Json::Str("\0AJJ".into())
+        );
+        assert_eq!(
+            parse_json(r#""\uD83D\uDE00""#).unwrap(),
+            Json::Str("\u{1F600}".into())
+        );
     }
 
     #[test]
