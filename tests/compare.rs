@@ -172,6 +172,54 @@ fn zero_tolerance_matches_exact_mode_on_signed_zero() {
 }
 
 #[test]
+fn negative_zero_budget_is_blocked_and_never_leaks_negative_zero_allowed_error() {
+    let set_distance = |b: &mut Bundle, value: f64| {
+        let arr = b.cases[0].result[0].data.as_mut().unwrap();
+        arr.words[0] = format!("{:016x}", value.to_bits());
+        arr.rehash().unwrap();
+    };
+    let judge = |policy: &[u8], expected_val: f64, actual_val: f64| {
+        let mut expected: Bundle = serde_json::from_slice(EXPECTED).unwrap();
+        expected.policy_sha256 = format!("{:x}", Sha256::digest(policy));
+        set_distance(&mut expected, expected_val);
+        let expected_bytes = serde_json::to_vec(&expected).unwrap();
+        let pin = format!("{:x}", Sha256::digest(&expected_bytes));
+        set_distance(&mut expected, actual_val);
+        let actual_bytes = serde_json::to_vec(&expected).unwrap();
+        compare(&pin, &expected_bytes, policy, &actual_bytes, false)
+    };
+    let make_policy = |absolute: &str, relative: &str| {
+        format!(
+            r#"{{"version":1,"id":"analytical-grid-v1","budgets":[{{"field":"distance","units":"synthetic units","absolute":{absolute},"relative":{relative}}}]}}"#
+        )
+        .into_bytes()
+    };
+
+    for (abs, rel) in [
+        ("5e-324", "-0.0"),
+        ("-0.0", "0.0"),
+        ("-0.0", "-0.0"),
+        ("-1.0", "0.0"),
+        ("0.0", "-1.0"),
+    ] {
+        let policy = make_policy(abs, rel);
+        let report = judge(&policy, 0.0, 1.0);
+        assert_eq!(report.verdict, Verdict::Blocked, "abs={abs}, rel={rel}");
+        assert!(report.detail.contains("invalid or duplicate budget"));
+        assert!(report.first.is_none());
+        let json = serde_json::to_string(&report).unwrap();
+        assert!(!json.contains("\"allowed_error\":-0.0"));
+    }
+
+    // Positive control: +0.0/+0.0 is accepted and emits positive zero allowed_error.
+    let zero_policy = make_policy("0.0", "0.0");
+    let fail = judge(&zero_policy, 0.0, 1.0);
+    assert_eq!(fail.verdict, Verdict::Fail);
+    assert_eq!(fail.first.unwrap().allowed_error.to_bits(), 0x0000_0000_0000_0000);
+    assert_eq!(judge(&zero_policy, 0.0, 0.0).verdict, Verdict::Pass);
+}
+
+#[test]
 fn compare_absolute_and_relative_boundaries_including_zero() {
     for reference in [0.0_f64, 1.0] {
         let mut expected: Bundle = serde_json::from_slice(EXPECTED).unwrap();

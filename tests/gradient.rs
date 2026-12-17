@@ -566,9 +566,10 @@ fn nonfinite_operands_never_reach_a_directional_verdict() {
             assert_eq!(run(&REFERENCE, &X, &EARLY, &g, &s), Err(Error::NonfiniteGradient(k)));
         }
     }
-    // Finite specials are valid words. Only the original and the two finest steps
-    // enter the numerical decisions, as docs/gradient.md states. A signed zero
-    // margin is a tie and marks the sweep unstable.
+    // Finite specials are valid distance words. Only the original and the two
+    // finest steps enter the numerical decisions, as docs/gradient.md states.
+    // A positive zero margin is a tie and marks the sweep unstable; negative
+    // zero is rejected as an invalid trace.
     for v in [-0.0, f32::from_bits(1)] {
         for row in 0..sweep.rows.len() {
             let mut bad = sweep.clone();
@@ -579,8 +580,22 @@ fn nonfinite_operands_never_reach_a_directional_verdict() {
         }
     }
     for row in 0..sweep.rows.len() {
-        let mut bad = sweep.clone();
-        bad.rows[row].observation.margin = -0.0;
-        assert_eq!(run(&REFERENCE, &X, &EARLY, &G, &bad), Ok(Verdict::BranchUnstable));
+        let mut tie = sweep.clone();
+        tie.rows[row].observation.margin = 0.0;
+        assert_eq!(run(&REFERENCE, &X, &EARLY, &G, &tie), Ok(Verdict::BranchUnstable));
+
+        let mut neg_zero = sweep.clone();
+        neg_zero.rows[row].observation.margin = f64::from_bits(0x8000_0000_0000_0000);
+        assert_eq!(run(&REFERENCE, &X, &EARLY, &G, &neg_zero), Err(Error::InvalidTrace));
     }
+
+    // Bit-exact #313 witness via gradient::residual: distance = +0.0, margin = -0.0.
+    let mut obs = analytic(&X).unwrap();
+    obs.distance = f32::from_bits(0x0000_0000);
+    obs.margin = f64::from_bits(0x8000_0000_0000_0000);
+    assert_eq!(residual((&obs, &G), (&obs, &G)).unwrap_err(), Error::InvalidTrace);
+    obs.margin = -1e-300;
+    assert_eq!(residual((&obs, &G), (&obs, &G)).unwrap_err(), Error::InvalidTrace);
+    obs.margin = f64::from_bits(0x0000_0000_0000_0000);
+    assert!(residual((&obs, &G), (&obs, &G)).unwrap().is_none());
 }
