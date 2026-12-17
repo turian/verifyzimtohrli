@@ -370,6 +370,7 @@ impl Stage<'_> {
             let expected = if directory { 0o040000 } else { 0o100000 };
             if cd_disk != 0
                 || cd_name.contains(&0)
+                || (!cd_name.is_ascii() && (cd_flags & 0x0800) == 0)
                 || (kind != 0 && kind != expected)
                 || (!directory && (cd_external & 0x10) != 0)
             {

@@ -109,7 +109,7 @@ We accept empty directory entries only for parents of reviewed files.
 For a wheel we enable `zip` 9.9.0 duplicate-name detection (`has_duplicate_names()`)
 and local-to-central header validation (`validate_header_consistency()`), and we
 also read the stored central and local ZIP headers directly from the archive bytes
-as defense in depth before staging any member. We reject non-UTF-8 raw names,
+as defense in depth before staging any member. We reject non-UTF-8 raw names, non-ASCII names without the UTF-8 flag (`0x0800`),
 raw-versus-decoded name mismatches, NUL bytes, nonzero per-entry comments,
 nonzero disk numbers, extra fields outside the allowlist (`0x0001`, `0x5455`,
 `0x7875`, rejecting `0x7075`, `0x6375` and unknown IDs), duplicate extra fields
