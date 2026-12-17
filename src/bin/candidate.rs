@@ -6,8 +6,35 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, env, fs, path::Path, process::ExitCode};
 
-const SDIST: &str = "torchzimtohrli-0.9.0.tar.gz";
-const WHEEL: &str = "torchzimtohrli-0.9.0-py3-none-any.whl";
+#[derive(Clone, Copy)]
+struct Release {
+    version: &'static str,
+    sdist: &'static str,
+    wheel: &'static str,
+    dist_info: &'static str,
+    require_optional_metrics: bool,
+}
+
+const RELEASES: [Release; 2] = [
+    Release {
+        version: "0.9.0",
+        sdist: "torchzimtohrli-0.9.0.tar.gz",
+        wheel: "torchzimtohrli-0.9.0-py3-none-any.whl",
+        dist_info: "torchzimtohrli-0.9.0.dist-info",
+        require_optional_metrics: false,
+    },
+    Release {
+        version: env!("CARGO_PKG_VERSION"),
+        sdist: concat!("torchzimtohrli-", env!("CARGO_PKG_VERSION"), ".tar.gz"),
+        wheel: concat!(
+            "torchzimtohrli-",
+            env!("CARGO_PKG_VERSION"),
+            "-py3-none-any.whl"
+        ),
+        dist_info: concat!("torchzimtohrli-", env!("CARGO_PKG_VERSION"), ".dist-info"),
+        require_optional_metrics: true,
+    },
+];
 const MODULES: [&str; 11] = [
     "__init__.py",
     "_alignment.py",
@@ -125,7 +152,14 @@ fn empty_marker(root: &Path, name: &'static str) -> Result<(), String> {
     Ok(())
 }
 
-fn files(wheel: bool, typed_marker: bool) -> Vec<String> {
+fn select_release(sdist: &Archive) -> Result<Release, String> {
+    RELEASES
+        .into_iter()
+        .find(|release| sdist.filename == release.sdist)
+        .ok_or_else(|| "unexpected archive name or order".into())
+}
+
+fn files(release: Release, wheel: bool, typed_marker: bool) -> Vec<String> {
     let package = if wheel {
         "torchzimtohrli"
     } else {
@@ -136,7 +170,7 @@ fn files(wheel: bool, typed_marker: bool) -> Vec<String> {
         files.push(format!("{package}/{PY_TYPED}"));
     }
     if wheel {
-        let info = "torchzimtohrli-0.9.0.dist-info";
+        let info = release.dist_info;
         files.extend(["METADATA", "RECORD", "WHEEL"].map(|f| format!("{info}/{f}")));
         files.extend(LICENSES.map(|f| format!("{info}/licenses/{f}")));
     } else {
@@ -155,7 +189,12 @@ fn files(wheel: bool, typed_marker: bool) -> Vec<String> {
     files
 }
 
-fn validate(row: &Archive, name: &'static str, pin: &str) -> Result<bool, String> {
+fn validate(row: &Archive, release: Release, is_wheel: bool, pin: &str) -> Result<bool, String> {
+    let name = if is_wheel {
+        release.wheel
+    } else {
+        release.sdist
+    };
     if row.filename != name {
         return Err(format!("{name}: unexpected archive name or order"));
     }
@@ -166,9 +205,9 @@ fn validate(row: &Archive, name: &'static str, pin: &str) -> Result<bool, String
     }
     let metadata = &row.metadata;
     let optional_metrics = match metadata.provides_extra.as_deref() {
-        None => false,
+        None if !release.require_optional_metrics => false,
         Some([extra]) if extra.as_str() == "metrics" => true,
-        Some(_) => return Err(format!("{name}: unexpected release metadata")),
+        _ => return Err(format!("{name}: unexpected release metadata")),
     };
     let valid_requirements = match metadata.requires_dist.as_slice() {
         [torch, metrics] if torch.as_str() == "torch>=2.14.1" => {
@@ -181,7 +220,7 @@ fn validate(row: &Archive, name: &'static str, pin: &str) -> Result<bool, String
         _ => false,
     };
     if metadata.name != "torchzimtohrli"
-        || metadata.version != "0.9.0"
+        || metadata.version != release.version
         || metadata.license != "Apache-2.0"
         || !matches!(
             metadata.requires_python.as_str(),
@@ -191,7 +230,7 @@ fn validate(row: &Archive, name: &'static str, pin: &str) -> Result<bool, String
     {
         return Err(format!("{name}: unexpected release metadata"));
     }
-    let expected = files(name == WHEEL, optional_metrics);
+    let expected = files(release, is_wheel, optional_metrics);
     if expected != row.files {
         let i = expected
             .iter()
@@ -298,8 +337,9 @@ fn run() -> Result<Value, String> {
         return Err("expected the reviewed Linux CPU build matrix".into());
     }
     let [sdist, wheel] = &report.artifacts;
-    let sdist_typed = validate(sdist, SDIST, sdist_pin)?;
-    let wheel_typed = validate(wheel, WHEEL, wheel_pin)?;
+    let release = select_release(sdist)?;
+    let sdist_typed = validate(sdist, release, false, sdist_pin)?;
+    let wheel_typed = validate(wheel, release, true, wheel_pin)?;
     if sdist.metadata != wheel.metadata
         || sdist.module_sha256 != wheel.module_sha256
         || sdist_typed != wheel_typed
@@ -309,8 +349,8 @@ fn run() -> Result<Value, String> {
     if sdist_pin == wheel_pin {
         return Err("wheel and source archive must have distinct digests".into());
     }
-    pinned(root, SDIST, sdist_pin)?;
-    pinned(root, WHEEL, wheel_pin)?;
+    pinned(root, release.sdist, sdist_pin)?;
+    pinned(root, release.wheel, wheel_pin)?;
     let mut result = json!({
         "schema": "candidate-identity-v1", "identity": "MATCH", "qualification": "UNMEASURED",
         "manifest_sha256": manifest_pin, "commit": commit, "uv_lock_sha256": lock,
