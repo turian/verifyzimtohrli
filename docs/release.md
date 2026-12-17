@@ -59,11 +59,16 @@ OUT="$PWD/release-verify-out"
 devbox run -workload lean -data-in "$SEED" -data-out "$OUT" "turian/verifyzimtohrli@$REF" -- make release-verify
 ```
 
-After the devbox run finishes, we obtain `$RECEIPT_SHA256` and `$DEVBOX_RUN_ID`
-from the **independent published record** (the operator or judge's devbox run
+After the devbox run finishes, we obtain `$RECEIPT_SHA256` from the
+**independent published record** (the operator or judge's devbox run
 receipt/log or the GitHub issue comment that posted the result — never from the
 `release-verify.sha256` sidecar shipped next to `release-verify.json`, which
-only checks transfer integrity and would be circular):
+only checks transfer integrity and would be circular). Note that `--devbox-run-id`
+currently has no independent source from `devbox` yet (installed `devbox` does
+not export `DEVBOX_RUN_ID` or `DEVBOX_TRACE_ID`, so `make release-verify`
+derives `box:<hostname>:<started_utc>:<pid>`), until
+[verifyzimtohrli#298](https://github.com/turian/verifyzimtohrli/issues/298)
+binds the receipt to `devbox`'s own run receipt:
 
 ```sh
 cargo run --locked --bin release -- \

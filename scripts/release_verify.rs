@@ -274,41 +274,103 @@ fn probe_bwrap(bwrap: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn detect_and_probe_bwrap() -> Result<SandboxInfo, String> {
-    let mut candidates = Vec::new();
-    if let Some(configured) = env::var_os("COMPARATOR_BWRAP").filter(|s| !s.is_empty()) {
-        candidates.push(PathBuf::from(configured));
-    }
-    candidates.push(PathBuf::from("/opt/lean-check/bin/bwrap"));
-    if let Some(path_var) = env::var_os("PATH") {
-        for dir in env::split_paths(&path_var) {
-            candidates.push(dir.join("bwrap"));
+fn sandbox_info_for(path: &Path) -> Result<SandboxInfo, String> {
+    let canonical = fs::canonicalize(path)
+        .map_err(|e| format!("canonicalize {}: {e}", path.display()))?;
+    let binary = canonical
+        .to_str()
+        .ok_or_else(|| "bwrap path is not valid UTF-8".to_owned())?
+        .to_owned();
+    let sha256 = file_sha256(&canonical)?;
+    Ok(SandboxInfo {
+        binary,
+        mode: SANDBOX_MODE.to_owned(),
+        sha256,
+    })
+}
+
+fn detect_and_probe_bwrap_with(
+    configured: Option<PathBuf>,
+    fallbacks: &[PathBuf],
+) -> Result<SandboxInfo, String> {
+    // When COMPARATOR_BWRAP is explicitly set, refuse outright if it is unusable instead of falling through.
+    if let Some(path) = configured {
+        if !is_executable(&path) {
+            return Err(format!(
+                "configured COMPARATOR_BWRAP {} is missing or not executable",
+                path.display()
+            ));
         }
+        probe_bwrap(&path).map_err(|err| format!("configured COMPARATOR_BWRAP failed: {err}"))?;
+        return sandbox_info_for(&path);
     }
-    let mut last_err = String::from("no executable bwrap found in COMPARATOR_BWRAP, /opt/lean-check/bin or PATH");
-    for candidate in candidates {
-        if !is_executable(&candidate) {
+
+    let mut last_err =
+        String::from("no executable bwrap found in /opt/lean-check/bin or PATH");
+    for candidate in fallbacks {
+        if !is_executable(candidate) {
             continue;
         }
-        match probe_bwrap(&candidate) {
-            Ok(()) => {
-                let canonical = fs::canonicalize(&candidate)
-                    .map_err(|e| format!("canonicalize {}: {e}", candidate.display()))?;
-                let binary = canonical
-                    .to_str()
-                    .ok_or_else(|| "bwrap path is not valid UTF-8".to_owned())?
-                    .to_owned();
-                let sha256 = file_sha256(&canonical)?;
-                return Ok(SandboxInfo {
-                    binary,
-                    mode: SANDBOX_MODE.to_owned(),
-                    sha256,
-                });
-            }
+        match probe_bwrap(candidate) {
+            Ok(()) => return sandbox_info_for(candidate),
             Err(err) => last_err = err,
         }
     }
-    Err(format!("working bubblewrap sandbox required before Lean checks: {last_err}"))
+    Err(format!(
+        "working bubblewrap sandbox required before Lean checks: {last_err}"
+    ))
+}
+
+fn detect_and_probe_bwrap() -> Result<SandboxInfo, String> {
+    let configured = env::var_os("COMPARATOR_BWRAP")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    let mut fallbacks = vec![PathBuf::from("/opt/lean-check/bin/bwrap")];
+    if let Some(path_var) = env::var_os("PATH") {
+        for dir in env::split_paths(&path_var) {
+            fallbacks.push(dir.join("bwrap"));
+        }
+    }
+    detect_and_probe_bwrap_with(configured, &fallbacks)
+}
+
+fn charon_pin_matches(content: &str, expected: &str) -> bool {
+    // Upstream charon-pin includes a leading comment line; match a whole line like extraction.yml (`grep -Fx`).
+    content.lines().any(|line| line == expected)
+}
+
+fn verify_rust_toolchain(rustc: &str, cargo: &str, pins: &RepoPins) -> Result<(), String> {
+    if !matches_rustc_version(rustc, &pins.rust_channel)
+        || !matches_cargo_version(cargo, &pins.rust_channel)
+    {
+        return Err(format!(
+            "active Rust toolchain ({rustc} / {cargo}) does not match rust-toolchain.toml ({})",
+            pins.rust_channel
+        ));
+    }
+    Ok(())
+}
+
+fn verify_lean_toolchain(lean: &str, lake: &str, pins: &RepoPins) -> Result<(), String> {
+    if !matches_lean_version(lean, &pins.lean_version)
+        || !matches_lake_version(lake, &pins.lean_version)
+    {
+        return Err(format!(
+            "staged Lean/Lake ({lean} / {lake}) does not match pinned {}",
+            pins.lean_version
+        ));
+    }
+    Ok(())
+}
+
+fn verify_file_digest(path: &Path, expected: &str, label: &str) -> Result<String, String> {
+    let actual = file_sha256(path)?;
+    if actual != expected {
+        return Err(format!(
+            "{label} SHA-256 mismatch: expected {expected}, got {actual}"
+        ));
+    }
+    Ok(actual)
 }
 
 fn prepend_path(dirs: &[&Path]) -> Result<OsString, String> {
@@ -356,6 +418,8 @@ struct StagedEnv {
 }
 
 fn stage_pinned_lean(scratch: &Path, pins: &RepoPins) -> Result<(PathBuf, String, String), String> {
+    // Devbox's `lean` workload provisions this sealed tree after verifying the exact same
+    // Lean release archive SHA-256 (`2b7ab1ed…` for v4.36.0) and whole-tree SHA-256.
     let devbox_tree =
         PathBuf::from(format!("/usr/local/lib/devbox-trees/lean-{}-linux/bin", pins.lean_version));
     let lean_bin = if is_executable(&devbox_tree.join("lean"))
@@ -385,14 +449,7 @@ fn stage_pinned_lean(scratch: &Path, pins: &RepoPins) -> Result<(PathBuf, String
 
     let lean_ver = first_line(Command::new(lean_bin.join("lean")).arg("--version"), "lean")?;
     let lake_ver = first_line(Command::new(lean_bin.join("lake")).arg("--version"), "lake")?;
-    if !matches_lean_version(&lean_ver, &pins.lean_version)
-        || !matches_lake_version(&lake_ver, &pins.lean_version)
-    {
-        return Err(format!(
-            "staged Lean/Lake ({lean_ver} / {lake_ver}) does not match pinned {}",
-            pins.lean_version
-        ));
-    }
+    verify_lean_toolchain(&lean_ver, &lake_ver, pins)?;
     Ok((lean_bin, lean_ver, lake_ver))
 }
 
@@ -401,12 +458,7 @@ fn stage_cff_validator(scratch: &Path) -> Result<(PathBuf, Option<PathBuf>), Str
         && !existing.trim().is_empty()
     {
         let schema_path = PathBuf::from(existing.trim());
-        let actual = file_sha256(&schema_path)?;
-        if actual != CFF_SCHEMA_SHA256 {
-            return Err(format!(
-                "CFF_SCHEMA digest mismatch: expected {CFF_SCHEMA_SHA256}, got {actual}"
-            ));
-        }
+        verify_file_digest(&schema_path, CFF_SCHEMA_SHA256, "CFF_SCHEMA")?;
         let ver = first_line(
             Command::new("jsonschema-cli").arg("--version"),
             "jsonschema-cli",
@@ -422,12 +474,7 @@ fn stage_cff_validator(scratch: &Path) -> Result<(PathBuf, Option<PathBuf>), Str
         .map_err(|e| format!("create {}: {e}", validator_dir.display()))?;
     let archive = scratch.join("validator.tar.gz");
     curl_download(JSONSCHEMA_CLI_URL, &archive)?;
-    let cli_sha = file_sha256(&archive)?;
-    if cli_sha != JSONSCHEMA_CLI_SHA256 {
-        return Err(format!(
-            "jsonschema-cli archive SHA-256 mismatch: expected {JSONSCHEMA_CLI_SHA256}, got {cli_sha}"
-        ));
-    }
+    verify_file_digest(&archive, JSONSCHEMA_CLI_SHA256, "jsonschema-cli archive")?;
     run_status(
         Command::new("tar")
             .args(["-xzf"])
@@ -441,12 +488,7 @@ fn stage_cff_validator(scratch: &Path) -> Result<(PathBuf, Option<PathBuf>), Str
 
     let cff_schema = scratch.join("cff.json");
     curl_download(CFF_SCHEMA_URL, &cff_schema)?;
-    let schema_sha = file_sha256(&cff_schema)?;
-    if schema_sha != CFF_SCHEMA_SHA256 {
-        return Err(format!(
-            "CFF schema SHA-256 mismatch: expected {CFF_SCHEMA_SHA256}, got {schema_sha}"
-        ));
-    }
+    verify_file_digest(&cff_schema, CFF_SCHEMA_SHA256, "CFF schema")?;
     Ok((cff_schema, Some(validator_dir)))
 }
 
@@ -506,9 +548,9 @@ fn stage_extraction(
     curl_download(&charon_pin_url, &charon_pin_path)?;
     let charon_pin = fs::read_to_string(&charon_pin_path)
         .map_err(|e| format!("read charon-pin: {e}"))?;
-    if charon_pin.trim() != pins.charon_revision {
+    if !charon_pin_matches(&charon_pin, &pins.charon_revision) {
         return Err(format!(
-            "charon-pin mismatch: expected {}, got {}",
+            "charon-pin mismatch: expected line {}, got {:?}",
             pins.charon_revision,
             charon_pin.trim()
         ));
@@ -520,13 +562,7 @@ fn stage_extraction(
         pins.aeneas_release
     );
     curl_download(&aeneas_url, &archive)?;
-    let actual_aeneas_sha = file_sha256(&archive)?;
-    if actual_aeneas_sha != pins.aeneas_sha256 {
-        return Err(format!(
-            "aeneas archive SHA-256 mismatch: expected {}, got {actual_aeneas_sha}",
-            pins.aeneas_sha256
-        ));
-    }
+    verify_file_digest(&archive, &pins.aeneas_sha256, "aeneas archive")?;
     run_status(
         Command::new("tar")
             .current_dir(&release_dir)
@@ -606,14 +642,7 @@ fn stage_extraction(
 fn run_setup(scratch: &Path, pins: &RepoPins) -> Result<StagedEnv, String> {
     let rustc = first_line(Command::new("rustc").arg("--version"), "rustc")?;
     let cargo = first_line(Command::new("cargo").arg("--version"), "cargo")?;
-    if !matches_rustc_version(&rustc, &pins.rust_channel)
-        || !matches_cargo_version(&cargo, &pins.rust_channel)
-    {
-        return Err(format!(
-            "active Rust toolchain ({rustc} / {cargo}) does not match rust-toolchain.toml ({})",
-            pins.rust_channel
-        ));
-    }
+    verify_rust_toolchain(&rustc, &cargo, pins)?;
 
     if !offline_already_requested() {
         run_status(Command::new("cargo").args(["fetch", "--locked"]))
@@ -1498,5 +1527,141 @@ mod tests {
         assert!(parse_cli(&["--run-id", "bad id"]).is_err());
         assert!(parse_cli(&["--unknown"]).is_err());
         assert!(parse_cli(&["--out-dir", "/a", "--out-dir", "/b"]).is_err());
+    }
+
+    #[test]
+    fn setup_checks_charon_pin_toolchains_digests_and_bwrap_refusal() {
+        let pins = fixture_pins();
+
+        // Real two-line upstream charon-pin format (comment line + 40-hex revision line).
+        let upstream_pin = format!(
+            "# This is the commit from https://github.com/AeneasVerif/charon that should be used with this version of aeneas.\n{}\n",
+            pins.charon_revision
+        );
+        assert!(charon_pin_matches(&upstream_pin, &pins.charon_revision));
+        assert!(charon_pin_matches(
+            &format!("{}\n", pins.charon_revision),
+            &pins.charon_revision
+        ));
+        assert!(!charon_pin_matches(
+            &upstream_pin,
+            "0000000000000000000000000000000000000000"
+        ));
+        assert!(!charon_pin_matches(
+            &format!("# comment\n {} \n", pins.charon_revision),
+            &pins.charon_revision
+        ));
+        assert!(!charon_pin_matches(
+            &upstream_pin,
+            &pins.charon_revision[..12]
+        ));
+        assert!(!charon_pin_matches(
+            "# comment only\n",
+            &pins.charon_revision
+        ));
+
+        // Rust and Lean toolchain pin verification.
+        assert!(
+            verify_rust_toolchain(
+                &format!("rustc {} (abc 2026-12-01)", pins.rust_channel),
+                &format!("cargo {} (abc 2026-12-01)", pins.rust_channel),
+                &pins
+            )
+            .is_ok()
+        );
+        assert!(
+            verify_rust_toolchain(
+                "rustc 0.0.0",
+                &format!("cargo {} (abc 2026-12-01)", pins.rust_channel),
+                &pins
+            )
+            .is_err()
+        );
+        assert!(
+            verify_rust_toolchain(
+                &format!("rustc {} (abc 2026-12-01)", pins.rust_channel),
+                "cargo 0.0.0",
+                &pins
+            )
+            .is_err()
+        );
+        assert!(
+            verify_lean_toolchain(
+                &format!("Lean (version {}, x86_64-unknown-linux-gnu)", pins.lean_version),
+                &format!("Lake version 5.0.0 (Lean version {})", pins.lean_version),
+                &pins
+            )
+            .is_ok()
+        );
+        assert!(
+            verify_lean_toolchain(
+                "Lean (version 3.0.0, x86_64-unknown-linux-gnu)",
+                &format!("Lake version 5.0.0 (Lean version {})", pins.lean_version),
+                &pins
+            )
+            .is_err()
+        );
+        assert!(
+            verify_lean_toolchain(
+                &format!("Lean (version {}, x86_64-unknown-linux-gnu)", pins.lean_version),
+                "Lake version 5.0.0 (Lean version 3.0.0)",
+                &pins
+            )
+            .is_err()
+        );
+
+        // Staged file SHA-256 verification (Aeneas archive / CFF schema / validator).
+        let tmp = support::Scratch::new();
+        let artifact = tmp.0.join("aeneas.tar.gz");
+        fs::write(&artifact, b"pinned-archive-bytes").unwrap();
+        let expected_digest = format!("{:x}", Sha256::digest(b"pinned-archive-bytes"));
+        assert_eq!(
+            verify_file_digest(&artifact, &expected_digest, "aeneas archive").unwrap(),
+            expected_digest
+        );
+        let err = verify_file_digest(&artifact, &pins.aeneas_sha256, "aeneas archive").unwrap_err();
+        assert!(err.contains("aeneas archive SHA-256 mismatch"), "{err}");
+
+        // Bubblewrap probe refusal and non-fallthrough when COMPARATOR_BWRAP is explicitly set.
+        let fake_fail = tmp.0.join("fake-bwrap-fail");
+        fs::write(&fake_fail, "#!/bin/sh\nexit 1\n").unwrap();
+        fs::set_permissions(&fake_fail, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let fake_pass = tmp.0.join("fake-bwrap-pass");
+        fs::write(&fake_pass, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&fake_pass, fs::Permissions::from_mode(0o755)).unwrap();
+
+        // Explicit failing COMPARATOR_BWRAP refuses outright and must NOT fall through to fake_pass.
+        let configured_err =
+            detect_and_probe_bwrap_with(Some(fake_fail.clone()), std::slice::from_ref(&fake_pass))
+                .unwrap_err();
+        assert!(
+            configured_err.contains("configured COMPARATOR_BWRAP failed"),
+            "{configured_err}"
+        );
+
+        // Explicit missing COMPARATOR_BWRAP refuses outright without fallthrough.
+        let missing_err = detect_and_probe_bwrap_with(
+            Some(tmp.0.join("missing-bwrap")),
+            std::slice::from_ref(&fake_pass),
+        )
+        .unwrap_err();
+        assert!(
+            missing_err.contains("missing or not executable"),
+            "{missing_err}"
+        );
+
+        // No working fallback refuses with working bubblewrap error.
+        let no_bwrap_err = detect_and_probe_bwrap_with(None, &[fake_fail]).unwrap_err();
+        assert!(
+            no_bwrap_err.contains("working bubblewrap sandbox required"),
+            "{no_bwrap_err}"
+        );
+
+        // Working candidate records canonical path, mode and exact SHA-256.
+        let info = detect_and_probe_bwrap_with(Some(fake_pass.clone()), &[]).unwrap();
+        assert_eq!(info.mode, SANDBOX_MODE);
+        assert_eq!(info.binary, fs::canonicalize(&fake_pass).unwrap().to_str().unwrap());
+        assert_eq!(info.sha256, file_sha256(&fake_pass).unwrap());
     }
 }
