@@ -54,6 +54,7 @@ on hosted workers. We leave deployment disabled.
 | --- | --- |
 | Publication only | [Frozen clauses](publication/specification.md), [predictions](publication/predictions.md), [second reading](publication/walkthrough.md) and [review](publication/review.md) |
 | Version and authority | [Source audit](source-audit.md), [profile ledger](profiles.md) and [permissions](permissions.md) |
+| Reference defects | [Reference bugs, findings, and issues](reference-bugs.md) |
 | Native observations | [Compiled target](dispatch.md), [FIR and drive trace](filter.md) and [repeatability](repeatability.md) |
 | First disagreement | [Portable records](schema.md), [alignment witnesses](alignment.md) and [comparison CLI](comparison.md) |
 | Coverage | [Synthetic inputs](synthetic.md), [ODAQ listening trials](odaq.md), [paired differences](odaq-comparison.md), [post-release confirmation inventory](holdout.md) and [gradient protocol](gradient.md) |
