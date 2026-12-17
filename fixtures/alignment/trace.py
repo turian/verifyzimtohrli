@@ -1,4 +1,4 @@
-"""Insert V09 observers in a separate copy of the exact Google translation unit."""
+"""Insert alignment observers in a separate copy of the exact Google translation unit."""
 
 import hashlib
 import json
@@ -17,13 +17,13 @@ PIN = "83ece07c8702ca7a0fe9f645a46a4d86953a107d91812eb52183a277299a698d"
 def instrument(source, target):
     raw = source.read_bytes()
     if hashlib.sha256(raw).hexdigest() != PIN:
-        raise ValueError("V09: changed Google zimtohrli.cc")
+        raise ValueError("alignment trace: changed Google zimtohrli.cc")
     code = raw.decode()
 
     def after(anchor, observer, count=1):
         nonlocal code
         if code.count(anchor) != count:
-            raise ValueError(f"V09: unexpected occurrences of {anchor!r}")
+            raise ValueError(f"alignment trace: unexpected occurrences of {anchor!r}")
         code = code.replace(anchor, anchor + "\n" + observer)
 
     after("#define ZIMTOHRLI_ALIGNMENT_DEFINED", r"""
@@ -58,7 +58,7 @@ void V09Trace(const char* tag, Values... values) {
     # border exceeds the binary32 range, so never cast it to float.
     strict = "if (cost < min_cost) {"
     if code.count(strict) != 1:
-        raise ValueError("V09: expected a single strict successor comparison")
+        raise ValueError("alignment trace: expected a single strict successor comparison")
     code = code.replace(strict, """const bool compare32 = narrow &&
           cost <= std::numeric_limits<float>::max() &&
           min_cost <= std::numeric_limits<float>::max();
@@ -101,7 +101,7 @@ void V09Trace(const char* tag, Values... values) {
     }""")
     clamp = "hn::IfThenElse(hn::Lt(structure_base, C8), C8, structure_base)"
     if code.count(clamp) != 2:
-        raise ValueError("V09: expected full-vector and tail structure floors")
+        raise ValueError("alignment trace: expected full-vector and tail structure floors")
     code = code.replace(clamp, "skip_floor ? structure_base : " + clamp)
     after("double nsim_sum = 0.0;", """
   const bool tiny = num_steps == 3 && (num_channels == 1 || v09_axial);
@@ -122,14 +122,14 @@ void V09Trace(const char* tag, Values... values) {
     after("    nsim_sum += hn::ReduceSum(d, hn::Add(nsim_accu1, nsim_accu2));", """
     if (tiny) V09Trace("sum", step_index, nsim_sum);""")
     target.write_text(code)
-    print("V09 instrumented source SHA-256", hashlib.sha256(target.read_bytes()).hexdigest())
+    print("alignment instrumented source SHA-256", hashlib.sha256(target.read_bytes()).hexdigest())
 
 
 class WalkMismatch(ValueError):
     def __init__(self, row, index, expected, observed):
         self.row = row
         super().__init__(
-            f"V09: unexpected walk coordinate at row {row}, path index {index}: "
+            f"alignment trace: unexpected walk coordinate at row {row}, path index {index}: "
             f"expected {expected}, got {observed}"
         )
 
@@ -153,7 +153,7 @@ def check_windows(baseline, shortened, restored):
 
     if difference := first_difference(baseline):
         i, name, want, got = difference
-        raise ValueError(f"V09: operand {name}: step {i}, expected {want}, got {got}")
+        raise ValueError(f"alignment trace: operand {name}: step {i}, expected {want}, got {got}")
 
     # C8 and clamp in https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L315-L344
     floor = binary32(0.6325126087671703)
@@ -162,22 +162,22 @@ def check_windows(baseline, shortened, restored):
         for name, want, got in zip(names, (x, y, x, y, 0, 0, 0), window[6:], strict=True):
             if got != want:
                 raise ValueError(
-                    f"V09: operand {name}: one-step window {i}, expected {want}, got {got}"
+                    f"alignment trace: operand {name}: one-step window {i}, expected {want}, got {got}"
                 )
         # The covariance of -2 makes covariance + C3 strictly negative.
         ratio, clamped = terms[5:7]
         if (i == 0 and ratio != 1) or (i > 0 and ratio >= 0):
-            raise ValueError(f"V09: operand structure_ratio: step {i}, got {ratio}")
+            raise ValueError(f"alignment trace: operand structure_ratio: step {i}, got {ratio}")
         want = 1 if i == 0 else floor
         if clamped != want:
             raise ValueError(
-                f"V09: operand structure_clamped: step {i}, expected {want}, got {clamped}"
+                f"alignment trace: operand structure_clamped: step {i}, expected {want}, got {clamped}"
             )
 
     if first_difference(shortened) != (0, "mean_A", 2, 4):
-        raise ValueError("V09: operand mean_A: shortening must first change mean_A[0] from 2 to 4")
+        raise ValueError("alignment trace: operand mean_A: shortening must first change mean_A[0] from 2 to 4")
     if baseline != restored:
-        raise ValueError("V09: restoring the two-step window changed the trace")
+        raise ValueError("alignment trace: restoring the two-step window changed the trace")
 
 
 def validate(rows, *, zero_only=False, floor_only=False):
@@ -187,11 +187,11 @@ def validate(rows, *, zero_only=False, floor_only=False):
     def take(name, width):
         nonlocal pos
         if pos >= len(rows):
-            raise ValueError(f"V09: missing {name} at row {pos}")
+            raise ValueError(f"alignment trace: missing {name} at row {pos}")
         row = rows[pos]
         pos += 1
         if len(row) != width + 1 or row[0] != name or not all(map(math.isfinite, row[1:])):
-            raise ValueError(f"V09: malformed {name} at row {pos - 1}")
+            raise ValueError(f"alignment trace: malformed {name} at row {pos - 1}")
         return row[1:]
 
     m = sys.float_info.max
@@ -200,24 +200,24 @@ def validate(rows, *, zero_only=False, floor_only=False):
         # All interior cells cost zero. The first row and column are
         # unreachable except at the origin, so the first move is diagonal.
         if take("rectangle", 3) != [height, width, 0]:
-            raise ValueError(f"V09: wrong grid shape or origin at row {pos - 1}")
+            raise ValueError(f"alignment trace: wrong grid shape or origin at row {pos - 1}")
         for j in range(1, width):
             if take("edge", 3) != [0, j, m]:
-                raise ValueError(f"V09: wrong top border at row {pos - 1}")
+                raise ValueError(f"alignment trace: wrong top border at row {pos - 1}")
         for i in range(1, height):
             if take("edge", 3) != [i, 0, m]:
-                raise ValueError(f"V09: wrong left border at row {pos - 1}")
+                raise ValueError(f"alignment trace: wrong left border at row {pos - 1}")
         for i in range(1, height):
             for j in range(1, width):
                 totals = [0 if i == j else m, m if i == 1 else 0, m if j == 1 else 0]
                 if take("cost", 9) != [i, j, 0, 0, 0, *totals, 0]:
-                    raise ValueError(f"V09: wrong rectangular cost at cell {(i, j)}")
+                    raise ValueError(f"alignment trace: wrong rectangular cost at cell {(i, j)}")
         if min(height, width) == 2 and take("walk", 8) != [0, 0, 0, m, m, 1, 1, m]:
-            raise ValueError(f"V09: wrong first-edge walk at row {pos - 1}")
+            raise ValueError(f"alignment trace: wrong first-edge walk at row {pos - 1}")
 
     def dtw(endpoint, operands=None):
         if take("border", 5) != [0] + [m] * 4:
-            raise ValueError("V09: unexpected border")
+            raise ValueError("alignment trace: unexpected border")
         if operands is not None:
             # For both tie fixtures the local costs are (q, 0, 0, q).
             a, b = operands
@@ -227,27 +227,27 @@ def validate(rows, *, zero_only=False, floor_only=False):
         for i, coord in enumerate(([1, 1], [1, 2], [2, 1], [2, 2])):
             cell = take("cost", 9)
             if cell[:2] != coord:
-                raise ValueError("V09: unexpected cost coordinate")
+                raise ValueError("alignment trace: unexpected cost coordinate")
             if operands is not None:
                 x, y = a[coord[0]], b[coord[1]]
                 # The squared differences here are zero or one, unchanged by the power.
                 if cell[2:5] != [x, y, abs(x - y)]:
-                    raise ValueError(f"V09: wrong tie operands at row {pos - 1}")
+                    raise ValueError(f"alignment trace: wrong tie operands at row {pos - 1}")
                 for field, want, got in zip(
                     ("diagonal", "A-only", "B-only", "prefix"), totals[i], cell[5:], strict=True
                 ):
                     if got != want:
                         raise ValueError(
-                            f"V09: operand {field}: cell {coord}, expected {want}, got {got}"
+                            f"alignment trace: operand {field}: cell {coord}, expected {want}, got {got}"
                         )
         for index, (origin, target) in enumerate((([0, 0], [1, 1]), ([1, 1], endpoint)), 1):
             step = take("walk", 8)
             if step[:2] != origin:
-                raise ValueError(f"V09: wrong walk origin at row {pos - 1}")
+                raise ValueError(f"alignment trace: wrong walk origin at row {pos - 1}")
             if operands is not None:
                 costs = [d, m, m] if index == 1 else [2 * d, d, d]
                 if step[2:5] != costs or step[7] != (m if index == 1 else 0):
-                    raise ValueError(f"V09: wrong successor costs or gap at row {pos - 1}")
+                    raise ValueError(f"alignment trace: wrong successor costs or gap at row {pos - 1}")
             if step[5:7] != target:
                 raise WalkMismatch(pos - 1, index, target, step[5:7])
         return pos - 1
@@ -256,15 +256,15 @@ def validate(rows, *, zero_only=False, floor_only=False):
         start = pos
         for index, coord in enumerate(([0, 0], [1, 1], endpoint)):
             if take("window", 12)[:5] != [index, *coord, width, 1]:
-                raise ValueError("V09: unexpected aligned window")
+                raise ValueError("alignment trace: unexpected aligned window")
             if take("terms", 7)[0] != index or take("sum", 2)[0] != index:
-                raise ValueError("V09: unexpected NSIM order")
+                raise ValueError("alignment trace: unexpected NSIM order")
         return rows[start:pos]
 
     if floor_only:
         nsim([2, 2], 2)
         if pos != len(rows):
-            raise ValueError("V09: trailing structure-floor observations")
+            raise ValueError("alignment trace: trailing structure-floor observations")
         return
 
     zeros = [0, 0, 0]
@@ -272,9 +272,9 @@ def validate(rows, *, zero_only=False, floor_only=False):
     if zero_only:
         for window in nsim([2, 2])[::3]:
             if window[6:] != [0] * 7:
-                raise ValueError(f"V09: nonzero sample or moment at step {window[1]}")
+                raise ValueError(f"alignment trace: nonzero sample or moment at step {window[1]}")
         if pos != len(rows):
-            raise ValueError("V09: trailing zero-tie observations")
+            raise ValueError("alignment trace: trailing zero-tie observations")
         return zero_walk
     for height, width in ((1, 3), (3, 1), (2, 3), (3, 2)):
         rectangle(height, width)
@@ -292,9 +292,9 @@ def validate(rows, *, zero_only=False, floor_only=False):
     check_windows(baseline, shortened, restored)
     for tag, *values in peak_predictions()[1]:
         if take(tag, len(values)) != values:
-            raise ValueError(f"V05: unexpected {tag} at row {pos - 1}")
+            raise ValueError(f"peak scaling: unexpected {tag} at row {pos - 1}")
     if pos != len(rows):
-        raise ValueError("V09: trailing observations")
+        raise ValueError("alignment trace: trailing observations")
     return supplied, first, second
 
 
@@ -311,7 +311,7 @@ def pristine_control(case):
     pristine = probe(case, binary="/stage/native")
     baseline = probe(case)
     if pristine.stdout != baseline.stdout or pristine.stderr:
-        raise ValueError(f"V09: pristine {case} probe differs")
+        raise ValueError(f"alignment trace: pristine {case} probe differs")
     return baseline
 
 
@@ -319,7 +319,7 @@ def check_zero_tie():
     baseline = pristine_control("--zero-tie")
     result = json.loads(baseline.stdout)
     if result["path"] != [[0, 0], [1, 1], [2, 2]] or not math.isfinite(result["similarity"]):
-        raise ValueError("V09: invalid zero-tie result")
+        raise ValueError("alignment trace: invalid zero-tie result")
     rows = [json.loads(line) for line in baseline.stderr.splitlines()]
     walk = validate(rows, zero_only=True)
 
@@ -332,7 +332,7 @@ def check_zero_tie():
             raise
         first = str(error)
     else:
-        raise ValueError("V09: changing strict tie priority escaped detection")
+        raise ValueError("alignment trace: changing strict tie priority escaped detection")
 
     # Only the winning pair and its use in the last NSIM window may change.
     # All samples, moments, nonlinear terms and the final score must agree.
@@ -341,10 +341,10 @@ def check_zero_tie():
     expected[-3][2:4] = [1, 2]
     result["path"][2] = [1, 2]
     if altered != expected or json.loads(mutant.stdout) != result:
-        raise ValueError("V09: wrong first difference or side effect of last-tie mutation")
+        raise ValueError("alignment trace: wrong first difference or side effect of last-tie mutation")
     restored = probe("--zero-tie")
     if restored.stdout != baseline.stdout or restored.stderr != baseline.stderr:
-        raise ValueError("V09: restoring strict tie priority changed the result or trace")
+        raise ValueError("alignment trace: restoring strict tie priority changed the result or trace")
     print(first, "(last-tie control, unchanged similarity, restored)")
 
 
@@ -356,7 +356,7 @@ def check_near_tie():
     baseline = pristine_control("--near-tie")
     rows = [json.loads(line) for line in baseline.stderr.splitlines()]
     if len(rows) != 16 or len(rows[3]) != 10 or len(rows[11]) != 8:
-        raise ValueError("V09: incomplete near-tie trace")
+        raise ValueError("alignment trace: incomplete near-tie trace")
 
     # Only (2,1) has a non-integral local cost. Predict its contribution
     # to the stored prefix independently of the native pow implementation.
@@ -367,9 +367,9 @@ def check_near_tie():
     r = d + q
     local = rows[3][5]
     if binary32(local) != binary32(q) or d + local != r:
-        raise ValueError(f"V09: wrong near-tie powered delta at (2,1): {local}")
+        raise ValueError(f"alignment trace: wrong near-tie powered delta at (2,1): {local}")
     if not d < r < 2 * d or binary32(d) != binary32(r):
-        raise ValueError("V09: expected distinct axial costs that round to the same binary32")
+        raise ValueError("alignment trace: expected distinct axial costs that round to the same binary32")
 
     # The mismatched middle pair contributes the only non-unit intensity.
     c1, c3 = binary32(26.426389124321354), binary32(1.9522719384622791)
@@ -400,12 +400,12 @@ def check_near_tie():
             if want != got:
                 if i == 6 and want[:6] == got[:6] and want[8:] == got[8:]:
                     raise WalkMismatch(i, 2, want[6:8], got[6:8])
-                raise ValueError(f"V09: wrong near-tie {want[0]} at row {i}: {want} != {got}")
+                raise ValueError(f"alignment trace: wrong near-tie {want[0]} at row {i}: {want} != {got}")
 
     require_trace(rows)
     result = {"path": [[0, 0], [1, 1], [1, 2]], "similarity": binary32((2 + intensity) / 3)}
     if result["similarity"] >= 1 or json.loads(baseline.stdout) != result:
-        raise ValueError("V09: wrong near-tie path or similarity")
+        raise ValueError("alignment trace: wrong near-tie path or similarity")
     mutant = probe("--near-tie", mutation="V09_NARROW")
     altered = [json.loads(line) for line in mutant.stderr.splitlines()]
     try:
@@ -413,7 +413,7 @@ def check_near_tie():
     except WalkMismatch as error:
         first = str(error)
     else:
-        raise ValueError("V09: narrowed comparison escaped detection")
+        raise ValueError("alignment trace: narrowed comparison escaped detection")
 
     # The new final A sample disappears in the binary32 prefix 1 + x.
     # Its mean is zero and the centered square survives in the variance.
@@ -423,10 +423,10 @@ def check_near_tie():
     require_trace(altered)
     result["path"][2] = [2, 1]
     if json.loads(mutant.stdout) != result:
-        raise ValueError("V09: expected changed near-tie path with unchanged similarity")
+        raise ValueError("alignment trace: expected changed near-tie path with unchanged similarity")
     restored = probe("--near-tie")
     if restored.stdout != baseline.stdout or restored.stderr != baseline.stderr:
-        raise ValueError("V09: restoring binary64 comparisons changed the result or trace")
+        raise ValueError("alignment trace: restoring binary64 comparisons changed the result or trace")
     Path("/stage/near-tie.jsonl").write_bytes(baseline.stderr)
     print(first, "(binary32 comparison, unchanged similarity, restored)")
 
@@ -488,36 +488,36 @@ def check_peaks():
     baseline = pristine_control("--peaks")
     pairs, events = capture(baseline)
     if mismatch := peak_mismatch(pairs, events):
-        raise ValueError(f"V05: native peak mismatch {mismatch}")
+        raise ValueError(f"peak scaling: native peak mismatch {mismatch}")
     for before, after in pairs:
         a, b = before[:2]
         if a != b and min(a, b) > 0:
             residual = math.log(after[0] / after[1]) / math.log(a / b)
             if not -1 < residual < -0.18:
-                raise ValueError(f"V05: expected log-gap overshoot for peaks {(a, b)}")
+                raise ValueError(f"peak scaling: expected log-gap overshoot for peaks {(a, b)}")
 
     # Fixed A and a multiplicative correction to B close 82% of the linear gap.
     mutant = probe("--peaks", mutation="V05_FIXED_A")
     changed, altered = capture(mutant)
     if mismatch := peak_mismatch(changed, altered, fixed_a=True):
-        raise ValueError(f"V05: unexpected fixed-A control {mismatch}")
+        raise ValueError(f"peak scaling: unexpected fixed-A control {mismatch}")
     # The native code rescales B first. With peaks (12,2), B overtakes A
     # under the two powers but remains below it under this linear reading.
     a, b = pairs[0][1][:2]
     fixed_a, fixed_b = changed[0][1][:2]
     first = peak_mismatch(changed, altered)
     if first != ("event", 1, events[1], altered[1]) or a >= b or fixed_a <= fixed_b:
-        raise ValueError("V05: missed first gain or peak-order reversal")
+        raise ValueError("peak scaling: missed first gain or peak-order reversal")
     for order in ("fma-a", "fma-b"):
         fused = probe("--peaks", mutation="V05_FIXED_A", value=order)
         result, calls = capture(fused)
         if mismatch := peak_mismatch(result, calls, fixed_a=True, order=order):
-            raise ValueError(f"V05: unexpected {order} control {mismatch}")
+            raise ValueError(f"peak scaling: unexpected {order} control {mismatch}")
         if fused.stdout != mutant.stdout:
-            raise ValueError(f"V05: {order} changed a binary32 output")
+            raise ValueError(f"peak scaling: {order} changed a binary32 output")
         # (100,1) distinguishes fusing A and (1,10) distinguishes fusing B.
         if calls == altered:
-            raise ValueError(f"V05: no binary64 gain distinguished {order}")
+            raise ValueError(f"peak scaling: no binary64 gain distinguished {order}")
 
     # A unit gain on silence changes the call trace alone. Reject exactly
     # that extra event even though the two zero arrays stay byte-identical.
@@ -529,11 +529,11 @@ def check_peaks():
         or extra != events[:index] + [["gain", 1]] + events[index:]
         or peak_mismatch(same, extra) != ("event", index, events[index], ["gain", 1])
     ):
-        raise ValueError("V05: missed the extra zero-pair scaling call")
+        raise ValueError("peak scaling: missed the extra zero-pair scaling call")
     restored = probe("--peaks")
     if restored.stdout != baseline.stdout or restored.stderr != baseline.stderr:
-        raise ValueError("V05: restoring peak scaling changed the result or trace")
-    print("V05: first B gain (Google, fixed A)", events[1][1], altered[1][1], "restored")
+        raise ValueError("peak scaling: restoring peak scaling changed the result or trace")
+    print("peak scaling: first B gain (Google, fixed A)", events[1][1], altered[1][1], "restored")
 
 
 def check_floor(rows, similarity, *, skip=False):
@@ -549,15 +549,15 @@ def check_floor(rows, similarity, *, skip=False):
     for i, expected in enumerate(moments):
         window, terms, running = rows[3 * i : 3 * i + 3]
         if window[6:] != expected:
-            raise ValueError(f"V09: wrong half-pulse samples or moments at step {i}")
+            raise ValueError(f"alignment trace: wrong half-pulse samples or moments at step {i}")
         # The stddev product is zero, then 1 * sqrt(1/2) in either order.
         divisor = c3 if i == 0 else binary32(c3 + binary32(math.sqrt(0.5)))
         ratio = binary32(binary32(c3 + expected[-1]) / divisor)
         if terms[2] != binary32(c1 + expected[2] + expected[3]) or terms[4] != divisor:
-            raise ValueError(f"V09: wrong half-pulse divisor at step {i}")
+            raise ValueError(f"alignment trace: wrong half-pulse divisor at step {i}")
         if terms[5] != ratio:
             raise ValueError(
-                f"V09: operand structure_ratio: step {i}, expected {ratio}, got {terms[5]}"
+                f"alignment trace: operand structure_ratio: step {i}, expected {ratio}, got {terms[5]}"
             )
         want = ratio if skip else max(floor, ratio)
         if terms[6] != want:
@@ -565,9 +565,9 @@ def check_floor(rows, similarity, *, skip=False):
         # Single active lane. Both binary32 powers are promoted before multiplication.
         total += terms[3] * terms[7]
         if running[2] != total:
-            raise ValueError(f"V09: wrong half-pulse accumulation at step {i}")
+            raise ValueError(f"alignment trace: wrong half-pulse accumulation at step {i}")
     if not 0 < similarity < 1 or binary32(similarity) != binary32(total / 3):
-        raise ValueError("V09: wrong half-pulse similarity")
+        raise ValueError("alignment trace: wrong half-pulse similarity")
 
 
 def check_structure_floor():
@@ -576,7 +576,7 @@ def check_structure_floor():
     score = json.loads(baseline.stdout)
     if mismatch := check_floor(rows, score):
         i, want, got = mismatch
-        raise ValueError(f"V09: operand structure_clamped: step {i}, expected {want}, got {got}")
+        raise ValueError(f"alignment trace: operand structure_clamped: step {i}, expected {want}, got {got}")
 
     mutant = probe("--structure-floor", mutation="V09_NO_FLOOR")
     changed = [json.loads(line) for line in mutant.stderr.splitlines()]
@@ -585,23 +585,23 @@ def check_structure_floor():
     # steps everything up to and including the raw ratio must stay equal.
     first = check_floor(changed, lower)
     if first != (1, rows[4][6], rows[4][5]) or changed[:3] != rows[:3]:
-        raise ValueError("V09: missed the first structure-floor difference")
+        raise ValueError("alignment trace: missed the first structure-floor difference")
     if check_floor(changed, lower, skip=True) or not lower < score:
-        raise ValueError("V09: bypassing the floor did not lower similarity as predicted")
+        raise ValueError("alignment trace: bypassing the floor did not lower similarity as predicted")
     for j in (4, 7):
         if changed[j][:6] != rows[j][:6] or not 0 < changed[j][7] < rows[j][7]:
-            raise ValueError(f"V09: unexpected structure response at step {rows[j][1]}")
+            raise ValueError(f"alignment trace: unexpected structure response at step {rows[j][1]}")
     restored = probe("--structure-floor")
     if restored.stdout != baseline.stdout or restored.stderr != baseline.stderr:
-        raise ValueError("V09: restoring the structure floor changed the result or trace")
-    print("V09: structure_clamped (step, expected, observed)", first, "restored")
+        raise ValueError("alignment trace: restoring the structure floor changed the result or trace")
+    print("alignment trace: structure_clamped (step, expected, observed)", first, "restored")
 
 
 def axial_mismatch(rows, result, *, zip_a=False):
     # Direct DTW + NSIM and the public Distance call must give the same
     # complete trace. Scaling leaves the zero estimate untouched.
     if len(rows) != 32 or rows[16:] != rows[:16]:
-        raise ValueError("V09: incomplete or inconsistent axial replay")
+        raise ValueError("alignment trace: incomplete or inconsistent axial replay")
     m, d = sys.float_info.max, 0.90394786214451761
     expected = [
         ["border", 0, m, m, m, m],
@@ -614,12 +614,12 @@ def axial_mismatch(rows, result, *, zip_a=False):
     ]
     path = [[0, 0], [1, 1], [1, 2]]
     if result["path"] != path or rows[:7] != expected:
-        raise ValueError("V09: expected a unique B-only winner at (1,1)")
+        raise ValueError("alignment trace: expected a unique B-only winner at (1,1)")
     for i, pair in enumerate(path):
         window, terms, running = rows[7 + 3 * i : 10 + 3 * i]
         target = [i, i] if zip_a else pair
         if window[:2] != ["window", i] or window[4:6] != [3, 5]:
-            raise ValueError(f"V09: wrong axial window at step {i}")
+            raise ValueError(f"alignment trace: wrong axial window at step {i}")
         if window[2:4] != target:
             return i, target, window[2:4]
         # At band 0 a single nonzero sample contributes to a 3x5 window.
@@ -628,45 +628,45 @@ def axial_mismatch(rows, result, *, zip_a=False):
         delta = binary32(sample - mean)
         variance = binary32(binary32(delta * delta) * binary32(1 / 15))
         if window[6:] != [sample, 0, mean, 0, variance, 0, 0]:
-            raise ValueError(f"V09: wrong axial band-0 operands at step {i}")
+            raise ValueError(f"alignment trace: wrong axial band-0 operands at step {i}")
         if (
             len(terms) != 8 or terms[:2] != ["terms", i]
             or len(running) != 3 or running[:2] != ["sum", i]
             or not all(map(math.isfinite, terms[2:] + running[2:]))
         ):
-            raise ValueError(f"V09: missing axial terms at step {i}")
+            raise ValueError(f"alignment trace: missing axial terms at step {i}")
         c1, c3 = binary32(26.426389124321354), binary32(1.9522719384622791)
         if terms[2] != binary32(c1 + mean) or terms[4:] != [c3, 1, 1, 1]:
-            raise ValueError(f"V09: wrong axial divisor or structure at step {i}")
+            raise ValueError(f"alignment trace: wrong axial divisor or structure at step {i}")
         # Exactly five trailing band windows contain band 0. All other
         # terms are one, so this binary64 sum is exact in any order.
         if sample:
             if not 0 < terms[3] < 1 or running[2] != 379 + 5 * terms[3]:
-                raise ValueError("V09: expected five reduced intensity terms")
+                raise ValueError("alignment trace: expected five reduced intensity terms")
         elif terms[3] != 1 or running[2] != 128 * (i + 1):
-            raise ValueError(f"V09: wrong axial intensity or sum at step {i}")
+            raise ValueError(f"alignment trace: wrong axial intensity or sum at step {i}")
     similarity = binary32(rows[15][2] / 384)
     if result["similarity"] != similarity or result["distance"] != binary32(1 - similarity):
-        raise ValueError("V09: axial result differs from the captured sum")
+        raise ValueError("alignment trace: axial result differs from the captured sum")
 
 
 def check_axial():
     baseline = pristine_control("--axial")
     rows = [json.loads(line) for line in baseline.stderr.splitlines()]
     if mismatch := axial_mismatch(rows, json.loads(baseline.stdout)):
-        raise ValueError(f"V09: expected repeated A coordinate, got {mismatch}")
+        raise ValueError(f"alignment trace: expected repeated A coordinate, got {mismatch}")
     mutant = probe("--zip-a")
     altered = [json.loads(line) for line in mutant.stderr.splitlines()]
     result = json.loads(mutant.stdout)
     first = axial_mismatch(altered, result)
     if first != (2, [1, 2], [2, 2]) or rows[:13] != altered[:13]:
-        raise ValueError("V09: missed the first changed NSIM coordinate")
+        raise ValueError("alignment trace: missed the first changed NSIM coordinate")
     if axial_mismatch(altered, result, zip_a=True) or result["distance"] <= 0:
-        raise ValueError("V09: unexpected zipped NSIM result")
+        raise ValueError("alignment trace: unexpected zipped NSIM result")
     restored = probe("--axial")
     if restored.stdout != baseline.stdout or restored.stderr != baseline.stderr:
-        raise ValueError("V09: restoring repeated A changed the result or trace")
-    print("V09: NSIM (step, expected, observed)", first, "restored")
+        raise ValueError("alignment trace: restoring repeated A changed the result or trace")
+    print("alignment trace: NSIM (step, expected, observed)", first, "restored")
 
 
 def check(path):
@@ -683,7 +683,7 @@ def check(path):
             if error.row != row:
                 raise
         else:
-            raise ValueError(f"V09: undetected walk mutation at row {row}")
+            raise ValueError(f"alignment trace: undetected walk mutation at row {row}")
     validate(rows)
 
 

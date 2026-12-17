@@ -65,7 +65,7 @@ fn bundle(trace: Vec<Field>, channels: [f64; 2], rms: f64) -> Vec<u8> {
         // derived observations on supplied grids and frames, not native traces.
         // Only the stereo reduction uses the sample words in this fixture.
         fixture: Fixture::new(
-            "V14 v3, supplied grids and frames, stereo absolute differences".into(),
+            "mutation controls v3, supplied grids and frames, stereo absolute differences".into(),
             2,
             &REFERENCE,
             &ESTIMATE,

@@ -173,7 +173,7 @@ class DiagnosticTest(unittest.TestCase):
         ):
             original = row[index]
             row[index] = 99
-            with self.assertRaisesRegex(ValueError, f"V09: operand {field}:.*got 99"):
+            with self.assertRaisesRegex(ValueError, f"alignment trace: operand {field}:.*got 99"):
                 check(baseline, shortened, baseline)
             row[index] = original
             check(baseline, shortened, baseline)
@@ -182,11 +182,11 @@ class DiagnosticTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             log = Path(tmp) / "build.log"
             for source, message, field in (
-                ("alignment", "V09: operand structure_clamped:", "structure_clamped"),
-                ("filter", "V07: operand step_im:", "step_im"),
+                ("alignment", "alignment trace: operand structure_clamped:", "structure_clamped"),
+                ("filter", "filter trace: operand step_im:", "step_im"),
                 ("filter", "delayed drive[313]:", "drive"),
-                ("filter", "V07: operand frames:", "frames"),
-                ("alignment", "V09: operand unknown_field:", None),
+                ("filter", "filter trace: operand frames:", "frames"),
+                ("alignment", "alignment trace: operand unknown_field:", None),
             ):
                 log.write_text(
                     f'  File "/{source}/trace.py", line 47, in check\n'

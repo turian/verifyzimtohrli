@@ -1,4 +1,4 @@
-//! V09 supplied frames. The native trace and both predictions stay on the host.
+//! Alignment supplied frames. The native trace and both predictions stay on the host.
 use serde::Deserialize;
 use serde_json::Value;
 

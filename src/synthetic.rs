@@ -1,4 +1,4 @@
-//! Reproducible V11 input pairs. No candidate or reference scores enter this module.
+//! Reproducible synthetic input pairs. No candidate or reference scores enter this module.
 
 use crate::schema::Fixture;
 use serde::Deserialize;

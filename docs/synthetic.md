@@ -90,8 +90,8 @@ float32 zeros at 48 kHz. The comparison below follows the source audit.
 
 | Probe | Prediction before inspecting code | What we check in Google |
 | --- | --- | --- |
-| P2.1 · No samples against one zero | Reject the input or pad it to one zero | Neither prediction anticipated the fallback. We get zero frames on the empty side and distance 1 in either order. |
-| R1.4 · One sample | Drop an incomplete block or pad it to produce one frame | We get one frame. This rules out dropping the block. Frame count alone cannot establish padding. |
+| Empty channel against one zero | Reject the input or pad it to one zero | Neither prediction anticipated the fallback. We get zero frames on the empty side and distance 1 in either order. |
+| Single-sample recording | Drop an incomplete block or pad it to produce one frame | We get one frame. This rules out dropping the block. Frame count alone cannot establish padding. |
 
 We also check that two empty clips give distance 1, while two one-sample
 silent clips give 0. We check one frame at 564 samples and two at 565,

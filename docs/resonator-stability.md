@@ -1,6 +1,6 @@
 # How far can the two resonator states grow?
 
-We budget ten minutes for this [V17 study](https://github.com/turian/verifyzimtohrli/issues/22).
+We budget ten minutes for this [resonator bounds study](https://github.com/turian/verifyzimtohrli/issues/22).
 We restrict the question to one zero-initialized resonator, its filtered input
 and the arithmetic of one update. We find an exact contraction in a weighted
 norm for the real recurrence. A two-sample example already distinguishes

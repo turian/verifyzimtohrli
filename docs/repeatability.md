@@ -164,7 +164,7 @@ The [workflow](../.github/workflows/reference.yml) establishes separate runs.
 Two copied receipts alone cannot establish process independence. This check
 contributes zero real-audio pairs. It leaves compiler, dispatch and thread
 variation, intermediate operands and candidate tolerances open under
-[V10](https://github.com/turian/verifyzimtohrli/issues/17).
+[numerical budgets](https://github.com/turian/verifyzimtohrli/issues/17).
 
 ## How much can the reference move on ODAQ?
 

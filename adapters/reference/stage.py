@@ -90,7 +90,7 @@ def diagnostic(log):
     labels = [f"{module or trace}.py line {line}" for module, trace, line in frames[-4:]]
     # Accept only known field names and never copy an observation or array index.
     fields = re.findall(
-        r"^ValueError: (?:V0[79]: operand |(?:silence|leading|delayed|negative|final) )"
+        r"^ValueError: (?:(?:alignment|filter) trace: operand |(?:silence|leading|delayed|negative|final) )"
         r"(A|B|mean_A|mean_B|var_A|var_B|covariance|structure_ratio|structure_clamped|"
         r"frames|sample|first|last|reso_fir|linear_fir|x_before|y_before|x_after|y_after|drive|weight|"
         r"frequency_hz|bandwidth_hz|decay|gain|step_re|step_im|initial_re|initial_im|"
@@ -172,7 +172,7 @@ if __name__ == "__main__":
     parser.add_argument("--replay", action="store_true", help="reuse the local image and stage")
     inputs = parser.add_mutually_exclusive_group()
     inputs.add_argument(
-        "--fixtures", type=Path, help="V06 JSON fixture directory for offline replay"
+        "--fixtures", type=Path, help="portable JSON fixture directory for offline replay"
     )
     inputs.add_argument("--odaq", type=Path, help="staged ODAQ v1 BSU manifest and PCM directory")
     parser.add_argument("--manifest-sha256", help="independently pinned ODAQ manifest digest")
@@ -227,7 +227,7 @@ if __name__ == "__main__":
         output = root / "odaq.json"
     else:
         output = root / ("fixtures.json" if cases else "smoke.json")
-        print("V09 trace SHA-256", report["v09_sha256"])
+        print("alignment trace SHA-256", report["v09_sha256"])
     output.write_bytes(result.stdout)
     print(output.name, "SHA-256", hashlib.sha256(result.stdout).hexdigest())
     if odaq:

@@ -5,7 +5,7 @@ per-channel distance** while the same discrete decisions hold. We treat
 conditioning and a short numerical update as separate questions. None of
 these checks measures listener preference or training effectiveness.
 
-We use [V18](https://github.com/turian/verifyzimtohrli/issues/8) protocol
+We use the [gradient verification](https://github.com/turian/verifyzimtohrli/issues/8) protocol
 `directional-f32-v3` in [the Rust probe](../src/gradient.rs). The thresholds
 below govern the analytic controls and developmental probes. We have no
 calibrated release thresholds, wheel results or qualified devices yet.

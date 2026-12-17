@@ -10,7 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const REPO: &str = "turian/verifyzimtohrli";
-const V20: &str = "https://github.com/turian/verifyzimtohrli/issues/9";
+const QUALIFICATION_ISSUE: &str = "https://github.com/turian/verifyzimtohrli/issues/9";
 const CONTROLS: &str = "target/debug/controls";
 
 struct Gate {
@@ -591,7 +591,7 @@ fn check(args: &Args, run: &mut Runner, stage: &mut &'static str) -> Result<Stat
         OwnedSuiteEvidence::Hosted(pushes)
     };
     if let Some(input) = args.reviewed {
-        *stage = "V20-review";
+        *stage = "exact-wheel-review";
         let evidence = match &suite_evidence {
             OwnedSuiteEvidence::Hosted(pushes) => reviewed::SuiteEvidence::Hosted(pushes),
             OwnedSuiteEvidence::Devbox(digest) => reviewed::SuiteEvidence::Devbox(digest),
@@ -599,7 +599,7 @@ fn check(args: &Args, run: &mut Runner, stage: &mut &'static str) -> Result<Stat
         return reviewed::check(input, revision, evidence);
     }
     if let Some(cpu) = args.cpu {
-        *stage = "V20-CPU-controls";
+        *stage = "exact-wheel-CPU-controls";
         let status = cpu_controls(run, revision, cpu)?;
         let label = if status == Pass {
             "MATCH"
@@ -610,9 +610,9 @@ fn check(args: &Args, run: &mut Runner, stage: &mut &'static str) -> Result<Stat
         if status != Pass {
             return Ok(status);
         }
-        *stage = "V20-qualification";
+        *stage = "exact-wheel-qualification";
         println!(
-            "Both-device ODAQ, CUDA controls and other release evidence remain outstanding. {V20}"
+            "Both-device ODAQ, CUDA controls and other release evidence remain outstanding. {QUALIFICATION_ISSUE}"
         );
         return Ok(Blocked);
     }
@@ -620,8 +620,8 @@ fn check(args: &Args, run: &mut Runner, stage: &mut &'static str) -> Result<Stat
         *stage = "complete";
         return Ok(Pass);
     }
-    *stage = "V20";
-    println!("Exact-wheel V20 BLOCKED. Missing installed-wheel evidence. Resume at {V20}");
+    *stage = "exact-wheel";
+    println!("Exact-wheel qualification BLOCKED. Missing installed-wheel evidence. Resume at {QUALIFICATION_ISSUE}");
     Ok(Blocked)
 }
 
@@ -729,7 +729,7 @@ fn cli(argv: &[&str], run: &mut Runner) -> (u8, String) {
         }
         Blocked
     });
-    let scope = if stage.starts_with("V20") {
+    let scope = if stage.starts_with("exact-wheel") {
         "exact-wheel"
     } else if args.tag.is_some() {
         "suite-tag"
@@ -739,7 +739,7 @@ fn cli(argv: &[&str], run: &mut Runner) -> (u8, String) {
         "suite-ci"
     };
     let wheel = match (args.reviewed, stage, status) {
-        (Some([_, wheel, _]), "V20-review", Pass | Fail) => wheel,
+        (Some([_, wheel, _]), "exact-wheel-review", Pass | Fail) => wheel,
         _ => "UNMEASURED",
     };
     let code = status as u8;
@@ -961,7 +961,7 @@ mod tests {
             "suite-ci PASS",
             "complete",
         );
-        expect(&["--run", "11"], suite(), 2, "exact-wheel BLOCKED", "V20");
+        expect(&["--run", "11"], suite(), 2, "exact-wheel BLOCKED", "exact-wheel");
         let [rows, mut view] = receipt(&CORE, 11, REF);
         expect(
             &["--run", "12"],
@@ -1048,7 +1048,7 @@ mod tests {
                 (
                     code,
                     format!(
-                        "exact-wheel {label} {code} ref={REF} stage=V20-{stage} wheel=UNMEASURED"
+                        "exact-wheel {label} {code} ref={REF} stage=exact-wheel-{stage} wheel=UNMEASURED"
                     )
                 )
             );
@@ -1057,7 +1057,7 @@ mod tests {
             assert_eq!(program, "git");
             Ok((0, SOURCE.into()))
         });
-        assert!(result.1.contains("BLOCKED 2") && result.1.contains("stage=V20-CPU-controls"));
+        assert!(result.1.contains("BLOCKED 2") && result.1.contains("stage=exact-wheel-CPU-controls"));
         assert!(
             parse(&[
                 "--ref",
@@ -1644,7 +1644,7 @@ mod tests {
             )
         );
 
-        // Without --suite-only, a valid devbox receipt still stops at V20 (wheel UNMEASURED).
+        // Without --suite-only, a valid devbox receipt still stops at exact-wheel qualification (wheel UNMEASURED).
         let handoff = invoke(
             &["--devbox-receipt", dir_str],
             vec![],
@@ -1654,7 +1654,7 @@ mod tests {
             handoff,
             (
                 2,
-                format!("exact-wheel BLOCKED 2 ref={REF} stage=V20 wheel=UNMEASURED")
+                format!("exact-wheel BLOCKED 2 ref={REF} stage=exact-wheel wheel=UNMEASURED")
             )
         );
 

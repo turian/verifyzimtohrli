@@ -71,8 +71,8 @@ fn parse_unique(bytes: &[u8], name: &str) -> Result<Value> {
 }
 
 fn missing(name: &str) -> Error {
-    eprintln!("Missing or inconsistent V20 evidence for {name}");
-    Read("V20")
+    eprintln!("Missing or inconsistent exact-wheel qualification evidence for {name}");
+    Read("exact-wheel")
 }
 
 pub(super) enum SuiteEvidence<'a> {
@@ -384,7 +384,7 @@ mod tests {
         wrong_verifier["pins"]["verifier"] = json!(OTHER);
         let mut rev = review.clone();
         rev["files"]["odaq-private.json"] = json!(write(dir, "odaq-private.json", &wrong_verifier));
-        assert!(matches!(run(&rev, &pushes), Err(Read("V20"))));
+        assert!(matches!(run(&rev, &pushes), Err(Read("exact-wheel"))));
 
         // Duplicate keys in odaq-private.json where the last key is valid must still fail.
         let dup_report = report.to_string().replacen(
@@ -396,7 +396,7 @@ mod tests {
         rev = review.clone();
         rev["files"]["odaq-private.json"] =
             json!(write_raw("odaq-private.json", dup_report.as_bytes()));
-        assert!(matches!(run(&rev, &pushes), Err(Read("V20"))));
+        assert!(matches!(run(&rev, &pushes), Err(Read("exact-wheel"))));
 
         // Duplicate keys in manifest.json where the last key is valid must still fail.
         let dup_manifest = manifest.to_string().replacen(
@@ -412,7 +412,7 @@ mod tests {
         rev = review.clone();
         rev["files"]["manifest.json"] = json!(dup_dist);
         rev["files"]["odaq-private.json"] = json!(write(dir, "odaq-private.json", &pinned_dup));
-        assert!(matches!(run(&rev, &pushes), Err(Read("V20"))));
+        assert!(matches!(run(&rev, &pushes), Err(Read("exact-wheel"))));
 
         // Restore clean files and verify that three pushes bind review["extraction"].
         assert_eq!(write(dir, "manifest.json", &manifest), dist);
@@ -421,10 +421,10 @@ mod tests {
         assert_eq!(run(&review, &pushes).unwrap(), Pass);
 
         let three = vec![url(11), url(12), url(13)];
-        assert!(matches!(run(&review, &three), Err(Read("V20"))));
+        assert!(matches!(run(&review, &three), Err(Read("exact-wheel"))));
         let mut with_extraction = review.clone();
         with_extraction["extraction"] = json!(url(99));
-        assert!(matches!(run(&with_extraction, &three), Err(Read("V20"))));
+        assert!(matches!(run(&with_extraction, &three), Err(Read("exact-wheel"))));
         with_extraction["extraction"] = json!(url(13));
         assert_eq!(run(&with_extraction, &three).unwrap(), Pass);
 
@@ -438,7 +438,7 @@ mod tests {
                 REF,
                 SuiteEvidence::Devbox(&devbox_sha),
             ),
-            Err(Read("V20"))
+            Err(Read("exact-wheel"))
         ));
         let mut with_devbox = review.clone();
         with_devbox["devbox_receipt_sha256"] = json!(wrong_sha);
@@ -449,7 +449,7 @@ mod tests {
                 REF,
                 SuiteEvidence::Devbox(&devbox_sha),
             ),
-            Err(Read("V20"))
+            Err(Read("exact-wheel"))
         ));
         with_devbox["devbox_receipt_sha256"] = json!(devbox_sha);
         let pin = write(dir, "review.json", &with_devbox);

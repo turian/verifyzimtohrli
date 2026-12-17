@@ -9,8 +9,8 @@ The [source manifest](../provenance/source.json) records the bytes we checked,
 including the wheel's native extension. The [reference download pins](../adapters/reference/pins.json)
 record the corresponding dependency hashes. We distinguish artifact inspection
 and consequences of source code below from the execution evidence required by
-[V03](https://github.com/turian/verifyzimtohrli/issues/2) and
-[V05](https://github.com/turian/verifyzimtohrli/issues/15).
+[pristine builds](https://github.com/turian/verifyzimtohrli/issues/2) and the
+[profile ledger](https://github.com/turian/verifyzimtohrli/issues/15).
 
 ## What the dates establish
 

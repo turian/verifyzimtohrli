@@ -2,7 +2,7 @@
 
 ## Scope
 
-We release verifier source and reviewed evidence by annotated Git tag and GitHub Release. The [producer](https://github.com/turian/torchzimtohrli/issues/12) owns package registry publication. [V20](https://github.com/turian/verifyzimtohrli/issues/9) qualifies exact wheel bytes.
+We release verifier source and reviewed evidence by annotated Git tag and GitHub Release. The [producer](https://github.com/turian/torchzimtohrli/issues/12) owns package registry publication. [Exact-wheel qualification](https://github.com/turian/verifyzimtohrli/issues/9) qualifies exact wheel bytes.
 
 For this release we use [Google’s full ODAQ benchmark](https://github.com/turian/verifyzimtohrli/issues/6)
 as our real-audio comparison. We defer other datasets and the
@@ -190,8 +190,8 @@ about downstream compatibility. Before adopting the wheel, we run the
 [audio-factors](https://github.com/turian-2027/audio-factors/issues/7315).
 
 We record the freeze pins, suite and reference revisions, inventory and
-policy digests, environments, run IDs and first outstanding step on
-[V20](https://github.com/turian/verifyzimtohrli/issues/9). We keep restricted
+policy digests, environments, run IDs and first outstanding step on the
+[exact-wheel qualification issue](https://github.com/turian/verifyzimtohrli/issues/9). We keep restricted
 inputs, predictions, replay witnesses and private worker details out of
 public artifacts.
 
@@ -271,7 +271,7 @@ controls run.
 A CPU MATCH means the reports agree with our recount and the repeated and
 permuted scores agree. Differences from Google remain visible. These controls
 add zero benchmark pairs. A disagreement gives FAIL 1 and missing or mismatched
-evidence gives BLOCKED 2. Even after MATCH we stop at V20 with BLOCKED 2
+evidence gives BLOCKED 2. Even after MATCH we stop at exact-wheel qualification with BLOCKED 2
 pending both-device qualification. Suite success alone authorizes neither
 a tag nor package publication.
 
