@@ -10,6 +10,7 @@ const MODEL: &str = "VerifyZimtohrli.lean";
 const CHANNELS: &str = "PaperChannels.lean";
 const STRESS: &str = "Stress.lean";
 const CHALLENGE: &str = "Challenge.lean";
+const SOURCES: [&str; 4] = [MODEL, CHANNELS, STRESS, CHALLENGE];
 const ALLOWED: [&str; 3] = ["propext", "Classical.choice", "Quot.sound"];
 const CONFIGS: [&str; 2] = ["comparator.json", "extraction/comparator.json"];
 
@@ -58,8 +59,8 @@ const STRESS_CLAIMS: &[&str] = &[
     "VerifyZimtohrli.Stress.runWalk_fuel_stable",
 ];
 
-// Each word bypasses the kernel, hides an implementation or reopens auto-bound names.
-const ESCAPES: [&str; 9] = [
+// Each word bypasses the kernel, hides an implementation, adds an axiom or reopens auto-bound names.
+const ESCAPES: [&str; 15] = [
     "partial",
     "unsafe",
     "implemented_by",
@@ -69,6 +70,12 @@ const ESCAPES: [&str; 9] = [
     "native",
     "autoImplicit",
     "relaxedAutoImplicit",
+    "axiom",
+    "skipKernelTC",
+    "ofReduceBool",
+    "ofReduceNat",
+    "sorry",
+    "sorryAx",
 ];
 
 type Audit<T> = Result<T, String>;
@@ -208,9 +215,6 @@ fn noncode(s: &str, boundary: bool) -> Audit<usize> {
         }
         return Ok(end);
     }
-    if s.starts_with('«') {
-        return Ok(s.find('»').map_or(0, |i| i + '»'.len_utf8()));
-    }
     if boundary && let Some(rest) = s.strip_prefix('r') {
         let hashes = rest.len() - rest.trim_start_matches('#').len();
         if let Some(body) = rest[hashes..].strip_prefix('"') {
@@ -247,11 +251,30 @@ fn noncode(s: &str, boundary: bool) -> Audit<usize> {
     Ok(0)
 }
 
-/// Mask comments, quoted identifiers and literals without moving Lean positions.
-pub fn code_only(mut text: &str) -> Audit<String> {
+fn strip_noncode(mut text: &str, mask_quoted_identifiers: bool) -> Audit<String> {
     let mut code = String::with_capacity(text.len());
     let mut boundary = true;
     while let Some(c) = text.chars().next() {
+        if c == '«'
+            && let Some(end) = text.find('»')
+        {
+            let span = end + '»'.len_utf8();
+            if mask_quoted_identifiers {
+                code.extend(
+                    text[..span]
+                        .chars()
+                        .map(|c| if c == '\n' { c } else { ' ' }),
+                );
+            } else {
+                // Unwrap guillemets without re-lexing inner punctuation as comments or strings.
+                code.push(' ');
+                code.push_str(&text['«'.len_utf8()..end]);
+                code.push(' ');
+            }
+            boundary = true;
+            text = &text[span..];
+            continue;
+        }
         let n = noncode(text, boundary)?;
         if n == 0 {
             code.push(c);
@@ -264,6 +287,11 @@ pub fn code_only(mut text: &str) -> Audit<String> {
         }
     }
     Ok(code)
+}
+
+/// Mask comments, quoted identifiers and literals without moving Lean positions.
+pub fn code_only(text: &str) -> Audit<String> {
+    strip_noncode(text, true)
 }
 
 fn short(name: &str) -> &str {
@@ -305,7 +333,7 @@ fn inventory(text: &str, required: &[&str]) -> Audit<Commands> {
 }
 
 fn escape_free(name: &str, text: &str) -> Audit<()> {
-    let code = code_only(text)?;
+    let code = strip_noncode(text, false)?;
     for escape in ESCAPES {
         if code.match_indices(escape).any(|(i, _)| {
             !code[..i].ends_with(word) && !code[i + escape.len()..].starts_with(word)
@@ -317,7 +345,7 @@ fn escape_free(name: &str, text: &str) -> Audit<()> {
 }
 
 fn check_escapes() -> Audit<()> {
-    for name in [MODEL, CHANNELS, STRESS, CHALLENGE] {
+    for name in SOURCES {
         let source = read(Path::new(name))?;
         escape_free(name, &source)?;
         for escape in ESCAPES {
@@ -325,7 +353,9 @@ fn check_escapes() -> Audit<()> {
             let reason = format!("{name}: uses {escape}");
             require_rejection(escape_free(name, &altered), &reason)?;
         }
-        let masked = format!("{source}\n-- partial\n/- opaque -/\n#eval \"unsafe\"\n");
+        let masked = format!(
+            "{source}\n-- partial\n/- opaque -/\n#eval \"unsafe\"\n-- «autoImplicit»\n"
+        );
         escape_free(name, &masked)?;
     }
     Ok(())
@@ -602,7 +632,9 @@ fn audit() -> Audit<()> {
     check(stress, &stress_messages, STRESS_CLAIMS)?;
     let total = messages.len() + channel_messages.len() + stress_messages.len();
     println!(
-        "Audited {total} Lean theorems. Rejected extra and shadowed axioms, missing and fake reports and auto-bound names. Scanned four sources for nine escape words."
+        "Audited {total} Lean theorems. Rejected extra and shadowed axioms, missing and fake reports and auto-bound names. Scanned {} sources for {} escape words.",
+        SOURCES.len(),
+        ESCAPES.len(),
     );
     Ok(())
 }
@@ -664,6 +696,103 @@ mod tests {
         assert!(escape_free("t", "set_option relaxedAutoImplicit true").is_err());
         assert!(escape_free("t", "example : True := by native_decide").is_err());
         assert!(escape_free("t", "example : True := by decide +native").is_err());
+    }
+
+    #[test]
+    fn reject_quoted_auto_implicit() {
+        require_rejection(
+            escape_free("t", "set_option «autoImplicit» true"),
+            "t: uses autoImplicit",
+        )
+        .unwrap();
+        require_rejection(
+            escape_free("t", "set_option «relaxedAutoImplicit» true"),
+            "t: uses relaxedAutoImplicit",
+        )
+        .unwrap();
+        require_rejection(
+            escape_free(
+                "t",
+                "def «\"» := 0\nset_option autoImplicit true\ndef «\"» := 0",
+            ),
+            "t: uses autoImplicit",
+        )
+        .unwrap();
+        require_rejection(
+            escape_free(
+                "t",
+                "def «/-» := 0\nset_option autoImplicit true\ndef «-/» := 0",
+            ),
+            "t: uses autoImplicit",
+        )
+        .unwrap();
+        assert!(escape_free("t", "-- set_option «autoImplicit» true\n").is_ok());
+    }
+
+    #[test]
+    fn reject_axiom_declaration() {
+        require_rejection(escape_free("t", "axiom extra : True"), "t: uses axiom").unwrap();
+        require_rejection(
+            escape_free("t", "private axiom extra : True"),
+            "t: uses axiom",
+        )
+        .unwrap();
+        assert!(escape_free("t", "#print axioms VerifyZimtohrli.from_origin").is_ok());
+        assert!(escape_free("t", "theorem axiom_free : True := trivial").is_ok());
+    }
+
+    #[test]
+    fn reject_skip_kernel_tc() {
+        require_rejection(
+            escape_free("t", "set_option debug.skipKernelTC true"),
+            "t: uses skipKernelTC",
+        )
+        .unwrap();
+        require_rejection(
+            escape_free("t", "set_option debug.«skipKernelTC» true"),
+            "t: uses skipKernelTC",
+        )
+        .unwrap();
+        require_rejection(
+            escape_free("t", "set_option «debug».«skipKernelTC» true"),
+            "t: uses skipKernelTC",
+        )
+        .unwrap();
+        require_rejection(
+            escape_free("t", "set_option «debug.skipKernelTC» true"),
+            "t: uses skipKernelTC",
+        )
+        .unwrap();
+        assert!(escape_free("t", "-- set_option debug.skipKernelTC true\n").is_ok());
+    }
+
+    #[test]
+    fn reject_of_reduce_bool() {
+        require_rejection(
+            escape_free("t", "example : Bool := Lean.ofReduceBool true"),
+            "t: uses ofReduceBool",
+        )
+        .unwrap();
+        require_rejection(
+            escape_free("t", "example : Bool := Lean.«ofReduceBool» true"),
+            "t: uses ofReduceBool",
+        )
+        .unwrap();
+        require_rejection(
+            escape_free("t", "example : Nat := Lean.ofReduceNat 0"),
+            "t: uses ofReduceNat",
+        )
+        .unwrap();
+        require_rejection(
+            escape_free("t", "example : False := «sorryAx» False false"),
+            "t: uses sorryAx",
+        )
+        .unwrap();
+        require_rejection(
+            escape_free("t", "example : False := «sorry»"),
+            "t: uses sorry",
+        )
+        .unwrap();
     }
 
     #[test]
