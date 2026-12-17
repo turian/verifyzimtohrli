@@ -516,8 +516,12 @@ fn replay(root: &Path, verifier: &str, wheel: &str, pin: &str) -> Check<(Value, 
     let order = root.join("candidate-controls-batched.json.batch-order.json");
     let native = root.join("zimt/fixtures.json");
     let repeat = root.join("zimt/repeat.json");
-    let (scalar, same) = compare_files(&native, &repeat, &first, &second)?;
-    let (batch, permuted) = compare_files(&native, &repeat, &first, &batched)?;
+    let (native, receipt) = read_native(&native, &repeat)?;
+    check_distinct(&first, &second)?;
+    check_distinct(&first, &batched)?;
+    check_distinct(&second, &batched)?;
+    let (scalar, same) = compare_with_native(&native, &receipt, &first, &second)?;
+    let (batch, permuted) = compare_with_native(&native, &receipt, &first, &batched)?;
     let sidecar = check_batches(&batched, &order)?;
     if session["receipts_sha256"] != json!({
         "first":scalar["candidate_sha256"],
@@ -571,7 +575,33 @@ fn run() -> Check<(Value, bool)> {
     compare_files(Path::new(native), Path::new(repeat), Path::new(first), Path::new(second))
 }
 
-fn compare_files(native: &Path, repeat: &Path, first: &Path, second: &Path) -> Check<(Value, bool)> {
+fn regular_candidate(path: &Path) -> Check<fs::Metadata> {
+    fs::symlink_metadata(path)
+        .ok()
+        .filter(|info| info.is_file())
+        .ok_or("expected regular candidate receipts")
+}
+
+fn check_distinct(first: &Path, second: &Path) -> Check<()> {
+    let left = regular_candidate(first)?;
+    let right = regular_candidate(second)?;
+    #[cfg(unix)]
+    let same = {
+        use std::os::unix::fs::MetadataExt;
+        (left.dev(), left.ino()) == (right.dev(), right.ino())
+    };
+    #[cfg(not(unix))]
+    let same = {
+        let _ = (left, right);
+        first == second
+    };
+    if same {
+        return Err("expected two candidate receipts");
+    }
+    Ok(())
+}
+
+fn read_native(native: &Path, repeat: &Path) -> Check<(Native, Vec<u8>)> {
     let raw = fs::read(native).map_err(|_| "missing native rows")?;
     parse_unique_value(&raw).map_err(|_| "native format")?;
     let native: Native = serde_json::from_slice(&raw).map_err(|_| "native format")?;
@@ -579,23 +609,16 @@ fn compare_files(native: &Path, repeat: &Path, first: &Path, second: &Path) -> C
     parse_unique_value(&receipt).map_err(|_| "repeatability format")?;
     let repeat: Repeat = serde_json::from_slice(&receipt).map_err(|_| "repeatability format")?;
     check_native(&raw, &native, &repeat)?;
-    let file = |path: &Path| {
-        fs::symlink_metadata(path)
-            .ok()
-            .filter(|info| info.is_file())
-            .ok_or("expected regular candidate receipts")
-    };
-    let (left, right) = (file(first)?, file(second)?);
-    #[cfg(unix)]
-    let same = {
-        use std::os::unix::fs::MetadataExt;
-        (left.dev(), left.ino()) == (right.dev(), right.ino())
-    };
-    #[cfg(not(unix))]
-    let same = first == second;
-    if same {
-        return Err("expected two candidate receipts");
-    }
+    Ok((native, receipt))
+}
+
+fn compare_with_native(
+    native: &Native,
+    receipt: &[u8],
+    first: &Path,
+    second: &Path,
+) -> Check<(Value, bool)> {
+    check_distinct(first, second)?;
     let (a, first_bytes) = read_candidate(first)?;
     let (b, second_bytes) = read_candidate(second)?;
     if a.environment.cpu_dispatch != b.environment.cpu_dispatch {
@@ -605,7 +628,7 @@ fn compare_files(native: &Path, repeat: &Path, first: &Path, second: &Path) -> C
     check_inputs(&[google, &a.rows, &b.rows])?;
     let first_actual = recount(google, &a.rows, GOOGLE)?;
     let second_actual = recount(google, &b.rows, GOOGLE)?;
-    let (mut summary, valid) = report(&first_actual, &a.comparison, &receipt, &first_bytes);
+    let (mut summary, valid) = report(&first_actual, &a.comparison, receipt, &first_bytes);
     summary["cpu_dispatch"] = json!(a.environment.cpu_dispatch);
     let (repeat, repeated) = compare_runs(
         &a.rows,
@@ -616,6 +639,11 @@ fn compare_files(native: &Path, repeat: &Path, first: &Path, second: &Path) -> C
     )?;
     summary["candidate_repeat"] = repeat;
     Ok((summary, valid && repeated))
+}
+
+fn compare_files(native: &Path, repeat: &Path, first: &Path, second: &Path) -> Check<(Value, bool)> {
+    let (native, receipt) = read_native(native, repeat)?;
+    compare_with_native(&native, &receipt, first, second)
 }
 
 fn compare_runs(

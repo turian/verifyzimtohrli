@@ -106,19 +106,49 @@ cargo test --locked --offline --test permissions
 In the Rust archive reader we check the distribution name and both pins before reading
 members. We reject duplicate or unsafe paths, links and unlisted files.
 We accept empty directory entries only for parents of reviewed files.
-For ZIP directories we also open the local header so that a name change
-cannot hide behind the central directory. We copy only listed regular
-files into a fresh private directory.
+For a wheel we read the stored central and local ZIP headers directly from the
+archive bytes. We reject non-UTF-8 raw names, NUL bytes, nonzero per-entry
+comments, nonzero disk numbers, extra fields outside the allowlist (`0x0001`,
+`0x5455`, `0x7875`, rejecting `0x7075`, `0x6375` and unknown IDs), non-spec
+ZIP64 (`0x0001`) extra fields (rejected whenever no 32-bit or 16-bit sentinel
+requires them, or when their length does not match the sentinel fields),
+mismatches between the stored central relative offset and the reader's local
+header offset, local-to-central mismatches in name, flags, compression method,
+CRC-32, compressed size or uncompressed size, and non-directory entries
+carrying the DOS directory attribute (`0x10`) (`BLOCKED invalid ZIP member`, or
+`BLOCKED invalid ZIP directory` for a directory name mismatch). We also require
+zero archive offset, an empty archive comment, no encryption or data-descriptor flags (`0x0001`, `0x0008`),
+contiguous local entry spans covering `[0, central_directory_start)` without
+gaps or prefix bytes, and central directory headers terminating directly at
+the end-of-central-directory record (or standard 44-byte ZIP64 end record,
+locator and EOCD) with no trailing bytes (`BLOCKED invalid ZIP archive`).
+For an sdist we require a single gzip member with zero header flags (rejecting
+`FTEXT`, `FHCRC`, `FEXTRA`, `FNAME`, `FCOMMENT` and reserved flag bits with
+`BLOCKED invalid gzip header`), zero unused tar header regions (`157..257` and
+`500..512`, `BLOCKED invalid tar member`), zero 512-byte entry padding bytes,
+zero trailing tar bytes after the last parsed entry and no trailing bytes or
+concatenated gzip members after the gzip stream (`BLOCKED trailing tar data`).
+We copy only listed regular files into a fresh private directory.
 
 The [Rust `bundle` check](../src/holdout.rs) then verifies the inventory
-pin, destination, file kinds, completeness and uncompressed file hashes.
-We discard the directory after the check. The reader rejects an extra file.
-A missing or changed notice fails the inventory check.
+pin, destination, file kinds, completeness and uncompressed file hashes,
+rejecting unlisted empty subdirectories and symlinked roots (including with
+trailing `/` or `/.`). We discard the directory after the check. The reader
+rejects an extra file. A missing or changed notice fails the inventory check.
 
 In the [controls](../tests/permissions.rs) we first reject damaged bytes
 against the original archive digest. We then pin those same bytes to
-exercise the parser. We also change a local ZIP directory name alone and
-insert a NUL into both copies of a ZIP filename. We require the predicted
+exercise the parser. For wheels we also test NUL bytes in filenames, non-UTF-8
+raw names, disallowed extra fields (`0x7075`, `0x6375` and an unknown ID),
+non-spec ZIP64 extra fields and mismatched central offsets (`zip64-offset`,
+`zip64-shape`), nonzero archive and entry comments, local-to-central mismatches (file and
+directory names, flags, compression method, CRC-32, compressed size and
+uncompressed size), the DOS directory attribute on a regular file, raw and
+offset-shifted prefix bytes before the first local header, and unindexed bytes
+after the central directory. For sdists we test concatenated gzip members,
+nonzero gzip header flags (`FEXTRA`, `FCOMMENT`, `FNAME`), nonzero tar header
+and data-block padding, nonzero bytes after the tar end blocks and an orphaned
+PAX header (which `tar` rejects as unreadable). We require the predicted
 rejection and replay the original bytes after each control. These small
 archives use suite notices as test data. Release inventories still require
 review.

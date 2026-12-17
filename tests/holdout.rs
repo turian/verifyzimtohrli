@@ -740,7 +740,20 @@ fn check_reviewed_notice_inventory_and_reject_unlisted_material() {
     let err = check_bundle(&dir.0, "suite", list).unwrap_err();
     assert!(err.contains("unlisted file: extra/restricted.wav"), "{err}");
     fs::remove_file(audio).unwrap();
+    let err = check_bundle(&dir.0, "suite", list).unwrap_err();
+    assert!(err.contains("unlisted directory: extra"), "{err}");
+    fs::remove_dir(nested).unwrap();
     assert_eq!(check_bundle(&dir.0, "suite", list), Ok(2));
+    #[cfg(unix)]
+    {
+        let links = Scratch::new();
+        let linked = links.0.join("bundle");
+        std::os::unix::fs::symlink(&dir.0, &linked).unwrap();
+        for bad_root in [linked.clone(), linked.join(""), linked.join(".")] {
+            let err = check_bundle(&bad_root, "suite", list).unwrap_err();
+            assert!(err.contains("expected a regular bundle directory"), "{err}");
+        }
+    }
     fs::write(dir.0.join("LICENSE"), b"modified").unwrap();
     assert!(
         check_bundle(&dir.0, "suite", list)
