@@ -127,6 +127,51 @@ fn exact_words_preserve_signed_zero_and_execution_order() {
 }
 
 #[test]
+fn zero_tolerance_matches_exact_mode_on_signed_zero() {
+    let set_distance = |b: &mut Bundle, word: &str| {
+        let arr = b.cases[0].result[0].data.as_mut().unwrap();
+        arr.words[0] = word.into();
+        arr.rehash().unwrap();
+    };
+    let judge = |policy: &[u8], expected_word: &str, actual_word: &str| {
+        let mut expected: Bundle = serde_json::from_slice(EXPECTED).unwrap();
+        expected.policy_sha256 = format!("{:x}", Sha256::digest(policy));
+        set_distance(&mut expected, expected_word);
+        let expected_bytes = serde_json::to_vec(&expected).unwrap();
+        let pin = format!("{:x}", Sha256::digest(&expected_bytes));
+        set_distance(&mut expected, actual_word);
+        let actual_bytes = serde_json::to_vec(&expected).unwrap();
+        compare(&pin, &expected_bytes, policy, &actual_bytes, false)
+    };
+    let exact_policy = br#"{"version":1,"id":"analytical-grid-v1","budgets":[]}"#;
+    let zero_policy = br#"{"version":1,"id":"analytical-grid-v1","budgets":[{"field":"distance","units":"synthetic units","absolute":0.0,"relative":0.0}]}"#;
+    let rel_only_policy = br#"{"version":1,"id":"analytical-grid-v1","budgets":[{"field":"distance","units":"synthetic units","absolute":0.0,"relative":0.5}]}"#;
+
+    for policy in [
+        exact_policy.as_slice(),
+        zero_policy.as_slice(),
+        rel_only_policy.as_slice(),
+    ] {
+        let report = judge(policy, "0000000000000000", "8000000000000000");
+        assert_eq!(report.verdict, Verdict::Fail);
+        let first = report.first.unwrap();
+        assert_eq!(first.field, "distance");
+        assert_eq!(first.expected_word, "0000000000000000");
+        assert_eq!(first.actual_word, "8000000000000000");
+        assert_eq!(first.allowed_error, 0.0);
+        assert_eq!(
+            judge(policy, "8000000000000000", "8000000000000000").verdict,
+            Verdict::Pass
+        );
+    }
+    // Positive tolerance still accepts signed zero within its nonzero budget.
+    assert_eq!(
+        judge(POLICY, "0000000000000000", "8000000000000000").verdict,
+        Verdict::Pass
+    );
+}
+
+#[test]
 fn compare_absolute_and_relative_boundaries_including_zero() {
     for reference in [0.0_f64, 1.0] {
         let mut expected: Bundle = serde_json::from_slice(EXPECTED).unwrap();

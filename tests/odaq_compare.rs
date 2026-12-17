@@ -688,3 +688,72 @@ fn crosscheck_keeps_missing_paths_and_pair_ids_private() {
     fs::write(root.join("google-summary.json"), b"{}").unwrap();
     failure();
 }
+
+#[test]
+fn signed_zero_channel_counts_as_different_and_fails_zero_tolerance() {
+    let scratch = Scratch::new();
+    let root = &scratch.0;
+    let (pin, google, mut torch) = study(root);
+    // Row 0 in google is [0.0, 1.0]; row 209 in reversed torch matches row 0.
+    torch["rows"][209]["distances"] = json!([-0.0, 1.0]);
+
+    // Both `odaq variation` and `odaq compare` count a sign flip on zero as 1 different channel.
+    let mut google_neg = google.clone();
+    google_neg["rows"][0]["distances"] = json!([-0.0, 1.0]);
+    fs::write(root.join("g1"), google.to_string()).unwrap();
+    fs::write(root.join("g2"), google_neg.to_string()).unwrap();
+    let variation_report = public_report(odaq(root, &["variation", "manifest", &pin, "g1", "g2"]));
+    assert_eq!(variation_report["different_channels"], 1);
+    assert_eq!(variation_report["max_abs_channel"], 0.0);
+
+    let compare_report = public_report(compare(root, &google, &torch, &pin, &[]));
+    assert_eq!(compare_report["different_channels"], 1);
+    assert_eq!(compare_report["different_rms"], 0);
+    assert_eq!(compare_report["max_abs_channel"], 0.0);
+    fs::remove_file(root.join("locator")).unwrap();
+
+    // Under a zero-tolerance channel budget, +0.0 vs -0.0 fails; under a positive budget, it passes.
+    fs::copy(root.join("manifest"), root.join("manifest.json")).unwrap();
+    let write = |name: &str, bytes: &[u8]| {
+        fs::write(root.join(name), bytes).unwrap();
+        hash(bytes)
+    };
+    let decision = |device: &str, channel_abs: f64| {
+        let policy = json!({"version": 1, "id": device, "budgets": [
+            {"field": "distance", "units": "dimensionless", "absolute": 0.0, "relative": 0.0},
+            {"field": "channel_distance", "units": "dimensionless", "absolute": channel_abs, "relative": 0.0}
+        ]});
+        json!({
+            "status": "approved", "environment": "private-worker", "justification": "fixture",
+            "policy_sha256": write(&format!("{device}.json"), policy.to_string().as_bytes()),
+        })
+    };
+    let registration = json!({
+        "schema": "forward-budgets-v1", "profile": "google_latest",
+        "pins_sha256": hash(include_bytes!("../adapters/reference/pins.json")),
+        "manifest_sha256": pin,
+        "grants_sha256": write("grants.json", b"{}"),
+        "variability_sha256": write("variability", b"receipt"),
+        "cpu_vs_google": decision("cpu", 0.125),
+        "cuda_vs_google": decision("cuda", 0.0),
+    });
+    let digest = write("registration.json", registration.to_string().as_bytes());
+
+    torch["device"] = json!("cpu");
+    let cpu_report = public_report(compare(root, &google, &torch, &pin, &[".", &digest, "cpu"]));
+    assert_eq!(cpu_report["different_channels"], 1);
+    fs::remove_file(root.join("locator")).unwrap();
+
+    torch["device"] = json!("cuda");
+    let cuda_out = compare(root, &google, &torch, &pin, &[".", &digest, "cuda"]);
+    assert_eq!(cuda_out.status.code(), Some(1));
+    assert!(cuda_out.stdout.is_empty());
+    assert_eq!(
+        cuda_out.stderr,
+        b"ODAQ comparison failed: channels over budget: 1, RMS over budget: 0\n"
+    );
+    let locator: Value = serde_json::from_slice(&fs::read(root.join("locator")).unwrap()).unwrap();
+    assert_eq!(locator["first_channel_over_budget"]["id"], "private0/file0.wav");
+    assert_eq!(locator["first_channel_over_budget"]["index"], 0);
+    assert!(locator["first_rms_over_budget"].is_null());
+}

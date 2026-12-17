@@ -311,7 +311,8 @@ fn compare_array(
         if !tolerance.is_finite() {
             return Err(format!("{}/{}: budget overflow", case.id, name));
         }
-        if expected.words[i] == actual.words[i] || (budget.is_some() && (x - y).abs() <= tolerance) {
+        // Zero tolerance requires exact word equality, including the sign of zero.
+        if expected.words[i] == actual.words[i] || (tolerance > 0.0 && (x - y).abs() <= tolerance) {
             continue;
         }
         let index = coordinates(i, &expected.shape);
