@@ -370,26 +370,169 @@ fn release(tags: &Value, sha: &str) -> Result<String> {
     Ok(versions.pop_first().unwrap().into())
 }
 
-fn request(url: &str, body: Option<&[u8]>) -> Result<Value> {
+fn github_token() -> Option<String> {
+    for key in ["GH_TOKEN", "GITHUB_TOKEN"] {
+        if let Ok(token) = env::var(key)
+            && !token.is_empty()
+        {
+            return Some(token);
+        }
+    }
+    None
+}
+
+fn auth_config(token: &str) -> Result<String> {
+    if token.is_empty()
+        || token
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '\\'))
+    {
+        return Err("invalid characters in GitHub token".into());
+    }
+    Ok(format!("header = \"Authorization: Bearer {token}\"\n"))
+}
+
+fn split_http_response(raw: &[u8]) -> Result<(&str, &[u8])> {
+    let mut rest = raw;
+    let mut last_headers = None;
+    while rest.starts_with(b"HTTP/") {
+        let (header_len, sep_len) =
+            if let Some(pos) = rest.windows(4).position(|w| w == b"\r\n\r\n") {
+                (pos, 4)
+            } else if let Some(pos) = rest.windows(2).position(|w| w == b"\n\n") {
+                (pos, 2)
+            } else {
+                return Err("malformed HTTP response headers".into());
+            };
+        last_headers = Some(std::str::from_utf8(&rest[..header_len])?);
+        rest = &rest[header_len + sep_len..];
+    }
+    let headers = last_headers.ok_or("missing HTTP response headers")?;
+    Ok((headers, rest))
+}
+
+fn next_link(headers: &str) -> Result<Option<String>> {
+    for line in headers.lines() {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        if !name.trim().eq_ignore_ascii_case("link") {
+            continue;
+        }
+        for part in value.split(',') {
+            let mut segments = part.split(';');
+            let Some(target) = segments.next().map(str::trim) else {
+                continue;
+            };
+            let is_next = segments.any(|param| {
+                let Some((k, v)) = param.trim().split_once('=') else {
+                    return false;
+                };
+                k.trim().eq_ignore_ascii_case("rel") && v.trim().trim_matches('"') == "next"
+            });
+            if is_next {
+                let url = target
+                    .strip_prefix('<')
+                    .and_then(|s| s.strip_suffix('>'))
+                    .ok_or("malformed Link header URL")?;
+                if !url.starts_with("https://api.github.com/")
+                    || url.chars().any(|c| c.is_whitespace() || c.is_control())
+                {
+                    return Err(format!("unexpected GitHub pagination URL {url}").into());
+                }
+                return Ok(Some(url.to_owned()));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn github_get(url: &str, token: Option<&str>) -> Result<(Value, Option<String>)> {
+    if !url.starts_with("https://api.github.com/") {
+        return Err(format!("unexpected GitHub API URL {url}").into());
+    }
     let mut curl = Command::new("curl");
-    curl.args(["-q", "-fsS", "--max-time", "30", "--proto", "=https", url]);
-    if body.is_some() {
-        curl.args([
-            "-H",
-            "Content-Type: application/json",
-            "--data-binary",
-            "@-",
-        ])
-        .stdin(Stdio::piped());
+    curl.args([
+        "-q",
+        "-fsS",
+        "-i",
+        "--max-time",
+        "30",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "-H",
+        "Accept: application/vnd.github+json",
+        url,
+    ]);
+    let config = token.map(auth_config).transpose()?;
+    if config.is_some() {
+        curl.args(["-K", "-"]).stdin(Stdio::piped());
     }
     let mut child = curl.stdout(Stdio::piped()).spawn()?;
-    if let Some(bytes) = body {
+    if let Some(bytes) = config {
         child
             .stdin
             .take()
             .ok_or("missing curl stdin")?
-            .write_all(bytes)?;
+            .write_all(bytes.as_bytes())?;
     }
+    let output = child.wait_with_output()?;
+    if !output.status.success() {
+        return Err(format!("request failed for {url}: {}", output.status).into());
+    }
+    let (headers, body) = split_http_response(&output.stdout)?;
+    Ok((serde_json::from_slice(body)?, next_link(headers)?))
+}
+
+fn fetch_tags<F>(repo: &str, mut fetch: F) -> Result<Value>
+where
+    F: FnMut(&str) -> Result<(Value, Option<String>)>,
+{
+    const MAX_TAG_PAGES: usize = 50;
+    let mut url = format!("https://api.github.com/repos/{repo}/tags?per_page=100");
+    let mut seen = BTreeSet::new();
+    let mut all = Vec::new();
+    for _ in 0..MAX_TAG_PAGES {
+        if !seen.insert(url.clone()) {
+            return Err("cyclic GitHub tag pagination".into());
+        }
+        let (page, next) = fetch(&url)?;
+        all.extend(array(&page)?.iter().cloned());
+        let Some(next_url) = next else {
+            return Ok(Value::Array(all));
+        };
+        url = next_url;
+    }
+    Err("too many GitHub tag pages".into())
+}
+
+fn request(url: &str, body: &[u8]) -> Result<Value> {
+    let mut curl = Command::new("curl");
+    curl.args([
+        "-q",
+        "-fsS",
+        "--max-time",
+        "30",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "-H",
+        "Content-Type: application/json",
+        "--data-binary",
+        "@-",
+        url,
+    ])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped());
+    let mut child = curl.spawn()?;
+    child
+        .stdin
+        .take()
+        .ok_or("missing curl stdin")?
+        .write_all(body)?;
     let output = child.wait_with_output()?;
     if !output.status.success() {
         return Err(format!("request failed for {url}: {}", output.status).into());
@@ -425,11 +568,9 @@ fn report(rows: &[Package], response: &Value) -> Result<Value> {
 }
 
 fn audit(mut inv: Inventory) -> Result<ExitCode> {
+    let token = github_token();
     for (repo, sha) in inv.actions {
-        let tags = request(
-            &format!("https://api.github.com/repos/{repo}/tags?per_page=100"),
-            None,
-        )?;
+        let tags = fetch_tags(&repo, |url| github_get(url, token.as_deref()))?;
         let version = release(&tags, &sha).map_err(|e| format!("{repo}: {e}"))?;
         inv.packages.insert(("GitHub Actions", repo, version));
     }
@@ -439,7 +580,7 @@ fn audit(mut inv: Inventory) -> Result<ExitCode> {
     }).collect();
     let body = serde_json::to_vec(&json!({"queries": queries}))?;
     eprintln!("OSV request SHA-256: {:x}", Sha256::digest(&body));
-    let response = request("https://api.osv.dev/v1/querybatch", Some(&body))?;
+    let response = request("https://api.osv.dev/v1/querybatch", &body)?;
     let output = report(&rows, &response)?;
     println!("{}", serde_json::to_string_pretty(&output)?);
     Ok(if array(&output["matches"])?.is_empty() {
@@ -589,6 +730,90 @@ mod tests {
             inv.workflow(&composite.replace(SHA, &"a".repeat(40)))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn paginates_github_tags_and_validates_links_and_tokens() {
+        let raw = b"HTTP/1.1 200 Connection established\r\n\r\nHTTP/2 200\r\nlink: <https://api.github.com/repositories/1/tags?per_page=100&page=2>; rel=\"next\", <https://api.github.com/repositories/1/tags?per_page=100&page=2>; rel=\"last\"\r\n\r\n[{\"name\":\"v1.0.0\"}]";
+        let (headers, body) = split_http_response(raw).unwrap();
+        assert_eq!(body, b"[{\"name\":\"v1.0.0\"}]".as_slice());
+        assert_eq!(
+            next_link(headers).unwrap().as_deref(),
+            Some("https://api.github.com/repositories/1/tags?per_page=100&page=2")
+        );
+        assert_eq!(
+            next_link("Link: <https://api.github.com/repositories/1/tags?page=1>; rel=\"prev\"")
+                .unwrap(),
+            None
+        );
+        for bad_link in [
+            "Link: <https://evil.example/tags?page=2>; rel=\"next\"",
+            "Link: <https://api.github.com.evil.example/tags?page=2>; rel=\"next\"",
+            "Link: https://api.github.com/repositories/1/tags?page=2; rel=\"next\"",
+        ] {
+            assert!(next_link(bad_link).is_err(), "{bad_link}");
+        }
+        assert!(split_http_response(b"not-http").is_err());
+        assert!(split_http_response(b"HTTP/2 200\r\nno-body-separator").is_err());
+
+        let page1 = "https://api.github.com/repos/org/act/tags?per_page=100";
+        let page2 = "https://api.github.com/repositories/1/tags?per_page=100&page=2";
+        let tags = fetch_tags("org/act", |url| {
+            if url == page1 {
+                Ok((
+                    json!([{"name":"v2.0.0","commit":{"sha":"other"}}]),
+                    Some(page2.into()),
+                ))
+            } else if url == page2 {
+                Ok((
+                    json!([{"name":"v1.2.3","commit":{"sha":SHA}}]),
+                    None,
+                ))
+            } else {
+                panic!("unexpected url {url}");
+            }
+        })
+        .unwrap();
+        assert_eq!(release(&tags, SHA).unwrap(), "1.2.3");
+
+        let dup_across_pages = fetch_tags("org/act", |url| {
+            if url == page1 {
+                Ok((
+                    json!([{"name":"v1.2.3","commit":{"sha":SHA}}]),
+                    Some(page2.into()),
+                ))
+            } else {
+                Ok((
+                    json!([{"name":"v1.2.4","commit":{"sha":SHA}}]),
+                    None,
+                ))
+            }
+        })
+        .unwrap();
+        assert!(release(&dup_across_pages, SHA).is_err());
+
+        assert!(
+            fetch_tags("org/act", |url| Ok((json!([]), Some(url.to_owned())))).is_err()
+        );
+        let mut page_num = 1usize;
+        assert!(
+            fetch_tags("org/act", |_| {
+                page_num += 1;
+                Ok((
+                    json!([]),
+                    Some(format!("https://api.github.com/repositories/1/tags?page={page_num}")),
+                ))
+            })
+            .is_err()
+        );
+
+        assert_eq!(
+            auth_config("ghs_valid_123").unwrap(),
+            "header = \"Authorization: Bearer ghs_valid_123\"\n"
+        );
+        for bad in ["", "a\nb", "a\"b", "a\\b", "a b"] {
+            assert!(auth_config(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

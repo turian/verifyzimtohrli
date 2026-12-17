@@ -12,7 +12,10 @@ use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, ExitCode, Stdio};
-use verifyzimtohrli::odaq::{Manifest, validate_manifest};
+use verifyzimtohrli::{
+    json::{parse_unique_str, parse_unique_value},
+    odaq::{Manifest, validate_manifest},
+};
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -54,9 +57,9 @@ fn digest(path: &Path) -> Result<String> {
 
 // Recompute the four digests independently of the replay writer.
 fn receipts(root: &Path) -> Result<bool> {
-    let archive: Value = serde_json::from_slice(&fs::read(root.join("match.json"))?)?;
+    let archive: Value = parse_unique_value(&fs::read(root.join("match.json"))?)?;
     let replay: Value =
-        serde_json::from_slice(&fs::read(root.join("candidate-wheel-replay.json"))?)?;
+        parse_unique_value(&fs::read(root.join("candidate-wheel-replay.json"))?)?;
     let expected = json!({
         "first": digest(&root.join("candidate-controls-first.json"))?,
         "second": digest(&root.join("candidate-controls-second.json"))?,
@@ -154,7 +157,7 @@ struct Sandbox {
 
 impl Sandbox {
     fn new(venv: &Path) -> Result<Self> {
-        let pins: Value = serde_json::from_str(include_str!("../adapters/reference/pins.json"))?;
+        let pins: Value = parse_unique_str(include_str!("../adapters/reference/pins.json"))?;
         let image = pins["image"].as_str().ok_or("missing image")?;
         let uid = text(Command::new("id").arg("-u"))?;
         let gid = text(Command::new("id").arg("-g"))?;
@@ -294,14 +297,21 @@ fn join(root: &Path, pin: &str, blind_pin: &str, wheel: &str, device: &str) -> R
     Ok(())
 }
 
+fn wheel_sha256(root: &Path) -> Result<String> {
+    let archive: Value = parse_unique_value(&fs::read(root.join("match.json"))?)?;
+    Ok(archive["wheel_sha256"]
+        .as_str()
+        .ok_or("missing wheel digest")?
+        .to_owned())
+}
+
 fn torch(root: &Path, device: &str) -> Result {
     let pin = fs::read_to_string(root.join("manifest.sha256"))?;
     let pin = pin.trim_end_matches('\n');
-    let archive: Value = serde_json::from_slice(&fs::read(root.join("match.json"))?)?;
-    let wheel = archive["wheel_sha256"].as_str().ok_or("missing wheel digest")?;
+    let wheel = wheel_sha256(root)?;
     let blind_pin = inputs(root, pin)?;
-    predict(root, wheel, device, &blind_pin)?;
-    join(root, pin, &blind_pin, wheel, device)?;
+    predict(root, &wheel, device, &blind_pin)?;
+    join(root, pin, &blind_pin, &wheel, device)?;
     let manifest = root.join("odaq/manifest.json");
     let score = root.join("torch.json");
     checked(
@@ -396,7 +406,57 @@ mod tests {
         assert!(receipts(root).is_err());
         fs::write(&path, replay.to_string())?;
         assert!(receipts(root)?);
-        fs::write(root.join("match.json"), r#"{"identity":"MATCH"}"#)?;
+        let match_path = root.join("match.json");
+        fs::write(
+            &match_path,
+            r#"{"identity":"MISMATCH","identity":"MATCH","wheel_sha256":"wheel"}"#,
+        )?;
+        assert!(receipts(root).is_err());
+        assert!(wheel_sha256(root).is_err());
+        fs::write(
+            &match_path,
+            r#"{"identity":"MATCH","wheel_sha256":"other","wheel_sha256":"wheel"}"#,
+        )?;
+        assert!(receipts(root).is_err());
+        assert!(wheel_sha256(root).is_err());
+        for bad_match in [
+            format!("{archive} trailing"),
+            r#"{"identity":"MATCH","wheel_sha256":"wheel","overflow":1e999}"#.into(),
+        ] {
+            fs::write(&match_path, bad_match)?;
+            assert!(receipts(root).is_err());
+            assert!(wheel_sha256(root).is_err());
+        }
+        fs::write(&match_path, archive.to_string())?;
+        assert_eq!(wheel_sha256(root)?, "wheel");
+        let dup_replay = replay.to_string().replacen(
+            r#""schema":"installed-wheel-replay-v1""#,
+            r#""schema":"other","schema":"installed-wheel-replay-v1""#,
+            1,
+        );
+        fs::write(&path, dup_replay)?;
+        assert!(receipts(root).is_err());
+        let nested_dup_replay = replay.to_string().replacen(
+            r#""first":"#,
+            r#""first":"0000","first":"#,
+            1,
+        );
+        fs::write(&path, nested_dup_replay)?;
+        assert!(receipts(root).is_err());
+        for bad_replay in [
+            format!("{replay} trailing"),
+            replay.to_string().replacen(
+                r#""schema":"installed-wheel-replay-v1""#,
+                r#""schema":"installed-wheel-replay-v1","overflow":1e999"#,
+                1,
+            ),
+        ] {
+            fs::write(&path, bad_replay)?;
+            assert!(receipts(root).is_err());
+        }
+        fs::write(&path, replay.to_string())?;
+        assert!(receipts(root)?);
+        fs::write(&match_path, r#"{"identity":"MATCH"}"#)?;
         assert!(!receipts(root)?);
         Ok(())
     }

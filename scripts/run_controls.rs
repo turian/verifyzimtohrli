@@ -4,10 +4,13 @@ mod walk_observation;
 
 use std::env;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Stdio};
+
+const MAX_CAPTURE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_COMMAND_BYTES: usize = 64 * 1024;
 
 fn blocked(reason: &str) -> ! {
     eprintln!("BLOCKED {reason}");
@@ -22,12 +25,37 @@ fn checked(cmd: &mut Command) -> io::Result<()> {
     Ok(())
 }
 
-fn output(cmd: &mut Command) -> io::Result<String> {
-    let result = cmd.stderr(Stdio::inherit()).output()?;
-    if !result.status.success() {
-        process::exit(result.status.code().unwrap_or(1));
+fn capture_bounded(
+    cmd: &mut Command,
+    limit: usize,
+) -> io::Result<(process::ExitStatus, Vec<u8>)> {
+    let mut child = cmd.stdout(Stdio::piped()).spawn()?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| io::Error::other("missing child stdout"))?;
+    let mut buf = Vec::new();
+    let read = stdout
+        .take((limit as u64).saturating_add(1))
+        .read_to_end(&mut buf);
+    if read.is_err() || buf.len() > limit {
+        let _ = child.kill();
+        let _ = child.wait();
+        read?;
+        return Err(io::Error::other(format!(
+            "child stdout exceeded {limit} bytes"
+        )));
     }
-    Ok(String::from_utf8(result.stdout)
+    let status = child.wait()?;
+    Ok((status, buf))
+}
+
+fn output(cmd: &mut Command) -> io::Result<String> {
+    let (status, stdout) = capture_bounded(cmd.stderr(Stdio::inherit()), MAX_COMMAND_BYTES)?;
+    if !status.success() {
+        process::exit(status.code().unwrap_or(1));
+    }
+    Ok(String::from_utf8(stdout)
         .map_err(io::Error::other)?
         .trim_end_matches('\n')
         .to_owned())
@@ -41,27 +69,58 @@ fn private(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
-// A literal NUL separates the two private streams. Neither is a path supplied
-// by the container. Never overwrite a receipt from a previous run.
+fn encode_frame(bytes: &[u8], out: &mut impl Write) -> io::Result<()> {
+    let len = u64::try_from(bytes.len()).map_err(io::Error::other)?;
+    out.write_all(&len.to_le_bytes())?;
+    out.write_all(bytes)
+}
+
+fn decode_frame(bytes: &[u8]) -> io::Result<(&[u8], &[u8])> {
+    let (header, rest) = bytes
+        .split_at_checked(8)
+        .ok_or_else(|| io::Error::other("truncated receipt header"))?;
+    let len = u64::from_le_bytes(header.try_into().unwrap());
+    let len =
+        usize::try_from(len).map_err(|_| io::Error::other("receipt frame length overflow"))?;
+    rest.split_at_checked(len)
+        .ok_or_else(|| io::Error::other("truncated receipt frame"))
+}
+
+// Length-prefixed frames keep arbitrary bytes (including embedded NULs) intact.
+// Neither stream is a path supplied by the container. Never overwrite a receipt.
 fn save(bytes: &[u8], first: &Path, second: Option<&Path>) -> io::Result<()> {
+    let (one, rest) = decode_frame(bytes)?;
     if let Some(second) = second {
-        let split = bytes
-            .iter()
-            .position(|&b| b == 0)
-            .ok_or_else(|| io::Error::other("missing receipt separator"))?;
-        private(first)?.write_all(&bytes[..split])?;
-        private(second)?.write_all(&bytes[split + 1..])
+        let (two, trailing) = decode_frame(rest)?;
+        if !trailing.is_empty() {
+            return Err(io::Error::other("unexpected trailing receipt bytes"));
+        }
+        private(first)?.write_all(one)?;
+        private(second)?.write_all(two)
     } else {
-        private(first)?.write_all(bytes)
+        if !rest.is_empty() {
+            return Err(io::Error::other("unexpected trailing receipt bytes"));
+        }
+        private(first)?.write_all(one)
     }
 }
 
 fn send(path: &str) -> io::Result<()> {
-    if !fs::symlink_metadata(path)?.is_file() {
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_file() {
         return Err(io::Error::other("expected regular output"));
     }
-    io::copy(&mut File::open(path)?, &mut io::stdout().lock())?;
-    Ok(())
+    if meta.len() > MAX_CAPTURE_BYTES as u64 {
+        return Err(io::Error::other("receipt output exceeded limit"));
+    }
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take((MAX_CAPTURE_BYTES as u64).saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_CAPTURE_BYTES {
+        return Err(io::Error::other("receipt output exceeded limit"));
+    }
+    encode_frame(&bytes, &mut io::stdout().lock())
 }
 
 // Run the same binary from a read-only mount. The scorer can write only
@@ -89,7 +148,6 @@ fn inside(mode: &str) -> io::Result<()> {
             process::exit(status.code().unwrap_or(1));
         }
         send("/tmp/summary")?;
-        io::stdout().write_all(&[0])?;
         return send("/tmp/energy.json");
     }
 
@@ -120,7 +178,6 @@ fn inside(mode: &str) -> io::Result<()> {
     )?;
     send("/tmp/result.json")?;
     if mode == "--native-batches" {
-        io::stdout().write_all(&[0])?;
         send("/tmp/result.json.batch-order.json")?;
     }
     Ok(())
@@ -247,19 +304,21 @@ fn main() -> io::Result<()> {
     };
     if mode == "resonator" {
         let summary = temp.join("resonator-observation.txt");
-        let result = sandbox(&[
-            (exe, "/run_controls"),
-            (root.join("candidate/tools/probe_resonator.py"), "/probe.py"),
-            (stage.join("smoke.json"), "/stage/smoke.json"),
-            (stage.join("v07-v08.json"), "/stage/v07-v08.json"),
-        ])
-        .args(["/run_controls", "--inside", "resonator"])
-        .stderr(Stdio::null())
-        .output()?;
-        if !result.status.success()
-            || save(&result.stdout, &summary, Some(&temp.join("energy.json"))).is_err()
+        let (status, stdout) = capture_bounded(
+            sandbox(&[
+                (exe, "/run_controls"),
+                (root.join("candidate/tools/probe_resonator.py"), "/probe.py"),
+                (stage.join("smoke.json"), "/stage/smoke.json"),
+                (stage.join("v07-v08.json"), "/stage/v07-v08.json"),
+            ])
+            .args(["/run_controls", "--inside", "resonator"])
+            .stderr(Stdio::null()),
+            MAX_CAPTURE_BYTES,
+        )?;
+        if !status.success()
+            || save(&stdout, &summary, Some(&temp.join("energy.json"))).is_err()
         {
-            let code = result.status.code().filter(|&n| n != 0).unwrap_or(1);
+            let code = status.code().filter(|&n| n != 0).unwrap_or(1);
             eprintln!("Isolated CPU resonator probe failed ({code})");
             process::exit(code);
         }
@@ -284,23 +343,25 @@ fn main() -> io::Result<()> {
     walk_observation::validate_native(&native).unwrap_or_else(|reason| blocked(&reason));
     let inputs = temp.join(format!("near-tie-{device}.json"));
     serde_json::to_writer(private(&inputs)?, &walk_observation::inputs())?;
-    let tie = sandbox(&[
-        (
-            root.join("observers/tools/verification/observe_walk.py"),
-            "/observe_walk.py",
-        ),
-        (inputs, "/inputs.json"),
-    ])
-    .arg(venv.join("bin/python"))
-    .args(["-I", "-B"])
-    .arg(venv.join("verify-wheel.py"))
-    .args(["/observe_walk.py", "/inputs.json", "--device", device])
-    .stderr(private(&temp.join(log))?)
-    .output()?;
-    if !tie.status.success() {
+    let (tie_status, tie_stdout) = capture_bounded(
+        sandbox(&[
+            (
+                root.join("observers/tools/verification/observe_walk.py"),
+                "/observe_walk.py",
+            ),
+            (inputs, "/inputs.json"),
+        ])
+        .arg(venv.join("bin/python"))
+        .args(["-I", "-B"])
+        .arg(venv.join("verify-wheel.py"))
+        .args(["/observe_walk.py", "/inputs.json", "--device", device])
+        .stderr(private(&temp.join(log))?),
+        MAX_CAPTURE_BYTES,
+    )?;
+    if !tie_status.success() {
         blocked("isolated near-tie observation");
     }
-    walk_observation::check(&tie.stdout, device).unwrap_or_else(|reason| blocked(&reason));
+    walk_observation::check(&tie_stdout, device).unwrap_or_else(|reason| blocked(&reason));
     println!(
         "{} near-tie path, prefixes, tie control and restoration passed",
         device.to_ascii_uppercase()
@@ -321,22 +382,24 @@ fn main() -> io::Result<()> {
         } else {
             "--native"
         };
-        let result = sandbox(&[
-            (exe.clone(), "/run_controls"),
-            (
-                root.join("candidate/tools/replay_controls.py"),
-                "/replay.py",
-            ),
-            (root.join("fixtures/synthetic/v1.json"), "/inventory.json"),
-            (temp.join("inputs"), "/inputs"),
-            (stage.join("fixtures.json"), "/native.json"),
-        ])
-        .args(["/run_controls", "--inside", flag])
-        .stderr(Stdio::null())
-        .output()?;
+        let (status, stdout) = capture_bounded(
+            sandbox(&[
+                (exe.clone(), "/run_controls"),
+                (
+                    root.join("candidate/tools/replay_controls.py"),
+                    "/replay.py",
+                ),
+                (root.join("fixtures/synthetic/v1.json"), "/inventory.json"),
+                (temp.join("inputs"), "/inputs"),
+                (stage.join("fixtures.json"), "/native.json"),
+            ])
+            .args(["/run_controls", "--inside", flag])
+            .stderr(Stdio::null()),
+            MAX_CAPTURE_BYTES,
+        )?;
         let report = temp.join(format!("candidate-controls-{run}.json"));
-        if !result.status.success()
-            || save(&result.stdout, &report, batched.then_some(order.as_path())).is_err()
+        if !status.success()
+            || save(&stdout, &report, batched.then_some(order.as_path())).is_err()
         {
             blocked(&format!("isolated CPU replay ({run})"));
         }
@@ -359,9 +422,21 @@ fn main() -> io::Result<()> {
 }
 
 #[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod support;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    fn pack(streams: &[&[u8]]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for stream in streams {
+            encode_frame(stream, &mut out).unwrap();
+        }
+        out
+    }
 
     #[test]
     fn cpu_fields_are_numeric_and_ignore_brand_strings() {
@@ -372,21 +447,67 @@ mod tests {
     }
 
     #[test]
-    fn receipts_are_private_exact_and_never_replaced() -> io::Result<()> {
-        let dir = env::temp_dir().join(format!("run-controls-{}", process::id()));
-        fs::create_dir(&dir)?;
-        let first = dir.join("report");
-        let second = dir.join("order");
-        assert!(save(b"missing separator", &first, Some(&second)).is_err());
-        assert!(!first.exists());
-        save(b"one\n\0two\n", &first, Some(&second))?;
-        assert!(save(b"changed", &first, None).is_err());
-        assert_eq!(fs::read(&first)?, b"one\n");
-        assert_eq!(fs::read(&second)?, b"two\n");
-        for path in [first, second] {
-            assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o777, 0o600);
-            fs::remove_file(path)?;
+    fn receipts_are_private_exact_nul_safe_and_never_replaced() -> io::Result<()> {
+        let dir = support::Scratch::new();
+        let first = dir.0.join("report");
+        let second = dir.0.join("order");
+        let single = dir.0.join("single");
+
+        // Malformed frames fail before touching either output file.
+        for bad in [
+            b"short".to_vec(),
+            pack(&[b"only-one"]),
+            [pack(&[b"one", b"two"]), b"extra".to_vec()].concat(),
+            {
+                let mut truncated = pack(&[b"one", b"two"]);
+                truncated.pop();
+                truncated
+            },
+        ] {
+            assert!(save(&bad, &first, Some(&second)).is_err());
+            assert!(!first.exists() && !second.exists());
         }
-        fs::remove_dir(dir)
+        assert!(save(&pack(&[b"one", b"two"]), &single, None).is_err());
+        assert!(!single.exists());
+
+        // Embedded NUL bytes in either stream survive intact without truncation.
+        let one = b"one\0still-one\n";
+        let two = b"two\0still-two\n";
+        save(&pack(&[one, two]), &first, Some(&second))?;
+        assert!(save(&pack(&[b"changed"]), &first, None).is_err());
+        assert_eq!(fs::read(&first)?, one);
+        assert_eq!(fs::read(&second)?, two);
+        save(&pack(&[one]), &single, None)?;
+        assert_eq!(fs::read(&single)?, one);
+        for path in [first, second, single] {
+            assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o777, 0o600);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn bounded_capture_enforces_limit_and_preserves_nul_bytes() -> io::Result<()> {
+        let (status, bytes) = capture_bounded(
+            Command::new("sh").args(["-c", r#"printf 'a\0b'"#]).stderr(Stdio::null()),
+            3,
+        )?;
+        assert!(status.success());
+        assert_eq!(bytes, b"a\0b");
+
+        assert!(
+            capture_bounded(
+                Command::new("sh").args(["-c", "printf 'abcd'"]).stderr(Stdio::null()),
+                3,
+            )
+            .is_err()
+        );
+        assert!(
+            capture_bounded(
+                Command::new("sh").args(["-c", "exec yes"]).stderr(Stdio::null()),
+                16,
+            )
+            .is_err()
+        );
+        Ok(())
     }
 }

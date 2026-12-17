@@ -160,7 +160,10 @@ impl Violations {
             return Err("score budget overflow".into());
         }
         let diff = (google - torch).abs();
-        if !(diff <= limit) {
+        let ok = google.is_finite()
+            && torch.is_finite()
+            && (google.to_bits() == torch.to_bits() || (limit > 0.0 && diff <= limit));
+        if !ok {
             self.count += 1;
             self.first.get_or_insert_with(|| json!({
                 "id": id, "index": index, "google": google, "torch": torch,
@@ -254,7 +257,8 @@ fn compare(
                     &p.channel, &pair.id, Some(index), a.channels[index], b.channels[index],
                 )?;
             }
-            different_channels += usize::from(diff != 0.0);
+            different_channels +=
+                usize::from(a.channels[index].to_bits() != b.channels[index].to_bits());
             if diff > max_abs_channel {
                 max_abs_channel = diff;
                 channel = json!({"id": pair.id, "index": index});
@@ -264,7 +268,7 @@ fn compare(
         if let Some(rule) = policy.and_then(|p| p.rms.as_ref()) {
             rms_over.check(rule, &pair.id, None, a.rms, b.rms)?;
         }
-        different_rms += usize::from(diff != 0.0);
+        different_rms += usize::from(a.rms.to_bits() != b.rms.to_bits());
         if diff > max_abs_rms {
             max_abs_rms = diff;
             rms = json!({"id": pair.id});
@@ -724,6 +728,37 @@ mod tests {
             .unwrap();
         assert_eq!(violations.count, 1);
         assert!(violations.first.is_some());
+        assert_eq!(
+            violations.check(&rule, "trial0/file0.wav", Some(0), f64::NAN, f64::NAN),
+            Err("score budget overflow".into())
+        );
+
+        // Positive tolerance allows signed zero; zero tolerance requires exact bits.
+        let mut positive = Violations::default();
+        positive
+            .check(&rule, "trial0/file0.wav", Some(0), 0.0, -0.0)
+            .unwrap();
+        assert_eq!(positive.count, 0);
+
+        let zero = Budget {
+            field: "channel_distance".into(),
+            units: "dimensionless".into(),
+            absolute: 0.0,
+            relative: 0.0,
+        };
+        let mut exact = Violations::default();
+        exact
+            .check(&zero, "trial0/file0.wav", Some(0), 0.0, 0.0)
+            .unwrap();
+        exact
+            .check(&zero, "trial0/file0.wav", Some(0), -0.0, -0.0)
+            .unwrap();
+        assert_eq!(exact.count, 0);
+        exact
+            .check(&zero, "trial0/file0.wav", Some(0), 0.0, -0.0)
+            .unwrap();
+        assert_eq!(exact.count, 1);
+        assert!(exact.first.is_some());
 
         let invalid = [Observation {
             channels: [256.0, 0.0],

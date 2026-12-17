@@ -132,6 +132,8 @@ mod tests {
             r#"{"\u0061":1,"\u0061":2}"#,
             r#"[{"\u0073tatus":"MISMATCH","status":"MATCH"}]"#,
             r#"{"a":1} trailing"#,
+            r#"{"a":1e999}"#,
+            r#"{"a":-1e999}"#,
             "\u{feff}{\"a\":1}",
         ] {
             assert!(parse_unique_str(bad).is_err(), "{bad}");

@@ -12,6 +12,8 @@ const GOOGLE_SCALE: f64 = (1 << 24) as f64;
 /// similarity s. For s >= 1/2, s is a multiple of 2^-24 and subtraction is
 /// exact (Sterbenz). Otherwise rounding to nearest puts the result in
 /// [1/2, 1], where consecutive binary32 values are spaced 2^-24 apart.
+/// Both profiles accept IEEE 754 `-0.0` within `[0.0, 1.0]` so downstream
+/// bit-level comparators preserve and detect sign-bit differences on zero.
 pub fn valid_distance(d: f64, google: bool) -> bool {
     (0.0..=1.0).contains(&d)
         && f64::from(d as f32) == d
@@ -152,7 +154,7 @@ mod tests {
     fn raw_distance_domains() {
         let step = 2.0_f64.powi(-24);
         for google in [false, true] {
-            for d in [0.0, step, 0.25, 1.0 - step, 1.0] {
+            for d in [-0.0, 0.0, step, 0.25, 1.0 - step, 1.0] {
                 assert!(valid_distance(d, google), "{d}");
             }
             for d in [
@@ -190,6 +192,8 @@ mod tests {
     #[test]
     fn checked_google_rank_key_rejects_invalid_and_overflowing_channels() {
         assert_eq!(checked_google_rank_key([0.0, 0.0]), Some(0));
+        assert_eq!(checked_google_rank_key([-0.0, 0.0]), Some(0));
+        assert_eq!(checked_google_rank_key([0.0, -0.0]), Some(0));
         assert_eq!(checked_google_rank_key([2.0_f64.powi(-24), 0.0]), Some(1));
         assert_eq!(checked_google_rank_key([1.0, 0.0]), Some(1 << 48));
         assert_eq!(checked_google_rank_key([1.0, 1.0]), Some(1 << 49));

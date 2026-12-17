@@ -22,7 +22,8 @@ Each contains `version` 1, a nonempty `id` and `budgets`. We include one
 fold. We leave unlisted operands exact. Each rule names its `field`, uses
 `units` equal to `dimensionless` and supplies finite nonnegative `absolute`
 and `relative` numbers. For Google value $x$ we allow $a+r|x|$, so only
-$a$ contributes at zero. Different policy bytes require different IDs.
+$a$ contributes at zero; a zero allowance requires the exact word,
+including the sign of zero. Different policy bytes require different IDs.
 These files cannot grant tolerances for branches, paths or other stages.
 
 We review the following fields in `registration.json`. Each SHA-256 is
@@ -127,7 +128,8 @@ cargo run --locked --offline --bin odaq -- compare "$MANIFEST" "$MANIFEST_SHA256
 
 We check all 420 channel residuals against the channel rule. If the policy
 also specifies `distance`, we check all 210 stereo RMS residuals against
-that rule. A difference equal to its allowance passes. We reject a changed
+that rule. A difference equal to a positive allowance passes; a zero
+allowance requires the exact word, including the sign of zero. We reject a changed
 policy or an exceeded allowance. For the installed run we add the
 [device and wheel receipt](odaq.md#compare-the-installed-implementations)
 before the policy arguments. Omitting the final three arguments
