@@ -1,0 +1,132 @@
+{
+  "schema_version": 1,
+  "entries": [
+    {
+      "name": "channel-rust-1.100.1.toml",
+      "kind": "file",
+      "url": "https://static.rust-lang.org/dist/channel-rust-1.100.1.toml",
+      "sha256": "5b7037aed7436905b9c8ebc5af92554df9e045408a294a8f08f216ff7687d273",
+      "size_bytes": 893976
+    },
+    {
+      "name": "channel-rust-nightly-2026-11-25.toml",
+      "kind": "file",
+      "url": "https://static.rust-lang.org/dist/2026-11-25/channel-rust-nightly.toml",
+      "sha256": "d43691d820fcf0ac966c0dc2452dc2507b1c29292bcd584aed77b7cc367738a7",
+      "size_bytes": 923466
+    },
+    {
+      "name": "lean-4.36.0-linux.tar.zst",
+      "kind": "file",
+      "url": "https://github.com/leanprover/lean4/releases/download/v4.36.0/lean-4.36.0-linux.tar.zst",
+      "sha256": "2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb"
+    },
+    {
+      "name": "aeneas-linux-x86_64.tar.gz",
+      "kind": "file",
+      "url": "https://github.com/AeneasVerif/aeneas/releases/download/nightly-2026.12.13-b89ab1e/aeneas-linux-x86_64.tar.gz",
+      "sha256": "d661466249327c371c45b4f3e07acccc9e0df3242091f0b9a3576579726bf0f9",
+      "size_bytes": 160184456
+    },
+    {
+      "name": "charon-pin",
+      "kind": "file",
+      "url": "https://raw.githubusercontent.com/AeneasVerif/aeneas/b89ab1eb38812ae8d668fae9974bbb92ca3eb37f/charon-pin",
+      "sha256": "c5fdfc158537597f4bfbc742f2739032262ed8be2614fb17c98e86ba1500aa9e",
+      "size_bytes": 154
+    },
+    {
+      "name": "jsonschema-cli-x86_64-unknown-linux-gnu.tar.gz",
+      "kind": "file",
+      "url": "https://github.com/Stranger6667/jsonschema/releases/download/cli-v0.61.2/jsonschema-cli-x86_64-unknown-linux-gnu.tar.gz",
+      "sha256": "098f94604d32a7ef063079ea72b32e2c635b2929202dc69d827f8b0debf27640"
+    },
+    {
+      "name": "citation-file-format-schema.json",
+      "kind": "file",
+      "url": "https://raw.githubusercontent.com/citation-file-format/citation-file-format/396f738fb025b1d8acdb02a56ffc923f95dc8999/schema.json",
+      "sha256": "0b8d22140da702d766df318dcff3a91af2f39521298dcf36d76315fd99cc169b"
+    },
+    {
+      "name": "cpython-3.13.9+20251014-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+      "kind": "file",
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20251014/cpython-3.13.9%2B20251014-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+      "sha256": "c0ccda275948c79996e46993c2c5476ff5cca606dee530f1dea712179131b348"
+    },
+    {
+      "name": "zimtohrli-bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94.tar.gz",
+      "kind": "file",
+      "url": "https://codeload.github.com/google/zimtohrli/tar.gz/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94",
+      "sha256": "1b0c4aa97f306eab1d8773e1e9aaa201a713e4436aa0dee70e0b9a9e7b8a5e91"
+    },
+    {
+      "name": "highway-7fff3c667fb62475cdfb2b6c441452c8223c1a67.tar.gz",
+      "kind": "file",
+      "url": "https://codeload.github.com/google/highway/tar.gz/7fff3c667fb62475cdfb2b6c441452c8223c1a67",
+      "sha256": "609c611e6445bb7bf80a6c426a771ecb34b91fbc9cc207b21f81df31af93cc56"
+    },
+    {
+      "name": "mathlib",
+      "kind": "git",
+      "url": "https://github.com/leanprover-community/mathlib4.git",
+      "rev": "fc4f59e577feb1a4956671bc04ac18aaaf8cd842",
+      "tree": "501eafb7ebff36206265263f5ef70166d6d7f9c7"
+    },
+    {
+      "name": "plausible",
+      "kind": "git",
+      "url": "https://github.com/leanprover-community/plausible",
+      "rev": "054b228ce0ac61d767c6e71ba73a24728f191b72",
+      "tree": "b3bc794fc8b303c36ad1dc166f506bec9fc6e5d9"
+    },
+    {
+      "name": "LeanSearchClient",
+      "kind": "git",
+      "url": "https://github.com/leanprover-community/LeanSearchClient",
+      "rev": "4fb58e749ef3fc0395fe274f6cab70c2ea85f1c9",
+      "tree": "90ef0ff8b8a89217ae89192040537b69134750da"
+    },
+    {
+      "name": "importGraph",
+      "kind": "git",
+      "url": "https://github.com/leanprover-community/import-graph",
+      "rev": "8370c640afcd1cc3fb1cb9bf1560cc66eafee5e0",
+      "tree": "15f04b2b5ca7d37157d5107972f9b558f7c0f2ad"
+    },
+    {
+      "name": "proofwidgets",
+      "kind": "git",
+      "url": "https://github.com/leanprover-community/ProofWidgets4",
+      "rev": "2f0f3520daeac2d9310ff25b7a877a0e5cdaa203",
+      "tree": "b74dbe730e1d934137b62ea0715cc56d0faad8bc"
+    },
+    {
+      "name": "aesop",
+      "kind": "git",
+      "url": "https://github.com/leanprover-community/aesop",
+      "rev": "66ff77cf0c4c898799e4b94d14db55f7a02d0c5a",
+      "tree": "5c6c19d2bb3ebb3782040a6c365c646e57b3ee54"
+    },
+    {
+      "name": "Qq",
+      "kind": "git",
+      "url": "https://github.com/leanprover-community/quote4",
+      "rev": "ff055a2fcc835935e0ae607339b455a5f5896b4b",
+      "tree": "4dc3640943a28d477af64e37b4acb4c2bfb10906"
+    },
+    {
+      "name": "batteries",
+      "kind": "git",
+      "url": "https://github.com/leanprover-community/batteries",
+      "rev": "b4b25a3886a16daacaf6615c2eea7170a6e8f458",
+      "tree": "4e8e144160181b85e3c81c18afdb78a026a0b0dd"
+    },
+    {
+      "name": "Cli",
+      "kind": "git",
+      "url": "https://github.com/leanprover/lean4-cli",
+      "rev": "50810f72af7618bee62fe9800dc26e806c188703",
+      "tree": "4b16d89b2945e965b45f505d85772ba9ef0c2aed"
+    }
+  ]
+}
