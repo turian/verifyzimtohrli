@@ -441,7 +441,7 @@ impl Stage<'_> {
             {
                 return Err("invalid ZIP member");
             }
-            if data_start != file.data_start() {
+            if file.data_start() != Some(data_start) {
                 return Err("invalid ZIP archive");
             }
             let span_end = data_start.checked_add(cd_comp).ok_or(UNREADABLE)?;
