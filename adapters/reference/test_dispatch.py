@@ -11,6 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import dispatch
+import observe
 import ssse3
 import stage
 
@@ -196,6 +197,60 @@ class DiagnosticTest(unittest.TestCase):
                 self.assertEqual(
                     stage.diagnostic(log), f"{source}/trace.py line 47{label}, ValueError"
                 )
+
+
+class PreconditionGuardTest(unittest.TestCase):
+    def test_waveform_preconditions_and_rlimit_guard(self):
+        import math
+
+        class _Mask:
+            def __init__(self, vals):
+                self._vals = vals
+
+            def all(self):
+                return all(self._vals)
+
+            def max(self):
+                return max(self._vals)
+
+        class _Arr:
+            def __init__(self, vals, *, ndim=1, dtype="<f4"):
+                self.vals = list(vals)
+                self.ndim = ndim
+                self.dtype = dtype
+                self.size = len(self.vals)
+
+        class _FakeNp:
+            float32 = "<f4"
+
+            @staticmethod
+            def dtype(x):
+                return x
+
+            @staticmethod
+            def isfinite(arr):
+                return _Mask([math.isfinite(v) for v in arr.vals])
+
+            @staticmethod
+            def abs(arr):
+                return _Mask([abs(v) for v in arr.vals])
+
+        observe.check_waveform_preconditions(_Arr([0.0, -0.0, 1.0, -1.0]), "ok", _FakeNp)
+        observe.check_waveform_preconditions(_Arr([]), "empty", _FakeNp, allow_empty=True)
+        for bad, pattern in (
+            (_Arr([]), "empty waveform"),
+            (_Arr([0.0], ndim=2), "1D waveform"),
+            (_Arr([0.0], dtype="<f8"), "binary32 waveform"),
+            (_Arr([float("nan")]), "nonfinite"),
+            (_Arr([float("inf")]), "nonfinite"),
+            (_Arr([float("-inf")]), "nonfinite"),
+            (_Arr([1.0001]), r"outside \[-1, 1\]"),
+            (_Arr([-1e20]), r"outside \[-1, 1\]"),
+        ):
+            with self.assertRaisesRegex(ValueError, pattern):
+                observe.check_waveform_preconditions(bad, "bad", _FakeNp)
+        with self.assertRaisesRegex(ValueError, "positive"):
+            observe.rlimit_as_preexec(0)
 
 
 if __name__ == "__main__":

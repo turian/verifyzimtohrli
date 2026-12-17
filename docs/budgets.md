@@ -141,3 +141,38 @@ in manifest order, including the values, limit and channel index when
 applicable. The public failure reports counts. The RMS here is specific
 to ODAQ. We check the [application arithmetic mean](application.md)
 separately.
+
+## Reference noise floor, stock cross-ISA dispersion and prefix-sum parity
+
+Our reference characterization trials
+([verifyzimtohrli#307](https://github.com/turian/verifyzimtohrli/issues/307))
+establish three calibration boundaries that we encode directly in
+[the budget module](../src/budgets.rs) and
+[the reference characterization checks](../tests/reference_claims.rs):
+
+- **Silence-cancellation quantum (`2^-24`, `0x33800000`).** Because
+  `Zimtohrli::Distance` computes `1.0f - NSIM` in binary32, a single ULP shift
+  below `1.0_f32` quantizes near-zero distances in steps of
+  `2^-24 ≈ 5.9604645e-8_f32` (`SILENCE_CANCELLATION_FLOOR`). Both stock
+  cross-ISA/FMA sweeps and stochastic rounding on identical silence hit this
+  exact floor.
+- **Stock cross-ISA dispersion vs pinned `0 ULP` SSE2 parity.** Unpinned
+  Highway builds across `EMU128`, `AVX2`, `AVX3`, and `-ffp-contract=fast`
+  diverge from `gcc` static `SSE2` (`-ffp-contract=off`) by `1` to `2` steps of
+  `2^-24` (up to `100%` relative on near-zero pairs and `1.0%` on the canonical
+  2 s 440 vs 445 Hz benchmark pair). We keep that stock dispersion separate
+  from our pinned `HWY_STATIC_TARGET == HWY_SSE2`, `-ffp-contract=off` build,
+  which measured `0 ULP` dispersion across repeated runs and across `SSE2`,
+  `SSSE3`, and `SSE4` under both GCC and Clang.
+- **Shared prefix-sum cancellation (`T ≈ R` and `R ≠ O`).** Both Google C++
+  `WindowMean` and `torchzimtohrli`'s `_TrailingSum` compute sliding window
+  sums by subtracting an expired binary32 prefix sum
+  ([torchzimtohrli#289](https://github.com/turian/torchzimtohrli/issues/289)).
+  After a leading `1e4` spike, post-spike active-window variance collapses to
+  `0.0` instead of the exact active-window oracle `0.25`, and on public 17 s
+  unit-range waveforms the same mechanism shifts `distance` by up to `4.77e-7`
+  relative to a direct active-window oracle while matching Google C++ to
+  `0 ULP`. Replacing `_TrailingSum` with a direct window sum would break strict
+  reference parity, so we record `T == R` and `R != O` explicitly as a
+  permanent characterization check rather than treating it as an
+  implementation-only error.

@@ -9,5 +9,6 @@ pub mod gradient;
 pub mod holdout;
 pub mod json;
 pub mod odaq;
+pub mod reference_claims;
 pub mod schema;
 pub mod synthetic;
