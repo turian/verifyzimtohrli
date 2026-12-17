@@ -8,7 +8,10 @@ use sha2::{Digest, Sha256};
 use std::io::{Cursor, Write};
 use std::{fs, path::Path, process::Command};
 use support::Scratch;
-use zip::{ZipWriter, write::SimpleFileOptions};
+use zip::{
+    ZipArchive, ZipWriter,
+    write::{FullFileOptions, SimpleFileOptions},
+};
 
 const CHECKER: &str = env!("CARGO_BIN_EXE_holdout");
 
@@ -66,6 +69,96 @@ fn append_cd_extra(raw: &mut Vec<u8>, pos: usize, name_len: usize, field: &[u8])
     raw[eocd + 12..eocd + 16].copy_from_slice(&(cd_size + field.len() as u32).to_le_bytes());
     let insert = pos + 46 + name_len + extra_len;
     raw.splice(insert..insert, field.iter().copied());
+}
+
+fn append_local_extra(raw: &mut Vec<u8>, target: &[u8], field: &[u8]) {
+    let local_pos = find_zip_header(raw, b"PK\x03\x04", 30, target);
+    let extra_len =
+        u16::from_le_bytes(raw[local_pos + 28..local_pos + 30].try_into().unwrap()) as usize;
+    let new_extra_len = (extra_len + field.len()) as u16;
+    raw[local_pos + 28..local_pos + 30].copy_from_slice(&new_extra_len.to_le_bytes());
+    let shift = field.len() as u32;
+    let eocd = raw.len() - 22;
+    assert_eq!(&raw[eocd..eocd + 4], b"PK\x05\x06");
+    let cd_offset = u32::from_le_bytes(raw[eocd + 16..eocd + 20].try_into().unwrap()) as usize;
+    let mut pos = cd_offset;
+    while pos < eocd {
+        assert_eq!(&raw[pos..pos + 4], b"PK\x01\x02");
+        let rel = u32::from_le_bytes(raw[pos + 42..pos + 46].try_into().unwrap());
+        if rel as usize > local_pos {
+            raw[pos + 42..pos + 46].copy_from_slice(&(rel + shift).to_le_bytes());
+        }
+        let name_len = u16::from_le_bytes(raw[pos + 28..pos + 30].try_into().unwrap()) as usize;
+        let cd_extra_len = u16::from_le_bytes(raw[pos + 30..pos + 32].try_into().unwrap()) as usize;
+        let comment_len = u16::from_le_bytes(raw[pos + 32..pos + 34].try_into().unwrap()) as usize;
+        pos += 46 + name_len + cd_extra_len + comment_len;
+    }
+    assert_eq!(pos, eocd);
+    raw[eocd + 16..eocd + 20].copy_from_slice(&(cd_offset as u32 + shift).to_le_bytes());
+    let insert = local_pos + 30 + target.len() + extra_len;
+    raw.splice(insert..insert, field.iter().copied());
+}
+
+fn insert_zip_gap(raw: &[u8], split: usize, gap: &[u8]) -> Vec<u8> {
+    let eocd = raw.len() - 22;
+    assert_eq!(&raw[eocd..eocd + 4], b"PK\x05\x06");
+    let cd_offset = u32::from_le_bytes(raw[eocd + 16..eocd + 20].try_into().unwrap()) as usize;
+    let shift = gap.len() as u32;
+    let mut out = Vec::with_capacity(raw.len() + gap.len());
+    out.extend_from_slice(&raw[..split]);
+    out.extend_from_slice(gap);
+    out.extend_from_slice(&raw[split..]);
+    let new_eocd = eocd + gap.len();
+    let mut pos = cd_offset + gap.len();
+    while pos < new_eocd {
+        assert_eq!(&out[pos..pos + 4], b"PK\x01\x02");
+        let rel = u32::from_le_bytes(out[pos + 42..pos + 46].try_into().unwrap());
+        if rel as usize >= split {
+            out[pos + 42..pos + 46].copy_from_slice(&(rel + shift).to_le_bytes());
+        }
+        let name_len = u16::from_le_bytes(out[pos + 28..pos + 30].try_into().unwrap()) as usize;
+        let extra_len = u16::from_le_bytes(out[pos + 30..pos + 32].try_into().unwrap()) as usize;
+        let comment_len = u16::from_le_bytes(out[pos + 32..pos + 34].try_into().unwrap()) as usize;
+        pos += 46 + name_len + extra_len + comment_len;
+    }
+    assert_eq!(pos, new_eocd);
+    out[new_eocd + 16..new_eocd + 20].copy_from_slice(&(cd_offset as u32 + shift).to_le_bytes());
+    out
+}
+
+fn with_zip64_eocd(base: &[u8], sentinel_eocd32: bool) -> (Vec<u8>, usize, usize, u64) {
+    let cd_end = base.len() - 22;
+    assert_eq!(&base[cd_end..cd_end + 4], b"PK\x05\x06");
+    assert_eq!(u16::from_le_bytes(base[cd_end + 20..cd_end + 22].try_into().unwrap()), 0);
+    let entries = u64::from(u16::from_le_bytes(
+        base[cd_end + 10..cd_end + 12].try_into().unwrap(),
+    ));
+    let cd_start =
+        u32::from_le_bytes(base[cd_end + 16..cd_end + 20].try_into().unwrap()) as usize;
+    let cd_size = cd_end - cd_start;
+    let mut out = Vec::with_capacity(base.len() + 76);
+    out.extend_from_slice(&base[..cd_end]);
+    out.extend_from_slice(b"PK\x06\x06");
+    out.extend_from_slice(&44_u64.to_le_bytes());
+    out.extend_from_slice(&45_u16.to_le_bytes());
+    out.extend_from_slice(&45_u16.to_le_bytes());
+    out.extend_from_slice(&0_u32.to_le_bytes());
+    out.extend_from_slice(&0_u32.to_le_bytes());
+    out.extend_from_slice(&entries.to_le_bytes());
+    out.extend_from_slice(&entries.to_le_bytes());
+    out.extend_from_slice(&(cd_size as u64).to_le_bytes());
+    out.extend_from_slice(&(cd_start as u64).to_le_bytes());
+    out.extend_from_slice(b"PK\x06\x07");
+    out.extend_from_slice(&0_u32.to_le_bytes());
+    out.extend_from_slice(&(cd_end as u64).to_le_bytes());
+    out.extend_from_slice(&1_u32.to_le_bytes());
+    let mut eocd = base[cd_end..].to_vec();
+    if sentinel_eocd32 {
+        eocd[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
+        eocd[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
+    }
+    out.extend_from_slice(&eocd);
+    (out, cd_start, cd_end, entries)
 }
 
 fn pack_archive(archive: &Path, fault: &str) {
@@ -507,4 +600,300 @@ fn private_archives_require_unique_regular_members_and_reviewed_notice_bytes() {
             reject("orphan-pax", "unreadable archive or inventory");
         }
     }
+}
+
+#[test]
+fn wheel_extra_fields_zip64_and_end_records() {
+    let scratch = Scratch::new();
+    let prefix = "torchzimtohrli-0.9.0.dist-info/licenses/";
+    let archive = scratch.0.join("torchzimtohrli-0.9.0-py3-none-any.whl");
+    let inventory = scratch.0.join("inventory.json");
+    let mut list: Value = serde_json::from_str(include_str!("../rights/notices.json")).unwrap();
+    list["destination"] = json!("wheel");
+    for file in list["files"].as_array_mut().unwrap() {
+        file["path"] = json!(format!("{prefix}{}", file["path"].as_str().unwrap()));
+    }
+    let reviewed = serde_json::to_vec(&list).unwrap();
+    let inventory_pin = format!("{:x}", Sha256::digest(&reviewed));
+    fs::write(&inventory, &reviewed).unwrap();
+
+    let run = |bytes: &[u8], expected_err: Option<&str>| {
+        fs::write(&archive, bytes).unwrap();
+        let pin = format!("{:x}", Sha256::digest(bytes));
+        let output = Command::new(env!("CARGO_BIN_EXE_check_permissions"))
+            .arg(CHECKER)
+            .arg(&archive)
+            .arg(&pin)
+            .arg(&inventory)
+            .arg(&inventory_pin)
+            .output()
+            .unwrap();
+        if let Some(reason) = expected_err {
+            assert_eq!(output.status.code(), Some(2), "{reason}: {output:?}");
+            assert_eq!(
+                output.stderr,
+                format!("BLOCKED {reason}\n").as_bytes(),
+                "{reason}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(output.stdout.is_empty());
+        } else {
+            assert!(
+                output.status.success(),
+                "{output:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(output.stdout, b"Matched private wheel inventory\n");
+        }
+    };
+
+    let build_wheel = |license_opts: FullFileOptions<'_, '_>| -> Vec<u8> {
+        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+        let default = SimpleFileOptions::default();
+        zip.add_directory(prefix, default).unwrap();
+        zip.start_file(format!("{prefix}LICENSE"), license_opts)
+            .unwrap();
+        zip.write_all(include_bytes!("../LICENSE")).unwrap();
+        zip.start_file(format!("{prefix}THIRD_PARTY_NOTICES.md"), default)
+            .unwrap();
+        zip.write_all(include_bytes!("../THIRD_PARTY_NOTICES.md"))
+            .unwrap();
+        zip.finish().unwrap().into_inner()
+    };
+
+    let base = build_wheel(FullFileOptions::default());
+    run(&base, None);
+    let target = format!("{prefix}LICENSE");
+
+    // Positive controls: valid Extended Timestamp (0x5455), valid Info-ZIP Unix (0x7875),
+    // and valid ZIP64 entry headers (large_file).
+    let with_ut = build_wheel(
+        FullFileOptions::default()
+            .with_extended_timestamp(Some(1_700_000_000), Some(1_700_000_001), None)
+            .unwrap(),
+    );
+    run(&with_ut, None);
+
+    let mut with_ux = base.clone();
+    let ux_local = [0x75, 0x78, 11, 0, 1, 4, 0, 0, 0, 0, 4, 0, 0, 0, 0];
+    let ux_cd_empty = [0x75, 0x78, 0, 0];
+    append_local_extra(&mut with_ux, target.as_bytes(), &ux_local);
+    let cd_pos = find_zip_header(&with_ux, b"PK\x01\x02", 46, target.as_bytes());
+    append_cd_extra(&mut with_ux, cd_pos, target.len(), &ux_cd_empty);
+    run(&with_ux, None);
+
+    let mut with_ux_full = base.clone();
+    append_local_extra(&mut with_ux_full, target.as_bytes(), &ux_local);
+    let cd_pos = find_zip_header(&with_ux_full, b"PK\x01\x02", 46, target.as_bytes());
+    append_cd_extra(&mut with_ux_full, cd_pos, target.len(), &ux_local);
+    run(&with_ux_full, None);
+
+    let large = build_wheel(FullFileOptions::default().large_file(true));
+    run(&large, None);
+
+    // Unrequested ZIP64 extra field in central header (no 0xFFFFFFFF sentinel, valid offset).
+    let mut unrequested_cd_zip64 = base.clone();
+    let cd_pos = find_zip_header(&unrequested_cd_zip64, b"PK\x01\x02", 46, target.as_bytes());
+    let comp = u32::from_le_bytes(unrequested_cd_zip64[cd_pos + 20..cd_pos + 24].try_into().unwrap());
+    let uncomp = u32::from_le_bytes(unrequested_cd_zip64[cd_pos + 24..cd_pos + 28].try_into().unwrap());
+    let rel = u32::from_le_bytes(unrequested_cd_zip64[cd_pos + 42..cd_pos + 46].try_into().unwrap());
+    let mut zip64_24 = Vec::with_capacity(28);
+    zip64_24.extend_from_slice(&0x0001_u16.to_le_bytes());
+    zip64_24.extend_from_slice(&24_u16.to_le_bytes());
+    zip64_24.extend_from_slice(&u64::from(uncomp).to_le_bytes());
+    zip64_24.extend_from_slice(&u64::from(comp).to_le_bytes());
+    zip64_24.extend_from_slice(&u64::from(rel).to_le_bytes());
+    append_cd_extra(&mut unrequested_cd_zip64, cd_pos, target.len(), &zip64_24);
+    ZipArchive::new(Cursor::new(&unrequested_cd_zip64))
+        .unwrap()
+        .validate_header_consistency()
+        .unwrap();
+    run(&unrequested_cd_zip64, Some("invalid ZIP member"));
+
+    // Unrequested ZIP64 extra field in local header (no 0xFFFFFFFF sentinel).
+    let mut unrequested_local_zip64 = base.clone();
+    let mut zip64_16 = Vec::with_capacity(20);
+    zip64_16.extend_from_slice(&0x0001_u16.to_le_bytes());
+    zip64_16.extend_from_slice(&16_u16.to_le_bytes());
+    zip64_16.extend_from_slice(&u64::from(uncomp).to_le_bytes());
+    zip64_16.extend_from_slice(&u64::from(comp).to_le_bytes());
+    append_local_extra(&mut unrequested_local_zip64, target.as_bytes(), &zip64_16);
+    ZipArchive::new(Cursor::new(&unrequested_local_zip64))
+        .unwrap()
+        .validate_header_consistency()
+        .unwrap();
+    run(&unrequested_local_zip64, Some("invalid ZIP member"));
+
+    // Oversized 0x5455 extra field in central header (flags=0x01 expects 5 bytes, given 9).
+    let oversized_ut = [0x55, 0x54, 9, 0, 0x01, 0, 0, 0, 0, 1, 2, 3, 4];
+    let mut bad_ut_cd = base.clone();
+    let cd_pos = find_zip_header(&bad_ut_cd, b"PK\x01\x02", 46, target.as_bytes());
+    append_cd_extra(&mut bad_ut_cd, cd_pos, target.len(), &oversized_ut);
+    run(&bad_ut_cd, Some("invalid ZIP member"));
+
+    // Oversized 0x5455 extra field in local header.
+    let mut bad_ut_local = base.clone();
+    append_local_extra(&mut bad_ut_local, target.as_bytes(), &oversized_ut);
+    run(&bad_ut_local, Some("invalid ZIP member"));
+
+    // Duplicate 0x5455 extra fields in central header.
+    let valid_ut = [0x55, 0x54, 5, 0, 0x01, 0, 0, 0, 0];
+    let mut dup_ut = base.clone();
+    let cd_pos = find_zip_header(&dup_ut, b"PK\x01\x02", 46, target.as_bytes());
+    append_cd_extra(&mut dup_ut, cd_pos, target.len(), &valid_ut);
+    append_cd_extra(&mut dup_ut, cd_pos, target.len(), &valid_ut);
+    run(&dup_ut, Some("invalid ZIP member"));
+
+    // Oversized 0x7875 extra field in central and local headers (extra trailing bytes).
+    let oversized_ux = [0x75, 0x78, 13, 0, 1, 4, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0xaa, 0xbb];
+    let mut bad_ux_cd = base.clone();
+    let cd_pos = find_zip_header(&bad_ux_cd, b"PK\x01\x02", 46, target.as_bytes());
+    append_cd_extra(&mut bad_ux_cd, cd_pos, target.len(), &oversized_ux);
+    ZipArchive::new(Cursor::new(&bad_ux_cd))
+        .unwrap()
+        .validate_header_consistency()
+        .unwrap();
+    run(&bad_ux_cd, Some("invalid ZIP member"));
+
+    let mut bad_ux_local = base.clone();
+    append_local_extra(&mut bad_ux_local, target.as_bytes(), &oversized_ux);
+    ZipArchive::new(Cursor::new(&bad_ux_local))
+        .unwrap()
+        .validate_header_consistency()
+        .unwrap();
+    run(&bad_ux_local, Some("invalid ZIP member"));
+
+    // Asymmetric ZIP64 sentinel sizes: local stores 32-bit sizes while central keeps 0xFFFFFFFF.
+    let mut asymmetric = large.clone();
+    let local_pos = find_zip_header(&asymmetric, b"PK\x03\x04", 30, target.as_bytes());
+    let (large_comp, large_uncomp) = {
+        let mut z = ZipArchive::new(Cursor::new(&asymmetric)).unwrap();
+        let f = z.by_name(&target).unwrap();
+        (u32::try_from(f.compressed_size()).unwrap(), u32::try_from(f.size()).unwrap())
+    };
+    assert_eq!(
+        u32::from_le_bytes(asymmetric[local_pos + 18..local_pos + 22].try_into().unwrap()),
+        u32::MAX
+    );
+    assert_eq!(
+        u32::from_le_bytes(asymmetric[local_pos + 22..local_pos + 26].try_into().unwrap()),
+        u32::MAX
+    );
+    asymmetric[local_pos + 18..local_pos + 22].copy_from_slice(&large_comp.to_le_bytes());
+    asymmetric[local_pos + 22..local_pos + 26].copy_from_slice(&large_uncomp.to_le_bytes());
+    ZipArchive::new(Cursor::new(&asymmetric))
+        .unwrap()
+        .validate_header_consistency()
+        .unwrap();
+    run(&asymmetric, Some("invalid ZIP member"));
+
+    // Valid non-ASCII UTF-8 filename with UTF-8 flag bit (0x0800) unset so raw and CP437 differ.
+    let mut raw_decoded = base.clone();
+    rename_zip_bytes(&mut raw_decoded, b"LICENSE", b"LICEN\xc3\xa9");
+    let local_pos = find_zip_header(
+        &raw_decoded,
+        b"PK\x03\x04",
+        30,
+        format!("{prefix}LICEN").as_bytes(),
+    );
+    let cd_pos = find_zip_header(
+        &raw_decoded,
+        b"PK\x01\x02",
+        46,
+        format!("{prefix}LICEN").as_bytes(),
+    );
+    let clear_utf8 = |buf: &mut [u8], off: usize| {
+        let flags = u16::from_le_bytes(buf[off..off + 2].try_into().unwrap()) & !0x0800;
+        buf[off..off + 2].copy_from_slice(&flags.to_le_bytes());
+    };
+    clear_utf8(&mut raw_decoded, local_pos + 6);
+    clear_utf8(&mut raw_decoded, cd_pos + 8);
+    run(&raw_decoded, Some("invalid ZIP member"));
+
+    // Local-span gaps (between entries and before central directory).
+    let second_local = find_zip_header(&base, b"PK\x03\x04", 30, target.as_bytes());
+    let between_entries = insert_zip_gap(&base, second_local, b"GAP");
+    run(&between_entries, Some("invalid ZIP archive"));
+    let cd_start_base = u32::from_le_bytes(
+        base[base.len() - 6..base.len() - 2].try_into().unwrap(),
+    ) as usize;
+    let before_cd = insert_zip_gap(&base, cd_start_base, b"GAP");
+    run(&before_cd, Some("invalid ZIP archive"));
+
+    // Positive controls: valid ZIP64 end records with both exact and sentinel EOCD32 fields.
+    let (zip64_exact, cd_start, cd_end, entries) = with_zip64_eocd(&base, false);
+    let cd_size = (cd_end - cd_start) as u64;
+    run(&zip64_exact, None);
+
+    let (zip64_sentinel, _, _, _) = with_zip64_eocd(&base, true);
+    run(&zip64_sentinel, None);
+
+    // Locator offset mutations (with exact EOCD32 so the crate opens cleanly).
+    for bad_loc in [0_u64, (cd_end - 1) as u64] {
+        let mut mutated = zip64_exact.clone();
+        mutated[cd_end + 64..cd_end + 72].copy_from_slice(&bad_loc.to_le_bytes());
+        run(&mutated, Some("invalid ZIP archive"));
+    }
+
+    // Mutated EOCD32 central-directory size while ZIP64 end record is present.
+    let mut bad_eocd32_size = zip64_sentinel.clone();
+    bad_eocd32_size[cd_end + 88..cd_end + 92]
+        .copy_from_slice(&((cd_size + 1) as u32).to_le_bytes());
+    ZipArchive::new(Cursor::new(&bad_eocd32_size))
+        .unwrap()
+        .validate_header_consistency()
+        .unwrap();
+    run(&bad_eocd32_size, Some("invalid ZIP archive"));
+
+    // Mutated EOCD32 disk-entry count while ZIP64 end record supplies total entries.
+    let mut bad_eocd32_entries = zip64_sentinel.clone();
+    bad_eocd32_entries[cd_end + 84..cd_end + 86]
+        .copy_from_slice(&((entries + 1) as u16).to_le_bytes());
+    bad_eocd32_entries[cd_end + 86..cd_end + 88].copy_from_slice(&u16::MAX.to_le_bytes());
+    ZipArchive::new(Cursor::new(&bad_eocd32_entries))
+        .unwrap()
+        .validate_header_consistency()
+        .unwrap();
+    run(&bad_eocd32_entries, Some("invalid ZIP archive"));
+
+    // Mutated ZIP64 record entry counts (disk and total entries off by one).
+    for offset in [24usize, 32] {
+        let mut mutated = zip64_sentinel.clone();
+        mutated[cd_end + offset..cd_end + offset + 8]
+            .copy_from_slice(&(entries + 1).to_le_bytes());
+        ZipArchive::new(Cursor::new(&mutated))
+            .unwrap()
+            .validate_header_consistency()
+            .unwrap();
+        run(&mutated, Some("invalid ZIP archive"));
+    }
+
+    // Mutated ZIP64 central-directory size and offset.
+    let mut bad_zip64_size = zip64_sentinel.clone();
+    bad_zip64_size[cd_end + 40..cd_end + 48].copy_from_slice(&(cd_size + 1).to_le_bytes());
+    ZipArchive::new(Cursor::new(&bad_zip64_size))
+        .unwrap()
+        .validate_header_consistency()
+        .unwrap();
+    run(&bad_zip64_size, Some("invalid ZIP archive"));
+
+    let mut bad_zip64_offset = zip64_exact.clone();
+    bad_zip64_offset[cd_end + 48..cd_end + 56]
+        .copy_from_slice(&((cd_start + 1) as u64).to_le_bytes());
+    run(&bad_zip64_offset, Some("invalid ZIP archive"));
+
+    // Trailing bytes after ZIP64 EOCD32.
+    let mut trailing_zip64 = zip64_sentinel;
+    trailing_zip64.extend_from_slice(b"TAIL");
+    run(&trailing_zip64, Some("invalid ZIP archive"));
+
+    // EOCD32 0xFFFFFFFF size sentinel without any ZIP64 end record.
+    let mut fake_sentinel = base;
+    let eocd32 = fake_sentinel.len() - 22;
+    fake_sentinel[eocd32 + 12..eocd32 + 16].copy_from_slice(&u32::MAX.to_le_bytes());
+    ZipArchive::new(Cursor::new(&fake_sentinel))
+        .unwrap()
+        .validate_header_consistency()
+        .unwrap();
+    run(&fake_sentinel, Some("invalid ZIP archive"));
 }
