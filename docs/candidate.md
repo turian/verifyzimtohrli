@@ -8,8 +8,9 @@ SHA-256 digests for `uv.lock`, the sdist and the wheel. We use lowercase
 hexadecimal. A checksum supplied with a replacement archive cannot authorize
 a change to any of these values.
 
-We stage `manifest.json`, `torchzimtohrli-0.9.0.tar.gz` and
-`torchzimtohrli-0.9.0-py3-none-any.whl` as regular files in a private,
+We stage `manifest.json` alongside the matching `0.9.0` or `0.9.1` archives
+(`torchzimtohrli-<version>.tar.gz` and
+`torchzimtohrli-<version>-py3-none-any.whl`) as regular files in a private,
 immutable directory outside both checkouts. We take `SOURCE_COMMIT` from
 the freeze and export it from a trusted producer repository (`PRODUCER_REPO`)
 on the offline worker. We keep this snapshot separate from the handoff.

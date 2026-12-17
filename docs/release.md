@@ -142,11 +142,12 @@ public artifacts.
 
 For timing we use the approved CCX53 and A100-SXM4 40 GB
 [dedicated profiles](https://github.com/turian/torch2fmodel/issues/244).
-For custom-CUDA kernel qualification we follow the GPU verification matrix in
-the [torchzimtohrli release runbook](https://github.com/turian/torchzimtohrli/blob/main/docs/release.md):
-architecture coverage across `sm_75..sm_120`, the older-driver/newer-NVRTC H200
-compatibility check, `compute-sanitizer` checks, and the `2×L40S` multi-GPU
-check.
+We track the custom-CUDA verification matrix (architecture coverage across
+`sm_75..sm_120`, older-driver/newer-NVRTC H200 compatibility,
+`compute-sanitizer` checks and `2×L40S` multi-GPU runs) and independent GPU
+provenance checks in
+[torchzimtohrli#246](https://github.com/turian/torchzimtohrli/issues/246) and
+[verifyzimtohrli#274](https://github.com/turian/verifyzimtohrli/issues/274).
 
 ## Decide
 
