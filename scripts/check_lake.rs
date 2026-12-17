@@ -3,7 +3,9 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::env;
+use std::ffi::OsString;
 use std::fs;
+use std::io;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, ExitCode, Output, Stdio};
@@ -13,6 +15,13 @@ type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const PACKAGE: &str = "verifyzimtohrli";
 const EXPECTED_TARGETS: [&str; 2] = ["VerifyZimtohrli", "PaperChannels"];
+const LAKEFILE_LEAN_CONTROL: &str = "\
+import Lake
+open Lake DSL
+
+package verifyzimtohrli where
+  leanOptions := #[⟨`autoImplicit, true⟩]
+";
 const CONSUMER_SOURCE: &str = "\
 import VerifyZimtohrli
 
@@ -56,6 +65,10 @@ struct Lakefile {
     license_files: Vec<String>,
     #[serde(rename = "leanOptions")]
     lean_options: LeanOptions,
+    #[serde(rename = "moreLeanArgs", default)]
+    more_lean_args: Option<toml::Value>,
+    #[serde(rename = "weakLeanArgs", default)]
+    weak_lean_args: Option<toml::Value>,
     lean_lib: Vec<LeanLib>,
 }
 
@@ -70,6 +83,12 @@ struct LeanOptions {
 #[derive(Deserialize)]
 struct LeanLib {
     name: String,
+    #[serde(rename = "leanOptions", default)]
+    lean_options: Option<toml::Value>,
+    #[serde(rename = "moreLeanArgs", default)]
+    more_lean_args: Option<toml::Value>,
+    #[serde(rename = "weakLeanArgs", default)]
+    weak_lean_args: Option<toml::Value>,
 }
 
 #[derive(Deserialize)]
@@ -253,13 +272,43 @@ fn check_metadata(inputs: &MetadataInputs) -> Result<MetadataSummary> {
         )
         .into());
     }
-    if lake.lean_options.auto_implicit || lake.lean_options.relaxed_auto_implicit {
-        return Err("lakefile.toml must disable autoImplicit and relaxedAutoImplicit".into());
+    if lake.lean_options.auto_implicit {
+        return Err("lakefile.toml must set autoImplicit = false".into());
+    }
+    if lake.lean_options.relaxed_auto_implicit {
+        return Err("lakefile.toml must set relaxedAutoImplicit = false".into());
+    }
+    if lake.more_lean_args.is_some() {
+        return Err("lakefile.toml must not set moreLeanArgs".into());
+    }
+    if lake.weak_lean_args.is_some() {
+        return Err("lakefile.toml must not set weakLeanArgs".into());
     }
     let mut libs = BTreeSet::new();
     for lib in &lake.lean_lib {
         if !libs.insert(lib.name.as_str()) {
             return Err(format!("duplicate lean_lib {:?} in lakefile.toml", lib.name).into());
+        }
+        if lib.lean_options.is_some() {
+            return Err(format!(
+                "lakefile.toml [[lean_lib]] {:?} must not set leanOptions",
+                lib.name
+            )
+            .into());
+        }
+        if lib.more_lean_args.is_some() {
+            return Err(format!(
+                "lakefile.toml [[lean_lib]] {:?} must not set moreLeanArgs",
+                lib.name
+            )
+            .into());
+        }
+        if lib.weak_lean_args.is_some() {
+            return Err(format!(
+                "lakefile.toml [[lean_lib]] {:?} must not set weakLeanArgs",
+                lib.name
+            )
+            .into());
         }
     }
     for target in EXPECTED_TARGETS {
@@ -278,7 +327,21 @@ fn check_metadata(inputs: &MetadataInputs) -> Result<MetadataSummary> {
     })
 }
 
+fn check_no_lakefile_lean(dir: &Path) -> Result {
+    let path = dir.join("lakefile.lean");
+    match fs::symlink_metadata(&path) {
+        Ok(_) => Err(format!(
+            "unexpected lakefile.lean at {}; Lake reads lakefile.lean in preference to lakefile.toml",
+            path.display()
+        )
+        .into()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("could not inspect {}: {err}", path.display()).into()),
+    }
+}
+
 fn check_metadata_dir(dir: &Path) -> Result<MetadataSummary> {
+    check_no_lakefile_lean(dir)?;
     let inputs = MetadataInputs {
         lakefile: fs::read_to_string(dir.join("lakefile.toml"))?,
         cargo_toml: fs::read_to_string(dir.join("Cargo.toml"))?,
@@ -297,16 +360,33 @@ fn check_metadata_dir(dir: &Path) -> Result<MetadataSummary> {
     Ok(summary)
 }
 
+fn replace_once(source: &str, old: &str, new: &str) -> Result<String> {
+    let (before, after) = source
+        .split_once(old)
+        .ok_or_else(|| format!("missing {old:?}"))?;
+    if after.contains(old) {
+        return Err(format!("ambiguous mutation of {old:?}").into());
+    }
+    Ok(format!("{before}{new}{after}"))
+}
+
 fn mutate_lake_version(lakefile: &str, version: &str) -> Result<String> {
     let old = format!("version = \"{version}\"");
     let new = format!("version = \"{version}-mismatch\"");
-    let (before, after) = lakefile
-        .split_once(&old)
-        .ok_or_else(|| format!("missing {old:?} in lakefile.toml"))?;
-    if after.contains(&old) {
-        return Err(format!("ambiguous {old:?} in lakefile.toml").into());
-    }
-    Ok(format!("{before}{new}{after}"))
+    replace_once(lakefile, &old, &new)
+}
+
+fn rename_public_declaration(source: &str) -> Result<String> {
+    let renamed = replace_once(
+        source,
+        "theorem mutual_zero_substitution ",
+        "theorem renamed_zero_substitution ",
+    )?;
+    replace_once(
+        &renamed,
+        "#print axioms mutual_zero_substitution\n",
+        "#print axioms renamed_zero_substitution\n",
+    )
 }
 
 fn consumer_lakefile(repo_path: &str, rev: &str) -> Result<String> {
@@ -354,7 +434,7 @@ fn check_consumer_manifest(text: &str, expected_rev: &str) -> Result {
     Ok(())
 }
 
-fn require_broken_import_rejection(output: &Output, token: &str) -> Result {
+fn require_broken_import_rejection(output: &Output, token: &str) -> Result<String> {
     if output.status.success() {
         return Err(format!("expected lake build failure for broken import {token:?}").into());
     }
@@ -363,8 +443,126 @@ fn require_broken_import_rejection(output: &Output, token: &str) -> Result {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    if !combined.contains(token) {
-        return Err(format!("broken import failure did not mention {token:?}:\n{combined}").into());
+    let witness = combined
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("error:") && line.contains(token))
+        .ok_or_else(|| {
+            format!("broken import failure did not report an error mentioning {token:?}:\n{combined}")
+        })?;
+    Ok(witness.to_owned())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LakeRunner {
+    bwrap: Option<PathBuf>,
+}
+
+impl LakeRunner {
+    fn detect() -> Result<Self> {
+        if let Some(bwrap) = env::var_os("COMPARATOR_BWRAP").filter(|s| !s.is_empty()) {
+            let path = PathBuf::from(bwrap);
+            probe_bwrap(&path)?;
+            return Ok(Self { bwrap: Some(path) });
+        }
+        if env::var_os("GITHUB_ACTIONS").is_some_and(|v| !v.is_empty()) {
+            return Err(
+                "COMPARATOR_BWRAP is unset or empty in CI; cannot enforce network-unshared Lake build"
+                    .into(),
+            );
+        }
+        if cfg!(target_os = "linux") {
+            let path = PathBuf::from("bwrap");
+            if probe_bwrap(&path).is_ok() {
+                return Ok(Self { bwrap: Some(path) });
+            }
+        }
+        Ok(Self { bwrap: None })
+    }
+
+    fn bwrap_args(workdir: &Path, ro_binds: &[&Path], lake_args: &[&str]) -> Vec<OsString> {
+        let mut args: Vec<OsString> = [
+            "--unshare-user",
+            "--unshare-net",
+            "--die-with-parent",
+            "--ro-bind",
+            "/",
+            "/",
+            "--dev",
+            "/dev",
+            "--tmpfs",
+            "/tmp",
+            "--setenv",
+            "TMPDIR",
+            "/tmp",
+            "--setenv",
+            "XDG_CACHE_HOME",
+            "/tmp/xdg-cache",
+        ]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+        for ro in ro_binds {
+            args.push(OsString::from("--ro-bind"));
+            args.push(ro.as_os_str().to_os_string());
+            args.push(ro.as_os_str().to_os_string());
+        }
+        args.push(OsString::from("--bind"));
+        args.push(workdir.as_os_str().to_os_string());
+        args.push(workdir.as_os_str().to_os_string());
+        args.push(OsString::from("--chdir"));
+        args.push(workdir.as_os_str().to_os_string());
+        args.push(OsString::from("--"));
+        args.push(OsString::from("lake"));
+        args.extend(lake_args.iter().map(OsString::from));
+        args
+    }
+
+    fn command(&self, workdir: &Path, ro_binds: &[&Path], lake_args: &[&str]) -> Command {
+        if let Some(bwrap) = &self.bwrap {
+            let mut cmd = Command::new(bwrap);
+            cmd.args(Self::bwrap_args(workdir, ro_binds, lake_args));
+            cmd
+        } else {
+            let mut cmd = Command::new("lake");
+            cmd.current_dir(workdir).args(lake_args);
+            cmd
+        }
+    }
+
+    fn description(&self) -> &'static str {
+        if self.bwrap.is_some() {
+            "network-unshared bubblewrap"
+        } else {
+            "direct execution (bubblewrap unavailable)"
+        }
+    }
+}
+
+fn probe_bwrap(bwrap: &Path) -> Result {
+    let output = Command::new(bwrap)
+        .args([
+            "--unshare-user",
+            "--unshare-net",
+            "--die-with-parent",
+            "--ro-bind",
+            "/",
+            "/",
+            "--",
+            "/usr/bin/true",
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "bubblewrap network-unshared probe failed for {} ({}): {}",
+            bwrap.display(),
+            output.status,
+            stderr.trim()
+        )
+        .into());
     }
     Ok(())
 }
@@ -415,6 +613,8 @@ fn check(root: &Path, work: &Path) -> Result {
         .into());
     }
 
+    let runner = LakeRunner::detect()?;
+
     let head = capture(Command::new("git").current_dir(root).args([
         "rev-parse",
         "--verify",
@@ -437,6 +637,7 @@ fn check(root: &Path, work: &Path) -> Result {
     // Build the root package in a clean scratch copy and confirm zero manifest drift.
     let clean_root = work.join("root");
     fs::create_dir(&clean_root)?;
+    let clean_root = fs::canonicalize(&clean_root)?;
     for file in [
         "lakefile.toml",
         "Cargo.toml",
@@ -456,7 +657,7 @@ fn check(root: &Path, work: &Path) -> Result {
         fs::copy(root.join(file), clean_root.join(file))?;
     }
     let committed_manifest = fs::read(clean_root.join("lake-manifest.json"))?;
-    run_checked(Command::new("lake").current_dir(&clean_root).arg("build"))?;
+    run_checked(&mut runner.command(&clean_root, &[], &["build"]))?;
     if fs::read(clean_root.join("lake-manifest.json"))? != committed_manifest {
         return Err("lake build mutated lake-manifest.json".into());
     }
@@ -486,14 +687,31 @@ fn check(root: &Path, work: &Path) -> Result {
     if !err.to_string().contains("lakefile.toml version mismatch") {
         return Err(format!("unexpected error for mismatched Lake version: {err}").into());
     }
+    println!("Negative control rejected (mismatched lakefile.toml version): {err}");
     fs::write(&lakefile_path, &original_lakefile)?;
     if check_metadata_dir(&clean_root)? != summary {
         return Err("restored lakefile.toml did not recover the expected metadata".into());
     }
 
+    // Negative control: reject a root lakefile.lean alongside lakefile.toml, then remove and pass.
+    let lakefile_lean_path = clean_root.join("lakefile.lean");
+    fs::write(&lakefile_lean_path, LAKEFILE_LEAN_CONTROL)?;
+    let Err(err) = check_metadata_dir(&clean_root) else {
+        return Err("root lakefile.lean unexpectedly passed".into());
+    };
+    if !err.to_string().contains("unexpected lakefile.lean") {
+        return Err(format!("unexpected error for root lakefile.lean: {err}").into());
+    }
+    println!("Negative control rejected (root lakefile.lean): {err}");
+    fs::remove_file(&lakefile_lean_path)?;
+    if check_metadata_dir(&clean_root)? != summary {
+        return Err("removing lakefile.lean did not recover the expected metadata".into());
+    }
+
     // Minimal independent Lake consumer pinned to the checked-out commit revision.
     let consumer = work.join("consumer");
     fs::create_dir(&consumer)?;
+    let consumer = fs::canonicalize(&consumer)?;
     fs::copy(root.join("lean-toolchain"), consumer.join("lean-toolchain"))?;
     let canonical_root = fs::canonicalize(root)?;
     let repo_path = canonical_root
@@ -506,10 +724,12 @@ fn check(root: &Path, work: &Path) -> Result {
     let consumer_lean = consumer.join("Consumer.lean");
     fs::write(&consumer_lean, CONSUMER_SOURCE)?;
 
-    run_checked(Command::new("lake").current_dir(&consumer).arg("update"))?;
+    run_checked(&mut runner.command(&consumer, &[canonical_root.as_path()], &["update"]))?;
+    let consumer_pkg = consumer.join(format!(".lake/packages/{PACKAGE}"));
+    check_no_lakefile_lean(&consumer_pkg)?;
     let resolved = capture(
         Command::new("git")
-            .current_dir(consumer.join(format!(".lake/packages/{PACKAGE}")))
+            .current_dir(&consumer_pkg)
             .args(["rev-parse", "HEAD"]),
     )?;
     if resolved != head {
@@ -519,32 +739,143 @@ fn check(root: &Path, work: &Path) -> Result {
         &fs::read_to_string(consumer.join("lake-manifest.json"))?,
         &head,
     )?;
-    run_checked(
-        Command::new("lake")
-            .current_dir(&consumer)
-            .args(["build", "Consumer"]),
-    )?;
+    run_checked(&mut runner.command(&consumer, &[canonical_root.as_path()], &["build", "Consumer"]))?;
 
     // Negative controls: reject a broken public declaration and missing module, then restore.
-    for (source, token) in [
-        (BROKEN_DECLARATION_SOURCE, "missing_public_declaration"),
-        (BROKEN_MODULE_SOURCE, "VerifyZimtohrliMissing"),
+    for (label, source, token) in [
+        (
+            "consumer missing declaration",
+            BROKEN_DECLARATION_SOURCE,
+            "missing_public_declaration",
+        ),
+        (
+            "consumer missing module",
+            BROKEN_MODULE_SOURCE,
+            "VerifyZimtohrliMissing",
+        ),
     ] {
         fs::write(&consumer_lean, source)?;
-        let output = Command::new("lake")
-            .current_dir(&consumer)
-            .args(["build", "Consumer"])
+        let output = runner
+            .command(&consumer, &[canonical_root.as_path()], &["build", "Consumer"])
             .output()?;
-        require_broken_import_rejection(&output, token)?;
+        let witness = require_broken_import_rejection(&output, token)?;
+        println!(
+            "Negative control rejected ({label}, {}): {witness}",
+            output.status
+        );
     }
 
     fs::write(&consumer_lean, CONSUMER_SOURCE)?;
     clear_consumer_artifacts(&consumer)?;
-    run_checked(
-        Command::new("lake")
-            .current_dir(&consumer)
-            .args(["build", "Consumer"]),
+    run_checked(&mut runner.command(&consumer, &[canonical_root.as_path()], &["build", "Consumer"]))?;
+
+    // Negative control: rename a public declaration in a scratch commit of the package
+    // and show that the unchanged consumer pinned to that commit fails to build.
+    let mutated_pkg = work.join("mutated-package");
+    run_checked(Command::new("git").args([
+        "clone",
+        "--quiet",
+        "--no-checkout",
+        repo_path,
+        mutated_pkg
+            .to_str()
+            .ok_or("mutated package path is not valid UTF-8")?,
+    ]))?;
+    run_checked(Command::new("git").current_dir(&mutated_pkg).args([
+        "checkout",
+        "--quiet",
+        "-B",
+        "control",
+        &head,
+    ]))?;
+    let mutated_source_path = mutated_pkg.join("VerifyZimtohrli.lean");
+    let original_source = fs::read_to_string(&mutated_source_path)?;
+    fs::write(
+        &mutated_source_path,
+        rename_public_declaration(&original_source)?,
     )?;
+    run_checked(Command::new("git").current_dir(&mutated_pkg).args([
+        "-c",
+        "user.name=verifyzimtohrli-control",
+        "-c",
+        "user.email=control@invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--quiet",
+        "--no-verify",
+        "-m",
+        "control: rename mutual_zero_substitution",
+        "--",
+        "VerifyZimtohrli.lean",
+    ]))?;
+    let mutated_rev = capture(Command::new("git").current_dir(&mutated_pkg).args([
+        "rev-parse",
+        "--verify",
+        "HEAD",
+    ]))?;
+    if !is_sha(&mutated_rev) || mutated_rev == head {
+        return Err(format!("expected distinct scratch commit SHA, got {mutated_rev:?}").into());
+    }
+    let mutated_pkg = fs::canonicalize(&mutated_pkg)?;
+    let mutated_pkg_path = mutated_pkg
+        .to_str()
+        .ok_or("mutated package path is not valid UTF-8")?;
+
+    let broken_pkg_consumer = work.join("consumer-broken-package");
+    fs::create_dir(&broken_pkg_consumer)?;
+    let broken_pkg_consumer = fs::canonicalize(&broken_pkg_consumer)?;
+    fs::copy(
+        root.join("lean-toolchain"),
+        broken_pkg_consumer.join("lean-toolchain"),
+    )?;
+    fs::write(
+        broken_pkg_consumer.join("lakefile.toml"),
+        consumer_lakefile(mutated_pkg_path, &mutated_rev)?,
+    )?;
+    fs::write(broken_pkg_consumer.join("Consumer.lean"), CONSUMER_SOURCE)?;
+    run_checked(&mut runner.command(
+        &broken_pkg_consumer,
+        &[mutated_pkg.as_path()],
+        &["update"],
+    ))?;
+    let broken_pkg_checkout = broken_pkg_consumer.join(format!(".lake/packages/{PACKAGE}"));
+    check_no_lakefile_lean(&broken_pkg_checkout)?;
+    let resolved_mutated = capture(
+        Command::new("git")
+            .current_dir(&broken_pkg_checkout)
+            .args(["rev-parse", "HEAD"]),
+    )?;
+    if resolved_mutated != mutated_rev {
+        return Err(
+            format!("mutated consumer resolved {resolved_mutated}, expected {mutated_rev}").into(),
+        );
+    }
+    check_consumer_manifest(
+        &fs::read_to_string(broken_pkg_consumer.join("lake-manifest.json"))?,
+        &mutated_rev,
+    )?;
+    let mutated_output = runner
+        .command(
+            &broken_pkg_consumer,
+            &[mutated_pkg.as_path()],
+            &["build", "Consumer"],
+        )
+        .output()?;
+    let mutated_olean = broken_pkg_checkout.join(".lake/build/lib/lean/VerifyZimtohrli.olean");
+    if !mutated_olean.is_file() {
+        return Err(format!(
+            "mutated package did not compile {} before consumer failure",
+            mutated_olean.display()
+        )
+        .into());
+    }
+    let witness =
+        require_broken_import_rejection(&mutated_output, "VerifyZimtohrli.mutual_zero_substitution")?;
+    println!(
+        "Negative control rejected (package renamed declaration, {}): {witness}",
+        mutated_output.status
+    );
 
     // Confirm the tracked root manifest has no drift.
     run_checked(Command::new("git").current_dir(root).args([
@@ -555,8 +886,10 @@ fn check(root: &Path, work: &Path) -> Result {
     ]))?;
 
     println!(
-        "Verified {PACKAGE} {} (Lean {}), zero manifest drift, independent consumer at {head}, and rejected mismatched Lake version and broken public imports before restoring.",
-        summary.suite_version, summary.lean_version
+        "Verified {PACKAGE} {} (Lean {}), zero manifest drift, independent consumer at {head} ({}), and rejected mismatched Lake version, root lakefile.lean, consumer broken imports and package-side renamed declaration before restoring.",
+        summary.suite_version,
+        summary.lean_version,
+        runner.description()
     );
     Ok(())
 }
@@ -630,12 +963,6 @@ mod tests {
         );
         assert!(check_metadata(&bad_targets).is_err());
 
-        let mut auto_implicit = repo_inputs();
-        auto_implicit.lakefile = auto_implicit
-            .lakefile
-            .replace("autoImplicit = false", "autoImplicit = true");
-        assert!(check_metadata(&auto_implicit).is_err());
-
         let mut bad_lock = repo_inputs();
         bad_lock.cargo_lock = bad_lock.cargo_lock.replace(
             &format!("name = \"{PACKAGE}\"\nversion = \"{version}\""),
@@ -665,6 +992,197 @@ mod tests {
     }
 
     #[test]
+    fn reject_auto_implicit_and_relaxed_auto_implicit_independently() {
+        let mut only_auto = repo_inputs();
+        only_auto.lakefile = replace_once(
+            &only_auto.lakefile,
+            "\nautoImplicit = false\n",
+            "\nautoImplicit = true\n",
+        )
+        .unwrap();
+        let parsed_auto: Lakefile = toml::from_str(&only_auto.lakefile).unwrap();
+        assert!(parsed_auto.lean_options.auto_implicit);
+        assert!(!parsed_auto.lean_options.relaxed_auto_implicit);
+        let err = check_metadata(&only_auto).unwrap_err().to_string();
+        assert!(err.contains("autoImplicit = false"), "unexpected: {err}");
+
+        let mut only_relaxed = repo_inputs();
+        only_relaxed.lakefile = replace_once(
+            &only_relaxed.lakefile,
+            "\nrelaxedAutoImplicit = false\n",
+            "\nrelaxedAutoImplicit = true\n",
+        )
+        .unwrap();
+        let parsed_relaxed: Lakefile = toml::from_str(&only_relaxed.lakefile).unwrap();
+        assert!(!parsed_relaxed.lean_options.auto_implicit);
+        assert!(parsed_relaxed.lean_options.relaxed_auto_implicit);
+        let err = check_metadata(&only_relaxed).unwrap_err().to_string();
+        assert!(
+            err.contains("relaxedAutoImplicit = false"),
+            "unexpected: {err}"
+        );
+    }
+
+    #[test]
+    fn reject_lean_lib_and_package_lean_option_overrides() {
+        let mut lib_inline_opts = repo_inputs();
+        lib_inline_opts.lakefile = replace_once(
+            &lib_inline_opts.lakefile,
+            "name = \"VerifyZimtohrli\"\n",
+            "name = \"VerifyZimtohrli\"\nleanOptions = { autoImplicit = true }\n",
+        )
+        .unwrap();
+        let err = check_metadata(&lib_inline_opts).unwrap_err().to_string();
+        assert!(err.contains("leanOptions"), "unexpected: {err}");
+
+        let mut lib_subtable_opts = repo_inputs();
+        lib_subtable_opts.lakefile = replace_once(
+            &lib_subtable_opts.lakefile,
+            "name = \"Stress\"",
+            "name = \"Stress\"\n[lean_lib.leanOptions]\nrelaxedAutoImplicit = true\n",
+        )
+        .unwrap();
+        let err = check_metadata(&lib_subtable_opts).unwrap_err().to_string();
+        assert!(err.contains("leanOptions"), "unexpected: {err}");
+
+        let mut lib_more_args = repo_inputs();
+        lib_more_args.lakefile = replace_once(
+            &lib_more_args.lakefile,
+            "name = \"PaperChannels\"\n",
+            "name = \"PaperChannels\"\nmoreLeanArgs = [\"-DautoImplicit=true\"]\n",
+        )
+        .unwrap();
+        let err = check_metadata(&lib_more_args).unwrap_err().to_string();
+        assert!(err.contains("moreLeanArgs"), "unexpected: {err}");
+
+        let mut lib_weak_args = repo_inputs();
+        lib_weak_args.lakefile = replace_once(
+            &lib_weak_args.lakefile,
+            "name = \"Challenge\"\n",
+            "name = \"Challenge\"\nweakLeanArgs = [\"-DrelaxedAutoImplicit=true\"]\n",
+        )
+        .unwrap();
+        let err = check_metadata(&lib_weak_args).unwrap_err().to_string();
+        assert!(err.contains("weakLeanArgs"), "unexpected: {err}");
+
+        let mut pkg_more_args = repo_inputs();
+        pkg_more_args.lakefile = format!(
+            "moreLeanArgs = [\"-DautoImplicit=true\"]\n{}",
+            pkg_more_args.lakefile
+        );
+        let err = check_metadata(&pkg_more_args).unwrap_err().to_string();
+        assert!(err.contains("moreLeanArgs"), "unexpected: {err}");
+
+        let mut pkg_weak_args = repo_inputs();
+        pkg_weak_args.lakefile = format!(
+            "weakLeanArgs = [\"-DautoImplicit=true\"]\n{}",
+            pkg_weak_args.lakefile
+        );
+        let err = check_metadata(&pkg_weak_args).unwrap_err().to_string();
+        assert!(err.contains("weakLeanArgs"), "unexpected: {err}");
+    }
+
+    #[test]
+    fn reject_root_lakefile_lean_alongside_lakefile_toml() {
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let committed_summary = check_metadata_dir(repo_root).unwrap();
+
+        let scratch = ScratchDir::new("check-lake-root-lean").unwrap();
+        let inputs = repo_inputs();
+        for (name, content) in [
+            ("lakefile.toml", inputs.lakefile.as_str()),
+            ("Cargo.toml", inputs.cargo_toml.as_str()),
+            ("Cargo.lock", inputs.cargo_lock.as_str()),
+            ("CITATION.cff", inputs.citation_cff.as_str()),
+            ("lake-manifest.json", inputs.lake_manifest.as_str()),
+            ("lean-toolchain", inputs.lean_toolchain.as_str()),
+            ("extraction.toml", inputs.extraction_toml.as_str()),
+        ] {
+            fs::write(scratch.path().join(name), content).unwrap();
+        }
+        for file in &committed_summary.license_files {
+            fs::copy(repo_root.join(file), scratch.path().join(file)).unwrap();
+        }
+        assert_eq!(
+            check_metadata_dir(scratch.path()).unwrap(),
+            committed_summary
+        );
+
+        let lakefile_lean = scratch.path().join("lakefile.lean");
+        fs::write(&lakefile_lean, LAKEFILE_LEAN_CONTROL).unwrap();
+        let err = check_metadata_dir(scratch.path()).unwrap_err().to_string();
+        assert!(err.contains("unexpected lakefile.lean"), "unexpected: {err}");
+
+        fs::remove_file(&lakefile_lean).unwrap();
+        assert_eq!(
+            check_metadata_dir(scratch.path()).unwrap(),
+            committed_summary
+        );
+
+        std::os::unix::fs::symlink("missing-lakefile.lean", &lakefile_lean).unwrap();
+        let err = check_metadata_dir(scratch.path()).unwrap_err().to_string();
+        assert!(err.contains("unexpected lakefile.lean"), "unexpected: {err}");
+
+        fs::remove_file(&lakefile_lean).unwrap();
+        assert_eq!(
+            check_metadata_dir(scratch.path()).unwrap(),
+            committed_summary
+        );
+    }
+
+    #[test]
+    fn rename_public_declaration_mutation_is_exact() {
+        let original = include_str!("../VerifyZimtohrli.lean");
+        let mutated = rename_public_declaration(original).unwrap();
+        assert!(mutated.contains("theorem renamed_zero_substitution "));
+        assert!(mutated.contains("#print axioms renamed_zero_substitution\n"));
+        assert!(!mutated.contains("mutual_zero_substitution"));
+        assert_eq!(
+            mutated.replace("renamed_zero_substitution", "mutual_zero_substitution"),
+            original
+        );
+        assert!(rename_public_declaration(&original.repeat(2)).is_err());
+    }
+
+    #[test]
+    fn bwrap_args_enforce_network_unsharing_and_mount_order() {
+        let workdir = Path::new("/tmp/check-lake-test/consumer");
+        let repo = Path::new("/tmp/check-lake-test/mutated-package");
+        let args: Vec<String> = LakeRunner::bwrap_args(workdir, &[repo], &["update"])
+            .into_iter()
+            .map(|a| a.into_string().unwrap())
+            .collect();
+
+        assert!(args.contains(&"--unshare-user".to_owned()));
+        assert!(args.contains(&"--unshare-net".to_owned()));
+        assert!(args.contains(&"--die-with-parent".to_owned()));
+        let tmpfs_pos = args.iter().position(|a| a == "--tmpfs").unwrap();
+        let ro_repo_pos = args
+            .windows(3)
+            .position(|w| {
+                w == [
+                    "--ro-bind",
+                    "/tmp/check-lake-test/mutated-package",
+                    "/tmp/check-lake-test/mutated-package",
+                ]
+            })
+            .unwrap();
+        let rw_work_pos = args
+            .windows(3)
+            .position(|w| {
+                w == [
+                    "--bind",
+                    "/tmp/check-lake-test/consumer",
+                    "/tmp/check-lake-test/consumer",
+                ]
+            })
+            .unwrap();
+        assert!(ro_repo_pos > tmpfs_pos);
+        assert!(rw_work_pos > ro_repo_pos);
+        assert_eq!(&args[args.len() - 3..], ["--", "lake", "update"]);
+    }
+
+    #[test]
     fn consumer_config_manifest_and_broken_import_rejection() {
         let rev = "0123456789abcdef0123456789abcdef01234567";
         let toml_text = consumer_lakefile("/tmp/repo", rev).unwrap();
@@ -688,7 +1206,12 @@ mod tests {
             stderr: b"error: Unknown identifier `VerifyZimtohrli.missing_public_declaration`\n"
                 .to_vec(),
         };
-        require_broken_import_rejection(&rejected, "missing_public_declaration").unwrap();
+        let witness =
+            require_broken_import_rejection(&rejected, "missing_public_declaration").unwrap();
+        assert_eq!(
+            witness,
+            "error: Unknown identifier `VerifyZimtohrli.missing_public_declaration`"
+        );
 
         let passed_unexpectedly = Output {
             status: ExitStatus::from_raw(0),
@@ -697,6 +1220,17 @@ mod tests {
         };
         assert!(
             require_broken_import_rejection(&passed_unexpectedly, "missing_public_declaration")
+                .is_err()
+        );
+
+        let info_only_failure = Output {
+            status: ExitStatus::from_raw(1 << 8),
+            stdout: b"info: VerifyZimtohrli.lean:38:0: 'VerifyZimtohrli.missing_public_declaration' does not depend on any axioms\nerror: unrelated failure\n"
+                .to_vec(),
+            stderr: Vec::new(),
+        };
+        assert!(
+            require_broken_import_rejection(&info_only_failure, "missing_public_declaration")
                 .is_err()
         );
 

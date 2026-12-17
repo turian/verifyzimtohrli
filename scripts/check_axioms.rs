@@ -2,8 +2,9 @@
 
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{env, fs};
 
 const MODEL: &str = "VerifyZimtohrli.lean";
@@ -59,8 +60,9 @@ const STRESS_CLAIMS: &[&str] = &[
     "VerifyZimtohrli.Stress.runWalk_fuel_stable",
 ];
 
-// Each word bypasses the kernel, hides an implementation, adds an axiom or reopens auto-bound names.
-const ESCAPES: [&str; 15] = [
+// Each word bypasses the kernel, hides an implementation, adds an axiom, reopens
+// auto-bound names or invokes metaprogramming commands or attributes.
+const ESCAPES: [&str; 40] = [
     "partial",
     "unsafe",
     "implemented_by",
@@ -76,6 +78,31 @@ const ESCAPES: [&str; 15] = [
     "ofReduceNat",
     "sorry",
     "sorryAx",
+    "admit",
+    "run_cmd",
+    "run_elab",
+    "run_meta",
+    "run_tac",
+    "by_elab",
+    "elab",
+    "elab_rules",
+    "command_elab",
+    "builtin_command_elab",
+    "term_elab",
+    "builtin_term_elab",
+    "doElem_elab",
+    "builtin_doElem_elab",
+    "tactic",
+    "builtin_tactic",
+    "macro",
+    "macro_rules",
+    "builtin_macro",
+    "syntax",
+    "declare_syntax_cat",
+    "initialize",
+    "builtin_initialize",
+    "init",
+    "builtin_init",
 ];
 
 type Audit<T> = Result<T, String>;
@@ -115,6 +142,7 @@ fn members(valid_json: &str) -> usize {
 }
 
 const POLICY_ERROR: &str = "expected exactly the three standard axioms";
+const CONFIG_ERROR: &str = "expected distinct modules and nonempty theorem list";
 
 fn check_config(name: &str, raw: &str) -> Audit<Value> {
     let config: Value = serde_json::from_str(raw).map_err(|e| format!("{name}: {e}"))?;
@@ -128,6 +156,26 @@ fn check_config(name: &str, raw: &str) -> Audit<Value> {
                 .all(|&a| names.iter().any(|v| v.as_str() == Some(a)))
     }) {
         return Err(format!("{name}: {POLICY_ERROR}"));
+    }
+    let module = |key: &str| {
+        config[key]
+            .as_str()
+            .filter(|s| !s.is_empty() && s.trim() == *s)
+    };
+    let (Some(challenge), Some(solution)) =
+        (module("challenge_module"), module("solution_module"))
+    else {
+        return Err(format!("{name}: {CONFIG_ERROR}"));
+    };
+    if challenge == solution
+        || !config["theorem_names"].as_array().is_some_and(|names| {
+            !names.is_empty()
+                && names
+                    .iter()
+                    .all(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.trim() == s))
+        })
+    {
+        return Err(format!("{name}: {CONFIG_ERROR}"));
     }
     Ok(config)
 }
@@ -219,77 +267,155 @@ fn noncode(s: &str, boundary: bool) -> Audit<usize> {
         let hashes = rest.len() - rest.trim_start_matches('#').len();
         if let Some(body) = rest[hashes..].strip_prefix('"') {
             let closing = format!("\"{}", &rest[..hashes]);
-            if let Some(pos) = body.find(&closing) {
-                return Ok(s.len() - body.len() + pos + closing.len());
-            }
+            let pos = body.find(&closing).ok_or("unterminated Lean raw string")?;
+            return Ok(s.len() - body.len() + pos + closing.len());
         }
     }
     if boundary && let Some(rest) = s.strip_prefix('\'') {
         let mut chars = rest.chars();
-        match chars.next() {
-            None | Some('\'' | '\n') => return Ok(0),
-            Some('\\') => {
-                chars.next();
-            }
-            _ => {}
-        }
-        if chars.next() == Some('\'') {
+        let valid = match chars.next() {
+            None | Some('\'' | '\n') => false,
+            Some('\\') => match chars.next() {
+                Some('x') => (0..2).all(|_| chars.next().is_some_and(|c| c.is_ascii_hexdigit())),
+                Some('u') => (0..4).all(|_| chars.next().is_some_and(|c| c.is_ascii_hexdigit())),
+                Some(c) if c != '\n' => true,
+                _ => false,
+            },
+            Some(_) => true,
+        };
+        if valid && chars.next() == Some('\'') {
             return Ok(s.len() - chars.as_str().len());
-        }
-    }
-    if let Some(rest) = s.strip_prefix('"') {
-        let mut chars = rest.chars();
-        while let Some(c) = chars.next() {
-            if c == '"' {
-                return Ok(s.len() - chars.as_str().len());
-            }
-            if c == '\\' {
-                chars.next();
-            }
         }
     }
     Ok(0)
 }
 
-fn strip_noncode(mut text: &str, mask_quoted_identifiers: bool) -> Audit<String> {
-    let mut code = String::with_capacity(text.len());
-    let mut boundary = true;
+fn mask(code: &mut String, slice: &str) {
+    code.extend(slice.chars().map(|c| if c == '\n' { c } else { ' ' }));
+}
+
+const AMBIGUOUS_STRING: &str = "ambiguous Lean string";
+
+fn scan_plain_string(text: &str) -> Audit<&str> {
+    let mut rest = &text[1..];
+    while let Some(c) = rest.chars().next() {
+        match c {
+            '"' => return Ok(&rest[1..]),
+            '\\' => {
+                let mut chars = rest.chars();
+                chars.next();
+                let next = chars.next().ok_or("unterminated Lean string")?;
+                rest = &rest[1 + next.len_utf8()..];
+            }
+            _ => rest = &rest[c.len_utf8()..],
+        }
+    }
+    Err("unterminated Lean string".into())
+}
+
+fn scan_interp<'a>(
+    mut text: &'a str,
+    code: &mut String,
+    mask_multiword_guillemets: bool,
+) -> Audit<&'a str> {
+    code.push(' ');
+    text = &text[1..];
     while let Some(c) = text.chars().next() {
-        if c == '«'
-            && let Some(end) = text.find('»')
+        match c {
+            '"' => {
+                code.push(' ');
+                return Ok(&text[1..]);
+            }
+            '\\' => {
+                let mut chars = text.chars();
+                chars.next();
+                let next = chars.next().ok_or("unterminated Lean string")?;
+                let len = 1 + next.len_utf8();
+                mask(code, &text[..len]);
+                text = &text[len..];
+            }
+            '{' => {
+                code.push(' ');
+                text = scan_code(&text[1..], code, true, mask_multiword_guillemets)?;
+            }
+            _ => {
+                code.push(if c == '\n' { '\n' } else { ' ' });
+                text = &text[c.len_utf8()..];
+            }
+        }
+    }
+    Err("unterminated Lean string".into())
+}
+
+fn scan_code<'a>(
+    mut text: &'a str,
+    code: &mut String,
+    stop_on_brace: bool,
+    mask_multiword_guillemets: bool,
+) -> Audit<&'a str> {
+    let mut boundary = true;
+    let mut braces = 0usize;
+    while let Some(c) = text.chars().next() {
+        if stop_on_brace {
+            if c == '{' {
+                braces += 1;
+            } else if c == '}' {
+                if braces == 0 {
+                    code.push(' ');
+                    return Ok(&text[1..]);
+                }
+                braces -= 1;
+            }
+        }
+        if let Some(rest) = text.strip_prefix('«')
+            && let Some(end) = rest.find('»')
         {
-            let span = end + '»'.len_utf8();
-            if mask_quoted_identifiers {
-                code.extend(
-                    text[..span]
-                        .chars()
-                        .map(|c| if c == '\n' { c } else { ' ' }),
-                );
+            let inner = &rest[..end];
+            if mask_multiword_guillemets && inner.chars().any(char::is_whitespace) {
+                let len = '«'.len_utf8() + end + '»'.len_utf8();
+                mask(code, &text[..len]);
             } else {
                 // Unwrap guillemets without re-lexing inner punctuation as comments or strings.
                 code.push(' ');
-                code.push_str(&text['«'.len_utf8()..end]);
+                code.push_str(inner);
                 code.push(' ');
             }
             boundary = true;
-            text = &text[span..];
+            text = &rest[end + '»'.len_utf8()..];
             continue;
         }
         let n = noncode(text, boundary)?;
-        if n == 0 {
+        if n > 0 {
+            mask(code, &text[..n]);
+            boundary = true;
+            text = &text[n..];
+        } else if text.starts_with('"') {
+            let plain = scan_plain_string(text)?;
+            let interp = scan_interp(text, code, mask_multiword_guillemets)?;
+            if plain.len() != interp.len() {
+                return Err(AMBIGUOUS_STRING.into());
+            }
+            text = interp;
+            boundary = true;
+        } else {
             code.push(c);
             boundary = !word(c);
             text = &text[c.len_utf8()..];
-        } else {
-            code.extend(text[..n].chars().map(|c| if c == '\n' { c } else { ' ' }));
-            boundary = true;
-            text = &text[n..];
         }
     }
+    if stop_on_brace {
+        return Err("unterminated Lean interpolation".into());
+    }
+    Ok(text)
+}
+
+fn strip_noncode(text: &str, mask_multiword_guillemets: bool) -> Audit<String> {
+    let mut code = String::with_capacity(text.len());
+    scan_code(text, &mut code, false, mask_multiword_guillemets)?;
     Ok(code)
 }
 
-/// Mask comments, quoted identifiers and literals without moving Lean positions.
+/// Mask comments, quoted multi-word identifiers and literals without moving Lean positions.
 pub fn code_only(text: &str) -> Audit<String> {
     strip_noncode(text, true)
 }
@@ -332,6 +458,18 @@ fn inventory(text: &str, required: &[&str]) -> Audit<Commands> {
     Ok(commands)
 }
 
+fn has_hash_eval(code: &str) -> bool {
+    for (i, _) in code.match_indices('#') {
+        let rest = code[i + 1..].trim_start();
+        if let Some(after) = rest.strip_prefix("eval")
+            && !after.starts_with(word)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn escape_free(name: &str, text: &str) -> Audit<()> {
     let code = strip_noncode(text, false)?;
     for escape in ESCAPES {
@@ -340,6 +478,9 @@ fn escape_free(name: &str, text: &str) -> Audit<()> {
         }) {
             return Err(format!("{name}: uses {escape}"));
         }
+    }
+    if has_hash_eval(&code) {
+        return Err(format!("{name}: uses #eval"));
     }
     Ok(())
 }
@@ -353,8 +494,19 @@ fn check_escapes() -> Audit<()> {
             let reason = format!("{name}: uses {escape}");
             require_rejection(escape_free(name, &altered), &reason)?;
         }
+        for altered in [
+            format!("{source}\n#eval 0\n"),
+            format!("{source}\n# eval 0\n"),
+            format!("{source}\n#eval! 0\n"),
+        ] {
+            require_rejection(escape_free(name, &altered), &format!("{name}: uses #eval"))?;
+        }
+        let attr = format!("{source}\n@[init] def _attr_control : IO Unit := pure ()\n");
+        require_rejection(escape_free(name, &attr), &format!("{name}: uses init"))?;
+        let ambiguous = format!("{source}\ndef _open := \"{{\"\ndef _close := \"}}\"\n");
+        require_rejection(escape_free(name, &ambiguous), AMBIGUOUS_STRING)?;
         let masked = format!(
-            "{source}\n-- partial\n/- opaque -/\n#eval \"unsafe\"\n-- «autoImplicit»\n"
+            "{source}\n-- partial\n/- opaque -/\ndef _masked := \"unsafe\"\n-- «autoImplicit»\n"
         );
         escape_free(name, &masked)?;
     }
@@ -592,6 +744,30 @@ fn implicit_control() -> Audit<()> {
     Ok(())
 }
 
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Audit<Self> {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        loop {
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path =
+                env::temp_dir().join(format!("verifyzimtohrli-audit-{}-{n}", std::process::id()));
+            match fs::create_dir(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(format!("{}: {e}", path.display())),
+            }
+        }
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 fn audit() -> Audit<()> {
     check_configs(None)?;
     check_inventory()?;
@@ -621,20 +797,19 @@ fn audit() -> Audit<()> {
         "missing Lean reports: ['VerifyZimtohrli.from_origin']",
     )?;
 
-    let scratch = format!("Audit{}", std::process::id());
-    fs::create_dir(&scratch).map_err(|e| format!("{scratch}: {e}"))?;
-    let result = proof_controls(&Path::new(&scratch).join("Control.lean"));
-    fs::remove_dir_all(&scratch).map_err(|e| format!("{scratch}: {e}"))?;
-    result?;
+    {
+        let scratch = TempDir::new()?;
+        proof_controls(&scratch.0.join("Control.lean"))?;
+    }
 
     check(model, &messages, REQUIRED)?;
     check(channels, &channel_messages, CHANNEL_CLAIMS)?;
     check(stress, &stress_messages, STRESS_CLAIMS)?;
     let total = messages.len() + channel_messages.len() + stress_messages.len();
     println!(
-        "Audited {total} Lean theorems. Rejected extra and shadowed axioms, missing and fake reports and auto-bound names. Scanned {} sources for {} escape words.",
+        "Audited {total} Lean theorems. Rejected extra and shadowed axioms, missing and fake reports and auto-bound names. Scanned {} sources for {} escape and meta-command forms.",
         SOURCES.len(),
-        ESCAPES.len(),
+        ESCAPES.len() + 1,
     );
     Ok(())
 }
@@ -665,7 +840,9 @@ mod tests {
 
     #[test]
     fn reject_duplicate_keys_even_inside_unrelated_arrays() {
-        let raw = r#"{"permitted_axioms":["Quot.sound","propext","Classical.choice"],
+        let raw = r#"{"challenge_module":"Challenge","solution_module":"VerifyZimtohrli",
+                     "theorem_names":["VerifyZimtohrli.diagonal_priority"],
+                     "permitted_axioms":["Quot.sound","propext","Classical.choice"],
                      "extra":[{"k":"a\":b\u003a"}]}"#;
         check_config("test", raw).unwrap();
         let repeated = raw.replace(r#""k":"#, r#""\u006b":0,"k":"#);
@@ -675,6 +852,90 @@ mod tests {
         )
         .unwrap();
         assert!(check_config("test", &raw.replace("\"propext\"", "false")).is_err());
+    }
+
+    #[test]
+    fn reject_empty_theorems_and_matching_modules() {
+        let base = json!({
+            "challenge_module": "Challenge",
+            "solution_module": "VerifyZimtohrli",
+            "theorem_names": ["VerifyZimtohrli.diagonal_priority"],
+            "permitted_axioms": ["propext", "Quot.sound", "Classical.choice"]
+        });
+        check_config("test", &base.to_string()).unwrap();
+        for (field, bad) in [
+            ("theorem_names", json!([])),
+            ("theorem_names", json!([""])),
+            ("theorem_names", json!([" VerifyZimtohrli.x"])),
+            ("theorem_names", json!([1])),
+            ("challenge_module", json!("VerifyZimtohrli")),
+            ("challenge_module", json!("")),
+            ("challenge_module", json!(" ")),
+            ("solution_module", json!("")),
+        ] {
+            let mut altered = base.clone();
+            altered[field] = bad;
+            require_rejection(
+                check_config("test", &altered.to_string()),
+                &format!("test: {CONFIG_ERROR}"),
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn expose_guillemet_identifiers_and_track_escapes_and_interpolations() {
+        let guillemet = "by exact Lean.«sorryAx»";
+        let masked = code_only(guillemet).unwrap();
+        assert_eq!(masked.chars().count(), guillemet.chars().count());
+        assert!(masked.contains("sorryAx"), "{masked:?}");
+        assert!(code_only("by «sorry»").unwrap().contains("sorry"));
+        assert!(inventory("theorem «extra» : True := trivial", &[]).is_err());
+
+        let escaped = r#"let a := '\x27'; let b := '\u0027'; let c := '"'; by sorry"#;
+        let masked = code_only(escaped).unwrap();
+        assert_eq!(masked.chars().count(), escaped.chars().count());
+        assert_eq!(
+            masked,
+            "let a :=       ; let b :=         ; let c :=    ; by sorry"
+        );
+
+        let interp = r#"let x := s!"hello {sorry} end""#;
+        let masked = code_only(interp).unwrap();
+        assert_eq!(masked.chars().count(), interp.chars().count());
+        assert!(masked.contains("sorry"), "{masked:?}");
+        assert!(!masked.contains("hello") && !masked.contains("end"));
+
+        let nested_quote = r#"let x := s!"hello {let y := "world"; sorry} end""#;
+        require_rejection(code_only(nested_quote), AMBIGUOUS_STRING).unwrap();
+        let nested_brace = r#"let x := s!"{"}"}"; by sorry"#;
+        require_rejection(code_only(nested_brace), AMBIGUOUS_STRING).unwrap();
+
+        assert!(code_only(r#"let x := s!"unterminated"#).is_err());
+        assert!(code_only(r#"let x := s!"{unterminated""#).is_err());
+    }
+
+    #[test]
+    fn reject_ambiguous_string_boundaries() {
+        let split_escape = "def _a := \"{\"\nunsafe def _b := 0\ndef _c := \"}\"";
+        require_rejection(escape_free("t", split_escape), AMBIGUOUS_STRING).unwrap();
+        require_rejection(code_only(split_escape), AMBIGUOUS_STRING).unwrap();
+
+        let split_theorem = "def _a := \"{\"\ntheorem extra : True := trivial\ndef _c := \"}\"";
+        require_rejection(inventory(split_theorem, &[]), AMBIGUOUS_STRING).unwrap();
+
+        let split_comment = "def _a := \"{/- \"\nby sorry\ndef _b := \" -/}\"";
+        require_rejection(code_only(split_comment), AMBIGUOUS_STRING).unwrap();
+        require_rejection(escape_free("t", split_comment), AMBIGUOUS_STRING).unwrap();
+    }
+
+    #[test]
+    fn temp_dir_cleans_up_on_drop() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.0.clone();
+        assert!(path.is_dir());
+        drop(dir);
+        assert!(!path.exists());
     }
 
     #[test]
@@ -696,6 +957,65 @@ mod tests {
         assert!(escape_free("t", "set_option relaxedAutoImplicit true").is_err());
         assert!(escape_free("t", "example : True := by native_decide").is_err());
         assert!(escape_free("t", "example : True := by decide +native").is_err());
+    }
+
+    #[test]
+    fn rejects_spaced_interpolated_string() {
+        for sample in [
+            r#"let x := s!"{sorry}""#,
+            r#"let x := s! "{sorry}""#,
+            "let x := s!\n\"{sorry}\"",
+            r#"let x := m! "{sorry}""#,
+            r#"let x := throwError "{sorry}""#,
+            r#"let x := logInfo "msg {unsafe}""#,
+            r#"let x := s!  "\n{let y := "}"; partial}""#,
+        ] {
+            assert!(escape_free("t", sample).is_err(), "{sample}");
+        }
+        assert!(escape_free("t", r#"def x := "plain sorry""#).is_ok());
+    }
+
+    #[test]
+    fn rejects_meta_commands() {
+        for sample in [
+            "#eval 1",
+            "# eval 1",
+            "#eval! 1",
+            "#\n  eval 1",
+            "run_cmd pure ()",
+            "run_elab pure ()",
+            "run_meta pure ()",
+            "example : True := by run_tac pure ()",
+            "def x : Nat := by_elab pure (Lean.mkNatLit 0)",
+            r#"elab "cmd" : command => pure ()"#,
+            "elab_rules | `(command| cmd) => pure ()",
+            "@[command_elab k] def f := 0",
+            "@[builtin_command_elab k] def f := 0",
+            "@[term_elab k] def f := 0",
+            "@[builtin_term_elab k] def f := 0",
+            "@[doElem_elab k] def f := 0",
+            "@[builtin_doElem_elab k] def f := 0",
+            "@[tactic k] def f := 0",
+            "@[builtin_tactic k] def f := 0",
+            r#"macro "cmd" : term => `(0)"#,
+            "macro_rules | `(cmd) => `(0)",
+            "@[builtin_macro k] def f := 0",
+            r#"syntax "cmd" : term"#,
+            "declare_syntax_cat custom_cat",
+            "initialize pure ()",
+            "builtin_initialize pure ()",
+            "@[init] def f : IO Unit := pure ()",
+            "@[builtin_init] def f : IO Unit := pure ()",
+        ] {
+            assert!(escape_free("t", sample).is_err(), "{sample}");
+        }
+        assert!(
+            escape_free(
+                "t",
+                "def evaluate := 1\ndef macro_name := 2\ndef initial := 3\ndef tactical := 4"
+            )
+            .is_ok()
+        );
     }
 
     #[test]
