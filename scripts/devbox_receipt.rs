@@ -1,5 +1,6 @@
-//! Canonical JSON receipt schema, writer and fail-closed verifier for devbox release runs.
-use serde_json::{Value, json};
+//! Canonical JSON receipt schema, pin checker, writer and fail-closed verifier for devbox release runs.
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
@@ -10,12 +11,30 @@ pub const SCHEMA: &str = "devbox-release-verify-v1";
 pub const REPOSITORY: &str = "turian/verifyzimtohrli";
 pub const RECEIPT_FILE: &str = "release-verify.json";
 pub const SIDECAR_FILE: &str = "release-verify.sha256";
+pub const SANDBOX_MODE: &str = "bubblewrap-userns-net";
+pub const CFF_SCHEMA_URL: &str =
+    "https://raw.githubusercontent.com/citation-file-format/citation-file-format/396f738fb025b1d8acdb02a56ffc923f95dc8999/schema.json";
+pub const CFF_SCHEMA_SHA256: &str =
+    "0b8d22140da702d766df318dcff3a91af2f39521298dcf36d76315fd99cc169b";
+pub const JSONSCHEMA_CLI_URL: &str =
+    "https://github.com/Stranger6667/jsonschema/releases/download/cli-v0.61.2/jsonschema-cli-x86_64-unknown-linux-gnu.tar.gz";
+pub const JSONSCHEMA_CLI_SHA256: &str =
+    "098f94604d32a7ef063079ea72b32e2c635b2929202dc69d827f8b0debf27640";
 pub const REQUIRED_STEPS: [&str; 5] = [
     "rust_tests",
     "lean_build",
     "lean_checks",
     "extraction",
     "native_smoke",
+];
+pub const REFERENCE_DOWNLOAD_KEYS: [&str; 7] = [
+    "challenge_era",
+    "google",
+    "highway",
+    "numpy",
+    "python",
+    "scipy",
+    "setuptools",
 ];
 const MAX_RECEIPT_BYTES: u64 = 1_048_576;
 const MAX_SIDECAR_BYTES: u64 = 4_096;
@@ -51,8 +70,8 @@ impl Verification {
         }
     }
 
-    fn pass(sha256: String) -> Self {
-        let detail = format!("sha256={sha256}");
+    fn pass(sha256: String, run_id: &str) -> Self {
+        let detail = format!("sha256={sha256} run_id={run_id}");
         Self {
             verdict: Verdict::Pass,
             sha256: Some(sha256),
@@ -61,12 +80,194 @@ impl Verification {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepoPins {
+    pub rust_channel: String,
+    pub lean_version: String,
+    pub lean_archive_sha256: String,
+    pub aeneas_release: String,
+    pub aeneas_revision: String,
+    pub aeneas_sha256: String,
+    pub charon_revision: String,
+    pub charon_rust: String,
+    pub mathlib_revision: String,
+    pub reference_image: String,
+    pub reference_downloads_sha256: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+struct RustToolchainFile {
+    toolchain: RustToolchainSection,
+}
+
+#[derive(Deserialize)]
+struct RustToolchainSection {
+    channel: String,
+}
+
+#[derive(Deserialize)]
+struct ExtractionFile {
+    aeneas: AeneasSection,
+    charon: CharonSection,
+    lean: LeanSection,
+}
+
+#[derive(Deserialize)]
+struct AeneasSection {
+    release: String,
+    revision: String,
+    linux_x86_64_sha256: String,
+}
+
+#[derive(Deserialize)]
+struct CharonSection {
+    revision: String,
+    rust: String,
+}
+
+#[derive(Deserialize)]
+struct LeanSection {
+    version: String,
+    linux_x86_64_sha256: String,
+    mathlib_revision: String,
+}
+
+impl RepoPins {
+    pub fn parse(
+        rust_toolchain_toml: &str,
+        lean_toolchain: &str,
+        extraction_toml: &str,
+        reference_pins_json: &str,
+    ) -> std::result::Result<Self, String> {
+        let rust: RustToolchainFile =
+            toml::from_str(rust_toolchain_toml).map_err(|e| format!("rust-toolchain.toml: {e}"))?;
+        let rust_channel = rust.toolchain.channel.trim().to_owned();
+        if rust_channel.is_empty() || rust_channel.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return Err("invalid rust-toolchain.toml channel".into());
+        }
+
+        let ext: ExtractionFile =
+            toml::from_str(extraction_toml).map_err(|e| format!("extraction.toml: {e}"))?;
+        let expected_lean_toolchain = format!("leanprover/lean4:v{}", ext.lean.version);
+        if lean_toolchain.trim() != expected_lean_toolchain {
+            return Err(format!(
+                "lean-toolchain does not match extraction.toml ({expected_lean_toolchain})"
+            ));
+        }
+        if !is_sha1(&ext.aeneas.revision)
+            || !is_sha256(&ext.aeneas.linux_x86_64_sha256)
+            || !is_sha1(&ext.charon.revision)
+            || !is_sha256(&ext.lean.linux_x86_64_sha256)
+            || !is_sha1(&ext.lean.mathlib_revision)
+        {
+            return Err("invalid digest or revision in extraction.toml".into());
+        }
+
+        let refs = parse_unique_value(reference_pins_json.as_bytes())
+            .map_err(|e| format!("adapters/reference/pins.json: {e}"))?;
+        let reference_image = non_empty_text(&refs["image"])
+            .ok_or_else(|| "missing image in adapters/reference/pins.json".to_owned())?
+            .to_owned();
+        let downloads_obj = refs["downloads"]
+            .as_object()
+            .ok_or_else(|| "missing downloads in adapters/reference/pins.json".to_owned())?;
+        if !has_exact_keys(downloads_obj, &REFERENCE_DOWNLOAD_KEYS) {
+            return Err("unexpected downloads keys in adapters/reference/pins.json".into());
+        }
+        let mut reference_downloads_sha256 = BTreeMap::new();
+        for key in REFERENCE_DOWNLOAD_KEYS {
+            let digest = downloads_obj[key]["sha256"]
+                .as_str()
+                .filter(|s| is_sha256(s))
+                .ok_or_else(|| format!("invalid sha256 for reference download '{key}'"))?;
+            reference_downloads_sha256.insert(key.to_owned(), digest.to_owned());
+        }
+
+        Ok(Self {
+            rust_channel,
+            lean_version: ext.lean.version,
+            lean_archive_sha256: ext.lean.linux_x86_64_sha256,
+            aeneas_release: ext.aeneas.release,
+            aeneas_revision: ext.aeneas.revision,
+            aeneas_sha256: ext.aeneas.linux_x86_64_sha256,
+            charon_revision: ext.charon.revision,
+            charon_rust: ext.charon.rust,
+            mathlib_revision: ext.lean.mathlib_revision,
+            reference_image,
+            reference_downloads_sha256,
+        })
+    }
+
+    pub fn load_from_dir(root: &Path) -> std::result::Result<Self, String> {
+        let read = |rel: &str| {
+            fs::read_to_string(root.join(rel)).map_err(|e| format!("read {rel}: {e}"))
+        };
+        Self::parse(
+            &read("rust-toolchain.toml")?,
+            &read("lean-toolchain")?,
+            &read("extraction.toml")?,
+            &read("adapters/reference/pins.json")?,
+        )
+    }
+
+    pub fn extraction_pins_value(&self) -> Value {
+        json!({
+            "aeneas_release": self.aeneas_release,
+            "aeneas_revision": self.aeneas_revision,
+            "aeneas_sha256": self.aeneas_sha256,
+            "charon_revision": self.charon_revision,
+            "charon_rust": self.charon_rust,
+            "mathlib_revision": self.mathlib_revision,
+        })
+    }
+
+    pub fn inputs_value(&self) -> Value {
+        let mut downloads = Map::new();
+        for (k, v) in &self.reference_downloads_sha256 {
+            downloads.insert(k.clone(), Value::String(v.clone()));
+        }
+        json!({
+            "cff_schema_sha256": CFF_SCHEMA_SHA256,
+            "jsonschema_cli_sha256": JSONSCHEMA_CLI_SHA256,
+            "lean_archive_sha256": self.lean_archive_sha256,
+            "reference_downloads_sha256": Value::Object(downloads),
+            "reference_image": self.reference_image,
+        })
+    }
+}
+
+pub fn matches_rustc_version(actual: &str, channel: &str) -> bool {
+    actual == format!("rustc {channel}") || actual.starts_with(&format!("rustc {channel} "))
+}
+
+pub fn matches_cargo_version(actual: &str, channel: &str) -> bool {
+    actual == format!("cargo {channel}") || actual.starts_with(&format!("cargo {channel} "))
+}
+
+pub fn matches_lean_version(actual: &str, version: &str) -> bool {
+    actual.contains(&format!("version {version},"))
+        || actual.contains(&format!("version {version})"))
+}
+
+pub fn matches_lake_version(actual: &str, version: &str) -> bool {
+    actual.contains(&format!("Lean version {version})"))
+        || actual.contains(&format!("Lean version {version},"))
+}
+
+#[derive(Clone, Debug)]
+pub struct SandboxInfo {
+    pub binary: String,
+    pub mode: String,
+    pub sha256: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct StepRecord {
     pub name: &'static str,
     pub status: &'static str,
     pub duration_s: f64,
     pub exit_code: Option<i64>,
+    pub signal: Option<i64>,
 }
 
 #[derive(Clone, Debug)]
@@ -82,9 +283,14 @@ pub struct ReceiptInput {
     pub commit: String,
     pub os: String,
     pub arch: String,
+    pub run_id: String,
+    pub sandbox: SandboxInfo,
     pub toolchains: Toolchains,
+    pub pins: RepoPins,
     pub started_utc: String,
     pub finished_utc: String,
+    pub setup_duration_s: f64,
+    pub run_duration_s: f64,
     pub total_duration_s: f64,
     pub verdict: &'static str,
     pub steps: Vec<StepRecord>,
@@ -96,6 +302,13 @@ pub fn is_sha1(s: &str) -> bool {
 
 pub fn is_sha256(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+pub fn valid_run_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 256
+        && s.trim() == s
+        && !s.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
 pub fn valid_duration(seconds: f64) -> bool {
@@ -177,14 +390,29 @@ pub fn build_receipt_value(input: &ReceiptInput) -> std::result::Result<Value, S
     if !is_sha1(&input.commit) {
         return Err("commit must be a 40-character lowercase SHA-1".into());
     }
+    if !valid_run_id(&input.run_id) {
+        return Err("run_id must be a non-empty identifier without whitespace".into());
+    }
+    if !input.sandbox.binary.starts_with('/')
+        || input.sandbox.mode != SANDBOX_MODE
+        || !is_sha256(&input.sandbox.sha256)
+    {
+        return Err("sandbox metadata must record an absolute binary path, mode and SHA-256".into());
+    }
     if !valid_utc_timestamp(&input.started_utc)
         || !valid_utc_timestamp(&input.finished_utc)
         || input.finished_utc < input.started_utc
     {
         return Err("invalid UTC timestamps".into());
     }
-    if !valid_duration(input.total_duration_s) {
-        return Err("total_duration_s must be finite and non-negative".into());
+    for (label, value) in [
+        ("setup_duration_s", input.setup_duration_s),
+        ("run_duration_s", input.run_duration_s),
+        ("total_duration_s", input.total_duration_s),
+    ] {
+        if !valid_duration(value) {
+            return Err(format!("{label} must be finite and non-negative"));
+        }
     }
     let mut steps = Vec::with_capacity(input.steps.len());
     for step in &input.steps {
@@ -198,6 +426,7 @@ pub fn build_receipt_value(input: &ReceiptInput) -> std::result::Result<Value, S
             "duration_s": step.duration_s,
             "exit_code": step.exit_code,
             "name": step.name,
+            "signal": step.signal,
             "status": step.status,
         }));
     }
@@ -207,9 +436,19 @@ pub fn build_receipt_value(input: &ReceiptInput) -> std::result::Result<Value, S
             "arch": input.arch,
             "os": input.os,
         },
+        "extraction_pins": input.pins.extraction_pins_value(),
         "finished_utc": input.finished_utc,
+        "inputs": input.pins.inputs_value(),
         "repository": REPOSITORY,
+        "run_duration_s": input.run_duration_s,
+        "run_id": input.run_id,
+        "sandbox": {
+            "binary": input.sandbox.binary,
+            "mode": input.sandbox.mode,
+            "sha256": input.sandbox.sha256,
+        },
         "schema": SCHEMA,
+        "setup_duration_s": input.setup_duration_s,
         "started_utc": input.started_utc,
         "steps": steps,
         "toolchains": {
@@ -294,14 +533,16 @@ fn resolve_paths(input: &Path) -> std::result::Result<(PathBuf, PathBuf, String)
     Ok((json_path, sha_path, file_name))
 }
 
-fn has_exact_keys(obj: &serde_json::Map<String, Value>, expected: &[&str]) -> bool {
+fn has_exact_keys(obj: &Map<String, Value>, expected: &[&str]) -> bool {
     obj.len() == expected.len() && expected.iter().all(|k| obj.contains_key(*k))
 }
 
 pub fn verify_receipt(
     input: &Path,
     expected_commit: &str,
+    pins: &RepoPins,
     expected_sha256: Option<&str>,
+    expected_run_id: Option<&str>,
 ) -> Verification {
     if !is_sha1(expected_commit) {
         return Verification::blocked("expected commit must be a 40-character lowercase SHA-1");
@@ -310,6 +551,11 @@ pub fn verify_receipt(
         && !is_sha256(pin)
     {
         return Verification::blocked("expected SHA-256 pin must be 64 lowercase hex characters");
+    }
+    if let Some(run_id) = expected_run_id
+        && !valid_run_id(run_id)
+    {
+        return Verification::blocked("expected --devbox-run-id must be non-empty without whitespace");
     }
     let (json_path, sha_path, file_name) = match resolve_paths(input) {
         Ok(paths) => paths,
@@ -331,7 +577,9 @@ pub fn verify_receipt(
     if let Some(pin) = expected_sha256
         && actual_sha256 != pin
     {
-        return Verification::blocked("devbox receipt SHA-256 mismatch against --devbox-receipt-sha256");
+        return Verification::blocked(
+            "devbox receipt SHA-256 mismatch against --devbox-receipt-sha256",
+        );
     }
     let value = match parse_unique_value(&raw_json) {
         Ok(value) => value,
@@ -351,9 +599,15 @@ pub fn verify_receipt(
         &[
             "commit",
             "environment",
+            "extraction_pins",
             "finished_utc",
+            "inputs",
             "repository",
+            "run_duration_s",
+            "run_id",
+            "sandbox",
             "schema",
+            "setup_duration_s",
             "started_utc",
             "steps",
             "toolchains",
@@ -377,6 +631,16 @@ pub fn verify_receipt(
             "devbox receipt commit {commit} does not match --ref {expected_commit}"
         ));
     }
+    let Some(run_id) = root["run_id"].as_str().filter(|s| valid_run_id(s)) else {
+        return Verification::blocked("missing or invalid run_id in devbox receipt");
+    };
+    if let Some(want_run_id) = expected_run_id
+        && run_id != want_run_id
+    {
+        return Verification::blocked(format!(
+            "devbox receipt run_id {run_id} does not match --devbox-run-id {want_run_id}"
+        ));
+    }
     let Some(env) = root["environment"].as_object() else {
         return Verification::blocked("invalid environment object in devbox receipt");
     };
@@ -384,40 +648,82 @@ pub fn verify_receipt(
         || env["os"].as_str() != Some("linux")
         || non_empty_text(&env["arch"]).is_none()
     {
-        return Verification::blocked("devbox receipt requires a Linux environment with non-empty arch");
+        return Verification::blocked(
+            "devbox receipt requires a Linux environment with non-empty arch",
+        );
+    }
+    let Some(sandbox) = root["sandbox"].as_object() else {
+        return Verification::blocked("invalid sandbox object in devbox receipt");
+    };
+    if !has_exact_keys(sandbox, &["binary", "mode", "sha256"])
+        || !non_empty_text(&sandbox["binary"]).is_some_and(|p| p.starts_with('/'))
+        || sandbox["mode"].as_str() != Some(SANDBOX_MODE)
+        || !sandbox["sha256"].as_str().is_some_and(is_sha256)
+    {
+        return Verification::blocked(
+            "devbox receipt requires a probed bubblewrap sandbox path, mode and SHA-256",
+        );
     }
     let Some(toolchains) = root["toolchains"].as_object() else {
         return Verification::blocked("invalid toolchains object in devbox receipt");
     };
-    if !has_exact_keys(toolchains, &["cargo", "lake", "lean", "rustc"])
-        || ["cargo", "lake", "lean", "rustc"]
-            .iter()
-            .any(|k| non_empty_text(&toolchains[*k]).is_none())
+    if !has_exact_keys(toolchains, &["cargo", "lake", "lean", "rustc"]) {
+        return Verification::blocked("devbox receipt missing toolchain keys");
+    }
+    let (Some(rustc), Some(cargo), Some(lean), Some(lake)) = (
+        non_empty_text(&toolchains["rustc"]),
+        non_empty_text(&toolchains["cargo"]),
+        non_empty_text(&toolchains["lean"]),
+        non_empty_text(&toolchains["lake"]),
+    ) else {
+        return Verification::blocked("devbox receipt has empty or invalid toolchain strings");
+    };
+    if !matches_rustc_version(rustc, &pins.rust_channel)
+        || !matches_cargo_version(cargo, &pins.rust_channel)
+        || !matches_lean_version(lean, &pins.lean_version)
+        || !matches_lake_version(lake, &pins.lean_version)
     {
-        return Verification::blocked("devbox receipt missing pinned toolchain versions");
+        return Verification::blocked(format!(
+            "devbox receipt toolchains do not match pinned Rust {} and Lean {}",
+            pins.rust_channel, pins.lean_version
+        ));
+    }
+    if root["extraction_pins"] != pins.extraction_pins_value() {
+        return Verification::blocked("devbox receipt extraction_pins do not match extraction.toml");
+    }
+    if root["inputs"] != pins.inputs_value() {
+        return Verification::blocked("devbox receipt inputs do not match repository pins");
     }
     let (Some(started), Some(finished)) = (
-        root["started_utc"].as_str().filter(|s| valid_utc_timestamp(s)),
-        root["finished_utc"].as_str().filter(|s| valid_utc_timestamp(s)),
+        root["started_utc"]
+            .as_str()
+            .filter(|s| valid_utc_timestamp(s)),
+        root["finished_utc"]
+            .as_str()
+            .filter(|s| valid_utc_timestamp(s)),
     ) else {
         return Verification::blocked("invalid UTC timestamps in devbox receipt");
     };
     if finished < started {
         return Verification::blocked("devbox receipt finished_utc precedes started_utc");
     }
-    if valid_duration_value(&root["total_duration_s"]).is_none() {
-        return Verification::blocked("non-finite or negative total_duration_s in devbox receipt");
+    for key in ["setup_duration_s", "run_duration_s", "total_duration_s"] {
+        if valid_duration_value(&root[key]).is_none() {
+            return Verification::blocked(format!(
+                "non-finite or negative {key} in devbox receipt"
+            ));
+        }
     }
     let Some(steps) = root["steps"].as_array() else {
         return Verification::blocked("devbox receipt steps must be an array");
     };
 
-    let mut seen: BTreeMap<&str, (&str, Option<i64>)> = BTreeMap::new();
+    let mut seen: BTreeMap<&str, (&str, Option<i64>, Option<i64>)> = BTreeMap::new();
     for step in steps {
         let Some(obj) = step.as_object() else {
             return Verification::blocked("devbox receipt step entry must be an object");
         };
-        if !has_exact_keys(obj, &["duration_s", "exit_code", "name", "status"]) {
+        if !has_exact_keys(obj, &["duration_s", "exit_code", "name", "signal", "status"]) {
             return Verification::blocked("devbox receipt step has missing or unexpected keys");
         }
         let Some(name) = obj["name"].as_str() else {
@@ -451,16 +757,34 @@ pub fn verify_receipt(
                 return Verification::blocked(format!("invalid exit_code for step '{name}'"));
             }
         };
+        let signal = match &obj["signal"] {
+            Value::Null => None,
+            Value::Number(n) => match n.as_i64().filter(|&s| s > 0) {
+                Some(sig) => Some(sig),
+                None => {
+                    return Verification::blocked(format!(
+                        "invalid signal for step '{name}' (must be positive integer or null)"
+                    ));
+                }
+            },
+            _ => {
+                return Verification::blocked(format!("invalid signal for step '{name}'"));
+            }
+        };
         match status {
-            "passed" if exit_code != Some(0) => {
+            "passed" if exit_code != Some(0) || signal.is_some() => {
                 return Verification::blocked(format!(
-                    "passed step '{name}' must record exit_code 0"
+                    "passed step '{name}' must record exit_code 0 and signal null"
                 ));
             }
-            "failed" if exit_code.is_none_or(|code| code == 0) => {
-                return Verification::blocked(format!(
-                    "failed step '{name}' must record a non-zero exit_code"
-                ));
+            "failed" => {
+                let normal_fail = exit_code.is_some_and(|code| code != 0) && signal.is_none();
+                let signal_fail = exit_code.is_none() && signal.is_some();
+                if !normal_fail && !signal_fail {
+                    return Verification::blocked(format!(
+                        "failed step '{name}' must record a non-zero exit_code or a signal"
+                    ));
+                }
             }
             "timed_out" if exit_code == Some(0) => {
                 return Verification::blocked(format!(
@@ -469,17 +793,18 @@ pub fn verify_receipt(
             }
             _ => {}
         }
-        seen.insert(name, (status, exit_code));
+        seen.insert(name, (status, exit_code, signal));
     }
 
     // Report actual failures as FAIL (1) even if subsequent phases were skipped.
     for required in REQUIRED_STEPS {
-        if let Some(&(status @ ("failed" | "timed_out"), exit_code)) = seen.get(required) {
-            let suffix = exit_code.map_or(String::new(), |c| format!(" (exit {c})"));
-            return Verification::fail(
-                format!("step '{required}' {status}{suffix}"),
-                actual_sha256,
-            );
+        if let Some(&(status @ ("failed" | "timed_out"), exit_code, signal)) = seen.get(required) {
+            let suffix = match (exit_code, signal) {
+                (_, Some(sig)) => format!(" (signal {sig})"),
+                (Some(code), None) => format!(" (exit {code})"),
+                (None, None) => String::new(),
+            };
+            return Verification::fail(format!("step '{required}' {status}{suffix}"), actual_sha256);
         }
     }
 
@@ -490,8 +815,8 @@ pub fn verify_receipt(
                     "missing required step '{required}' in devbox receipt"
                 ));
             }
-            Some(&("passed", Some(0))) => {}
-            Some(&(status, _)) => {
+            Some(&("passed", Some(0), None)) => {}
+            Some(&(status, _, _)) => {
                 return Verification::blocked(format!(
                     "required step '{required}' concluded '{status}'"
                 ));
@@ -500,7 +825,7 @@ pub fn verify_receipt(
     }
 
     match root["verdict"].as_str() {
-        Some("PASS") => Verification::pass(actual_sha256),
+        Some("PASS") => Verification::pass(actual_sha256, run_id),
         Some("FAIL") => Verification::fail("devbox receipt recorded verdict FAIL", actual_sha256),
         _ => Verification::blocked("devbox receipt verdict is not PASS"),
     }

@@ -3,19 +3,25 @@
 mod devbox_receipt;
 
 use devbox_receipt::{
-    ReceiptInput, REQUIRED_STEPS, StepRecord, Toolchains, format_utc, is_sha1, write_receipt,
+    CFF_SCHEMA_SHA256, CFF_SCHEMA_URL, JSONSCHEMA_CLI_SHA256, JSONSCHEMA_CLI_URL, REQUIRED_STEPS,
+    ReceiptInput, RepoPins, SANDBOX_MODE, SandboxInfo, StepRecord, Toolchains, format_utc, is_sha1,
+    matches_cargo_version, matches_lake_version, matches_lean_version, matches_rustc_version,
+    valid_run_id, write_receipt,
 };
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::env;
+use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{self, Command, ExitCode, Stdio};
+use std::process::{self, Command, ExitCode, ExitStatus, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const DEFAULT_OUT_DIR: &str = "target/release-verify";
-const USAGE: &str = "usage: release_verify [--out-dir DIR]";
+const USAGE: &str = "usage: release_verify [--out-dir DIR] [--run-id ID]";
 
 struct ScratchDir(PathBuf);
 
@@ -44,17 +50,48 @@ impl Drop for ScratchDir {
     }
 }
 
+#[derive(Debug)]
 struct StepFailure {
-    exit_code: i64,
+    exit_code: Option<i64>,
+    signal: Option<i64>,
     message: String,
 }
 
 impl StepFailure {
-    fn new(exit_code: i64, message: impl Into<String>) -> Self {
+    fn from_exit(exit_code: i64, message: impl Into<String>) -> Self {
         let code = if exit_code == 0 { 1 } else { exit_code };
         Self {
-            exit_code: code,
+            exit_code: Some(code),
+            signal: None,
             message: message.into(),
+        }
+    }
+
+    fn from_signal(signal: i64, message: impl Into<String>) -> Self {
+        let sig = if signal > 0 { signal } else { 9 };
+        Self {
+            exit_code: None,
+            signal: Some(sig),
+            message: message.into(),
+        }
+    }
+
+    fn from_status(status: ExitStatus, desc: &str) -> Self {
+        if let Some(sig) = status.signal() {
+            Self::from_signal(i64::from(sig), format!("{desc} terminated by signal {sig}"))
+        } else {
+            Self::from_exit(
+                i64::from(status.code().unwrap_or(1)),
+                format!("{desc} exited with {status}"),
+            )
+        }
+    }
+
+    fn summary(&self) -> String {
+        match (self.exit_code, self.signal) {
+            (_, Some(sig)) => format!("signal {sig}"),
+            (Some(code), None) => format!("exit {code}"),
+            (None, None) => "failed".into(),
         }
     }
 }
@@ -86,6 +123,42 @@ fn resolve_out_dir(
     PathBuf::from(DEFAULT_OUT_DIR)
 }
 
+fn resolve_run_id(
+    cli: Option<&str>,
+    devbox_run_id: Option<&str>,
+    devbox_trace_id: Option<&str>,
+    started_utc: &str,
+) -> Result<String, String> {
+    for candidate in [cli, devbox_run_id, devbox_trace_id] {
+        if let Some(id) = non_empty(candidate) {
+            if !valid_run_id(id) {
+                return Err(format!("invalid run_id {id:?}"));
+            }
+            return Ok(id.to_owned());
+        }
+    }
+    let host = fs::read_to_string("/etc/hostname")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "linux".to_owned());
+    let sanitized_host: String = host
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let derived = format!("box:{sanitized_host}:{started_utc}:{}", process::id());
+    if !valid_run_id(&derived) {
+        return Err(format!("derived run_id is invalid: {derived:?}"));
+    }
+    Ok(derived)
+}
+
 fn duration_seconds(elapsed: Duration) -> f64 {
     (elapsed.as_millis() as f64) / 1000.0
 }
@@ -98,6 +171,11 @@ fn now_utc() -> Result<String, String> {
     Ok(format_utc(secs))
 }
 
+fn file_sha256(path: &Path) -> Result<String, String> {
+    let bytes = fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    Ok(format!("{:x}", Sha256::digest(&bytes)))
+}
+
 fn capture_stdout(cmd: &mut Command) -> Result<String, StepFailure> {
     let output = cmd.stderr(Stdio::inherit()).output().map_err(|e| {
         let code = match e.kind() {
@@ -105,16 +183,13 @@ fn capture_stdout(cmd: &mut Command) -> Result<String, StepFailure> {
             io::ErrorKind::PermissionDenied => 126,
             _ => 1,
         };
-        StepFailure::new(code, format!("{cmd:?}: {e}"))
+        StepFailure::from_exit(code, format!("{cmd:?}: {e}"))
     })?;
     if !output.status.success() {
-        return Err(StepFailure::new(
-            i64::from(output.status.code().unwrap_or(1)),
-            format!("{cmd:?} exited with {}", output.status),
-        ));
+        return Err(StepFailure::from_status(output.status, &format!("{cmd:?}")));
     }
     String::from_utf8(output.stdout)
-        .map_err(|e| StepFailure::new(1, format!("{cmd:?} produced non-UTF-8 stdout: {e}")))
+        .map_err(|e| StepFailure::from_exit(1, format!("{cmd:?} produced non-UTF-8 stdout: {e}")))
 }
 
 fn run_status(cmd: &mut Command) -> Result<(), StepFailure> {
@@ -124,19 +199,17 @@ fn run_status(cmd: &mut Command) -> Result<(), StepFailure> {
             io::ErrorKind::PermissionDenied => 126,
             _ => 1,
         };
-        StepFailure::new(code, format!("{cmd:?}: {e}"))
+        StepFailure::from_exit(code, format!("{cmd:?}: {e}"))
     })?;
     if !status.success() {
-        return Err(StepFailure::new(
-            i64::from(status.code().unwrap_or(1)),
-            format!("{cmd:?} exited with {status}"),
-        ));
+        return Err(StepFailure::from_status(status, &format!("{cmd:?}")));
     }
     Ok(())
 }
 
 fn first_line(cmd: &mut Command, tool: &str) -> Result<String, String> {
-    let text = capture_stdout(cmd).map_err(|e| format!("missing or failing {tool}: {}", e.message))?;
+    let text =
+        capture_stdout(cmd).map_err(|e| format!("missing or failing {tool}: {}", e.message))?;
     let line = text.lines().next().map(str::trim).unwrap_or_default();
     if line.is_empty() {
         return Err(format!("empty version output from {tool}"));
@@ -144,44 +217,106 @@ fn first_line(cmd: &mut Command, tool: &str) -> Result<String, String> {
     Ok(line.to_owned())
 }
 
-fn git_clean_head() -> Result<String, String> {
-    let head = capture_stdout(Command::new("git").args(["rev-parse", "--verify", "HEAD"]))
-        .map_err(|e| format!("git rev-parse HEAD failed: {}", e.message))?;
+fn git_clean_head(repo_dir: &Path) -> Result<String, String> {
+    let head = capture_stdout(
+        Command::new("git")
+            .current_dir(repo_dir)
+            .args(["rev-parse", "--verify", "HEAD"]),
+    )
+    .map_err(|e| format!("git rev-parse HEAD failed: {}", e.message))?;
     let head = head.trim();
     if !is_sha1(head) {
         return Err(format!("expected 40-character HEAD commit SHA, got {head:?}"));
     }
-    let status = capture_stdout(
-        Command::new("git").args(["status", "--porcelain", "--untracked-files=normal"]),
-    )
+    let status = capture_stdout(Command::new("git").current_dir(repo_dir).args([
+        "status",
+        "--porcelain",
+        "--untracked-files=normal",
+    ]))
     .map_err(|e| format!("git status failed: {}", e.message))?;
     if !status.is_empty() {
-        return Err("working tree is dirty; commit or clean changes before release verification".into());
+        return Err(
+            "working tree is dirty; commit or clean changes before release verification".into(),
+        );
     }
     Ok(head.to_owned())
 }
 
 fn is_executable(path: &Path) -> bool {
-    fs::metadata(path)
-        .is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111) != 0)
+    fs::metadata(path).is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111) != 0)
 }
 
-fn detect_bwrap() -> Option<PathBuf> {
+fn probe_bwrap(bwrap: &Path) -> Result<(), String> {
+    let output = Command::new(bwrap)
+        .args([
+            "--unshare-user",
+            "--unshare-net",
+            "--die-with-parent",
+            "--ro-bind",
+            "/",
+            "/",
+            "--",
+            "/usr/bin/true",
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| format!("execute {}: {e}", bwrap.display()))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "bubblewrap probe failed for {} ({}): {}",
+            bwrap.display(),
+            output.status,
+            stderr.trim()
+        ));
+    }
+    Ok(())
+}
+
+fn detect_and_probe_bwrap() -> Result<SandboxInfo, String> {
+    let mut candidates = Vec::new();
     if let Some(configured) = env::var_os("COMPARATOR_BWRAP").filter(|s| !s.is_empty()) {
-        return Some(PathBuf::from(configured));
+        candidates.push(PathBuf::from(configured));
     }
-    let staged = Path::new("/opt/lean-check/bin/bwrap");
-    if is_executable(staged) {
-        return Some(staged.to_path_buf());
-    }
-    let path_var = env::var_os("PATH")?;
-    for dir in env::split_paths(&path_var) {
-        let candidate = dir.join("bwrap");
-        if is_executable(&candidate) {
-            return Some(candidate);
+    candidates.push(PathBuf::from("/opt/lean-check/bin/bwrap"));
+    if let Some(path_var) = env::var_os("PATH") {
+        for dir in env::split_paths(&path_var) {
+            candidates.push(dir.join("bwrap"));
         }
     }
-    None
+    let mut last_err = String::from("no executable bwrap found in COMPARATOR_BWRAP, /opt/lean-check/bin or PATH");
+    for candidate in candidates {
+        if !is_executable(&candidate) {
+            continue;
+        }
+        match probe_bwrap(&candidate) {
+            Ok(()) => {
+                let canonical = fs::canonicalize(&candidate)
+                    .map_err(|e| format!("canonicalize {}: {e}", candidate.display()))?;
+                let binary = canonical
+                    .to_str()
+                    .ok_or_else(|| "bwrap path is not valid UTF-8".to_owned())?
+                    .to_owned();
+                let sha256 = file_sha256(&canonical)?;
+                return Ok(SandboxInfo {
+                    binary,
+                    mode: SANDBOX_MODE.to_owned(),
+                    sha256,
+                });
+            }
+            Err(err) => last_err = err,
+        }
+    }
+    Err(format!("working bubblewrap sandbox required before Lean checks: {last_err}"))
+}
+
+fn prepend_path(dirs: &[&Path]) -> Result<OsString, String> {
+    let mut all: Vec<PathBuf> = dirs.iter().map(|d| d.to_path_buf()).collect();
+    if let Some(existing) = env::var_os("PATH") {
+        all.extend(env::split_paths(&existing));
+    }
+    env::join_paths(all).map_err(|e| format!("join PATH: {e}"))
 }
 
 fn offline_already_requested() -> bool {
@@ -190,15 +325,331 @@ fn offline_already_requested() -> bool {
         .is_some_and(|v| matches!(v.as_str(), "true" | "1"))
 }
 
-fn run_rust_tests(scratch: &Path) -> Result<(), StepFailure> {
+fn curl_download(url: &str, dest: &Path) -> Result<(), String> {
+    run_status(
+        Command::new("curl")
+            .args([
+                "--proto",
+                "=https",
+                "--proto-redir",
+                "=https",
+                "-fsSL",
+                "--retry",
+                "2",
+                "-o",
+            ])
+            .arg(dest)
+            .arg(url),
+    )
+    .map_err(|e| format!("download {url}: {}", e.message))
+}
+
+struct StagedEnv {
+    sandbox: SandboxInfo,
+    toolchains: Toolchains,
+    lean_bin: PathBuf,
+    cff_schema: PathBuf,
+    validator_dir: Option<PathBuf>,
+    extraction_temp: PathBuf,
+    aeneas_release: PathBuf,
+    aeneas_backend: PathBuf,
+}
+
+fn stage_pinned_lean(scratch: &Path, pins: &RepoPins) -> Result<(PathBuf, String, String), String> {
+    let devbox_tree =
+        PathBuf::from(format!("/usr/local/lib/devbox-trees/lean-{}-linux/bin", pins.lean_version));
+    let lean_bin = if is_executable(&devbox_tree.join("lean"))
+        && is_executable(&devbox_tree.join("lake"))
+    {
+        devbox_tree
+    } else {
+        let stage_dir = scratch.join("lean-stage");
+        fs::create_dir_all(&stage_dir)
+            .map_err(|e| format!("create {}: {e}", stage_dir.display()))?;
+        let github_path = stage_dir.join("github_path");
+        run_status(
+            Command::new("target/debug/toolchains")
+                .arg("lean")
+                .env("RUNNER_TEMP", &stage_dir)
+                .env("GITHUB_PATH", &github_path),
+        )
+        .map_err(|e| format!("stage pinned Lean via toolchains lean: {}", e.message))?;
+        let bin = stage_dir
+            .join(format!("lean-{}-linux", pins.lean_version))
+            .join("bin");
+        if !is_executable(&bin.join("lean")) || !is_executable(&bin.join("lake")) {
+            return Err(format!("staged Lean binaries missing in {}", bin.display()));
+        }
+        bin
+    };
+
+    let lean_ver = first_line(Command::new(lean_bin.join("lean")).arg("--version"), "lean")?;
+    let lake_ver = first_line(Command::new(lean_bin.join("lake")).arg("--version"), "lake")?;
+    if !matches_lean_version(&lean_ver, &pins.lean_version)
+        || !matches_lake_version(&lake_ver, &pins.lean_version)
+    {
+        return Err(format!(
+            "staged Lean/Lake ({lean_ver} / {lake_ver}) does not match pinned {}",
+            pins.lean_version
+        ));
+    }
+    Ok((lean_bin, lean_ver, lake_ver))
+}
+
+fn stage_cff_validator(scratch: &Path) -> Result<(PathBuf, Option<PathBuf>), String> {
+    if let Ok(existing) = env::var("CFF_SCHEMA")
+        && !existing.trim().is_empty()
+    {
+        let schema_path = PathBuf::from(existing.trim());
+        let actual = file_sha256(&schema_path)?;
+        if actual != CFF_SCHEMA_SHA256 {
+            return Err(format!(
+                "CFF_SCHEMA digest mismatch: expected {CFF_SCHEMA_SHA256}, got {actual}"
+            ));
+        }
+        let ver = first_line(
+            Command::new("jsonschema-cli").arg("--version"),
+            "jsonschema-cli",
+        )?;
+        if ver != "jsonschema-cli 0.61.2" {
+            return Err(format!("expected jsonschema-cli 0.61.2, got {ver}"));
+        }
+        return Ok((schema_path, None));
+    }
+
+    let validator_dir = scratch.join("validator");
+    fs::create_dir_all(&validator_dir)
+        .map_err(|e| format!("create {}: {e}", validator_dir.display()))?;
+    let archive = scratch.join("validator.tar.gz");
+    curl_download(JSONSCHEMA_CLI_URL, &archive)?;
+    let cli_sha = file_sha256(&archive)?;
+    if cli_sha != JSONSCHEMA_CLI_SHA256 {
+        return Err(format!(
+            "jsonschema-cli archive SHA-256 mismatch: expected {JSONSCHEMA_CLI_SHA256}, got {cli_sha}"
+        ));
+    }
+    run_status(
+        Command::new("tar")
+            .args(["-xzf"])
+            .arg(&archive)
+            .arg("-C")
+            .arg(&validator_dir)
+            .arg("jsonschema-cli"),
+    )
+    .map_err(|e| format!("extract jsonschema-cli: {}", e.message))?;
+    let _ = fs::remove_file(&archive);
+
+    let cff_schema = scratch.join("cff.json");
+    curl_download(CFF_SCHEMA_URL, &cff_schema)?;
+    let schema_sha = file_sha256(&cff_schema)?;
+    if schema_sha != CFF_SCHEMA_SHA256 {
+        return Err(format!(
+            "CFF schema SHA-256 mismatch: expected {CFF_SCHEMA_SHA256}, got {schema_sha}"
+        ));
+    }
+    Ok((cff_schema, Some(validator_dir)))
+}
+
+fn stage_extraction(
+    scratch: &Path,
+    pins: &RepoPins,
+    lean_bin: &Path,
+) -> Result<(PathBuf, PathBuf, PathBuf), String> {
+    run_status(Command::new("target/debug/toolchains").arg("pins"))
+        .map_err(|e| format!("toolchains pins: {}", e.message))?;
+
+    // Reuse an already-staged Aeneas backend if it satisfies extraction/check.rs's contract.
+    if let (Ok(rt), Ok(ab)) = (env::var("RUNNER_TEMP"), env::var("AENEAS_BACKEND"))
+        && !rt.trim().is_empty()
+        && !ab.trim().is_empty()
+    {
+        let rt_path = PathBuf::from(&rt);
+        let ab_path = PathBuf::from(&ab);
+        let release_dir = rt_path.join("aeneas-release");
+        if rt_path.is_absolute()
+            && ab_path == release_dir.join("backends/lean")
+            && is_executable(&release_dir.join("aeneas"))
+            && is_executable(&release_dir.join("charon"))
+            && is_executable(&release_dir.join("charon-driver"))
+        {
+            let ext_path = prepend_path(&[release_dir.as_path(), lean_bin])?;
+            run_status(
+                Command::new("target/debug/toolchains")
+                    .arg("versions")
+                    .env("PATH", &ext_path)
+                    .env("RUSTUP_TOOLCHAIN", &pins.charon_rust),
+            )
+            .map_err(|e| format!("toolchains versions: {}", e.message))?;
+            run_status(
+                Command::new("target/debug/toolchains")
+                    .arg("backend")
+                    .env("PATH", &ext_path)
+                    .env("AENEAS_BACKEND", &ab_path),
+            )
+            .map_err(|e| format!("toolchains backend: {}", e.message))?;
+            return Ok((rt_path, release_dir, ab_path));
+        }
+    }
+
+    let extraction_temp = fs::canonicalize(scratch)
+        .map_err(|e| format!("canonicalize scratch: {e}"))?
+        .join("extraction");
+    let release_dir = extraction_temp.join("aeneas-release");
+    fs::create_dir_all(&release_dir)
+        .map_err(|e| format!("create {}: {e}", release_dir.display()))?;
+
+    let charon_pin_path = release_dir.join("charon-pin");
+    let charon_pin_url = format!(
+        "https://raw.githubusercontent.com/AeneasVerif/aeneas/{}/charon-pin",
+        pins.aeneas_revision
+    );
+    curl_download(&charon_pin_url, &charon_pin_path)?;
+    let charon_pin = fs::read_to_string(&charon_pin_path)
+        .map_err(|e| format!("read charon-pin: {e}"))?;
+    if charon_pin.trim() != pins.charon_revision {
+        return Err(format!(
+            "charon-pin mismatch: expected {}, got {}",
+            pins.charon_revision,
+            charon_pin.trim()
+        ));
+    }
+
+    let archive = release_dir.join("aeneas.tar.gz");
+    let aeneas_url = format!(
+        "https://github.com/AeneasVerif/aeneas/releases/download/{}/aeneas-linux-x86_64.tar.gz",
+        pins.aeneas_release
+    );
+    curl_download(&aeneas_url, &archive)?;
+    let actual_aeneas_sha = file_sha256(&archive)?;
+    if actual_aeneas_sha != pins.aeneas_sha256 {
+        return Err(format!(
+            "aeneas archive SHA-256 mismatch: expected {}, got {actual_aeneas_sha}",
+            pins.aeneas_sha256
+        ));
+    }
+    run_status(
+        Command::new("tar")
+            .current_dir(&release_dir)
+            .args(["-xzf", "aeneas.tar.gz"]),
+    )
+    .map_err(|e| format!("extract aeneas.tar.gz: {}", e.message))?;
+    let _ = fs::remove_file(&archive);
+    for bin in ["aeneas", "charon", "charon-driver"] {
+        if !is_executable(&release_dir.join(bin)) {
+            return Err(format!("missing executable {bin} in {}", release_dir.display()));
+        }
+    }
+
+    let ext_path = prepend_path(&[release_dir.as_path(), lean_bin])?;
+    run_status(
+        Command::new("rustup")
+            .args([
+                "toolchain",
+                "install",
+                &pins.charon_rust,
+                "--profile",
+                "minimal",
+                "--component",
+                "rustc-dev,rust-src,llvm-tools-preview",
+            ])
+            .env("PATH", &ext_path),
+    )
+    .map_err(|e| format!("install Charon nightly {}: {}", pins.charon_rust, e.message))?;
+    run_status(
+        Command::new("charon")
+            .arg("version")
+            .env("PATH", &ext_path)
+            .env("RUSTUP_TOOLCHAIN", &pins.charon_rust),
+    )
+    .map_err(|e| format!("charon version: {}", e.message))?;
+    run_status(
+        Command::new("target/debug/toolchains")
+            .arg("versions")
+            .env("PATH", &ext_path)
+            .env("RUSTUP_TOOLCHAIN", &pins.charon_rust),
+    )
+    .map_err(|e| format!("toolchains versions: {}", e.message))?;
+
+    let backend_dir = release_dir.join("backends/lean");
+    run_status(
+        Command::new("target/debug/toolchains")
+            .arg("backend")
+            .env("PATH", &ext_path)
+            .env("AENEAS_BACKEND", &backend_dir),
+    )
+    .map_err(|e| format!("toolchains backend: {}", e.message))?;
+
+    let manifest_path = backend_dir.join("lake-manifest.json");
+    let before_manifest = file_sha256(&manifest_path)?;
+    run_status(
+        Command::new("lake")
+            .current_dir(&backend_dir)
+            .env("PATH", &ext_path)
+            .args(["exe", "cache", "get"]),
+    )
+    .map_err(|e| format!("lake exe cache get in Aeneas backend: {}", e.message))?;
+    run_status(
+        Command::new("lake")
+            .current_dir(&backend_dir)
+            .env("PATH", &ext_path)
+            .args(["build", "Aeneas"]),
+    )
+    .map_err(|e| format!("lake build Aeneas: {}", e.message))?;
+    let after_manifest = file_sha256(&manifest_path)?;
+    if before_manifest != after_manifest {
+        return Err("Aeneas backend lake-manifest.json changed during setup".into());
+    }
+
+    Ok((extraction_temp, release_dir, backend_dir))
+}
+
+fn run_setup(scratch: &Path, pins: &RepoPins) -> Result<StagedEnv, String> {
+    let rustc = first_line(Command::new("rustc").arg("--version"), "rustc")?;
+    let cargo = first_line(Command::new("cargo").arg("--version"), "cargo")?;
+    if !matches_rustc_version(&rustc, &pins.rust_channel)
+        || !matches_cargo_version(&cargo, &pins.rust_channel)
+    {
+        return Err(format!(
+            "active Rust toolchain ({rustc} / {cargo}) does not match rust-toolchain.toml ({})",
+            pins.rust_channel
+        ));
+    }
+
     if !offline_already_requested() {
-        run_status(Command::new("cargo").args(["fetch", "--locked"]))?;
+        run_status(Command::new("cargo").args(["fetch", "--locked"]))
+            .map_err(|e| format!("cargo fetch --locked: {}", e.message))?;
     }
     run_status(
         Command::new("cargo")
             .env("CARGO_NET_OFFLINE", "true")
             .args(["build", "--locked", "--offline", "--bins"]),
-    )?;
+    )
+    .map_err(|e| format!("cargo build --locked --offline --bins: {}", e.message))?;
+
+    let sandbox = detect_and_probe_bwrap()?;
+    let (lean_bin, lean, lake) = stage_pinned_lean(scratch, pins)?;
+    let (cff_schema, validator_dir) = stage_cff_validator(scratch)?;
+    let (extraction_temp, aeneas_release, aeneas_backend) =
+        stage_extraction(scratch, pins, &lean_bin)?;
+
+    Ok(StagedEnv {
+        sandbox,
+        toolchains: Toolchains {
+            rustc,
+            cargo,
+            lean,
+            lake,
+        },
+        lean_bin,
+        cff_schema,
+        validator_dir,
+        extraction_temp,
+        aeneas_release,
+        aeneas_backend,
+    })
+}
+
+fn run_rust_tests(scratch: &Path) -> Result<(), StepFailure> {
     run_status(
         Command::new("make")
             .env("CARGO_NET_OFFLINE", "true")
@@ -248,10 +699,20 @@ fn run_rust_tests(scratch: &Path) -> Result<(), StepFailure> {
     ]))
 }
 
-fn run_lean_build(scratch: &Path) -> Result<(), StepFailure> {
-    run_status(Command::new("lean").arg("--version"))?;
-    run_status(Command::new("lake").arg("build"))?;
-    run_status(Command::new("lake").args(["build", "Stress"]))?;
+fn run_lean_build(scratch: &Path, staged: &StagedEnv) -> Result<(), StepFailure> {
+    let lean_path = prepend_path(&[staged.lean_bin.as_path()])
+        .map_err(|e| StepFailure::from_exit(1, e))?;
+    run_status(
+        Command::new("lean")
+            .env("PATH", &lean_path)
+            .arg("--version"),
+    )?;
+    run_status(Command::new("lake").env("PATH", &lean_path).arg("build"))?;
+    run_status(
+        Command::new("lake")
+            .env("PATH", &lean_path)
+            .args(["build", "Stress"]),
+    )?;
     let walks = capture_stdout(
         Command::new("cargo")
             .env("CARGO_NET_OFFLINE", "true")
@@ -259,9 +720,10 @@ fn run_lean_build(scratch: &Path) -> Result<(), StepFailure> {
     )?;
     let walks_path = scratch.join("walks.txt");
     fs::write(&walks_path, walks.as_bytes())
-        .map_err(|e| StepFailure::new(1, format!("write {}: {e}", walks_path.display())))?;
+        .map_err(|e| StepFailure::from_exit(1, format!("write {}: {e}", walks_path.display())))?;
     run_status(
         Command::new("lake")
+            .env("PATH", &lean_path)
             .args([
                 "env",
                 "lean",
@@ -281,37 +743,44 @@ fn run_lean_build(scratch: &Path) -> Result<(), StepFailure> {
     ]))
 }
 
-fn run_lean_checks() -> Result<(), StepFailure> {
-    let bwrap = detect_bwrap();
-    run_status(&mut Command::new("target/debug/check_axioms"))?;
-
-    let mut check_lake = Command::new("target/debug/check_lake");
-    check_lake.env("CARGO_NET_OFFLINE", "true");
-    if let Some(path) = &bwrap {
-        check_lake.env("COMPARATOR_BWRAP", path);
-    }
-    run_status(&mut check_lake)?;
-
-    let mut check_statement = Command::new("target/debug/check_statement");
-    if let Some(path) = &bwrap {
-        check_statement.env("COMPARATOR_BWRAP", path);
-    }
-    run_status(&mut check_statement)
-}
-
-fn run_extraction() -> Result<(), StepFailure> {
+fn run_lean_checks(staged: &StagedEnv) -> Result<(), StepFailure> {
+    let lean_path = prepend_path(&[staged.lean_bin.as_path()])
+        .map_err(|e| StepFailure::from_exit(1, e))?;
+    run_status(Command::new("target/debug/check_axioms").env("PATH", &lean_path))?;
     run_status(
-        Command::new("target/debug/check_extraction").env("CARGO_NET_OFFLINE", "true"),
+        Command::new("target/debug/check_lake")
+            .env("PATH", &lean_path)
+            .env("CARGO_NET_OFFLINE", "true")
+            .env("COMPARATOR_BWRAP", &staged.sandbox.binary),
+    )?;
+    run_status(
+        Command::new("target/debug/check_statement")
+            .env("PATH", &lean_path)
+            .env("COMPARATOR_BWRAP", &staged.sandbox.binary),
     )
 }
 
-fn run_native_smoke(scratch: &Path, head: &str) -> Result<(), StepFailure> {
+fn run_extraction(staged: &StagedEnv, pins: &RepoPins) -> Result<(), StepFailure> {
+    let ext_path = prepend_path(&[staged.aeneas_release.as_path(), staged.lean_bin.as_path()])
+        .map_err(|e| StepFailure::from_exit(1, e))?;
+    run_status(
+        Command::new("target/debug/check_extraction")
+            .env("PATH", &ext_path)
+            .env("CARGO_NET_OFFLINE", "true")
+            .env("RUNNER_TEMP", &staged.extraction_temp)
+            .env("AENEAS_BACKEND", &staged.aeneas_backend)
+            .env("COMPARATOR_BWRAP", &staged.sandbox.binary)
+            .env("RUSTUP_TOOLCHAIN", &pins.charon_rust),
+    )
+}
+
+fn run_native_smoke(scratch: &Path, head: &str, staged: &StagedEnv) -> Result<(), StepFailure> {
     let mut citation = Command::new("target/debug/citation");
-    citation.arg("--check");
-    if let Ok(schema) = env::var("CFF_SCHEMA")
-        && !schema.trim().is_empty()
-    {
-        citation.arg("--schema").arg(schema);
+    citation.arg("--check").arg("--schema").arg(&staged.cff_schema);
+    if let Some(dir) = &staged.validator_dir {
+        let validator_path = prepend_path(&[dir.as_path()])
+            .map_err(|e| StepFailure::from_exit(1, e))?;
+        citation.env("PATH", validator_path);
     }
     run_status(&mut citation)?;
 
@@ -323,7 +792,7 @@ fn run_native_smoke(scratch: &Path, head: &str) -> Result<(), StepFailure> {
     )?;
     let expected_tree = format!("/tree/{head}");
     if !bibtex.contains(&expected_tree) {
-        return Err(StepFailure::new(
+        return Err(StepFailure::from_exit(
             1,
             format!("make cite output did not contain {expected_tree}"),
         ));
@@ -335,6 +804,7 @@ fn run_native_smoke(scratch: &Path, head: &str) -> Result<(), StepFailure> {
             .env("UV_OFFLINE", "1")
             .arg("check-deps"),
     )?;
+    run_status(Command::new("target/debug/check_adapters").arg("python"))?;
     run_status(Command::new("python3").args(["-I", "-B", "adapters/odaq/test_stage.py"]))?;
 
     let zimt = scratch.join("zimt");
@@ -364,17 +834,14 @@ fn run_native_smoke(scratch: &Path, head: &str) -> Result<(), StepFailure> {
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .output()
-        .map_err(|e| StepFailure::new(1, format!("profile_cpu: {e}")))?;
+        .map_err(|e| StepFailure::from_exit(1, format!("profile_cpu: {e}")))?;
     if !cpu_out.status.success() {
-        return Err(StepFailure::new(
-            i64::from(cpu_out.status.code().unwrap_or(1)),
-            format!("profile_cpu exited with {}", cpu_out.status),
-        ));
+        return Err(StepFailure::from_status(cpu_out.status, "profile_cpu"));
     }
     let cpu_json: Value = serde_json::from_slice(&cpu_out.stderr)
-        .map_err(|e| StepFailure::new(1, format!("invalid profile_cpu JSON: {e}")))?;
+        .map_err(|e| StepFailure::from_exit(1, format!("invalid profile_cpu JSON: {e}")))?;
     if cpu_json["schema"] != "CPU_PROFILE" || cpu_json["returncode"] != 0 {
-        return Err(StepFailure::new(
+        return Err(StepFailure::from_exit(
             1,
             format!("unexpected profile_cpu receipt: {cpu_json}"),
         ));
@@ -396,7 +863,7 @@ fn run_native_smoke(scratch: &Path, head: &str) -> Result<(), StepFailure> {
         .arg(&zimt)
         .stdin(Stdio::piped())
         .spawn()
-        .map_err(|e| StepFailure::new(1, format!("scripts/resonator.py: {e}")))?;
+        .map_err(|e| StepFailure::from_exit(1, format!("scripts/resonator.py: {e}")))?;
     let write_res = checker
         .stdin
         .take()
@@ -404,13 +871,10 @@ fn run_native_smoke(scratch: &Path, head: &str) -> Result<(), StepFailure> {
         .write_all(resonator_output.as_bytes());
     let status = checker
         .wait()
-        .map_err(|e| StepFailure::new(1, format!("wait scripts/resonator.py: {e}")))?;
-    write_res.map_err(|e| StepFailure::new(1, format!("write resonator pipe: {e}")))?;
+        .map_err(|e| StepFailure::from_exit(1, format!("wait scripts/resonator.py: {e}")))?;
+    write_res.map_err(|e| StepFailure::from_exit(1, format!("write resonator pipe: {e}")))?;
     if !status.success() {
-        return Err(StepFailure::new(
-            i64::from(status.code().unwrap_or(1)),
-            format!("scripts/resonator.py exited with {status}"),
-        ));
+        return Err(StepFailure::from_status(status, "scripts/resonator.py"));
     }
 
     let inputs = scratch.join("inputs");
@@ -432,7 +896,7 @@ fn run_native_smoke(scratch: &Path, head: &str) -> Result<(), StepFailure> {
             .args(["test", "--locked", "--offline", "--bin", "native_repeat"]),
     )?;
     fs::rename(zimt.join("fixtures.json"), zimt.join("first.json"))
-        .map_err(|e| StepFailure::new(1, format!("rename fixtures.json: {e}")))?;
+        .map_err(|e| StepFailure::from_exit(1, format!("rename fixtures.json: {e}")))?;
     run_status(
         Command::new("python3")
             .args(["-I", "adapters/reference/stage.py"])
@@ -447,41 +911,78 @@ fn run_native_smoke(scratch: &Path, head: &str) -> Result<(), StepFailure> {
     )
 }
 
-fn parse_cli<'a>(argv: &[&'a str]) -> Result<Option<Option<&'a str>>, &'static str> {
-    let mut out_dir = None;
+#[derive(Default, Debug, PartialEq, Eq)]
+struct CliArgs<'a> {
+    out_dir: Option<&'a str>,
+    run_id: Option<&'a str>,
+}
+
+fn parse_cli<'a>(argv: &[&'a str]) -> Result<Option<CliArgs<'a>>, &'static str> {
+    let mut args = CliArgs::default();
     let mut iter = argv.iter().copied();
     while let Some(arg) = iter.next() {
         if arg == "-h" || arg == "--help" {
             return Ok(None);
         }
-        if let Some(value) = arg.strip_prefix("--out-dir=") {
-            if value.is_empty() || out_dir.replace(value).is_some() {
-                return Err("duplicate or empty --out-dir");
-            }
-            continue;
-        }
-        if arg == "--out-dir" {
-            let value = iter
-                .next()
+        let (flag, inline) = arg
+            .split_once('=')
+            .map_or((arg, None), |(k, v)| (k, Some(v)));
+        let mut next = || {
+            iter.next()
                 .filter(|s| !s.is_empty() && !s.starts_with('-'))
-                .ok_or("expected directory after --out-dir")?;
-            if out_dir.replace(value).is_some() {
-                return Err("duplicate --out-dir");
+                .ok_or("expected an argument")
+        };
+        match flag {
+            "--out-dir" => {
+                let value = match inline {
+                    Some(v) if !v.is_empty() => v,
+                    Some(_) => return Err("empty --out-dir"),
+                    None => next()?,
+                };
+                if args.out_dir.replace(value).is_some() {
+                    return Err("duplicate --out-dir");
+                }
             }
-            continue;
+            "--run-id" => {
+                let value = match inline {
+                    Some(v) if !v.is_empty() => v,
+                    Some(_) => return Err("empty --run-id"),
+                    None => next()?,
+                };
+                if !valid_run_id(value) {
+                    return Err("invalid --run-id");
+                }
+                if args.run_id.replace(value).is_some() {
+                    return Err("duplicate --run-id");
+                }
+            }
+            _ => return Err("unrecognized argument"),
         }
-        return Err("unrecognized argument");
     }
-    Ok(Some(out_dir))
+    Ok(Some(args))
 }
 
-fn run(cli_out_dir: Option<&str>) -> ExitCode {
-    if let Err(msg) = check_platform(env::consts::OS) {
-        eprintln!("{msg}");
-        return ExitCode::from(2);
-    }
+struct RunConfig {
+    os: String,
+    arch: String,
+    run_id: String,
+    sandbox: SandboxInfo,
+    toolchains: Toolchains,
+    pins: RepoPins,
+    setup_duration_s: f64,
+    started_utc: String,
+}
 
-    let head = match git_clean_head() {
+fn verify_with_runner<F>(
+    repo_dir: &Path,
+    out_dir: &Path,
+    config: RunConfig,
+    mut execute_phase: F,
+) -> ExitCode
+where
+    F: FnMut(&str, &str) -> Result<(), StepFailure>,
+{
+    let head = match git_clean_head(repo_dir) {
         Ok(head) => head,
         Err(err) => {
             eprintln!("BLOCKED {err}");
@@ -489,47 +990,7 @@ fn run(cli_out_dir: Option<&str>) -> ExitCode {
         }
     };
 
-    let toolchains = match (|| -> Result<Toolchains, String> {
-        Ok(Toolchains {
-            rustc: first_line(Command::new("rustc").arg("--version"), "rustc")?,
-            cargo: first_line(Command::new("cargo").arg("--version"), "cargo")?,
-            lean: first_line(Command::new("lean").arg("--version"), "lean")?,
-            lake: first_line(Command::new("lake").arg("--version"), "lake")?,
-        })
-    })() {
-        Ok(tc) => tc,
-        Err(err) => {
-            eprintln!("BLOCKED {err}");
-            return ExitCode::from(2);
-        }
-    };
-
-    let scratch = match ScratchDir::new("verifyzimtohrli-release-verify") {
-        Ok(dir) => dir,
-        Err(err) => {
-            eprintln!("BLOCKED {err}");
-            return ExitCode::from(2);
-        }
-    };
-
-    let out_dir_env = env::var("OUT_DIR").ok();
-    let devbox_out_env = env::var("DEVBOX_OUT_DIR").ok();
-    let devbox_data_out_env = env::var("DEVBOX_DATA_OUT").ok();
-    let out_dir = resolve_out_dir(
-        cli_out_dir,
-        out_dir_env.as_deref(),
-        devbox_out_env.as_deref(),
-        devbox_data_out_env.as_deref(),
-    );
-
-    let started_utc = match now_utc() {
-        Ok(ts) => ts,
-        Err(err) => {
-            eprintln!("BLOCKED {err}");
-            return ExitCode::from(2);
-        }
-    };
-    let total_start = Instant::now();
+    let run_start = Instant::now();
     let mut steps = Vec::with_capacity(REQUIRED_STEPS.len());
     let mut failed = false;
 
@@ -540,19 +1001,13 @@ fn run(cli_out_dir: Option<&str>) -> ExitCode {
                 status: "skipped",
                 duration_s: 0.0,
                 exit_code: None,
+                signal: None,
             });
             continue;
         }
         eprintln!("release-verify: starting phase {name}");
         let phase_start = Instant::now();
-        let outcome = match name {
-            "rust_tests" => run_rust_tests(scratch.path()),
-            "lean_build" => run_lean_build(scratch.path()),
-            "lean_checks" => run_lean_checks(),
-            "extraction" => run_extraction(),
-            "native_smoke" => run_native_smoke(scratch.path(), &head),
-            _ => unreachable!("all required phases are handled"),
-        };
+        let outcome = execute_phase(name, &head);
         let elapsed_s = duration_seconds(phase_start.elapsed());
         match outcome {
             Ok(()) => {
@@ -562,19 +1017,22 @@ fn run(cli_out_dir: Option<&str>) -> ExitCode {
                     status: "passed",
                     duration_s: elapsed_s,
                     exit_code: Some(0),
+                    signal: None,
                 });
             }
             Err(err) => {
                 eprintln!(
-                    "release-verify: phase {name} FAILED ({elapsed_s:.3}s, exit {}): {}",
-                    err.exit_code, err.message
+                    "release-verify: phase {name} FAILED ({elapsed_s:.3}s, {}): {}",
+                    err.summary(),
+                    err.message
                 );
                 failed = true;
                 steps.push(StepRecord {
                     name,
                     status: "failed",
                     duration_s: elapsed_s,
-                    exit_code: Some(err.exit_code),
+                    exit_code: err.exit_code,
+                    signal: err.signal,
                 });
             }
         }
@@ -583,7 +1041,7 @@ fn run(cli_out_dir: Option<&str>) -> ExitCode {
     let (verdict, code) = if failed {
         ("FAIL", 1u8)
     } else {
-        match git_clean_head() {
+        match git_clean_head(repo_dir) {
             Ok(after) if after == head => ("PASS", 0u8),
             Ok(after) => {
                 eprintln!("BLOCKED HEAD moved during verification ({head} -> {after})");
@@ -603,26 +1061,34 @@ fn run(cli_out_dir: Option<&str>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let total_duration_s = duration_seconds(total_start.elapsed());
+    let run_duration_s = duration_seconds(run_start.elapsed());
+    let total_duration_s = config.setup_duration_s + run_duration_s;
 
     let receipt = ReceiptInput {
         commit: head.clone(),
-        os: env::consts::OS.to_owned(),
-        arch: env::consts::ARCH.to_owned(),
-        toolchains,
-        started_utc,
+        os: config.os,
+        arch: config.arch,
+        run_id: config.run_id.clone(),
+        sandbox: config.sandbox,
+        toolchains: config.toolchains,
+        pins: config.pins,
+        started_utc: config.started_utc,
         finished_utc,
+        setup_duration_s: config.setup_duration_s,
+        run_duration_s,
         total_duration_s,
         verdict,
         steps,
     };
 
-    match write_receipt(&out_dir, &receipt) {
+    match write_receipt(out_dir, &receipt) {
         Ok((json_path, sha_path, digest)) => {
             println!(
-                "release-verify: {verdict} {code} ref={head} sha256={digest} receipt={} sidecar={} total_s={total_duration_s:.3}",
+                "release-verify: {verdict} {code} ref={head} run_id={} sha256={digest} receipt={} sidecar={} setup_s={:.3} run_s={run_duration_s:.3} total_s={total_duration_s:.3}",
+                config.run_id,
                 json_path.display(),
-                sha_path.display()
+                sha_path.display(),
+                config.setup_duration_s,
             );
             ExitCode::from(code)
         }
@@ -633,6 +1099,103 @@ fn run(cli_out_dir: Option<&str>) -> ExitCode {
     }
 }
 
+fn run(cli: CliArgs<'_>) -> ExitCode {
+    if let Err(msg) = check_platform(env::consts::OS) {
+        eprintln!("{msg}");
+        return ExitCode::from(2);
+    }
+
+    let repo_dir = Path::new(".");
+    if let Err(err) = git_clean_head(repo_dir) {
+        eprintln!("BLOCKED {err}");
+        return ExitCode::from(2);
+    }
+
+    let pins = match RepoPins::load_from_dir(repo_dir) {
+        Ok(pins) => pins,
+        Err(err) => {
+            eprintln!("BLOCKED failed to load repository pins: {err}");
+            return ExitCode::from(2);
+        }
+    };
+
+    let started_utc = match now_utc() {
+        Ok(ts) => ts,
+        Err(err) => {
+            eprintln!("BLOCKED {err}");
+            return ExitCode::from(2);
+        }
+    };
+
+    let devbox_run_env = env::var("DEVBOX_RUN_ID").ok();
+    let devbox_trace_env = env::var("DEVBOX_TRACE_ID").ok();
+    let run_id = match resolve_run_id(
+        cli.run_id,
+        devbox_run_env.as_deref(),
+        devbox_trace_env.as_deref(),
+        &started_utc,
+    ) {
+        Ok(id) => id,
+        Err(err) => {
+            eprintln!("BLOCKED {err}");
+            return ExitCode::from(2);
+        }
+    };
+
+    let scratch = match ScratchDir::new("verifyzimtohrli-release-verify") {
+        Ok(dir) => dir,
+        Err(err) => {
+            eprintln!("BLOCKED {err}");
+            return ExitCode::from(2);
+        }
+    };
+
+    let out_dir_env = env::var("OUT_DIR").ok();
+    let devbox_out_env = env::var("DEVBOX_OUT_DIR").ok();
+    let devbox_data_out_env = env::var("DEVBOX_DATA_OUT").ok();
+    let out_dir = resolve_out_dir(
+        cli.out_dir,
+        out_dir_env.as_deref(),
+        devbox_out_env.as_deref(),
+        devbox_data_out_env.as_deref(),
+    );
+
+    eprintln!("release-verify: starting setup phase");
+    let setup_start = Instant::now();
+    let staged = match run_setup(scratch.path(), &pins) {
+        Ok(staged) => staged,
+        Err(err) => {
+            eprintln!("BLOCKED setup failed: {err}");
+            return ExitCode::from(2);
+        }
+    };
+    let setup_duration_s = duration_seconds(setup_start.elapsed());
+    eprintln!(
+        "release-verify: setup PASSED ({setup_duration_s:.3}s, bwrap={})",
+        staged.sandbox.binary
+    );
+
+    let config = RunConfig {
+        os: env::consts::OS.to_owned(),
+        arch: env::consts::ARCH.to_owned(),
+        run_id,
+        sandbox: staged.sandbox.clone(),
+        toolchains: staged.toolchains.clone(),
+        pins: pins.clone(),
+        setup_duration_s,
+        started_utc,
+    };
+
+    verify_with_runner(repo_dir, &out_dir, config, |phase, head| match phase {
+        "rust_tests" => run_rust_tests(scratch.path()),
+        "lean_build" => run_lean_build(scratch.path(), &staged),
+        "lean_checks" => run_lean_checks(&staged),
+        "extraction" => run_extraction(&staged, &pins),
+        "native_smoke" => run_native_smoke(scratch.path(), head, &staged),
+        _ => unreachable!("all required phases are handled"),
+    })
+}
+
 fn main() -> ExitCode {
     let raw: Vec<String> = env::args().skip(1).collect();
     let argv: Vec<&str> = raw.iter().map(String::as_str).collect();
@@ -641,7 +1204,7 @@ fn main() -> ExitCode {
             println!("{USAGE}");
             ExitCode::SUCCESS
         }
-        Ok(Some(out_dir)) => run(out_dir),
+        Ok(Some(args)) => run(args),
         Err(err) => {
             eprintln!("{USAGE}\nrelease_verify: error: {err}");
             ExitCode::from(2)
@@ -656,9 +1219,55 @@ mod support;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use devbox_receipt::{Verdict, verify_receipt};
+    use devbox_receipt::{RECEIPT_FILE, Verdict, verify_receipt};
 
     const REF: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    fn fixture_pins() -> RepoPins {
+        RepoPins::load_from_dir(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap()
+    }
+
+    fn fixture_config(pins: &RepoPins) -> RunConfig {
+        RunConfig {
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            run_id: "devbox-run-20261217T070000Z-test".into(),
+            sandbox: SandboxInfo {
+                binary: "/opt/lean-check/bin/bwrap".into(),
+                mode: SANDBOX_MODE.into(),
+                sha256: "1".repeat(64),
+            },
+            toolchains: Toolchains {
+                rustc: format!("rustc {} (fixture)", pins.rust_channel),
+                cargo: format!("cargo {} (fixture)", pins.rust_channel),
+                lean: format!("Lean (version {}, x86_64-unknown-linux-gnu)", pins.lean_version),
+                lake: format!("Lake version 5.0.0 (Lean version {})", pins.lean_version),
+            },
+            pins: pins.clone(),
+            setup_duration_s: 12.5,
+            started_utc: now_utc().unwrap(),
+        }
+    }
+
+    fn init_temp_git_repo(dir: &Path) -> String {
+        let git = |args: &[&str]| {
+            let status = Command::new("git")
+                .current_dir(dir)
+                .args(args)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?} failed: {status}");
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.name", "verifyzimtohrli-test"]);
+        git(&["config", "user.email", "test@example.invalid"]);
+        fs::write(dir.join("tracked.txt"), "v1\n").unwrap();
+        git(&["add", "tracked.txt"]);
+        git(&["commit", "-q", "-m", "initial"]);
+        git_clean_head(dir).unwrap()
+    }
 
     #[test]
     fn platform_guard_blocks_macos_and_allows_linux() {
@@ -700,20 +1309,22 @@ mod tests {
         assert_eq!(format_utc(1_709_164_800), "2024-02-29T00:00:00Z");
         assert_eq!(format_utc(1_797_489_274), "2026-12-17T06:34:34Z");
 
+        let pins = fixture_pins();
         let tmp = support::Scratch::new();
+        let config = fixture_config(&pins);
         let input = ReceiptInput {
             commit: REF.into(),
-            os: "linux".into(),
-            arch: "x86_64".into(),
-            toolchains: Toolchains {
-                rustc: "rustc 1.100.1".into(),
-                cargo: "cargo 1.100.1".into(),
-                lean: "Lean (version 4.36.0)".into(),
-                lake: "Lake version 5.0.0 (Lean version 4.36.0)".into(),
-            },
-            started_utc: "2026-12-17T06:00:00Z".into(),
-            finished_utc: "2026-12-17T06:05:00Z".into(),
-            total_duration_s: 300.0,
+            os: config.os,
+            arch: config.arch,
+            run_id: config.run_id.clone(),
+            sandbox: config.sandbox,
+            toolchains: config.toolchains,
+            pins: pins.clone(),
+            started_utc: "2026-12-17T07:00:00Z".into(),
+            finished_utc: "2026-12-17T07:05:00Z".into(),
+            setup_duration_s: 12.5,
+            run_duration_s: 300.0,
+            total_duration_s: 312.5,
             verdict: "PASS",
             steps: REQUIRED_STEPS
                 .iter()
@@ -722,27 +1333,169 @@ mod tests {
                     status: "passed",
                     duration_s: 60.0,
                     exit_code: Some(0),
+                    signal: None,
                 })
                 .collect(),
         };
         let (json_path, sha_path, digest) = write_receipt(&tmp.0, &input).unwrap();
         assert!(json_path.is_file());
         assert!(sha_path.is_file());
-        let verified = verify_receipt(&tmp.0, REF, Some(&digest));
-        assert_eq!(verified.verdict, Verdict::Pass);
+        let verified = verify_receipt(
+            &tmp.0,
+            REF,
+            &pins,
+            Some(&digest),
+            Some(&config.run_id),
+        );
+        assert_eq!(verified.verdict, Verdict::Pass, "{}", verified.detail);
         assert_eq!(verified.sha256.as_deref(), Some(digest.as_str()));
-        let verified_file = verify_receipt(&json_path, REF, Some(&digest));
+        let verified_file = verify_receipt(
+            &json_path,
+            REF,
+            &pins,
+            Some(&digest),
+            Some(&config.run_id),
+        );
         assert_eq!(verified_file.verdict, Verdict::Pass);
     }
 
     #[test]
+    fn runner_rejects_dirty_tree_detects_moved_head_and_records_exact_head_and_signal() {
+        let pins = fixture_pins();
+        let repo_tmp = support::Scratch::new();
+        let head = init_temp_git_repo(&repo_tmp.0);
+
+        // 1. Dirty working tree (untracked file, then tracked modification) blocks before any phase.
+        let out_dirty = support::Scratch::new();
+        fs::write(repo_tmp.0.join("untracked.txt"), "dirty\n").unwrap();
+        let code = verify_with_runner(
+            &repo_tmp.0,
+            &out_dirty.0,
+            fixture_config(&pins),
+            |_, _| panic!("phase must not run on dirty tree"),
+        );
+        assert_eq!(code, ExitCode::from(2));
+        assert!(!out_dirty.0.join(RECEIPT_FILE).exists());
+        fs::remove_file(repo_tmp.0.join("untracked.txt")).unwrap();
+
+        fs::write(repo_tmp.0.join("tracked.txt"), "modified\n").unwrap();
+        let code = verify_with_runner(
+            &repo_tmp.0,
+            &out_dirty.0,
+            fixture_config(&pins),
+            |_, _| panic!("phase must not run on modified tracked file"),
+        );
+        assert_eq!(code, ExitCode::from(2));
+        fs::write(repo_tmp.0.join("tracked.txt"), "v1\n").unwrap();
+
+        // 2. Clean repo records exact HEAD commit, separate setup/run timings, and passes verify_receipt.
+        let out_pass = support::Scratch::new();
+        let mut phases_seen = Vec::new();
+        let cfg = fixture_config(&pins);
+        let expected_run_id = cfg.run_id.clone();
+        let code = verify_with_runner(&repo_tmp.0, &out_pass.0, cfg, |phase, seen_head| {
+            assert_eq!(seen_head, head);
+            phases_seen.push(phase.to_owned());
+            Ok(())
+        });
+        assert_eq!(code, ExitCode::SUCCESS);
+        assert_eq!(phases_seen, REQUIRED_STEPS);
+        let verified = verify_receipt(
+            &out_pass.0,
+            &head,
+            &pins,
+            None,
+            Some(&expected_run_id),
+        );
+        assert_eq!(verified.verdict, Verdict::Pass, "{}", verified.detail);
+        let raw_receipt: Value =
+            serde_json::from_slice(&fs::read(out_pass.0.join(RECEIPT_FILE)).unwrap()).unwrap();
+        assert_eq!(raw_receipt["commit"], head);
+        assert_eq!(raw_receipt["setup_duration_s"], 12.5);
+        assert!(raw_receipt["run_duration_s"].as_f64().is_some_and(|v| v >= 0.0));
+
+        // 3. Signal-terminated phase records signal distinctly (exit_code null, signal 9, verdict FAIL).
+        let out_sig = support::Scratch::new();
+        let code = verify_with_runner(
+            &repo_tmp.0,
+            &out_sig.0,
+            fixture_config(&pins),
+            |phase, _| {
+                if phase == "lean_checks" {
+                    Err(StepFailure::from_signal(9, "killed by SIGKILL"))
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        assert_eq!(code, ExitCode::from(1));
+        let sig_verified = verify_receipt(&out_sig.0, &head, &pins, None, None);
+        assert_eq!(sig_verified.verdict, Verdict::Fail);
+        assert!(
+            sig_verified.detail.contains("signal 9"),
+            "{}",
+            sig_verified.detail
+        );
+        let sig_json: Value =
+            serde_json::from_slice(&fs::read(out_sig.0.join(RECEIPT_FILE)).unwrap()).unwrap();
+        assert_eq!(sig_json["steps"][2]["exit_code"], Value::Null);
+        assert_eq!(sig_json["steps"][2]["signal"], 9);
+
+        // 4. HEAD moving mid-run blocks the receipt (verdict BLOCKED, exit 2).
+        let out_moved = support::Scratch::new();
+        let code = verify_with_runner(
+            &repo_tmp.0,
+            &out_moved.0,
+            fixture_config(&pins),
+            |phase, _| {
+                if phase == "lean_build" {
+                    fs::write(repo_tmp.0.join("tracked.txt"), "v2\n").unwrap();
+                    assert!(
+                        Command::new("git")
+                            .current_dir(&repo_tmp.0)
+                            .args(["add", "tracked.txt"])
+                            .status()
+                            .unwrap()
+                            .success()
+                    );
+                    assert!(
+                        Command::new("git")
+                            .current_dir(&repo_tmp.0)
+                            .args(["commit", "-q", "-m", "moved-head"])
+                            .status()
+                            .unwrap()
+                            .success()
+                    );
+                }
+                Ok(())
+            },
+        );
+        assert_eq!(code, ExitCode::from(2));
+        let moved_verified = verify_receipt(&out_moved.0, &head, &pins, None, None);
+        assert_eq!(moved_verified.verdict, Verdict::Blocked);
+    }
+
+    #[test]
     fn cli_parsing() {
-        assert_eq!(parse_cli(&[]).unwrap(), Some(None));
+        assert_eq!(parse_cli(&[]).unwrap(), Some(CliArgs::default()));
         assert_eq!(parse_cli(&["--help"]).unwrap(), None);
-        assert_eq!(parse_cli(&["--out-dir", "/tmp/out"]).unwrap(), Some(Some("/tmp/out")));
-        assert_eq!(parse_cli(&["--out-dir=/tmp/out"]).unwrap(), Some(Some("/tmp/out")));
+        assert_eq!(
+            parse_cli(&["--out-dir", "/tmp/out", "--run-id", "run-123"]).unwrap(),
+            Some(CliArgs {
+                out_dir: Some("/tmp/out"),
+                run_id: Some("run-123"),
+            })
+        );
+        assert_eq!(
+            parse_cli(&["--out-dir=/tmp/out", "--run-id=run-123"]).unwrap(),
+            Some(CliArgs {
+                out_dir: Some("/tmp/out"),
+                run_id: Some("run-123"),
+            })
+        );
         assert!(parse_cli(&["--out-dir"]).is_err());
         assert!(parse_cli(&["--out-dir="]).is_err());
+        assert!(parse_cli(&["--run-id", "bad id"]).is_err());
         assert!(parse_cli(&["--unknown"]).is_err());
         assert!(parse_cli(&["--out-dir", "/a", "--out-dir", "/b"]).is_err());
     }
