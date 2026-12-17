@@ -75,10 +75,15 @@ fn missing(name: &str) -> Error {
     Read("V20")
 }
 
+pub(super) enum SuiteEvidence<'a> {
+    Hosted(&'a [String]),
+    Devbox(&'a str),
+}
+
 pub(super) fn check(
     [dir, wheel, pin]: [&str; 3],
     revision: &str,
-    pushes: &[String],
+    suite: SuiteEvidence<'_>,
 ) -> Result<Status> {
     let root = Path::new(dir);
     let read = |name: &str, digest: &str| {
@@ -98,13 +103,21 @@ pub(super) fn check(
     let json = |name: &str| -> Result<Value> { parse_unique(&file(name)?, name) };
     let report = json("odaq-private.json")?;
     let pins = &report["pins"];
+    let suite_ok = match suite {
+        SuiteEvidence::Hosted(pushes) => {
+            (2..=3).contains(&pushes.len())
+                && review["ci"] == pushes[0]
+                && review["native"] == pushes[1]
+                && (pushes.len() < 3 || review["extraction"] == pushes[2])
+        }
+        SuiteEvidence::Devbox(receipt_sha256) => {
+            review["devbox_receipt_sha256"] == receipt_sha256
+        }
+    };
     if raw.strip_suffix(b"\n").unwrap_or(&raw) != review.to_string().as_bytes()
         || review["schema"] != "v20-review-v2"
         || review["ref"] != revision
-        || !(2..=3).contains(&pushes.len())
-        || review["ci"] != pushes[0]
-        || review["native"] != pushes[1]
-        || (pushes.len() == 3 && review["extraction"] != pushes[2])
+        || !suite_ok
         || !["verifier", "observer", "product"]
             .iter()
             .all(|k| pins[k].as_str().is_some_and(sha))
@@ -353,7 +366,11 @@ mod tests {
         }
         let run = |review: &Value, pushes: &[String]| {
             let pin = write(dir, "review.json", review);
-            check([dir.to_str().unwrap(), &wheel, &pin], REF, pushes)
+            check(
+                [dir.to_str().unwrap(), &wheel, &pin],
+                REF,
+                SuiteEvidence::Hosted(pushes),
+            )
         };
         let write_raw = |file: &str, bytes: &[u8]| {
             fs::write(dir.join(file), bytes).unwrap();
@@ -410,5 +427,40 @@ mod tests {
         assert!(matches!(run(&with_extraction, &three), Err(Read("V20"))));
         with_extraction["extraction"] = json!(url(13));
         assert_eq!(run(&with_extraction, &three).unwrap(), Pass);
+
+        // Devbox receipt path binds review["devbox_receipt_sha256"] instead of GitHub URLs.
+        let devbox_sha = "d".repeat(64);
+        let wrong_sha = "e".repeat(64);
+        let pin = write(dir, "review.json", &review);
+        assert!(matches!(
+            check(
+                [dir.to_str().unwrap(), &wheel, &pin],
+                REF,
+                SuiteEvidence::Devbox(&devbox_sha),
+            ),
+            Err(Read("V20"))
+        ));
+        let mut with_devbox = review.clone();
+        with_devbox["devbox_receipt_sha256"] = json!(wrong_sha);
+        let pin = write(dir, "review.json", &with_devbox);
+        assert!(matches!(
+            check(
+                [dir.to_str().unwrap(), &wheel, &pin],
+                REF,
+                SuiteEvidence::Devbox(&devbox_sha),
+            ),
+            Err(Read("V20"))
+        ));
+        with_devbox["devbox_receipt_sha256"] = json!(devbox_sha);
+        let pin = write(dir, "review.json", &with_devbox);
+        assert_eq!(
+            check(
+                [dir.to_str().unwrap(), &wheel, &pin],
+                REF,
+                SuiteEvidence::Devbox(&devbox_sha),
+            )
+            .unwrap(),
+            Pass
+        );
     }
 }

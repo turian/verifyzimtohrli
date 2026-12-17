@@ -33,6 +33,10 @@ name = "release"
 path = "scripts/release.rs"
 
 [[bin]]
+name = "release_verify"
+path = "scripts/release_verify.rs"
+
+[[bin]]
 name = "check_statement"
 path = "scripts/check_statement.rs"
 
