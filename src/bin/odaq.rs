@@ -728,10 +728,10 @@ mod tests {
             .unwrap();
         assert_eq!(violations.count, 1);
         assert!(violations.first.is_some());
-        violations
-            .check(&rule, "trial0/file0.wav", Some(0), f64::NAN, f64::NAN)
-            .unwrap();
-        assert_eq!(violations.count, 2);
+        assert_eq!(
+            violations.check(&rule, "trial0/file0.wav", Some(0), f64::NAN, f64::NAN),
+            Err("score budget overflow".into())
+        );
 
         // Positive tolerance allows signed zero; zero tolerance requires exact bits.
         let mut positive = Violations::default();
