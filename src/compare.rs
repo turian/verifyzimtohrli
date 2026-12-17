@@ -114,8 +114,8 @@ fn check_policy(policy: &Policy, expected: &Bundle) -> Result<(), String> {
             || budget.units.trim().is_empty()
             || !budget.absolute.is_finite()
             || !budget.relative.is_finite()
-            || budget.absolute < 0.0
-            || budget.relative < 0.0
+            || budget.absolute.is_sign_negative()
+            || budget.relative.is_sign_negative()
         {
             return Err(format!("invalid or duplicate budget for {}", budget.field));
         }

@@ -155,14 +155,18 @@ impl Violations {
         google: f64,
         torch: f64,
     ) -> Result<(), String> {
+        if !google.is_finite() || !torch.is_finite() {
+            return Err("nonfinite score operand".into());
+        }
         let limit = rule.absolute + rule.relative * google.abs();
         if !limit.is_finite() {
             return Err("score budget overflow".into());
         }
         let diff = (google - torch).abs();
-        let ok = google.is_finite()
-            && torch.is_finite()
-            && (google.to_bits() == torch.to_bits() || (limit > 0.0 && diff <= limit));
+        if !diff.is_finite() {
+            return Err("score difference overflow".into());
+        }
+        let ok = google.to_bits() == torch.to_bits() || (limit > 0.0 && diff <= limit);
         if !ok {
             self.count += 1;
             self.first.get_or_insert_with(|| json!({
@@ -715,7 +719,7 @@ mod tests {
     }
 
     #[test]
-    fn violations_check_rejects_nan_differences_and_invalid_google_rank_channels() {
+    fn violations_check_rejects_nonfinite_operands_overflows_and_invalid_google_rank_channels() {
         let rule = Budget {
             field: "channel_distance".into(),
             units: "dimensionless".into(),
@@ -723,15 +727,65 @@ mod tests {
             relative: 0.0,
         };
         let mut violations = Violations::default();
-        violations
-            .check(&rule, "trial0/file0.wav", Some(0), 0.5, f64::NAN)
-            .unwrap();
-        assert_eq!(violations.count, 1);
-        assert!(violations.first.is_some());
+        for (google, torch) in [
+            (0.5, f64::NAN),
+            (f64::NAN, 0.5),
+            (f64::NAN, f64::NAN),
+            (f64::INFINITY, 0.5),
+            (0.5, f64::NEG_INFINITY),
+        ] {
+            assert_eq!(
+                violations.check(&rule, "trial0/file0.wav", Some(0), google, torch),
+                Err("nonfinite score operand".into())
+            );
+            assert_eq!(violations.count, 0);
+            assert!(violations.first.is_none());
+        }
+
+        // Finite operands overflowing the relative budget limit fail cleanly.
+        let rel_rule = Budget {
+            field: "channel_distance".into(),
+            units: "dimensionless".into(),
+            absolute: 0.0,
+            relative: 2.0,
+        };
         assert_eq!(
-            violations.check(&rule, "trial0/file0.wav", Some(0), f64::NAN, f64::NAN),
+            violations.check(&rel_rule, "trial0/file0.wav", Some(0), f64::MAX, f64::MAX),
             Err("score budget overflow".into())
         );
+        assert_eq!(violations.count, 0);
+        assert!(violations.first.is_none());
+
+        // Bit-exact #314 witness: finite subtraction overflow must never emit null JSON.
+        let tiny_rule = Budget {
+            field: "channel_distance".into(),
+            units: "dimensionless".into(),
+            absolute: 1.13e-308,
+            relative: 0.0,
+        };
+        assert_eq!(
+            violations.check(
+                &tiny_rule,
+                "t0/e0.wav",
+                Some(0),
+                f64::from_bits(0xffefffffffffffff),
+                f64::from_bits(0x7eb0c6f7a0b5ed8d),
+            ),
+            Err("score difference overflow".into())
+        );
+        assert_eq!(violations.count, 0);
+        assert!(violations.first.is_none());
+
+        // Positive control: a finite violation records non-null JSON numbers.
+        violations
+            .check(&rule, "trial0/file0.wav", Some(0), 0.5, 0.75)
+            .unwrap();
+        assert_eq!(violations.count, 1);
+        let first = violations.first.as_ref().unwrap();
+        assert_eq!(first["google"], json!(0.5));
+        assert_eq!(first["torch"], json!(0.75));
+        assert_eq!(first["absolute_difference"], json!(0.25));
+        assert_eq!(first["limit"], json!(0.125));
 
         // Positive tolerance allows signed zero; zero tolerance requires exact bits.
         let mut positive = Violations::default();

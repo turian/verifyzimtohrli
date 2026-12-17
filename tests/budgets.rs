@@ -64,14 +64,20 @@ fn a_replacement_policy_and_registration_cannot_supply_their_own_pin() {
     run(dir, &padded_pin, Some("different policies reuse an ID"));
     write(dir, "cuda.json", &policy);
 
-    let mut wrong_build = registration.clone();
-    wrong_build["pins_sha256"] = json!(hash(b"other reference"));
-    let wrong_pin = write(dir, "registration.json", &wrong_build);
-    run(
-        dir,
-        &wrong_pin,
-        Some("wrong schema, Google profile or reference build"),
-    );
+    for (field, value) in [
+        ("schema", json!("forward-budgets-v2")),
+        ("profile", json!("google_v1")),
+        ("pins_sha256", json!(hash(b"other reference"))),
+    ] {
+        let mut wrong = registration.clone();
+        wrong[field] = value;
+        let wrong_pin = write(dir, "registration.json", &wrong);
+        run(
+            dir,
+            &wrong_pin,
+            Some("wrong schema, Google profile or reference build"),
+        );
+    }
     for device in ["cpu_vs_google", "cuda_vs_google"] {
         let mut draft = registration.clone();
         draft.as_object_mut().unwrap().remove(device);

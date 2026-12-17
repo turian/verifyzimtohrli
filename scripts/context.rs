@@ -66,19 +66,18 @@ fn sha256(data: &[u8]) -> Result<String> {
         .to_owned())
 }
 
-fn fetch(url: &str, digest: &str) -> Result<Vec<u8>> {
-    if !url.starts_with("https://")
-        || digest.len() != 64
-        || !digest.bytes().all(|b| b.is_ascii_hexdigit())
-    {
+fn valid_source_pin(url: &str, digest: &str) -> bool {
+    url.starts_with("https://")
+        && digest.len() == 64
+        && digest
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn fetch_in(url: &str, digest: &str, cache: &Path) -> Result<Vec<u8>> {
+    if !valid_source_pin(url, digest) {
         return Err("Invalid source pin".into());
     }
-    let cache = env::var_os("XDG_CACHE_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| env::home_dir().map(|p| p.join(".cache")))
-        .ok_or("Missing cache directory")?
-        .join(REPO);
     let path = cache.join(digest);
     let cached = path.try_exists()?;
     let data = if cached {
@@ -100,6 +99,19 @@ fn fetch(url: &str, digest: &str) -> Result<Vec<u8>> {
         fs::File::create_new(path)?.write_all(&data)?;
     }
     Ok(data)
+}
+
+fn fetch(url: &str, digest: &str) -> Result<Vec<u8>> {
+    if !valid_source_pin(url, digest) {
+        return Err("Invalid source pin".into());
+    }
+    let cache = env::var_os("XDG_CACHE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| env::home_dir().map(|p| p.join(".cache")))
+        .ok_or("Missing cache directory")?
+        .join(REPO);
+    fetch_in(url, digest, &cache)
 }
 
 fn pdf(data: &[u8]) -> Result<String> {
@@ -394,4 +406,43 @@ fn repo_follows_the_tree_without_a_file_list() {
     assert!(files.contains("===== future/new extension.unknown =====\nfirst"));
     assert!(files.contains("===== future/wave =====\n[binary omitted, 2 bytes]"));
     assert!(files.contains("===== future/data.bin =====\n[binary omitted, 1 bytes]"));
+}
+
+#[test]
+fn fetch_rejects_uppercase_short_long_and_non_hex_digests() {
+    let url = "https://127.0.0.1:1/unreachable";
+    let witness = "A196681577a501e38f36abd377261940a2abb882103283c705cfff1c62870d59";
+    let valid_x = "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881";
+    let upper_x = valid_x.to_uppercase();
+    let short = &valid_x[..63];
+    let long = format!("{valid_x}0");
+    let non_hex = format!("g{}", &valid_x[1..]);
+
+    for bad in [witness, upper_x.as_str(), "", short, long.as_str(), non_hex.as_str()] {
+        assert_eq!(
+            fetch(url, bad).unwrap_err().to_string(),
+            "Invalid source pin",
+            "digest={bad:?}"
+        );
+    }
+    assert_eq!(
+        fetch("http://127.0.0.1:1/unreachable", valid_x)
+            .unwrap_err()
+            .to_string(),
+        "Invalid source pin"
+    );
+
+    // Plant cached files for both the valid lowercase digest and the uppercase
+    // witness: the valid digest loads from cache, while the uppercase witness
+    // is rejected as "Invalid source pin" before any cache lookup or hashing.
+    let temp = env::temp_dir().join(format!("context-fetch-test-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&temp);
+    fs::create_dir_all(&temp).unwrap();
+    fs::write(temp.join(valid_x), b"x").unwrap();
+    fs::write(temp.join(witness), b"x").unwrap();
+    let ok = fetch_in(url, valid_x, &temp).unwrap();
+    let rejected = fetch_in(url, witness, &temp).unwrap_err().to_string();
+    fs::remove_dir_all(&temp).unwrap();
+    assert_eq!(ok, b"x");
+    assert_eq!(rejected, "Invalid source pin");
 }
