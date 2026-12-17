@@ -29,6 +29,11 @@ fn empty_axes_and_one_silent_frame() {
 #[test]
 fn guards_borders_and_terminal_rule() {
     assert!(from_costs(usize::MAX, 3, &[]).is_err());
+    assert!(from_costs(1, 4096, &[]).is_ok());
+    assert_eq!(
+        from_costs(1, 4097, &[]).unwrap_err(),
+        "probe exceeds 4096 cells"
+    );
     for cost in [-1.0, f64::INFINITY, f64::NAN, f64::MAX] {
         assert!(from_costs(2, 2, &[cost]).is_err());
     }
@@ -45,7 +50,9 @@ fn guards_borders_and_terminal_rule() {
     assert_eq!(trace.prefix[1], [f64::MAX, 0.0, 1.0]);
     assert_eq!(trace.path, [(0, 0), (1, 1)]);
     assert!(!valid_path(1, 2, &[(0, 0), (0, 1)])); // forced trailing edge
+    assert!(!valid_path(2, 1, &[(0, 0), (1, 0)]));
     assert!(!valid_path(2, 3, &[(0, 0), (1, 1), (1, 2)]));
+    assert!(!valid_path(3, 2, &[(0, 0), (1, 1), (2, 1)]));
     assert!(!valid_path(3, 3, &[(0, 0), (1, 1), (1, 1), (1, 2)]));
     assert!(!valid_path(3, 3, &[(0, 0), (2, 1)]));
     assert!(!valid_path(3, 3, &[(0, 0), (1, 1)]));

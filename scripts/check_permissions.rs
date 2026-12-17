@@ -608,3 +608,164 @@ fn main() -> ExitCode {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extra_fields_validate_multiple_entries_timestamps_and_unix_ids() {
+        let ut_cd_mtime = [0x55, 0x54, 5, 0, 0x01, 1, 2, 3, 4];
+        let ut_cd_atime_only = [0x55, 0x54, 1, 0, 0x02];
+        let ut_cd_both_flags = [0x55, 0x54, 5, 0, 0x03, 1, 2, 3, 4];
+        let ut_local_both = [0x55, 0x54, 9, 0, 0x03, 1, 2, 3, 4, 5, 6, 7, 8];
+        let ux_min = [0x75, 0x78, 5, 0, 1, 1, 0x2a, 1, 0x2b];
+        let ux_max = [
+            0x75, 0x78, 19, 0, 1, 8, 1, 2, 3, 4, 5, 6, 7, 8, 8, 8, 7, 6, 5, 4, 3, 2, 1,
+        ];
+        let ux_cd_empty = [0x75, 0x78, 0, 0];
+        let zip64 = [0x01, 0x00, 8, 0, 1, 0, 0, 0, 0, 0, 0, 0];
+
+        // Multiple extra fields in sequence must all parse cleanly.
+        let mut multi_local = Vec::new();
+        multi_local.extend_from_slice(&ut_local_both);
+        multi_local.extend_from_slice(&ux_min);
+        assert_eq!(check_extra_fields(&multi_local, false), Ok(None));
+
+        let mut multi_cd = Vec::new();
+        multi_cd.extend_from_slice(&ut_cd_mtime);
+        multi_cd.extend_from_slice(&ux_cd_empty);
+        multi_cd.extend_from_slice(&zip64);
+        assert_eq!(check_extra_fields(&multi_cd, true), Ok(Some(&zip64[4..])));
+
+        // Central 0x5455 only carries mtime (bit 0), never atime/ctime.
+        assert_eq!(check_extra_fields(&ut_cd_atime_only, true), Ok(None));
+        assert_eq!(check_extra_fields(&ut_cd_both_flags, true), Ok(None));
+        assert!(check_extra_fields(&[0x55, 0x54, 5, 0, 0x02, 1, 2, 3, 4], true).is_err());
+        assert!(check_extra_fields(&[0x55, 0x54, 1, 0, 0x08], true).is_err());
+        assert!(check_extra_fields(&[0x55, 0x54, 0, 0], true).is_err());
+        // Truncated extra field length exceeding slice.
+        assert!(check_extra_fields(&[0x55, 0x54, 5, 0, 0x01, 1, 2], true).is_err());
+
+        // 0x7875 boundary and malformed variants.
+        assert_eq!(check_extra_fields(&ux_max, false), Ok(None));
+        assert!(check_extra_fields(&ux_cd_empty, false).is_err());
+        assert!(check_extra_fields(&[0x75, 0x78, 2, 0, 1, 0], false).is_err());
+        assert!(check_extra_fields(&[0x75, 0x78, 5, 0, 2, 1, 0, 1, 0], false).is_err());
+        assert!(check_extra_fields(&[0x75, 0x78, 4, 0, 1, 0, 1, 0], false).is_err());
+        assert!(check_extra_fields(&[0x75, 0x78, 4, 0, 1, 1, 0, 0], false).is_err());
+        assert!(
+            check_extra_fields(&[0x75, 0x78, 13, 0, 1, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0], false)
+                .is_err()
+        );
+        assert!(
+            check_extra_fields(&[0x75, 0x78, 13, 0, 1, 1, 0, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0], false)
+                .is_err()
+        );
+        let mut dup_ux = Vec::new();
+        dup_ux.extend_from_slice(&ux_min);
+        dup_ux.extend_from_slice(&ux_min);
+        assert!(check_extra_fields(&dup_ux, false).is_err());
+        let mut dup_z64 = Vec::new();
+        dup_z64.extend_from_slice(&zip64);
+        dup_z64.extend_from_slice(&zip64);
+        assert!(check_extra_fields(&dup_z64, true).is_err());
+    }
+
+    #[test]
+    fn zip64_central_and_local_header_parsers_check_every_sentinel() {
+        assert_eq!(central_header_values(10, 20, 30, 0, None), Ok((10, 20, 30, 0)));
+        assert_eq!(
+            central_header_values(10, 20, u32::MAX, 0, Some(&1234_u64.to_le_bytes())),
+            Ok((10, 20, 1234, 0))
+        );
+        assert_eq!(
+            central_header_values(10, 20, 30, u16::MAX, Some(&7_u32.to_le_bytes())),
+            Ok((10, 20, 30, 7))
+        );
+        let mut offset_and_disk = Vec::new();
+        offset_and_disk.extend_from_slice(&5678_u64.to_le_bytes());
+        offset_and_disk.extend_from_slice(&3_u32.to_le_bytes());
+        assert_eq!(
+            central_header_values(10, 20, u32::MAX, u16::MAX, Some(&offset_and_disk)),
+            Ok((10, 20, 5678, 3))
+        );
+        let mut all_four = Vec::new();
+        all_four.extend_from_slice(&111_u64.to_le_bytes());
+        all_four.extend_from_slice(&222_u64.to_le_bytes());
+        all_four.extend_from_slice(&333_u64.to_le_bytes());
+        all_four.extend_from_slice(&4_u32.to_le_bytes());
+        assert_eq!(
+            central_header_values(u32::MAX, u32::MAX, u32::MAX, u16::MAX, Some(&all_four)),
+            Ok((111, 222, 333, 4))
+        );
+        assert!(central_header_values(10, 20, u32::MAX, 0, None).is_err());
+        assert!(central_header_values(10, 20, u32::MAX, 0, Some(&[0; 4])).is_err());
+
+        // Local header sizes reject asymmetric 0xFFFFFFFF sentinels in either position.
+        let mut local_z64 = Vec::new();
+        local_z64.extend_from_slice(&100_u64.to_le_bytes());
+        local_z64.extend_from_slice(&50_u64.to_le_bytes());
+        assert_eq!(local_header_sizes(10, 20, None), Ok((10, 20)));
+        assert_eq!(
+            local_header_sizes(u32::MAX, u32::MAX, Some(&local_z64)),
+            Ok((100, 50))
+        );
+        assert!(local_header_sizes(10, 20, Some(&local_z64)).is_err());
+        assert!(local_header_sizes(u32::MAX, 20, None).is_err());
+        assert!(local_header_sizes(10, u32::MAX, None).is_err());
+        assert!(local_header_sizes(u32::MAX, 20, Some(&local_z64)).is_err());
+        assert!(local_header_sizes(10, u32::MAX, Some(&local_z64)).is_err());
+        assert!(local_header_sizes(u32::MAX, u32::MAX, None).is_err());
+        assert!(local_header_sizes(u32::MAX, u32::MAX, Some(&[0; 8])).is_err());
+    }
+
+    #[test]
+    fn end_records_check_eocd32_signature_length_and_zip64_entry_counts() {
+        let mut eocd32 = Vec::with_capacity(22);
+        eocd32.extend_from_slice(b"PK\x05\x06");
+        eocd32.extend_from_slice(&0_u16.to_le_bytes());
+        eocd32.extend_from_slice(&0_u16.to_le_bytes());
+        eocd32.extend_from_slice(&3_u16.to_le_bytes());
+        eocd32.extend_from_slice(&3_u16.to_le_bytes());
+        eocd32.extend_from_slice(&100_u32.to_le_bytes());
+        eocd32.extend_from_slice(&200_u32.to_le_bytes());
+        eocd32.extend_from_slice(&0_u16.to_le_bytes());
+        assert!(check_end_records(&eocd32, 300, 200, 100, 3));
+
+        let mut bad_sig = eocd32.clone();
+        bad_sig[3] = 0x05;
+        assert!(!check_end_records(&bad_sig, 300, 200, 100, 3));
+        let mut bad_len = eocd32.clone();
+        bad_len.push(0);
+        assert!(!check_end_records(&bad_len, 300, 200, 100, 3));
+
+        // ZIP64 tail (56-byte EOCD64 + 20-byte locator + 22-byte EOCD32 = 98 bytes).
+        let mut z64 = Vec::with_capacity(98);
+        z64.extend_from_slice(b"PK\x06\x06");
+        z64.extend_from_slice(&44_u64.to_le_bytes());
+        z64.extend_from_slice(&45_u16.to_le_bytes());
+        z64.extend_from_slice(&45_u16.to_le_bytes());
+        z64.extend_from_slice(&0_u32.to_le_bytes());
+        z64.extend_from_slice(&0_u32.to_le_bytes());
+        z64.extend_from_slice(&3_u64.to_le_bytes());
+        z64.extend_from_slice(&3_u64.to_le_bytes());
+        z64.extend_from_slice(&100_u64.to_le_bytes());
+        z64.extend_from_slice(&200_u64.to_le_bytes());
+        z64.extend_from_slice(b"PK\x06\x07");
+        z64.extend_from_slice(&0_u32.to_le_bytes());
+        z64.extend_from_slice(&300_u64.to_le_bytes());
+        z64.extend_from_slice(&1_u32.to_le_bytes());
+        z64.extend_from_slice(&eocd32);
+        assert!(check_end_records(&z64, 300, 200, 100, 3));
+
+        // Independent sentinel / mismatch on EOCD32 total entries (offset 86).
+        let mut sentinel_total = z64.clone();
+        sentinel_total[86..88].copy_from_slice(&u16::MAX.to_le_bytes());
+        assert!(check_end_records(&sentinel_total, 300, 200, 100, 3));
+        let mut bad_total = z64.clone();
+        bad_total[84..86].copy_from_slice(&u16::MAX.to_le_bytes());
+        bad_total[86..88].copy_from_slice(&4_u16.to_le_bytes());
+        assert!(!check_end_records(&bad_total, 300, 200, 100, 3));
+    }
+}

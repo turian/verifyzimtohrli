@@ -614,6 +614,41 @@ fn installed_check_reads_regular_python_files_without_importing_them() {
 }
 
 #[test]
+fn cli_check_energy_accepts_valid_summary_and_blocks_invalid() {
+    let scratch = Scratch::new();
+    let path = scratch.0.join("energy.log");
+    let valid = json!({
+        "frames": 1280,
+        "frames_different": 0,
+        "frames_max_abs": 0.0,
+        "carry": 640,
+        "carry_different": 0,
+        "carry_max_abs": 0.0,
+    });
+    fs::write(&path, format!("private line\nCPU_FRAME_ENERGY {valid}\n")).unwrap();
+    let ok = Command::new(env!("CARGO_BIN_EXE_controls"))
+        .arg("check-energy")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(ok.status.success());
+    let report: Value = serde_json::from_slice(&ok.stdout).unwrap();
+    assert_eq!(report["status"], "MEASURED");
+    assert_eq!(report["energy"], valid);
+    assert!(!String::from_utf8_lossy(&ok.stdout).contains("private"));
+
+    fs::write(&path, "no energy record\n").unwrap();
+    let bad = Command::new(env!("CARGO_BIN_EXE_controls"))
+        .arg("check-energy")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(2));
+    assert!(bad.stdout.is_empty());
+    assert_eq!(bad.stderr, b"BLOCKED missing energy observation\n");
+}
+
+#[test]
 #[ignore = "requires the pinned CPU installation"]
 fn challenge_installed_import_and_restore() {
     let source = std::env::var_os("ZIMT_CONTROL_MODULES").unwrap();

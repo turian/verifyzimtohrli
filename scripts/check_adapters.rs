@@ -550,6 +550,29 @@ mod tests {
         assert!(!root.join("torch.pending").exists());
         fs::remove_file(&canary)?;
         assert!(!readable(&mut Command::new("env"), &canary)?);
+        // Exit 1 with empty stderr must be treated as an invalid probe, not denied read.
+        assert!(readable(Command::new("sh").args(["-c", "exit 1", "--"]), &canary).is_err());
+
+        // Exact 1 MiB output file passes freeze; 1 MiB + 1 byte is rejected.
+        let ok_dir = support::Scratch::new();
+        let ok_out = ok_dir.0.join("out");
+        fs::create_dir(&ok_out)?;
+        for name in ["torch.pending", "torch.pending.calls.json", "torch.pending.installed.json"] {
+            let size = if name == "torch.pending" { 1_048_576 } else { 16 };
+            fs::write(ok_out.join(name), vec![b'x'; size])?;
+        }
+        freeze(&ok_dir.0, &ok_out)?;
+        assert_eq!(fs::metadata(ok_dir.0.join("torch.pending"))?.len(), 1_048_576);
+
+        let big_dir = support::Scratch::new();
+        let big_out = big_dir.0.join("out");
+        fs::create_dir(&big_out)?;
+        for name in ["torch.pending", "torch.pending.calls.json", "torch.pending.installed.json"] {
+            let size = if name == "torch.pending" { 1_048_577 } else { 16 };
+            fs::write(big_out.join(name), vec![b'x'; size])?;
+        }
+        assert!(freeze(&big_dir.0, &big_out).is_err());
+        assert!(!big_dir.0.join("torch.pending").exists());
         Ok(())
     }
 

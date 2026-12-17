@@ -142,7 +142,10 @@ fn empty_marker(root: &Path, name: &'static str) -> Result<(), String> {
     let info = path
         .symlink_metadata()
         .map_err(|_| format!("{name}: missing or inaccessible file"))?;
-    if !info.is_file() || info.len() != 0 {
+    if !info.is_file() {
+        return Err(format!("{name}: expected a regular empty file"));
+    }
+    if info.len() != 0 {
         return Err(format!("{name}: expected a regular empty file"));
     }
     let bytes = fs::read(path).map_err(|_| format!("{name}: cannot read file"))?;

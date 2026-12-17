@@ -901,7 +901,7 @@ fn wheel_extra_fields_zip64_and_end_records() {
     run(&trailing_zip64, Some("invalid ZIP archive"));
 
     // EOCD32 0xFFFFFFFF size sentinel without any ZIP64 end record.
-    let mut fake_sentinel = base;
+    let mut fake_sentinel = base.clone();
     let eocd32 = fake_sentinel.len() - 22;
     fake_sentinel[eocd32 + 12..eocd32 + 16].copy_from_slice(&u32::MAX.to_le_bytes());
     ZipArchive::new(Cursor::new(&fake_sentinel))
@@ -909,6 +909,70 @@ fn wheel_extra_fields_zip64_and_end_records() {
         .validate_header_consistency()
         .unwrap();
     run(&fake_sentinel, Some("invalid ZIP archive"));
+
+    // Forbidden encryption and data-descriptor flags (both headers and local-only / central-only).
+    let local_pos = find_zip_header(&base, b"PK\x03\x04", 30, target.as_bytes());
+    let cd_pos = find_zip_header(&base, b"PK\x01\x02", 46, target.as_bytes());
+    for bit in [0x0001_u16, 0x0008, 0x0040, 0x2000] {
+        let mut both = base.clone();
+        let lf = u16::from_le_bytes(both[local_pos + 6..local_pos + 8].try_into().unwrap()) | bit;
+        let cf = u16::from_le_bytes(both[cd_pos + 8..cd_pos + 10].try_into().unwrap()) | bit;
+        both[local_pos + 6..local_pos + 8].copy_from_slice(&lf.to_le_bytes());
+        both[cd_pos + 8..cd_pos + 10].copy_from_slice(&cf.to_le_bytes());
+        run(&both, Some("invalid ZIP archive"));
+    }
+    let mut local_only_flag = base.clone();
+    let lf =
+        u16::from_le_bytes(local_only_flag[local_pos + 6..local_pos + 8].try_into().unwrap())
+            | 0x0040;
+    local_only_flag[local_pos + 6..local_pos + 8].copy_from_slice(&lf.to_le_bytes());
+    run(&local_only_flag, Some("invalid ZIP archive"));
+
+    let mut cd_only_flag = base.clone();
+    let cf =
+        u16::from_le_bytes(cd_only_flag[cd_pos + 8..cd_pos + 10].try_into().unwrap()) | 0x0040;
+    cd_only_flag[cd_pos + 8..cd_pos + 10].copy_from_slice(&cf.to_le_bytes());
+    run(&cd_only_flag, Some("invalid ZIP archive"));
+
+    // Unsupported compression method matching in both local and central headers.
+    let mut bad_method = base.clone();
+    bad_method[local_pos + 8..local_pos + 10].copy_from_slice(&99_u16.to_le_bytes());
+    bad_method[cd_pos + 10..cd_pos + 12].copy_from_slice(&99_u16.to_le_bytes());
+    run(&bad_method, Some("invalid ZIP member"));
+
+    // Single-field 32-bit ZIP64 sentinel mismatches (only cd_comp32 or only cd_uncomp32 is MAX).
+    for (field_off, val) in [(20usize, comp), (24usize, uncomp)] {
+        let mut single_sentinel = base.clone();
+        let pos = find_zip_header(&single_sentinel, b"PK\x01\x02", 46, target.as_bytes());
+        single_sentinel[pos + field_off..pos + field_off + 4]
+            .copy_from_slice(&u32::MAX.to_le_bytes());
+        let mut z64_8 = Vec::with_capacity(12);
+        z64_8.extend_from_slice(&0x0001_u16.to_le_bytes());
+        z64_8.extend_from_slice(&8_u16.to_le_bytes());
+        z64_8.extend_from_slice(&u64::from(val).to_le_bytes());
+        append_cd_extra(&mut single_sentinel, pos, target.len(), &z64_8);
+        ZipArchive::new(Cursor::new(&single_sentinel))
+            .unwrap()
+            .validate_header_consistency()
+            .unwrap();
+        run(&single_sentinel, Some("invalid ZIP member"));
+    }
+
+    // Mutate only the 64-bit uncompressed or compressed size in a local ZIP64 extra field.
+    for z64_field_off in [4usize, 12] {
+        let mut bad_local_z64 = large.clone();
+        let pos = find_zip_header(&bad_local_z64, b"PK\x03\x04", 30, target.as_bytes());
+        let extra_start = pos + 30 + target.len();
+        assert_eq!(&bad_local_z64[extra_start..extra_start + 2], &0x0001_u16.to_le_bytes());
+        let orig = u64::from_le_bytes(
+            bad_local_z64[extra_start + z64_field_off..extra_start + z64_field_off + 8]
+                .try_into()
+                .unwrap(),
+        );
+        bad_local_z64[extra_start + z64_field_off..extra_start + z64_field_off + 8]
+            .copy_from_slice(&(orig + 1).to_le_bytes());
+        run(&bad_local_z64, Some("invalid ZIP member"));
+    }
 }
 
 #[test]
