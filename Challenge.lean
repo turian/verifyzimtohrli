@@ -566,4 +566,310 @@ theorem forward_walk_incomplete_and_suboptimal (diagWeight axialWeight : Nat)
   ⟨forward_walk_incomplete_endpoint diagWeight axialWeight hpos hle,
    forward_walk_strictly_suboptimal diagWeight axialWeight hpos hle hhalf⟩
 
+-- JASA Express Letters 6(10), 105205 (Oct 2026) Claims 4–8 and the binary32
+-- unit-interval boundary contract (turian/verifyzimtohrli#367, #366).
+
+-- Claim 4: Gammatone bandwidth decay monotonicity and Glasberg–Moore ERB ordering.
+def erbArg (fHz : Nat) : Nat := 437 * fHz + 100000
+def erbScaled (fHz : Nat) : Nat := 247 * erbArg fHz
+
+theorem gammatone_decay_strict_bounds_and_monotone (p q n m : Nat)
+    (hp : 0 < p) (hpq : p < q) (hn : 0 < n) (hnm : n < m) :
+    0 < p ^ n ∧ p ^ n < q ^ n ∧ p ^ m * q ^ n < p ^ n * q ^ m := by
+  have pow_pos : ∀ k, 0 < p ^ k := by
+    intro k
+    induction k with
+    | zero => decide
+    | succ k ih =>
+      rw [Nat.pow_succ]
+      exact Nat.mul_pos ih hp
+  have pow_lt : ∀ k, 0 < k → p ^ k < q ^ k := by
+    intro k hk
+    induction k with
+    | zero => omega
+    | succ k ih =>
+      cases k with
+      | zero => simpa only [Nat.pow_one] using hpq
+      | succ k' =>
+        have hk' : p ^ (k' + 1) < q ^ (k' + 1) := ih (Nat.succ_pos k')
+        rw [Nat.pow_succ, Nat.pow_succ]
+        have h1 : p ^ (k' + 1) * p < q ^ (k' + 1) * p :=
+          Nat.mul_lt_mul_of_pos_right hk' hp
+        have h2 : q ^ (k' + 1) * p < q ^ (k' + 1) * q :=
+          Nat.mul_lt_mul_of_pos_left hpq (Nat.lt_trans (pow_pos (k' + 1)) hk')
+        exact Nat.lt_trans h1 h2
+  have hpn_pos : 0 < p ^ n := pow_pos n
+  have hpn_lt : p ^ n < q ^ n := pow_lt n hn
+  have hqn_pos : 0 < q ^ n := Nat.lt_trans hpn_pos hpn_lt
+  have hsplit : m = n + (m - n) := by omega
+  have hd : 0 < m - n := by omega
+  refine ⟨hpn_pos, hpn_lt, ?_⟩
+  rw [hsplit, Nat.pow_add, Nat.pow_add]
+  have hlhs : p ^ n * p ^ (m - n) * q ^ n = (p ^ n * q ^ n) * p ^ (m - n) := by
+    rw [Nat.mul_assoc, Nat.mul_comm (p ^ (m - n)) (q ^ n), ← Nat.mul_assoc]
+  have hrhs : p ^ n * (q ^ n * q ^ (m - n)) = (p ^ n * q ^ n) * q ^ (m - n) := by
+    rw [Nat.mul_assoc]
+  rw [hlhs, hrhs]
+  exact Nat.mul_lt_mul_of_pos_left (pow_lt (m - n) hd) (Nat.mul_pos hpn_pos hqn_pos)
+
+theorem glasberg_moore_erb_strict_order (f1 f2 : Nat) (h : f1 < f2) :
+    0 < erbArg f1 ∧ erbArg f1 < erbArg f2 ∧
+    0 < erbScaled f1 ∧ erbScaled f1 < erbScaled f2 := by
+  unfold erbScaled erbArg
+  omega
+
+-- Claim 5: 82% linear gap contraction preserves peak order with exact 0.18 gap,
+-- while overcorrected log-power scaling (cora + corb > scale, as in pinned bca3c9cd)
+-- strictly reverses unequal positive peaks.
+def linearContractA (a b wA : Int) : Int := 100 * a + wA * (b - a)
+def linearContractB (a b wB : Int) : Int := 100 * b - wB * (b - a)
+def logScaleA (u v scale corB : Int) : Int := scale * u + corB * (v - u)
+def logScaleB (u v scale corA : Int) : Int := scale * v - corA * (v - u)
+
+theorem level_norm_contraction_vs_reversal (a b wA wB u v scale corA corB : Int)
+    (hw : wA + wB = 82) (hab : a < b)
+    (huv : u < v) (hover : scale < corA + corB) :
+    linearContractB a b wB - linearContractA a b wA = 18 * (b - a) ∧
+    linearContractA a b wA < linearContractB a b wB ∧
+    logScaleB u v scale corA - logScaleA u v scale corB = (scale - (corA + corB)) * (v - u) ∧
+    logScaleB u v scale corA < logScaleA u v scale corB := by
+  have hlin : linearContractB a b wB - linearContractA a b wA = (100 - (wA + wB)) * (b - a) := by
+    unfold linearContractA linearContractB
+    simp only [Int.sub_mul, Int.add_mul, Int.mul_sub, Int.mul_add]
+    omega
+  rw [hw] at hlin
+  have hlin18 : linearContractB a b wB - linearContractA a b wA = 18 * (b - a) := by
+    simpa only [show (100 : Int) - 82 = 18 by decide] using hlin
+  have hlog : logScaleB u v scale corA - logScaleA u v scale corB =
+      (scale - (corA + corB)) * (v - u) := by
+    unfold logScaleA logScaleB
+    simp only [Int.sub_mul, Int.add_mul, Int.mul_sub, Int.mul_add]
+    omega
+  have hpos : (0 : Int) < ((corA + corB) - scale) * (v - u) :=
+    Int.mul_pos (by omega) (by omega)
+  have hneg : ((corA + corB) - scale) * (v - u) = -((scale - (corA + corB)) * (v - u)) := by
+    simp only [Int.sub_mul, Int.add_mul, Int.mul_sub, Int.mul_add]
+    omega
+  refine ⟨hlin18, by omega, hlog, by omega⟩
+
+-- Claim 6: Sub-linear DTW local cost concavity, L_p quasinorm triangle violation,
+-- p vs 2p distinctness, and four-way norm separation on delta = [2, 2].
+theorem dtw_lp_quasinorm_and_exponent_separation (u v m r num den : Nat)
+    (hu : 0 < u) (hv : 0 < v) (hm : 2 ≤ m)
+    (hr : 2 ≤ r) (hnum : 0 < num) (h2p : 2 * num < den) :
+    u ^ m + v ^ m < (u + v) ^ m ∧
+    2 ^ num < 2 ^ den ∧
+    r ^ num < r ^ (2 * num) ∧
+    2 ^ (3 * num) < 2 ^ (6 * num) ∧
+    2 ^ (6 * num) < 2 ^ (2 * (den + num)) ∧
+    2 ^ ((den + num) * num) < 2 ^ ((num + den) * den) := by
+  have pow_exp_lt : ∀ base a b, 2 ≤ base → a < b → base ^ a < base ^ b := by
+    intro base a b hbase hab
+    have hsplit : b = a + (b - a) := by omega
+    have ha_pos : 0 < base ^ a := Nat.pow_pos (by omega)
+    have hgt1 : 1 < base ^ (b - a) := by
+      cases hdiff : b - a with
+      | zero => omega
+      | succ k =>
+        rw [Nat.pow_succ]
+        have hk_pos : 0 < base ^ k := Nat.pow_pos (by omega)
+        have h1 : 1 * base ≤ base ^ k * base := Nat.mul_le_mul_right base hk_pos
+        omega
+    rw [hsplit, Nat.pow_add]
+    have hlt : base ^ a * 1 < base ^ a * base ^ (b - a) :=
+      Nat.mul_lt_mul_of_pos_left hgt1 ha_pos
+    simpa only [Nat.mul_one] using hlt
+  have hsub : u ^ m + v ^ m < (u + v) ^ m := by
+    induction m with
+    | zero => omega
+    | succ k ih =>
+      cases k with
+      | zero => omega
+      | succ k' =>
+        cases k' with
+        | zero =>
+          have huv_pos : 0 < u * v := Nat.mul_pos hu hv
+          simp only [Nat.pow_succ, Nat.pow_zero, Nat.one_mul, Nat.add_mul, Nat.mul_add]
+          omega
+        | succ k'' =>
+          have ih' : u ^ (k'' + 2) + v ^ (k'' + 2) < (u + v) ^ (k'' + 2) := ih (by omega)
+          have hstep : (u ^ (k'' + 2) + v ^ (k'' + 2)) * (u + v) < (u + v) ^ (k'' + 2) * (u + v) :=
+            Nat.mul_lt_mul_of_pos_right ih' (by omega)
+          have h1 : 0 < u ^ (k'' + 2) * v := Nat.mul_pos (Nat.pow_pos hu) hv
+          have h2 : 0 < v ^ (k'' + 2) * u := Nat.mul_pos (Nat.pow_pos hv) hu
+          rw [Nat.pow_succ u, Nat.pow_succ v, Nat.pow_succ (u + v)]
+          have hexp : (u ^ (k'' + 2) + v ^ (k'' + 2)) * (u + v) =
+              u ^ (k'' + 2) * u + u ^ (k'' + 2) * v + (v ^ (k'' + 2) * u + v ^ (k'' + 2) * v) := by
+            simp only [Nat.add_mul, Nat.mul_add]
+          omega
+  have hquasi_exp : (den + num) * num < (num + den) * den := by
+    rw [Nat.add_comm den num]
+    exact Nat.mul_lt_mul_of_pos_left (by omega) (by omega)
+  exact ⟨hsub,
+    pow_exp_lt 2 num den (by decide) (by omega),
+    pow_exp_lt r num (2 * num) hr (by omega),
+    pow_exp_lt 2 (3 * num) (6 * num) (by decide) (by omega),
+    pow_exp_lt 2 (6 * num) (2 * (den + num)) (by decide) (by omega),
+    pow_exp_lt 2 ((den + num) * num) ((num + den) * den) (by decide) hquasi_exp⟩
+
+-- Claim 7: On a uniform positive n×n grid with diagonal discount 0 < mu < w,
+-- the purely diagonal path is the unique minimizer with strict gap >= (2*w - mu)*c.
+def uniformGridCost (n kDiag mu w c : Nat) : Nat :=
+  (kDiag * mu + 2 * (n - kDiag) * w) * c
+
+theorem dtw_diagonal_discount_unique_minimizer (n kDiag mu w c : Nat)
+    (hmu : 0 < mu) (hmuw : mu < w) (hc : 0 < c) (hk : kDiag < n) :
+    0 < uniformGridCost n n mu w c ∧
+    uniformGridCost n kDiag mu w c =
+      uniformGridCost n n mu w c + (n - kDiag) * (2 * w - mu) * c ∧
+    uniformGridCost n n mu w c + (2 * w - mu) * c ≤ uniformGridCost n kDiag mu w c ∧
+    uniformGridCost n n mu w c < uniformGridCost n kDiag mu w c := by
+  have hdiag : uniformGridCost n n mu w c = n * mu * c := by
+    unfold uniformGridCost
+    simp only [Nat.sub_self, Nat.mul_zero, Nat.zero_mul, Nat.add_zero]
+  have hdiag_pos : 0 < uniformGridCost n n mu w c := by
+    rw [hdiag]
+    exact Nat.mul_pos (Nat.mul_pos (by omega) hmu) hc
+  have hcoeff : kDiag * mu + 2 * (n - kDiag) * w = n * mu + (n - kDiag) * (2 * w - mu) := by
+    have hsplit : n = kDiag + (n - kDiag) := by omega
+    have h2w : 2 * w = mu + (2 * w - mu) := by omega
+    conv => rhs; arg 1; rw [hsplit, Nat.add_mul]
+    have hcomm : 2 * (n - kDiag) * w = (n - kDiag) * (2 * w) := by
+      rw [Nat.mul_comm 2 (n - kDiag), Nat.mul_assoc]
+    rw [hcomm, h2w, Nat.mul_add, ← Nat.add_assoc]
+    omega
+  have heq : uniformGridCost n kDiag mu w c =
+      uniformGridCost n n mu w c + (n - kDiag) * (2 * w - mu) * c := by
+    unfold uniformGridCost
+    rw [hdiag, hcoeff, Nat.add_mul]
+  have hgap_le : (2 * w - mu) * c ≤ (n - kDiag) * (2 * w - mu) * c := by
+    have hd1 : 1 ≤ n - kDiag := by omega
+    have h1 : 1 * (2 * w - mu) ≤ (n - kDiag) * (2 * w - mu) :=
+      Nat.mul_le_mul_right (2 * w - mu) hd1
+    simpa only [Nat.one_mul] using Nat.mul_le_mul_right c h1
+  have hgap_pos : 0 < (2 * w - mu) * c := Nat.mul_pos (by omega) hc
+  refine ⟨hdiag_pos, heq, by omega, by omega⟩
+
+-- Claim 8: Modified NSIM structural clamp positivity, flatness below C_8,
+-- strict monotonicity above C_8, and left/right slope kink at C_8.
+def clampedStruct (s c8 : Int) : Int := if s ≤ c8 then c8 else s
+
+theorem nsim_structural_clamp_kink (s s1 s2 c8 h : Int)
+    (hc8 : 0 < c8) (hs1 : s1 ≤ c8) (hs2 : s2 ≤ c8) (hh : 0 < h) :
+    0 < clampedStruct s c8 ∧
+    clampedStruct s1 c8 = clampedStruct s2 c8 ∧
+    clampedStruct c8 c8 < clampedStruct (c8 + h) c8 ∧
+    clampedStruct c8 c8 - clampedStruct (c8 - h) c8 = 0 ∧
+    clampedStruct (c8 + h) c8 - clampedStruct c8 c8 = h ∧
+    clampedStruct c8 c8 - clampedStruct (c8 - h) c8 ≠
+      clampedStruct (c8 + h) c8 - clampedStruct c8 c8 := by
+  have hpos : 0 < clampedStruct s c8 := by
+    unfold clampedStruct
+    by_cases hs : s ≤ c8
+    · rw [if_pos hs]; omega
+    · rw [if_neg hs]; omega
+  have h1 : clampedStruct s1 c8 = c8 := if_pos hs1
+  have h2 : clampedStruct s2 c8 = c8 := if_pos hs2
+  have hc : clampedStruct c8 c8 = c8 := if_pos (Int.le_refl c8)
+  have hminus : clampedStruct (c8 - h) c8 = c8 := if_pos (by omega)
+  have hplus : clampedStruct (c8 + h) c8 = c8 + h := if_neg (by omega)
+  refine ⟨hpos, by rw [h1, h2], by rw [hc, hplus]; omega,
+    by rw [hc, hminus]; omega, by rw [hc, hplus]; omega,
+    by rw [hc, hminus, hplus]; omega⟩
+
+-- Issue #366: Exact IEEE-754 binary32 unit-interval [-1, 1] bit-pattern contract.
+def f32SignBit : Nat := 2147483648
+def f32OneBits : Nat := 1065353216
+def f32InfBits : Nat := 2139095040
+
+def inUnitIntervalF32Bits (bits : Nat) : Prop :=
+  bits < 2 * f32SignBit ∧ bits % f32SignBit ≤ f32OneBits
+
+theorem unit_interval_f32_boundary_contract (bits : Nat) (hbound : bits < 2 * f32SignBit) :
+    (inUnitIntervalF32Bits 0 ∧
+     inUnitIntervalF32Bits f32SignBit ∧
+     inUnitIntervalF32Bits 1 ∧
+     inUnitIntervalF32Bits (f32SignBit + 1) ∧
+     inUnitIntervalF32Bits (f32OneBits - 1) ∧
+     inUnitIntervalF32Bits (f32SignBit + f32OneBits - 1) ∧
+     inUnitIntervalF32Bits f32OneBits ∧
+     inUnitIntervalF32Bits (f32SignBit + f32OneBits)) ∧
+    (¬ inUnitIntervalF32Bits (f32OneBits + 1) ∧
+     ¬ inUnitIntervalF32Bits (f32SignBit + f32OneBits + 1) ∧
+     ¬ inUnitIntervalF32Bits f32InfBits ∧
+     ¬ inUnitIntervalF32Bits (f32SignBit + f32InfBits) ∧
+     ¬ inUnitIntervalF32Bits (f32InfBits + 4194304) ∧
+     ¬ inUnitIntervalF32Bits (f32InfBits + 1)) ∧
+    (bits % f32SignBit ≤ f32OneBits ↔ inUnitIntervalF32Bits bits) ∧
+    (f32InfBits ≤ bits % f32SignBit → ¬ inUnitIntervalF32Bits bits) := by
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · unfold inUnitIntervalF32Bits f32SignBit f32OneBits
+    decide
+  · unfold inUnitIntervalF32Bits f32SignBit f32OneBits f32InfBits
+    decide
+  · constructor
+    · intro hle
+      exact ⟨hbound, hle⟩
+    · intro hunit
+      exact hunit.2
+  · intro hinf hunit
+    unfold inUnitIntervalF32Bits f32SignBit f32OneBits f32InfBits at hinf hunit
+    omega
+
+theorem jasa_and_unit_interval_claims (p q n m f1 f2 u v expM r num den gridN kDiag mu w c bits : Nat)
+    (a b wA wB lu lv scale corA corB s s1 s2 c8 h : Int)
+    (hp : 0 < p) (hpq : p < q) (hn : 0 < n) (hnm : n < m)
+    (hf : f1 < f2)
+    (hw : wA + wB = 82) (hab : a < b) (huv : lu < lv) (hover : scale < corA + corB)
+    (hu : 0 < u) (hv : 0 < v) (hm : 2 ≤ expM) (hr : 2 ≤ r) (hnum : 0 < num) (h2p : 2 * num < den)
+    (hmu : 0 < mu) (hmuw : mu < w) (hc : 0 < c) (hk : kDiag < gridN)
+    (hc8 : 0 < c8) (hs1 : s1 ≤ c8) (hs2 : s2 ≤ c8) (hh : 0 < h)
+    (hbound : bits < 2 * f32SignBit) :
+    (0 < p ^ n ∧ p ^ n < q ^ n ∧ p ^ m * q ^ n < p ^ n * q ^ m) ∧
+    (0 < erbArg f1 ∧ erbArg f1 < erbArg f2 ∧ 0 < erbScaled f1 ∧ erbScaled f1 < erbScaled f2) ∧
+    (linearContractB a b wB - linearContractA a b wA = 18 * (b - a) ∧
+     linearContractA a b wA < linearContractB a b wB ∧
+     logScaleB lu lv scale corA - logScaleA lu lv scale corB = (scale - (corA + corB)) * (lv - lu) ∧
+     logScaleB lu lv scale corA < logScaleA lu lv scale corB) ∧
+    (u ^ expM + v ^ expM < (u + v) ^ expM ∧
+     2 ^ num < 2 ^ den ∧ r ^ num < r ^ (2 * num) ∧
+     2 ^ (3 * num) < 2 ^ (6 * num) ∧
+     2 ^ (6 * num) < 2 ^ (2 * (den + num)) ∧
+     2 ^ ((den + num) * num) < 2 ^ ((num + den) * den)) ∧
+    (0 < uniformGridCost gridN gridN mu w c ∧
+     uniformGridCost gridN kDiag mu w c =
+       uniformGridCost gridN gridN mu w c + (gridN - kDiag) * (2 * w - mu) * c ∧
+     uniformGridCost gridN gridN mu w c + (2 * w - mu) * c ≤ uniformGridCost gridN kDiag mu w c ∧
+     uniformGridCost gridN gridN mu w c < uniformGridCost gridN kDiag mu w c) ∧
+    (0 < clampedStruct s c8 ∧
+     clampedStruct s1 c8 = clampedStruct s2 c8 ∧
+     clampedStruct c8 c8 < clampedStruct (c8 + h) c8 ∧
+     clampedStruct c8 c8 - clampedStruct (c8 - h) c8 = 0 ∧
+     clampedStruct (c8 + h) c8 - clampedStruct c8 c8 = h ∧
+     clampedStruct c8 c8 - clampedStruct (c8 - h) c8 ≠
+       clampedStruct (c8 + h) c8 - clampedStruct c8 c8) ∧
+    ((inUnitIntervalF32Bits 0 ∧
+      inUnitIntervalF32Bits f32SignBit ∧
+      inUnitIntervalF32Bits 1 ∧
+      inUnitIntervalF32Bits (f32SignBit + 1) ∧
+      inUnitIntervalF32Bits (f32OneBits - 1) ∧
+      inUnitIntervalF32Bits (f32SignBit + f32OneBits - 1) ∧
+      inUnitIntervalF32Bits f32OneBits ∧
+      inUnitIntervalF32Bits (f32SignBit + f32OneBits)) ∧
+     (¬ inUnitIntervalF32Bits (f32OneBits + 1) ∧
+      ¬ inUnitIntervalF32Bits (f32SignBit + f32OneBits + 1) ∧
+      ¬ inUnitIntervalF32Bits f32InfBits ∧
+      ¬ inUnitIntervalF32Bits (f32SignBit + f32InfBits) ∧
+      ¬ inUnitIntervalF32Bits (f32InfBits + 4194304) ∧
+      ¬ inUnitIntervalF32Bits (f32InfBits + 1)) ∧
+     (bits % f32SignBit ≤ f32OneBits ↔ inUnitIntervalF32Bits bits) ∧
+     (f32InfBits ≤ bits % f32SignBit → ¬ inUnitIntervalF32Bits bits)) :=
+  ⟨gammatone_decay_strict_bounds_and_monotone p q n m hp hpq hn hnm,
+   glasberg_moore_erb_strict_order f1 f2 hf,
+   level_norm_contraction_vs_reversal a b wA wB lu lv scale corA corB hw hab huv hover,
+   dtw_lp_quasinorm_and_exponent_separation u v expM r num den hu hv hm hr hnum h2p,
+   dtw_diagonal_discount_unique_minimizer gridN kDiag mu w c hmu hmuw hc hk,
+   nsim_structural_clamp_kink s s1 s2 c8 h hc8 hs1 hs2 hh,
+   unit_interval_f32_boundary_contract bits hbound⟩
+
 end VerifyZimtohrli
