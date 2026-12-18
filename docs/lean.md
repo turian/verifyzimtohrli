@@ -117,10 +117,11 @@ The [audit](../scripts/check_axioms.rs) runs
 on each model. We maintain three inventories: 21 alignment (including
 `forward_walk_incomplete_endpoint`, `forward_walk_strictly_suboptimal`, and their
 Comparator-checked conjunction `forward_walk_incomplete_and_suboptimal` against
-[`Challenge.lean`](../Challenge.lean)), 8 JASA Express Letters and binary32
-unit-interval boundary theorems (including their Comparator-checked conjunction
-`jasa_and_unit_interval_claims`), 2 abstract score theorems, three
-[channel theorems](../PaperChannels.lean) and 13 [stress theorems](../Stress.lean). We scan for the
+[`Challenge.lean`](../Challenge.lean)), 9 JASA Express Letters and binary32
+unit-interval boundary theorems (including `monotone_path_full_diagonal_unique`
+and their Comparator-checked conjunction `jasa_and_unit_interval_claims`), 2
+abstract score theorems, three [channel theorems](../PaperChannels.lean) and 13
+[stress theorems](../Stress.lean) (48 audited theorems in total). We scan for the
 `theorem` keyword even after indentation,
 attributes and modifiers, and retain primes in names. We test those
 forms alongside comments, character literals and raw strings. For each

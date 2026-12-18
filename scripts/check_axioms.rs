@@ -28,6 +28,7 @@ const REQUIRED: &[&str] = &[
     "VerifyZimtohrli.level_norm_contraction_vs_reversal",
     "VerifyZimtohrli.dtw_lp_quasinorm_and_exponent_separation",
     "VerifyZimtohrli.dtw_diagonal_discount_unique_minimizer",
+    "VerifyZimtohrli.monotone_path_full_diagonal_unique",
     "VerifyZimtohrli.nsim_structural_clamp_kink",
     "VerifyZimtohrli.unit_interval_f32_boundary_contract",
     "VerifyZimtohrli.jasa_and_unit_interval_claims",
