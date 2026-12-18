@@ -38,11 +38,30 @@ We keep this file off the logs and discard it with the predictions.
 
 ## Do different distances change the ranking?
 
-We compare all 21,945 unordered pairs of trial rows. For each scorer
-we ask whether equality of the two ordered PCM digests agrees with
-equality of the stereo RMS scores. Zero disagreements means the
-partitions coincide. We count repeated row pairs, so a group of three
-identical recordings contributes three comparisons.
+Across the 210 trial rows (30 MUSHRA trials × 7 rated conditions), the comparison
+tool inspects all $\binom{210}{2} = 21,945$ pooled unordered row pairs. That
+pooled denominator decomposes into:
+
+- **630 within-trial MUSHRA condition pairs** ($30 \times \binom{7}{2}$),
+  comparing conditions rated against the same reference by the same listeners, and
+- **21,315 cross-trial pairs**, combining rows from different source items and
+  trials.
+
+Because every trial row enters 209 pooled pairs—and the 210 rows cover 194
+distinct decoded PCM pairs across 22 distinct references—the 21,945 pooled pairs
+are **non-independent pseudoreplicates**, not 21,945 independent listening
+comparisons. We therefore treat **within-trial and system-mean ordering**
+together with **$\ell_\infty$ and p99 score error relative to the listener 95%
+CI / JND** (and margin to first rank flip) as the primary decision statistics,
+using the pooled pair counts strictly as an exhaustive tie- and
+reversal-checking diagnostic. Because ODAQ was exposed to Google’s upstream
+tuning, this comparison verifies numerical parity rather than unseen
+generalization.
+
+For each scorer, the exhaustive diagnostic asks whether equality of the two
+ordered PCM digests agrees with equality of the stereo RMS scores. Zero
+disagreements means the partitions coincide. We count repeated row pairs, so a
+group of three identical recordings contributes three comparisons.
 
 We count splits of Google ties, new Torch ties and reversals of strict
 order separately. We then count trial rows whose average rank

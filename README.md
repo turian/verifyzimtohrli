@@ -1,57 +1,69 @@
 # verifyzimtohrli
 
-**verifyzimtohrli uses Rust tests and Lean proofs to find bugs and discrepancies
+**verifyzimtohrli uses Rust tests and scoped Lean proofs to find bugs and discrepancies
 between the Zimtohrli paper, Google’s reference code,
-[torchzimtohrli](https://github.com/turian/torchzimtohrli), and common-sense.**
+[torchzimtohrli](https://github.com/turian/torchzimtohrli), and downstream engineering assumptions.**
 
 ## Background
 
 [Zimtohrli](https://github.com/google/zimtohrli)
-([Alakuijala et al., 2025](https://arxiv.org/abs/2509.26133v1))
+([Alakuijala et al., 2025](https://arxiv.org/abs/2509.26133v1); peer-reviewed journal article in
+[*JASA Express Letters* 6(10), 105205, Oct 2026](https://doi.org/10.1121/10.0046909))
 estimates perceptual dissimilarity between two audio recordings.
 Alakuijala et al. describe it as a psychoacoustic audio similarity metric in the
 evaluation sense, while Google’s C++ and Python APIs (`Zimtohrli::Distance` and
 `Pyohrli.distance`) name `1 - NSIM` as a distance to mean lower-is-closer
-dissimilarity. It aligns short audio frames before comparing them.
+dissimilarity. It aligns short audio frames before comparing them. Our frozen
+[publication specification](docs/publication/specification.md) covers `arXiv:2509.26133v1`,
+while the October 2026 *JASA Express Letters* article adds explicit nonlinear resonator
+equations (Eqs. 3–4) that still differ from Google’s pinned C++ revision `bca3c9cd`
+(tracked separately in [issue #367](https://github.com/turian/verifyzimtohrli/issues/367)).
 
 ## Key Findings
 
 Two recordings can have zero dissimilarity in both directions yet [rank two other
-recordings in opposite orders](#zero-distance-can-hide-opposite-rankings).
+recordings in opposite orders](#zero-dissimilarity-can-hide-opposite-rankings).
 A scorer can behave this way and still follow its specification. We examine
 the mathematical assumptions behind these rankings separately from the
 rules each implementation is meant to follow.
 
 ### Mathematical expectations
 
-Alakuijala et al. do not claim to define a mathematical metric or distance; we
-check these properties as practitioner guardrails because machine-learning and
-audio engineers routinely plug perceptual scores into training losses,
+Alakuijala et al. do not claim to define a mathematical metric or distance.
+In psychoacoustics, perceptual dissimilarity models are **premetrics or divergences at best**:
+human auditory masking is directional (breaking symmetry), sub-threshold differences below the
+just-noticeable difference (JND) legitimately yield zero dissimilarity (violating strict
+definiteness), JND stacking and Weber nonlinearity violate the triangle inequality
+(Luce semiorders; Tversky 1977), and loudness/masking need not track samplewise MSE.
+We still check these properties as **downstream engineering guardrails** because
+machine-learning and audio engineers routinely plug perceptual scores into training losses,
 nearest-neighbor retrieval, or symmetry-assuming benchmarks where non-symmetry,
-ranking cycles, or non-monotonic error scaling silently break downstream
-assumptions. Below we test whether Zimtohrli’s [per-channel dissimilarity](https://github.com/turian/verifyzimtohrli/issues/212#results-on-the-score-axioms)
+ranking cycles, or non-monotonic error scaling silently break downstream assumptions.
+Below we separate psychoacoustically expected non-metric properties (`ℹ️`) from genuine
+algorithmic and premetric defects (`🔴`/`⚠️`) on Zimtohrli’s
+[per-channel dissimilarity](https://github.com/turian/verifyzimtohrli/issues/212#results-on-the-score-axioms)
 $d(x,y)$ (returned by `Zimtohrli::Distance`, `Pyohrli.distance`, and
-`torchzimtohrli.distance()`) satisfies those properties, where lower values
-indicate greater similarity.
+`torchzimtohrli.distance()`), where lower values indicate greater similarity.
 
 | Property | [Google’s C++ scorer and torchzimtohrli](https://github.com/turian/verifyzimtohrli/issues/212) · 48 kHz mono waveforms |
 | --- | --- |
 | Nonnegativity $d(x,y) \ge 0$ | 🟢 No negative scores observed. |
-| Zero self-dissimilarity $d(x,x) = 0$ | 🟢 Google’s scorer returned zero in [48,000 generated self-comparisons](https://github.com/turian/verifyzimtohrli/issues/212). |
-| Separation $d(x,y) = 0 \Rightarrow x = y$ | 🔴 [Removing a single-sample pulse](#distinct-waveforms-can-have-zero-distance) gave zero dissimilarity. |
-| Substitution | 🔴 [Two recordings with zero dissimilarity both ways](#zero-distance-can-hide-opposite-rankings) ranked two other recordings in opposite orders. |
-| Symmetry $d(x,y) = d(y,x)$ | 🔴 [Swapping two clips](#one-float32-step-can-change-the-alignment) changed Google’s score from 0.01363 to 0.00958. |
-| Can a symmetric score preserve all rankings? | 🔴 [Three generated clips formed a ranking cycle](#no-symmetric-score-preserves-all-three-rankings). We found none in the speech sample. |
-| Triangle inequality $d(x,z) \le d(x,y) + d(y,z)$ | 🔴 [On recorded speech](#the-triangle-inequality-fails-on-waveforms), the direct dissimilarity was 0.05624. The two intermediate dissimilarities summed to 0.01856. |
-| Metric or pseudometric | 🔴 Neither. Both require symmetry and the triangle inequality. |
-| Does halving every sample error improve the score? | 🔴 [Dissimilarity rose from 0.00347 to 0.01246](#halving-every-sample-error-can-worsen-the-score) on a one-second example. |
+| Zero self-dissimilarity $d(x,x) = 0$ (nonempty clips) | 🟢 Google’s scorer returned zero in [48,000 generated self-comparisons](https://github.com/turian/verifyzimtohrli/issues/212). |
+| Empty-clip reflexivity $d(\emptyset,\emptyset) = 0$ | 🔴 Genuine premetric defect: Google’s C++ `Zimtohrli::Distance` returns `1.0` on two identical empty clips (`Distance(∅, ∅) = 1.0` at [`cpp/zimt/zimtohrli.cc:662`](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L662)); torchzimtohrli rejects empty waveforms with `ValueError`. |
+| Sub-threshold separation $d(x,y) = 0 \Rightarrow x = y$ (below JND) | ℹ️ Not satisfied — expected for psychoacoustic models; downstream guardrail. A sub-threshold $2^{-21}$ impulse at sample 564 scored zero against silence ([quiet-impulse control](https://github.com/turian/verifyzimtohrli/issues/216)); sub-JND differences legitimately violate strict definiteness. |
+| Audible-difference separation & substitution | 🔴 Genuine algorithmic defect: forward greedy DTW skipped an audible 25%-FS late impulse, giving [zero dissimilarity](#distinct-waveforms-can-have-zero-dissimilarity) and letting [two recordings with zero dissimilarity both ways](#zero-dissimilarity-can-hide-opposite-rankings) rank two other recordings in opposite orders. |
+| Symmetry $d(x,y) = d(y,x)$ (directed auditory masking) | ℹ️ Not satisfied — expected for psychoacoustic models; downstream guardrail. Human auditory masking is directional, so perceptual dissimilarity models need not be symmetric. |
+| Alignment tie-breaking symmetry & rank acyclicity | ⚠️ Genuine algorithmic defect: [swapping two clips](#one-float32-step-can-change-the-alignment) changed Google’s score from 0.01363 to 0.00958 via arbitrary forward-walk tie order, and [three generated clips formed a ranking cycle](#no-symmetric-score-preserves-all-three-rankings) eliminated by reversing one tie (we found none in the EARS speech sample). |
+| Triangle inequality $d(x,z) \le d(x,y) + d(y,z)$ | ℹ️ Not satisfied — expected for psychoacoustic models; downstream guardrail. JND stacking and Weber nonlinearity (Luce semiorders; Tversky 1977) naturally violate subadditivity; [on recorded speech](#the-triangle-inequality-fails-on-waveforms), direct dissimilarity was 0.05624 while two intermediate dissimilarities summed to 0.01856. |
+| Metric or pseudometric | ℹ️ Not satisfied — expected for psychoacoustic models; downstream guardrail. Both require symmetry and the triangle inequality; perceptual dissimilarity models are premetrics or divergences at best. |
+| Time-domain MSE monotonicity (halving every sample error) | ℹ️ Not satisfied — expected for psychoacoustic models; downstream guardrail. Perceptual masking and loudness need not vary monotonically with time-domain MSE; [dissimilarity rose from 0.00347 to 0.01246](#halving-every-sample-error-can-worsen-the-score) on a one-second example. |
 
-🟡 We have no proof that every valid waveform has zero self-dissimilarity.
+🟡 We have no proof that every valid nonempty waveform has zero self-dissimilarity, and Google’s C++ `Zimtohrli::Distance` violates reflexivity on empty inputs (`Distance(∅, ∅) = 1.0`).
 
-Violations of the triangle inequality rule out a directed metric.
-A strict divergence need not satisfy that inequality, but it must be zero
-if and only if the inputs are identical. Distinct recordings can have zero
-dissimilarity, so $d$ fails that test too.
+Because perceptual dissimilarity models are premetrics or divergences at best—and sub-JND
+differences legitimately violate strict definiteness—non-metricity alone is not an upstream bug.
+We separate those expected psychoacoustic properties from genuine algorithmic and premetric
+defects in [reference bugs](docs/reference-bugs.md#model-properties-and-practitioner-guardrails-not-upstream-bugs).
 
 ### Discrepancies and verified rules
 
@@ -64,7 +76,8 @@ aligns the recordings and check the tests used to validate it.
   In five test cases, reversing Google’s tie-breaking rule
   [exchanged the scores for the two input orders](#argument-order-can-change-the-score).
 - **Implementation differences.** An earlier development wheel of torchzimtohrli
-  matched Google’s rankings on [210 ODAQ stereo trials](docs/odaq.md#what-we-measure).
+  matched Google’s rankings on [210 ODAQ stereo trials](docs/odaq.md#what-we-measure)
+  (exposed to upstream tuning; used here for numerical parity, not unseen generalization).
   Of 420 channel alignments, [one on CPU and two on an A100 differed](#identical-rankings-can-hide-different-alignments)
   from paths recomputed from Google’s rescaled features. Updated rotations
   removed the three path differences on those trials.
@@ -86,8 +99,9 @@ aligns the recordings and check the tests used to validate it.
   one Google CPU worker took 0.254 s and our L4 took 0.967 s. Four CPU
   workers also beat the L4 at 14 and 16 pairs. The L4 was faster at 32.
 
-**Release evidence.** We track the [0.9.0 wheel](https://github.com/turian/verifyzimtohrli/issues/9),
-including [alignment](#one-float32-step-can-change-the-alignment) and
+**Release evidence.** We track release-wheel qualification (starting with the
+[0.9.0 qualification record](https://github.com/turian/verifyzimtohrli/issues/9);
+current suite version `0.9.2`), including [alignment](#one-float32-step-can-change-the-alignment) and
 [ODAQ compatibility](docs/odaq.md). We plan to formalize the
 [analytical counterexample](https://github.com/turian/verifyzimtohrli/issues/215)
 in Lean.
@@ -105,17 +119,19 @@ proposed changes against the counterexamples below and check for regressions
 across [210 ODAQ stereo trials](docs/odaq.md#what-we-measure)
 ([ODAQ dataset](https://zenodo.org/records/10405774)).
 
-### Distinct waveforms can have zero distance
+### Distinct waveforms can have zero dissimilarity
 
 Google’s C++ scorer and torchzimtohrli on CPU and CUDA [assigned zero
-dissimilarity to two waveforms that differed by one late impulse](https://github.com/turian/verifyzimtohrli/issues/187#issuecomment-7749223502).
+dissimilarity to two waveforms that differed by one late impulse](https://github.com/turian/verifyzimtohrli/issues/187#issuecomment-7749223502)
+(a 25%-FS pulse at sample 8,491).
 Alignment skipped the only differing frame. Forcing frames at matching
 times to align gave a dissimilarity score of 0.0031 in C++. In a separate
 [quiet-impulse control](https://github.com/turian/verifyzimtohrli/issues/216),
 2,287 zeros compared with a single $2^{-21}$ impulse at sample 564 also scored
-zero on Google with different analyzed features and a complete diagonal path.
+zero on Google with different analyzed features and a complete diagonal path
+(an expected sub-JND outcome rather than an alignment defect).
 
-### Zero distance can hide opposite rankings
+### Zero dissimilarity can hide opposite rankings
 
 [Google’s scorer and torchzimtohrli on CPU](https://github.com/turian/verifyzimtohrli/issues/219)
 agreed on all 16 comparisons of four generated recordings. A and B scored
@@ -142,7 +158,8 @@ They also fail the [squared Euclidean distance test](https://github.com/turian/v
 For a matrix $D$ of squared Euclidean distances, vᵀDv must be nonpositive
 whenever the entries of $v$ sum to zero. We obtained +0.03823 for $v = (1,-2,1)$.
 
-We also checked 195,054 ordered triples of distinct recordings at each of
+We also checked 195,054 ordered triples of distinct recordings
+(non-independent overlapping triples from 59 clips of one speaker) at each of
 two lengths. Google’s scorer and the A100 each produced 2,324 violations at
 9,024 samples and 34 at 48,000 samples. We observed no asymmetry in either
 speech matrix. These counts describe the recordings we tested.
@@ -171,13 +188,15 @@ A symmetric score would have to satisfy $d(A,B) < d(A,C) < d(B,C) < d(A,B)$.
 Reversing a single alignment tie removed the cycle.
 
 In [59 recordings of one EARS speaker](https://github.com/turian/verifyzimtohrli/issues/214),
-we found no cycles among 32,509 unordered triples at 9,024 or 48,000 samples with
+we found no cycles among 32,509 unordered triples (non-independent overlapping
+triples from 59 clips of one speaker) at 9,024 or 48,000 samples with
 Google’s scorer. For comparison, [torch2fmodel found 322 cycles](https://github.com/turian/verify2fmodel/issues/165#recorded-speech)
 on one-second PCM16 excerpts from those recordings.
 
-The triangle violation also rules out a directed metric. Distinct clips with
-zero dissimilarity rule out a strict divergence, which vanishes only on identical
-inputs.
+The triangle violation also rules out a directed metric, and distinct clips with
+zero dissimilarity rule out a strict divergence (which vanishes only on identical
+inputs)—both expected for a perceptual model below JND, though unsafe for
+downstream pipelines that assume metric or strict-divergence axioms.
 
 We [checked two implications in Lean](https://github.com/turian/verifyzimtohrli/blob/8dfa7eeef616025d033af3d5f5e14b42cdeb5bb1/VerifyZimtohrli.lean#L10-L39).
 The directed triangle inequality makes clips with zero dissimilarity in both directions
@@ -337,7 +356,7 @@ alone leaves these decisions unchecked.
 
 | Source | What we check |
 | --- | --- |
-| [The paper, §3](https://arxiv.org/pdf/2509.26133) | Explicit equations, assumptions and conventions. |
+| [The papers](https://arxiv.org/pdf/2509.26133) (`arXiv:2509.26133v1`, §3; [*JASA Express Letters* 6(10), 105205](https://doi.org/10.1121/10.0046909)) | Explicit equations, assumptions and conventions ([frozen specification](docs/publication/specification.md) covers `arXiv:2509.26133v1`; Eqs. 3–4 of the Oct 2026 journal article are tracked in [#367](https://github.com/turian/verifyzimtohrli/issues/367)). |
 | [Google’s pinned C++ source](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc) | The operations and decisions that produce a raw dissimilarity score (`Zimtohrli::Distance`). |
 | [The application’s two builds (private source)](https://github.com/turian-2027/audio-factors/blob/6de41a16d526a97936abeb8dee538215abd675c3/metric_environments/zimtohrli/build_runtime.py) | Agreement between the challenge-era wheel and the pinned Google build. |
 | [torchzimtohrli](https://github.com/turian/torchzimtohrli) | CPU and CUDA scores on [ODAQ](docs/odaq.md), alignment paths and short-window gradients. |
