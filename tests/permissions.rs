@@ -976,7 +976,7 @@ fn wheel_extra_fields_zip64_and_end_records() {
 }
 
 #[test]
-fn accepts_0_9_1_and_0_9_2_distributions_and_rejects_unlisted_versions() {
+fn accepts_0_9_1_through_0_9_3_distributions_and_rejects_unlisted_versions() {
     let scratch = Scratch::new();
     let license = include_bytes!("../LICENSE").as_slice();
     let notice = include_bytes!("../THIRD_PARTY_NOTICES.md").as_slice();
@@ -1048,14 +1048,9 @@ fn accepts_0_9_1_and_0_9_2_distributions_and_rejects_unlisted_versions() {
         gz.finish().unwrap()
     };
 
-    let mut last_wheel_bytes = Vec::new();
-    let mut last_wheel_pin = String::new();
-    let mut last_wheel_inv = scratch.0.join("wheel-inventory.json");
-    let mut last_wheel_inv_pin = String::new();
-    let mut last_sdist_bytes = Vec::new();
-    let mut last_sdist_pin = String::new();
+    let mut last = None;
 
-    for (version, prior_version) in [("0.9.1", "0.9.0"), ("0.9.2", "0.9.1")] {
+    for (version, prior_version) in [("0.9.1", "0.9.0"), ("0.9.2", "0.9.1"), ("0.9.3", "0.9.2")] {
         let wheel_prefix = format!("torchzimtohrli-{version}.dist-info/licenses/");
         let wheel_inventory = scratch.0.join(format!("wheel-inventory-{version}.json"));
         let mut wheel_list: Value =
@@ -1123,32 +1118,49 @@ fn accepts_0_9_1_and_0_9_2_distributions_and_rejects_unlisted_versions() {
             Ok("sdist"),
         );
 
-        last_wheel_bytes = wheel_bytes;
-        last_wheel_pin = wheel_pin;
-        last_wheel_inv = wheel_inventory;
-        last_wheel_inv_pin = wheel_inv_pin;
-        last_sdist_bytes = sdist_bytes;
-        last_sdist_pin = sdist_pin;
+        last = Some((
+            wheel_bytes,
+            wheel_pin,
+            wheel_inventory,
+            wheel_inv_pin,
+            sdist_bytes,
+            sdist_pin,
+        ));
     }
 
-    // Negative unlisted 0.9.3 wheel and sdist controls.
-    let wheel_093 = scratch.0.join("torchzimtohrli-0.9.3-py3-none-any.whl");
-    fs::write(&wheel_093, &last_wheel_bytes).unwrap();
-    run(
-        &wheel_093,
-        &last_wheel_pin,
-        &last_wheel_inv,
-        &last_wheel_inv_pin,
-        Err("unexpected distribution name"),
-    );
+    let (
+        last_wheel_bytes,
+        last_wheel_pin,
+        last_wheel_inv,
+        last_wheel_inv_pin,
+        last_sdist_bytes,
+        last_sdist_pin,
+    ) = last.unwrap();
 
-    let sdist_093 = scratch.0.join("torchzimtohrli-0.9.3.tar.gz");
-    fs::write(&sdist_093, &last_sdist_bytes).unwrap();
-    run(
-        &sdist_093,
-        &last_sdist_pin,
-        &sdist_inventory,
-        &sdist_inv_pin,
-        Err("unexpected distribution name"),
-    );
+    // Negative unlisted, prerelease, and sentinel wheel and sdist controls.
+    for bad_version in ["0.9.4", "0.9.3rc1", "0.9.2rc1", "0.0.0"] {
+        let bad_wheel = scratch
+            .0
+            .join(format!("torchzimtohrli-{bad_version}-py3-none-any.whl"));
+        fs::write(&bad_wheel, &last_wheel_bytes).unwrap();
+        run(
+            &bad_wheel,
+            &last_wheel_pin,
+            &last_wheel_inv,
+            &last_wheel_inv_pin,
+            Err("unexpected distribution name"),
+        );
+
+        let bad_sdist = scratch
+            .0
+            .join(format!("torchzimtohrli-{bad_version}.tar.gz"));
+        fs::write(&bad_sdist, &last_sdist_bytes).unwrap();
+        run(
+            &bad_sdist,
+            &last_sdist_pin,
+            &sdist_inventory,
+            &sdist_inv_pin,
+            Err("unexpected distribution name"),
+        );
+    }
 }

@@ -92,9 +92,9 @@ A duplicate member can overwrite an earlier copy during extraction. After
 [checking candidate identity](candidate.md), we run the [archive reader](../scripts/check_permissions.rs)
 once per pinned wheel and sdist on a private Linux worker. We use a separate
 reviewed list for each destination in the format above. We accept the
-`0.9.0`, `0.9.1` and `0.9.2` archive names, giving wheel paths from the ZIP root and
-sdist paths relative to `torchzimtohrli-0.9.0/`, `torchzimtohrli-0.9.1/` or
-`torchzimtohrli-0.9.2/`.
+`0.9.0`, `0.9.1`, `0.9.2` and `0.9.3` archive names, giving wheel paths from the ZIP root and
+sdist paths relative to `torchzimtohrli-0.9.0/`, `torchzimtohrli-0.9.1/`,
+`torchzimtohrli-0.9.2/` or `torchzimtohrli-0.9.3/`.
 We use the archive digest from the freeze and the inventory digest from
 the rights review.
 

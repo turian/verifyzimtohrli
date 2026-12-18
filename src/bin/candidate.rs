@@ -13,15 +13,19 @@ struct Release {
     wheel: &'static str,
     dist_info: &'static str,
     require_optional_metrics: bool,
+    torch_requirement: &'static str,
+    requires_python: [&'static str; 2],
 }
 
-const RELEASES: [Release; 3] = [
+const RELEASES: [Release; 4] = [
     Release {
         version: "0.9.0",
         sdist: "torchzimtohrli-0.9.0.tar.gz",
         wheel: "torchzimtohrli-0.9.0-py3-none-any.whl",
         dist_info: "torchzimtohrli-0.9.0.dist-info",
         require_optional_metrics: false,
+        torch_requirement: "torch>=2.14.1",
+        requires_python: ["<3.16,>=3.12", ">=3.12,<3.16"],
     },
     Release {
         version: "0.9.1",
@@ -29,6 +33,17 @@ const RELEASES: [Release; 3] = [
         wheel: "torchzimtohrli-0.9.1-py3-none-any.whl",
         dist_info: "torchzimtohrli-0.9.1.dist-info",
         require_optional_metrics: true,
+        torch_requirement: "torch>=2.14.1",
+        requires_python: ["<3.16,>=3.12", ">=3.12,<3.16"],
+    },
+    Release {
+        version: "0.9.2",
+        sdist: "torchzimtohrli-0.9.2.tar.gz",
+        wheel: "torchzimtohrli-0.9.2-py3-none-any.whl",
+        dist_info: "torchzimtohrli-0.9.2.dist-info",
+        require_optional_metrics: true,
+        torch_requirement: "torch>=2.14.1",
+        requires_python: ["<3.16,>=3.12", ">=3.12,<3.16"],
     },
     Release {
         version: env!("CARGO_PKG_VERSION"),
@@ -40,6 +55,8 @@ const RELEASES: [Release; 3] = [
         ),
         dist_info: concat!("torchzimtohrli-", env!("CARGO_PKG_VERSION"), ".dist-info"),
         require_optional_metrics: true,
+        torch_requirement: "torch>=2.4.0",
+        requires_python: ["<3.16,>=3.11", ">=3.11,<3.16"],
     },
 ];
 const MODULES: [&str; 11] = [
@@ -220,7 +237,7 @@ fn validate(row: &Archive, release: Release, is_wheel: bool, pin: &str) -> Resul
         _ => return Err(format!("{name}: unexpected release metadata")),
     };
     let valid_requirements = match metadata.requires_dist.as_slice() {
-        [torch, metrics] if torch.as_str() == "torch>=2.14.1" => {
+        [torch, metrics] if torch.as_str() == release.torch_requirement => {
             if optional_metrics {
                 is_metrics_extra_requirement(metrics.as_str())
             } else {
@@ -232,10 +249,9 @@ fn validate(row: &Archive, release: Release, is_wheel: bool, pin: &str) -> Resul
     if metadata.name != "torchzimtohrli"
         || metadata.version != release.version
         || metadata.license != "Apache-2.0"
-        || !matches!(
-            metadata.requires_python.as_str(),
-            "<3.16,>=3.12" | ">=3.12,<3.16"
-        )
+        || !release
+            .requires_python
+            .contains(&metadata.requires_python.as_str())
         || !valid_requirements
     {
         return Err(format!("{name}: unexpected release metadata"));
