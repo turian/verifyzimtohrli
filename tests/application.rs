@@ -7,7 +7,12 @@ use support::Scratch;
 
 const CHALLENGE: &str = "zimtohrli_challenge_era";
 const GOOGLE: &str = "zimtohrli_google_latest";
-const TORCH: &str = "torchzimtohrli_0_9_0_bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94";
+// The published v0.9.1 adapter's label: turian/torchzimtohrli
+// integrations/audio_factors/score_pairs.py lines 25-27 at e999da87 (tag v0.9.1).
+const TORCH: &str = "torchzimtohrli_0_9_1_bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94";
+// The previous release, and the current release against Google's v0.2.1 tag.
+const OLD_RELEASE: &str = "torchzimtohrli_0_9_0_bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94";
+const OTHER_PIN: &str = "torchzimtohrli_0_9_1_5c23d9e76958edcec0d596ba2073916ee33dbfa7";
 
 // scipy.io.wavfile.write(buf, 48000, np.array([[1, 0]], dtype=np.float32)), SciPy 1.15.3.
 const STEREO: &[u8] = b"RIFF:\0\0\0WAVEfmt \x12\0\0\0\x03\0\x02\0\x80\xbb\0\0\0\xdc\x05\0\
@@ -86,6 +91,7 @@ fn recount_worker_blocks_in_manifest_order_and_preserve_unequal_channels() {
         serde_json::from_slice::<Value>(&out.stdout).unwrap()
     };
     let clean = compare(&torch);
+    assert_eq!(clean["candidate"], TORCH);
     assert_eq!(clean["ineligible_pairs"], 2);
     assert_eq!(clean["scored_channels"], 2);
     assert_eq!(clean[GOOGLE]["channel_distances"]["different"], 0);
@@ -184,6 +190,8 @@ fn recount_worker_blocks_in_manifest_order_and_preserve_unequal_channels() {
     reject("torch", jsonl(&duplicate).as_bytes(), "worker key, order or profile");
     for (pointer, value, reason) in [
         ("/metric_name", json!(GOOGLE), "worker key, order or profile"),
+        ("/metric_name", json!(OLD_RELEASE), "worker key, order or profile"),
+        ("/metric_name", json!(OTHER_PIN), "worker key, order or profile"),
         ("/outputs/channel_distances", json!([]), "worker channel count"),
         ("/outputs/channel_distances/0/value", json!(null), "invalid worker distance"),
         ("/outputs/channel_distances/0/status", json!("failed"), "missing worker measurement"),

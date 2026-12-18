@@ -1,7 +1,7 @@
 # Do the staged worker results preserve channel order?
 
 We compare one complete call of the [two native builds](source-audit.md#what-the-application-calls)
-with the [opt-in Torch worker](https://github.com/turian/torchzimtohrli/blob/ab993d7fcab82636fcd91c2506a2b3d87a6e8cda/integrations/audio_factors/score_pairs.py).
+with the [opt-in Torch worker](https://github.com/turian/torchzimtohrli/blob/e999da870998b0576674b627dc90584c67b4eaef/integrations/audio_factors/score_pairs.py).
 We use each worker’s existing `pairs.jsonl` and `scores.jsonl` before any
 host reduction. A table of means cannot distinguish a channel swap.
 
@@ -16,8 +16,8 @@ We use absolute paths for these already staged inputs:
 - `AF` points to the read-only [Audio Factors checkout at 6de41a16](https://github.com/turian-2027/audio-factors/blob/6de41a16d526a97936abeb8dee538215abd675c3/metric_environments/zimtohrli/README.md).
   `RUNTIME` is the unpacked sealed runtime whose archive was verified against
   the [zimtohrli runtime_sha256](https://github.com/turian-2027/audio-factors/blob/6de41a16d526a97936abeb8dee538215abd675c3/config/reconstruction_scoring.yaml#L148-L153).
-- `TZ_ROOT` points to the [adapter checkout at ab993d7f](https://github.com/turian/torchzimtohrli/blob/ab993d7fcab82636fcd91c2506a2b3d87a6e8cda/docs/adapter.md).
-  `CANDIDATE_PYTHON` is the isolated interpreter with the staged 0.9.0
+- `TZ_ROOT` points to the [adapter checkout at v0.9.1 (e999da87)](https://github.com/turian/torchzimtohrli/blob/e999da870998b0576674b627dc90584c67b4eaef/docs/adapter.md).
+  `CANDIDATE_PYTHON` is the isolated interpreter with the staged 0.9.1
   wheel, Torch, NumPy and SciPy. We retain the wheel hash and imported
   module path privately. We stop if either environment is unavailable.
 - `VERIFY` points to this verifier checkout with offline dependencies.
@@ -59,7 +59,12 @@ channel of all three results, with the reference taking precedence.
 
 We require one block in manifest order for `zimtohrli_challenge_era`
 followed by one for `zimtohrli_google_latest`. The Torch file must contain
-one ordered block for `torchzimtohrli_0_9_0_bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94`.
+one ordered block labelled `torchzimtohrli_<X_Y_Z>_<GOOGLE_PIN>`. We derive
+the label from the paired release, this verifier's own version, and from the
+Google revision in [provenance/source.json](../provenance/source.json). For
+0.9.1 this is `torchzimtohrli_0_9_1_bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94`,
+which the [published adapter builds](https://github.com/turian/torchzimtohrli/blob/e999da870998b0576674b627dc90584c67b4eaef/integrations/audio_factors/score_pairs.py#L25-L27).
+We reject the previous release's label and a label for any other Google revision.
 An incomplete measurement, including a failed candidate or an undefined
 native distance, blocks this comparison. We require at least one scored pair.
 

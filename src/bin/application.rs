@@ -6,12 +6,34 @@ use serde_json::{Number, Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, env, fs, io::Write, path::Path, process::ExitCode};
 use verifyzimtohrli::holdout::read_pinned;
+use verifyzimtohrli::json::parse_unique_str;
 use verifyzimtohrli::odaq::valid_distance;
 
 const CHALLENGE: &str = "zimtohrli_challenge_era";
 const GOOGLE: &str = "zimtohrli_google_latest";
-const TORCH: &str = "torchzimtohrli_0_9_0_bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94";
+// The one record of the pinned Google revision.
+const SOURCE: &str = include_str!("../../provenance/source.json");
 type Check<T> = Result<T, &'static str>;
+
+// The Torch block is labelled with the paired torchzimtohrli release, which is
+// this verifier's own version, and the pinned Google revision. The v0.9.1
+// adapter builds the same label in integrations/audio_factors/score_pairs.py
+// lines 25-27 at e999da870998b0576674b627dc90584c67b4eaef.
+fn candidate(source: &str, version: &str) -> Check<String> {
+    let bad = "pinned candidate label";
+    let source = parse_unique_str(source).map_err(|_| bad)?;
+    let revision = source.pointer("/google/revision").and_then(Value::as_str).ok_or(bad)?;
+    let commit = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+    let parts: Vec<&str> = version.split('.').collect();
+    let number = |part: &&str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    if revision.len() != 40 || !revision.bytes().all(commit) || parts.len() != 3 {
+        return Err(bad);
+    }
+    if !parts.iter().all(number) {
+        return Err(bad);
+    }
+    Ok(format!("torchzimtohrli_{}_{revision}", parts.join("_")))
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -207,6 +229,7 @@ fn run() -> Check<Value> {
     if private.len() > 1 {
         return Err("unexpected arguments");
     }
+    let label = candidate(SOURCE, env!("CARGO_PKG_VERSION"))?;
     let bad = "staged manifest identity";
     let pin = pin.to_str().ok_or(bad)?;
     let frozen = read_pinned(Path::new(native_pairs), pin).map_err(|_| bad)?;
@@ -250,7 +273,7 @@ fn run() -> Check<Value> {
         // The native worker concatenates two complete ordered profile blocks.
         let a = channels(&native[i], key, CHALLENGE, c, exclusion)?;
         let b = channels(&native[n + i], key, GOOGLE, c, exclusion)?;
-        let candidate = channels(&torch[i], key, TORCH, c, exclusion)?;
+        let candidate = channels(&torch[i], key, &label, c, exclusion)?;
         if exclusion.is_none() {
             scored += 1;
             total += c;
@@ -262,7 +285,7 @@ fn run() -> Check<Value> {
         return Err("no scored pairs");
     }
     let summary = json!({
-        "candidate":TORCH, "pairs":n, "scored_pairs":scored,
+        "candidate":label, "pairs":n, "scored_pairs":scored,
         "ineligible_pairs":n - scored, "scored_channels":total,
         (CHALLENGE):challenge, (GOOGLE):google, "qualification":"UNMEASURED",
     });
@@ -294,6 +317,41 @@ fn main() -> ExitCode {
         Err(reason) => {
             eprintln!("BLOCKED {reason}");
             ExitCode::from(2)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Expected from the published v0.9.1 adapter (e999da87), lines 25-27:
+    // GOOGLE_PIN = "bca3c9cd…", CANDIDATE = "0.9.1",
+    // METRIC = f"torchzimtohrli_{CANDIDATE.replace('.', '_')}_{GOOGLE_PIN}".
+    const PUBLISHED: &str = "torchzimtohrli_0_9_1_bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94";
+
+    #[test]
+    fn derives_the_published_release_label_from_the_pins() {
+        assert_eq!(candidate(SOURCE, env!("CARGO_PKG_VERSION")).unwrap(), PUBLISHED);
+    }
+
+    #[test]
+    fn refuses_a_malformed_pin() {
+        let revision = "bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94";
+        let source = |revision: &str| format!(r#"{{"google":{{"revision":"{revision}"}}}}"#);
+        assert!(candidate(&source(revision), "0.9.1").is_ok());
+        let repeated = format!(r#"{{"google":{{"revision":"{revision}","revision":"{revision}"}}}}"#);
+        for (source, version) in [
+            (source(revision.to_uppercase().as_str()), "0.9.1"),
+            (source(&revision[1..]), "0.9.1"),
+            (source(format!("{revision}0").as_str()), "0.9.1"),
+            (repeated, "0.9.1"),
+            (r#"{"google":{}}"#.to_owned(), "0.9.1"),
+            (source(revision), "0.9"),
+            (source(revision), "0.9.1-dev.0"),
+            (source(revision), "0..1"),
+        ] {
+            assert_eq!(candidate(&source, version), Err("pinned candidate label"));
         }
     }
 }
