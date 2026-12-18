@@ -203,6 +203,11 @@ fn recount_worker_blocks_in_manifest_order_and_preserve_unequal_channels() {
     let mut bad = torch.clone();
     bad[1]["outputs"] = torch[2]["outputs"].clone();
     reject("torch", jsonl(&bad).as_bytes(), "worker eligibility");
+    // A consistent file from another release or Google pin, so a label taken
+    // from the worker's own first row cannot pass.
+    for label in [OLD_RELEASE, OTHER_PIN] {
+        reject("torch", jsonl(&block(label, [0.0, 1.0])).as_bytes(), "worker key, order or profile");
+    }
 
     // Pin each mutation so identity checks cannot mask the intended rejection.
     let repeated = manifest.replacen(r#""role":null"#, r#""role":null,"role":null"#, 1);

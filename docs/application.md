@@ -60,11 +60,17 @@ channel of all three results, with the reference taking precedence.
 We require one block in manifest order for `zimtohrli_challenge_era`
 followed by one for `zimtohrli_google_latest`. The Torch file must contain
 one ordered block labelled `torchzimtohrli_<X_Y_Z>_<GOOGLE_PIN>`. We derive
-the label from the paired release, this verifier's own version, and from the
-Google revision in [provenance/source.json](../provenance/source.json). For
-0.9.1 this is `torchzimtohrli_0_9_1_bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94`,
-which the [published adapter builds](https://github.com/turian/torchzimtohrli/blob/e999da870998b0576674b627dc90584c67b4eaef/integrations/audio_factors/score_pairs.py#L25-L27).
+the label from `RECOUNT_RELEASE` in the [pinned release table](../src/releases.rs)
+and from the Google revision in [provenance/source.json](../provenance/source.json).
+The recount release is pinned apart from this verifier's own version, so a
+verifier release does not move the label. It must equal, field for field, an
+entry that the controls also pin. Today it is 0.9.1, and the label is
+`torchzimtohrli_0_9_1_bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94`, which the
+[published adapter builds](https://github.com/turian/torchzimtohrli/blob/e999da870998b0576674b627dc90584c67b4eaef/integrations/audio_factors/score_pairs.py#L25-L27).
 We reject the previous release's label and a label for any other Google revision.
+The [candidate](candidate.md) and [installed tie](installed-tie.md) readers
+still accept 0.9.0 archives. The recount accepts one release because it checks
+the one worker call that audio-factors runs.
 An incomplete measurement, including a failed candidate or an undefined
 native distance, blocks this comparison. We require at least one scored pair.
 
