@@ -31,39 +31,42 @@ rules each implementation is meant to follow.
 
 Alakuijala et al. do not claim to define a mathematical metric or distance.
 In psychoacoustics, perceptual dissimilarity models are **premetrics or divergences at best**:
-human auditory masking is directional (breaking symmetry), sub-threshold differences below the
-just-noticeable difference (JND) legitimately yield zero dissimilarity (violating strict
-definiteness), JND stacking and Weber nonlinearity violate the triangle inequality
-(Luce semiorders; Tversky 1977), and loudness/masking need not track samplewise MSE.
+models of directed auditory masking need not be symmetric, models with a just-noticeable
+difference (JND) threshold can assign zero dissimilarity to distinct inputs (violating strict
+definiteness), thresholded perceptual relations (such as Luce semiorders; Tversky 1977) can
+violate the triangle inequality, and perceptual dissimilarity need not vary monotonically with
+time-domain sample MSE.
 We still check these properties as **downstream engineering guardrails** because
 machine-learning and audio engineers routinely plug perceptual scores into training losses,
 nearest-neighbor retrieval, or symmetry-assuming benchmarks where non-symmetry,
 ranking cycles, or non-monotonic error scaling silently break downstream assumptions.
-Below we separate psychoacoustically expected non-metric properties (`ℹ️`) from genuine
-algorithmic and premetric defects (`🔴`/`⚠️`) on Zimtohrli’s
+Below we separate properties that are not required of psychoacoustic models in general (`ℹ️`)
+from genuine algorithmic and premetric defects in the implementation (`🔴`/`⚠️`) on Zimtohrli’s
 [per-channel dissimilarity](https://github.com/turian/verifyzimtohrli/issues/212#results-on-the-score-axioms)
 $d(x,y)$ (returned by `Zimtohrli::Distance`, `Pyohrli.distance`, and
-`torchzimtohrli.distance()`), where lower values indicate greater similarity.
+`torchzimtohrli.distance()`), where lower values indicate greater similarity. The numerical
+witnesses below establish score and alignment behavior only; listener audibility and causal
+attribution to masking or perceptual thresholds remain `UNMEASURED`.
 
 | Property | [Google’s C++ scorer and torchzimtohrli](https://github.com/turian/verifyzimtohrli/issues/212) · 48 kHz mono waveforms |
 | --- | --- |
 | Nonnegativity $d(x,y) \ge 0$ | 🟢 No negative scores observed. |
 | Zero self-dissimilarity $d(x,x) = 0$ (nonempty clips) | 🟢 Google’s scorer returned zero in [48,000 generated self-comparisons](https://github.com/turian/verifyzimtohrli/issues/212). |
 | Empty-clip reflexivity $d(\emptyset,\emptyset) = 0$ | 🔴 Genuine premetric defect: Google’s C++ `Zimtohrli::Distance` returns `1.0` on two identical empty clips (`Distance(∅, ∅) = 1.0` at [`cpp/zimt/zimtohrli.cc:662`](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L662)); torchzimtohrli rejects empty waveforms with `ValueError`. |
-| Sub-threshold separation $d(x,y) = 0 \Rightarrow x = y$ (below JND) | ℹ️ Not satisfied — expected for psychoacoustic models; downstream guardrail. A sub-threshold $2^{-21}$ impulse at sample 564 scored zero against silence ([quiet-impulse control](https://github.com/turian/verifyzimtohrli/issues/216)); sub-JND differences legitimately violate strict definiteness. |
-| Audible-difference separation & substitution | 🔴 Genuine algorithmic defect: forward greedy DTW skipped an audible 25%-FS late impulse, giving [zero dissimilarity](#distinct-waveforms-can-have-zero-dissimilarity) and letting [two recordings with zero dissimilarity both ways](#zero-dissimilarity-can-hide-opposite-rankings) rank two other recordings in opposite orders. |
-| Symmetry $d(x,y) = d(y,x)$ (directed auditory masking) | ℹ️ Not satisfied — expected for psychoacoustic models; downstream guardrail. Human auditory masking is directional, so perceptual dissimilarity models need not be symmetric. |
-| Alignment tie-breaking symmetry & rank acyclicity | ⚠️ Genuine algorithmic defect: [swapping two clips](#one-float32-step-can-change-the-alignment) changed Google’s score from 0.01363 to 0.00958 via arbitrary forward-walk tie order, and [three generated clips formed a ranking cycle](#no-symmetric-score-preserves-all-three-rankings) eliminated by reversing one tie (we found none in the EARS speech sample). |
-| Triangle inequality $d(x,z) \le d(x,y) + d(y,z)$ | ℹ️ Not satisfied — expected for psychoacoustic models; downstream guardrail. JND stacking and Weber nonlinearity (Luce semiorders; Tversky 1977) naturally violate subadditivity; [on recorded speech](#the-triangle-inequality-fails-on-waveforms), direct dissimilarity was 0.05624 while two intermediate dissimilarities summed to 0.01856. |
-| Metric or pseudometric | ℹ️ Not satisfied — expected for psychoacoustic models; downstream guardrail. Both require symmetry and the triangle inequality; perceptual dissimilarity models are premetrics or divergences at best. |
-| Time-domain MSE monotonicity (halving every sample error) | ℹ️ Not satisfied — expected for psychoacoustic models; downstream guardrail. Perceptual masking and loudness need not vary monotonically with time-domain MSE; [dissimilarity rose from 0.00347 to 0.01246](#halving-every-sample-error-can-worsen-the-score) on a one-second example. |
+| Separation $d(x,y) = 0 \Rightarrow x = y$ (small-perturbation control) | ℹ️ Not satisfied — not required of psychoacoustic models in general; downstream guardrail. A $2^{-21}$ impulse at sample 564 scored zero against silence with different analyzed features and a complete diagonal path ([quiet-impulse control](https://github.com/turian/verifyzimtohrli/issues/216)); audibility and JND status are `UNMEASURED`, though perceptual models can map sub-JND perturbations to zero. |
+| Frame-skipping separation & substitution | 🔴 Genuine algorithmic defect: forward greedy DTW skipped the differing frame of a 25%-FS late impulse (audibility `UNMEASURED`; forced diagonal alignment gave `0.00311`), giving [zero dissimilarity](#distinct-waveforms-can-have-zero-dissimilarity) and letting [two recordings with zero dissimilarity both ways](#zero-dissimilarity-can-hide-opposite-rankings) rank two other recordings in opposite orders. |
+| Symmetry $d(x,y) = d(y,x)$ (general model property) | ℹ️ Not satisfied — not required of psychoacoustic models in general; downstream guardrail. Models of directed auditory masking need not be symmetric; our numerical witnesses do not isolate masking as the cause. |
+| Alignment tie-breaking symmetry & rank acyclicity | ⚠️ Genuine algorithmic defect: [swapping two clips](#one-float32-step-can-change-the-alignment) changed Google’s score from 0.01363 to 0.00958 via alignment tie-breaking, and [three generated clips formed a ranking cycle](#no-symmetric-score-preserves-all-three-rankings) eliminated by reversing one tie (we found none in the EARS speech sample). |
+| Triangle inequality $d(x,z) \le d(x,y) + d(y,z)$ | ℹ️ Not satisfied — not required of psychoacoustic models in general; downstream guardrail. Thresholded perceptual models (Luce semiorders; Tversky 1977) can violate subadditivity; [on recorded speech](#the-triangle-inequality-fails-on-waveforms), direct dissimilarity was 0.05624 while two intermediate dissimilarities summed to 0.01856 (listener ratings `UNMEASURED`). |
+| Metric or pseudometric | ℹ️ Not satisfied — not required of psychoacoustic models in general; downstream guardrail. Both require symmetry and the triangle inequality; perceptual dissimilarity models are premetrics or divergences at best. |
+| Time-domain MSE monotonicity (halving every sample error) | ℹ️ Not satisfied — not required of psychoacoustic models in general; downstream guardrail. Perceptual models need not vary monotonically with time-domain MSE; [dissimilarity rose from 0.00347 to 0.01246](#halving-every-sample-error-can-worsen-the-score) on a one-second example (listener preferences `UNMEASURED`). |
 
 🟡 We have no proof that every valid nonempty waveform has zero self-dissimilarity, and Google’s C++ `Zimtohrli::Distance` violates reflexivity on empty inputs (`Distance(∅, ∅) = 1.0`).
 
-Because perceptual dissimilarity models are premetrics or divergences at best—and sub-JND
-differences legitimately violate strict definiteness—non-metricity alone is not an upstream bug.
-We separate those expected psychoacoustic properties from genuine algorithmic and premetric
-defects in [reference bugs](docs/reference-bugs.md#model-properties-and-practitioner-guardrails-not-upstream-bugs).
+Because perceptual dissimilarity models are premetrics or divergences at best—and need not
+satisfy symmetry, strict definiteness, or the triangle inequality—non-metricity alone is not
+an upstream bug. We separate those general model properties from genuine algorithmic and
+premetric defects in [reference bugs](docs/reference-bugs.md#model-properties-and-practitioner-guardrails-not-upstream-bugs).
 
 ### Discrepancies and verified rules
 
@@ -123,13 +126,13 @@ across [210 ODAQ stereo trials](docs/odaq.md#what-we-measure)
 
 Google’s C++ scorer and torchzimtohrli on CPU and CUDA [assigned zero
 dissimilarity to two waveforms that differed by one late impulse](https://github.com/turian/verifyzimtohrli/issues/187#issuecomment-7749223502)
-(a 25%-FS pulse at sample 8,491).
+(a 25%-FS pulse at sample 8,491; audibility `UNMEASURED`).
 Alignment skipped the only differing frame. Forcing frames at matching
 times to align gave a dissimilarity score of 0.0031 in C++. In a separate
 [quiet-impulse control](https://github.com/turian/verifyzimtohrli/issues/216),
 2,287 zeros compared with a single $2^{-21}$ impulse at sample 564 also scored
 zero on Google with different analyzed features and a complete diagonal path
-(an expected sub-JND outcome rather than an alignment defect).
+(demonstrating a non-alignment zero score; audibility and JND status are `UNMEASURED`).
 
 ### Zero dissimilarity can hide opposite rankings
 
@@ -195,8 +198,8 @@ on one-second PCM16 excerpts from those recordings.
 
 The triangle violation also rules out a directed metric, and distinct clips with
 zero dissimilarity rule out a strict divergence (which vanishes only on identical
-inputs)—both expected for a perceptual model below JND, though unsafe for
-downstream pipelines that assume metric or strict-divergence axioms.
+inputs). Perceptual models are not required to satisfy metric or strict-divergence
+axioms, though violations remain hazardous for downstream pipelines that assume them.
 
 We [checked two implications in Lean](https://github.com/turian/verifyzimtohrli/blob/8dfa7eeef616025d033af3d5f5e14b42cdeb5bb1/VerifyZimtohrli.lean#L10-L39).
 The directed triangle inequality makes clips with zero dissimilarity in both directions
