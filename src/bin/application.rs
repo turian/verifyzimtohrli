@@ -8,7 +8,9 @@ use std::{collections::HashSet, env, fs, io::Write, path::Path, process::ExitCod
 use verifyzimtohrli::holdout::read_pinned;
 use verifyzimtohrli::json::parse_unique_str;
 use verifyzimtohrli::odaq::valid_distance;
-use verifyzimtohrli::releases::{PINNED_RELEASES, PinnedRelease, RECOUNT_RELEASE, pinned_release};
+use verifyzimtohrli::releases::{
+    PINNED_RELEASES, RECOUNT_RELEASES, RecountRelease, pinned_release,
+};
 
 const CHALLENGE: &str = "zimtohrli_challenge_era";
 const GOOGLE: &str = "zimtohrli_google_latest";
@@ -16,20 +18,29 @@ const GOOGLE: &str = "zimtohrli_google_latest";
 const SOURCE: &str = include_str!("../../provenance/source.json");
 type Check<T> = Result<T, &'static str>;
 
-// The Torch block is labelled with the recount's pinned torchzimtohrli release
-// and the pinned Google revision. It never reads this crate's own version. The
-// v0.9.1 adapter builds the same label in integrations/audio_factors/score_pairs.py
-// lines 25-27 at e999da870998b0576674b627dc90584c67b4eaef.
-fn candidate(source: &str, release: PinnedRelease) -> Check<String> {
-    let release = pinned_release(release, &PINNED_RELEASES)?;
+// Each Torch block is labelled with a pinned recount torchzimtohrli release
+// and the pinned Google revision. We never read this crate's own version.
+// The v0.9.1 (e999da87) and v0.9.2 (85ff927f) adapters build the same label in
+// integrations/audio_factors/score_pairs.py lines 25-27.
+fn candidate(source: &str, entry: RecountRelease) -> Check<(String, bool)> {
+    let release = pinned_release(entry.release, &PINNED_RELEASES)?;
     let bad = "pinned candidate label";
+    let hex_lower = |s: &str, len: usize| {
+        s.len() == len && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    };
     let source = parse_unique_str(source).map_err(|_| bad)?;
     let revision = source.pointer("/google/revision").and_then(Value::as_str).ok_or(bad)?;
-    let commit = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
-    if revision.len() != 40 || !revision.bytes().all(commit) {
+    if !hex_lower(revision, 40) {
         return Err(bad);
     }
-    Ok(format!("torchzimtohrli_{}_{revision}", release.version.replace('.', "_")))
+    Ok((
+        format!("torchzimtohrli_{}_{revision}", release.version.replace('.', "_")),
+        entry.require_levels,
+    ))
+}
+
+fn candidates(source: &str, releases: &[RecountRelease]) -> Check<Vec<(String, bool)>> {
+    releases.iter().map(|&entry| candidate(source, entry)).collect()
 }
 
 #[derive(Deserialize, Serialize)]
@@ -177,8 +188,9 @@ fn channels(row: &Row, key: &str, metric: &str, count: usize) -> Check<Vec<f64>>
 }
 
 // Check the worker's four level outputs against our own recount of the same
-// bytes, bit for bit. Both native builds must report them. A worker that
-// reports none, such as the 0.9.1 adapter, passes only when `required` is off.
+// bytes, bit for bit. Both native builds and the 0.9.2 Torch adapter must
+// report them. A worker that reports none, such as the 0.9.1 adapter, passes
+// only when `required` is off.
 fn levels(row: &Row, sides: [Level; 2], required: bool) -> Check<()> {
     let outputs = &row.outputs;
     let given = [
@@ -266,7 +278,7 @@ fn run() -> Check<Value> {
     if private.len() > 1 {
         return Err("unexpected arguments");
     }
-    let label = candidate(SOURCE, RECOUNT_RELEASE)?;
+    let accepted = candidates(SOURCE, &RECOUNT_RELEASES)?;
     let bad = "staged manifest identity";
     let pin = pin.to_str().ok_or(bad)?;
     let frozen = read_pinned(Path::new(native_pairs), pin).map_err(|_| bad)?;
@@ -283,6 +295,12 @@ fn run() -> Check<Value> {
     if n == 0 || native.len() != 2 * n || torch.len() != n {
         return Err("worker pair coverage");
     }
+    // Resolve one accepted release label from the first Torch row; every row
+    // must match that single label so mixed-release files are refused.
+    let (label, require_torch_levels) = accepted
+        .into_iter()
+        .find(|(expected, _)| expected == &torch[0].metric_name)
+        .ok_or("worker key, order or profile")?;
     let mut seen = HashSet::new();
     let (mut challenge, mut google) = (Comparison::default(), Comparison::default());
     let (mut clipped, mut total) = (0usize, 0usize);
@@ -306,7 +324,7 @@ fn run() -> Check<Value> {
         let candidate = channels(&torch[i], key, &label, c)?;
         levels(&native[i], [reference, estimate], true)?;
         levels(&native[n + i], [reference, estimate], true)?;
-        levels(&torch[i], [reference, estimate], false)?;
+        levels(&torch[i], [reference, estimate], require_torch_levels)?;
         clipped += usize::from(reference.outside + estimate.outside > 0);
         total += c;
         challenge.add(i, &a, &candidate)?;
@@ -352,36 +370,88 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use verifyzimtohrli::releases::PinnedRelease;
 
-    // Expected from the published v0.9.1 adapter (e999da87), lines 25-27:
-    // GOOGLE_PIN = "bca3c9cd…", CANDIDATE = "0.9.1",
+    // Expected from the published v0.9.1 (e999da87) and v0.9.2 (85ff927f)
+    // adapters, integrations/audio_factors/score_pairs.py lines 25-27:
+    // GOOGLE_PIN = "bca3c9cd…", CANDIDATE = "0.9.1" / "0.9.2",
     // METRIC = f"torchzimtohrli_{CANDIDATE.replace('.', '_')}_{GOOGLE_PIN}".
-    const PUBLISHED: &str = "torchzimtohrli_0_9_1_bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94";
+    const PUBLISHED_091: &str = "torchzimtohrli_0_9_1_bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94";
+    const PUBLISHED_092: &str = "torchzimtohrli_0_9_2_bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94";
 
     #[test]
-    fn a_crate_version_bump_leaves_the_label_unchanged() {
-        // The label reads no crate version, so a verifier release (0.9.2 in
-        // turian/verifyzimtohrli#359) keeps accepting the pinned 0.9.1 worker.
+    fn a_crate_version_bump_leaves_the_labels_unchanged() {
+        // The labels read no crate version, so a verifier release never moves
+        // the accepted worker labels implicitly.
         let crate_version = concat!("CARGO_PKG", "_VERSION");
         assert!(!include_str!("application.rs").contains(crate_version));
         assert!(!include_str!("../releases.rs").contains(crate_version));
-        assert_eq!(candidate(SOURCE, RECOUNT_RELEASE).unwrap(), PUBLISHED);
+        assert_eq!(
+            candidates(SOURCE, &RECOUNT_RELEASES).unwrap(),
+            vec![
+                (PUBLISHED_091.to_owned(), false),
+                (PUBLISHED_092.to_owned(), true),
+            ]
+        );
     }
 
     #[test]
-    fn refuses_a_release_that_is_not_pinned() {
-        let unpinned = PinnedRelease { version: "0.9.2", ..RECOUNT_RELEASE };
-        assert_eq!(
-            candidate(SOURCE, unpinned),
-            Err("recount release is not a pinned release")
-        );
+    fn refuses_an_unpinned_release_or_wrong_digest() {
+        let base = RECOUNT_RELEASES[1];
+        let bad_releases = [
+            PinnedRelease { version: "0.9.3", ..base.release },
+            PinnedRelease { version: "0.9.0", ..base.release },
+            PinnedRelease {
+                commit: "e999da870998b0576674b627dc90584c67b4eaef",
+                ..base.release
+            },
+            PinnedRelease {
+                modules_sha256: "bb5d300d9dce239735b89fba48518dd1e583a1ef9e4aa23391a768e33c87673c",
+                ..base.release
+            },
+            PinnedRelease {
+                wheel_sha256: "64df59061702a06a3a64958f1ac89577e0aaa817cf04b812ae7aa88e0ee68993",
+                ..base.release
+            },
+            PinnedRelease {
+                sdist_sha256: "e1f9ed3e6170def2c0a8b42887d83e62ffd81a278baadb8e2447ffd16ede463b",
+                ..base.release
+            },
+            PinnedRelease {
+                manifest_sha256: "00eed03202357ec4d98059e6dba2061a3575412b0181866cd305ae30666df748",
+                ..base.release
+            },
+            // Well-formed 0.9.1 adapter digest substituted into the 0.9.2 release
+            // must be rejected via pinned-release binding, not merely syntax checking.
+            PinnedRelease {
+                adapter_sha256: RECOUNT_RELEASES[0].release.adapter_sha256,
+                ..base.release
+            },
+            PinnedRelease {
+                adapter_sha256: "D7bd22caa7b950415017b898be1a80a1b851db266bd90a6ba0a86c84baae9077",
+                ..base.release
+            },
+        ];
+        for release in bad_releases {
+            assert_eq!(
+                candidate(SOURCE, RecountRelease { release, ..base }),
+                Err("recount release is not a pinned release")
+            );
+        }
     }
 
     #[test]
     fn refuses_a_malformed_google_pin() {
         let revision = "bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94";
         let source = |revision: &str| format!(r#"{{"google":{{"revision":"{revision}"}}}}"#);
-        assert_eq!(candidate(&source(revision), RECOUNT_RELEASE).unwrap(), PUBLISHED);
+        assert_eq!(
+            candidate(&source(revision), RECOUNT_RELEASES[0]).unwrap(),
+            (PUBLISHED_091.to_owned(), false)
+        );
+        assert_eq!(
+            candidate(&source(revision), RECOUNT_RELEASES[1]).unwrap(),
+            (PUBLISHED_092.to_owned(), true)
+        );
         let repeated = format!(r#"{{"google":{{"revision":"{revision}","revision":"{revision}"}}}}"#);
         for source in [
             source(revision.to_uppercase().as_str()),
@@ -391,7 +461,9 @@ mod tests {
             repeated,
             r#"{"google":{}}"#.to_owned(),
         ] {
-            assert_eq!(candidate(&source, RECOUNT_RELEASE), Err("pinned candidate label"));
+            for entry in RECOUNT_RELEASES {
+                assert_eq!(candidate(&source, entry), Err("pinned candidate label"));
+            }
         }
     }
 }

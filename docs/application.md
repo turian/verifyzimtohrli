@@ -1,7 +1,7 @@
 # Do the staged worker results preserve channel order?
 
 We compare one complete call of the [two native builds](source-audit.md#what-the-application-calls)
-with the [opt-in Torch worker](https://github.com/turian/torchzimtohrli/blob/e999da870998b0576674b627dc90584c67b4eaef/integrations/audio_factors/score_pairs.py).
+with the [opt-in Torch worker](https://github.com/turian/torchzimtohrli/blob/85ff927f13d797a63d37494a423dae598982b97d/integrations/audio_factors/score_pairs.py).
 We use each worker’s existing `pairs.jsonl` and `scores.jsonl` before any
 host reduction. A table of means cannot distinguish a channel swap.
 
@@ -17,8 +17,9 @@ We use absolute paths for these already staged inputs:
   whose worker follows #7795.
   `RUNTIME` is the unpacked sealed runtime whose archive was verified against
   the [zimtohrli runtime_sha256](https://github.com/turian-2027/audio-factors/blob/c51dd342b248ff88ad715777991c3e2c6c0861d6/config/reconstruction_scoring.yaml#L151-L155).
-- `TZ_ROOT` points to the [adapter checkout at v0.9.1 (e999da87)](https://github.com/turian/torchzimtohrli/blob/e999da870998b0576674b627dc90584c67b4eaef/docs/adapter.md).
-  `CANDIDATE_PYTHON` is the isolated interpreter with the staged 0.9.1
+- `TZ_ROOT` points to the [adapter checkout at v0.9.2 (85ff927f)](https://github.com/turian/torchzimtohrli/blob/85ff927f13d797a63d37494a423dae598982b97d/docs/adapter.md)
+  (or the earlier v0.9.1 adapter at `e999da87` for in-range-only replays).
+  `CANDIDATE_PYTHON` is the isolated interpreter with the staged release
   wheel, Torch, NumPy and SciPy. We retain the wheel hash and imported
   module path privately. We stop if either environment is unavailable.
 - `VERIFY` points to this verifier checkout with offline dependencies.
@@ -66,26 +67,29 @@ each raw side's largest magnitude over every channel and sample, and its count
 of samples with magnitude above 1
 ([lines 24-29](https://github.com/turian-2027/audio-factors/blob/c51dd342b248ff88ad715777991c3e2c6c0861d6/metric_environments/zimtohrli/unit_range.py#L24-L29)).
 We do not take these four levels from the worker. We recount them from the
-staged WAV bytes and require both native blocks to match bit for bit. The
-Torch block reports all four or none. The 0.9.1 adapter reports none, and it
-still marks an out-of-range pair ineligible, so such a pair blocks a 0.9.1
-recount. We refuse any other output name. The summary counts the scored pairs
-that had a side out of range as `clipped_pairs`.
+staged WAV bytes and require both native blocks to match bit for bit. For the
+0.9.2 Torch block, all four levels are required and checked bit for bit against
+our recount. For the 0.9.1 Torch block, all four levels may be reported or all
+four omitted; the 0.9.1 adapter reports none and still marks an out-of-range
+pair ineligible, so such a pair blocks a 0.9.1 recount. We refuse any other
+output name. The summary counts the scored pairs that had a side out of range
+as `clipped_pairs`.
 
 We require one block in manifest order for `zimtohrli_challenge_era`
 followed by one for `zimtohrli_google_latest`. The Torch file must contain
 one ordered block labelled `torchzimtohrli_<X_Y_Z>_<GOOGLE_PIN>`. We derive
-the label from `RECOUNT_RELEASE` in the [pinned release table](../src/releases.rs)
+the accepted labels from `RECOUNT_RELEASES` in the [pinned release table](../src/releases.rs)
 and from the Google revision in [provenance/source.json](../provenance/source.json).
-The recount release is pinned apart from this verifier's own version, so a
-verifier release does not move the label. It must equal, field for field, an
-entry that the controls also pin. Today it is 0.9.1, and the label is
-`torchzimtohrli_0_9_1_bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94`, which the
-[published adapter builds](https://github.com/turian/torchzimtohrli/blob/e999da870998b0576674b627dc90584c67b4eaef/integrations/audio_factors/score_pairs.py#L25-L27).
-We reject the previous release's label and a label for any other Google revision.
-The [candidate](candidate.md) and [installed tie](installed-tie.md) readers
-still accept 0.9.0 archives. The recount accepts one release because it checks
-the one worker call that audio-factors runs.
+The recount releases are pinned apart from this verifier's own version, so a
+verifier release does not move the accepted labels. Each entry must equal,
+field for field, a release that the controls also pin. Today we accept 0.9.1
+(`torchzimtohrli_0_9_1_bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94`, levels optional)
+and 0.9.2 (`torchzimtohrli_0_9_2_bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94`, all
+four levels required), which the
+[published 0.9.2 adapter builds](https://github.com/turian/torchzimtohrli/blob/85ff927f13d797a63d37494a423dae598982b97d/integrations/audio_factors/score_pairs.py#L25-L27).
+We reject mixed-release Torch files, 0.9.0, unpinned versions and any other
+Google revision. The [candidate](candidate.md) and [installed tie](installed-tie.md)
+readers still accept 0.9.0 archives.
 An incomplete measurement, including a failed candidate or an undefined
 native distance, blocks this comparison.
 

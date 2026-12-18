@@ -1517,12 +1517,30 @@ mod tests {
         }))
         .unwrap();
 
+        let v092_map: BTreeMap<String, String> = serde_json::from_value(json!({
+            "__init__.py": "859aebb154ff6e16f05ac231c1f7526c8a5cde6bcc201e0faae166b3395713d0",
+            "_alignment.py": "7e480d0f01858f252e81241f5366f92bacdfe535bf1be25b58dc95342b79ed21",
+            "_api.py": "c9ce81255102f5da6a3ae53d02b5eb426c1a75789fe40fd1833c055ec1d61bf9",
+            "_cuda_fused.py": "646f3c8af9eb43e2d5f86288963c32e88bb70f7ac1f39610d8d4fe508ea1dd88",
+            "_filterbank.py": "5341a6d08be9041dfbaac3195238746e00b4a471429b2e9d97ebc59641fc4a92",
+            "_inputs.py": "81ac135551b683060a45e7f27fbd4fea186eb755c6c089106180ec78de30d168",
+            "_nsim.py": "2a8e0fb132e21d4c590d4e6678e92018c0713240f8da4f1ea1d118a7ddcacd1b",
+            "_perceptual.py": "436bc173e4767668b69c0d5312f9d791bbdf183bd0b5fff3b53e2a979d5f56eb",
+            "_resonator.py": "9d66ab6aa9410a9da01e08b67a927ba49d8b180265a37af23b66de02f7a5ba7b",
+            "functional.py": "e6d246ca581d6c97351688e20e744a795af1ce65fedd0331333603a6abc667a4",
+            "metric.py": "5a0a64412f2f649a12d49bbf2600f5139554b4f700eb5ec2e4cd355122b35632",
+        }))
+        .unwrap();
+
         let r090 = check_modules(&v090_map).unwrap();
         assert_eq!(r090, &PINNED_RELEASES[0]);
         assert!(!r090.require_py_typed);
         let r091 = check_modules(&v091_map).unwrap();
         assert_eq!(r091, &PINNED_RELEASES[1]);
         assert!(r091.require_py_typed);
+        let r092 = check_modules(&v092_map).unwrap();
+        assert_eq!(r092, &PINNED_RELEASES[2]);
+        assert!(r092.require_py_typed);
 
         let mut extra_key = v091_map.clone();
         extra_key.insert("stray.py".into(), "a".repeat(64));

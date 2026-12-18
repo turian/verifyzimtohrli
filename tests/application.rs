@@ -7,12 +7,15 @@ use support::Scratch;
 
 const CHALLENGE: &str = "zimtohrli_challenge_era";
 const GOOGLE: &str = "zimtohrli_google_latest";
-// The published v0.9.1 adapter's label: turian/torchzimtohrli
-// integrations/audio_factors/score_pairs.py lines 25-27 at e999da87 (tag v0.9.1).
+// Published v0.9.1 (e999da87) and v0.9.2 (85ff927f) adapter labels:
+// turian/torchzimtohrli integrations/audio_factors/score_pairs.py lines 25-27.
 const TORCH: &str = "torchzimtohrli_0_9_1_bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94";
-// The previous release, and the current release against Google's v0.2.1 tag.
+const TORCH_092: &str = "torchzimtohrli_0_9_2_bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94";
+// Unaccepted releases and an alternate Google pin (v0.2.1 tag).
 const OLD_RELEASE: &str = "torchzimtohrli_0_9_0_bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94";
-const OTHER_PIN: &str = "torchzimtohrli_0_9_1_5c23d9e76958edcec0d596ba2073916ee33dbfa7";
+const NEXT_RELEASE: &str = "torchzimtohrli_0_9_3_bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94";
+const RC_RELEASE: &str = "torchzimtohrli_0_9_2rc1_bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94";
+const OTHER_PIN: &str = "torchzimtohrli_0_9_2_5c23d9e76958edcec0d596ba2073916ee33dbfa7";
 
 // scipy.io.wavfile.write(buf, 48000, np.array([[1, 0]], dtype=np.float32)), SciPy 1.15.3.
 const STEREO: &[u8] = b"RIFF:\0\0\0WAVEfmt \x12\0\0\0\x03\0\x02\0\x80\xbb\0\0\0\xdc\x05\0\
@@ -257,7 +260,7 @@ fn recount_worker_blocks_in_manifest_order_and_preserve_unequal_channels() {
         missing[index]["outputs"].as_object_mut().unwrap().remove("estimate_peak_absolute");
         reject("native", jsonl(&missing).as_bytes(), "worker level");
     }
-    // A candidate may report the same four levels; then they are checked too.
+    // A 0.9.1 candidate may report the same four levels; then they are checked too.
     let leveled = block(TORCH, [0.0, 1.0], true);
     assert_eq!(compare(&leveled), clean);
     let mut partial = leveled.clone();
@@ -266,13 +269,42 @@ fn recount_worker_blocks_in_manifest_order_and_preserve_unequal_channels() {
     let mut tampered = leveled.clone();
     tampered[1]["outputs"]["reference_peak_absolute"] = scored(peak_up);
     reject("torch", jsonl(&tampered).as_bytes(), "worker level");
+    // The 0.9.2 candidate is accepted when all four levels match bit for bit,
+    // and refused if all four or any one is omitted or tampered.
+    let torch_092 = block(TORCH_092, [0.0, 1.0], true);
+    let clean_092 = compare(&torch_092);
+    assert_eq!(clean_092["candidate"], TORCH_092);
+    assert_eq!(clean_092["scored_pairs"], 3);
+    assert_eq!(clean_092["clipped_pairs"], 2);
+    assert_eq!(clean_092["scored_channels"], 6);
+    assert_eq!(clean_092[GOOGLE]["channel_distances"]["different"], 0);
+    assert_eq!(clean_092[CHALLENGE]["distance"]["max_abs"], 0.5);
+    assert_eq!(clean_092[CHALLENGE]["channel_rms"]["max_abs"], 0.5f64.sqrt());
+    // Planted-mistake negative control: omitting all four levels on 0.9.2 must fail.
+    let bare_092 = block(TORCH_092, [0.0, 1.0], false);
+    reject("torch", jsonl(&bare_092).as_bytes(), "worker level");
+    let mut partial_092 = torch_092.clone();
+    partial_092[1]["outputs"].as_object_mut().unwrap().remove("estimate_peak_absolute");
+    reject("torch", jsonl(&partial_092).as_bytes(), "worker level");
+    for (output, value) in &tampered_levels {
+        let mut tampered_092 = torch_092.clone();
+        tampered_092[1]["outputs"][*output] = value.clone();
+        reject("torch", jsonl(&tampered_092).as_bytes(), "worker level");
+    }
+    // Mixing 0.9.1 and 0.9.2 rows in the same Torch file must fail.
+    let mut mixed_092_091 = torch_092.clone();
+    mixed_092_091[1]["metric_name"] = json!(TORCH);
+    reject("torch", jsonl(&mixed_092_091).as_bytes(), "worker key, order or profile");
+    let mut mixed_091_092 = leveled.clone();
+    mixed_091_092[1]["metric_name"] = json!(TORCH_092);
+    reject("torch", jsonl(&mixed_091_092).as_bytes(), "worker key, order or profile");
     // A native worker that omits every level is the pre-#7795 format: refused.
     let bare = [block(CHALLENGE, [0.0, 0.0], false), block(GOOGLE, [0.0, 1.0], false)].concat();
     reject("native", jsonl(&bare).as_bytes(), "worker level");
     // A consistent file from another release or Google pin, so a label taken
     // from the worker's own first row cannot pass.
-    for label in [OLD_RELEASE, OTHER_PIN] {
-        let other = block(label, [0.0, 1.0], false);
+    for label in [OLD_RELEASE, NEXT_RELEASE, RC_RELEASE, OTHER_PIN] {
+        let other = block(label, [0.0, 1.0], true);
         reject("torch", jsonl(&other).as_bytes(), "worker key, order or profile");
     }
 
