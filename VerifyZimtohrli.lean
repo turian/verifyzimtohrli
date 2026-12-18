@@ -412,7 +412,7 @@ theorem forward_walk_strictly_suboptimal (diagWeight axialWeight : Nat)
       simpa only [Nat.one_mul] using mul_le (c := 1) (d := 10) (by decide)
     unfold choose
     rw [ite_eq_left hhalf]
-    first | rfl | rw [ite_eq_right (Nat.not_lt.mpr h1_le_10)]
+    all_goals rw [ite_eq_right (Nat.not_lt.mpr h1_le_10)]
   have hf2 : choose (dtwCost localCost diagWeight axialWeight sentinel 3 2)
       (dtwCost localCost diagWeight axialWeight sentinel 3 1)
       (dtwCost localCost diagWeight axialWeight sentinel 2 2) = .estimate := by
