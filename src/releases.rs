@@ -22,7 +22,7 @@ pub struct RecountRelease {
     pub require_levels: bool,
 }
 
-pub const PINNED_RELEASES: [PinnedRelease; 3] = [
+pub const PINNED_RELEASES: [PinnedRelease; 4] = [
     // Tag v0.9.0.
     PinnedRelease {
         version: "0.9.0",
@@ -56,6 +56,17 @@ pub const PINNED_RELEASES: [PinnedRelease; 3] = [
         adapter_sha256: "d7bd22caa7b950415017b898be1a80a1b851db266bd90a6ba0a86c84baae9077",
         require_py_typed: true,
     },
+    // Tag v0.9.3.
+    PinnedRelease {
+        version: "0.9.3",
+        commit: "3bfe4d3f4282052256942e57eb884c85b37d80ca",
+        modules_sha256: "dba70f6caedbfd8be232e187724a3b58d77d13a2be2e54bea2620e3f3a47010f",
+        wheel_sha256: "534aa7d8aeaeac8fae4766728e0e51cc10c85c2c3c3a1f3fb25385c9690f5a7c",
+        sdist_sha256: "516493ef2d17f83cebe5b7bf5b4c3ae21e6866b4d7842e677815f6af4ceb08b2",
+        manifest_sha256: "ea1613c9568a5b96d992cd64649ae409f7d104f5be3fc531ac17f6643a09f5c4",
+        adapter_sha256: "68808673e64383f6bd7e0d9a5e93bb66b4fc3b9edd702220153974afbb44626d",
+        require_py_typed: true,
+    },
 ];
 
 /// The releases whose worker blocks the application recount accepts.
@@ -66,9 +77,10 @@ pub const PINNED_RELEASES: [PinnedRelease; 3] = [
 /// of [`PINNED_RELEASES`], field for field (including `adapter_sha256`).
 ///
 /// The 0.9.1 adapter emits no level outputs (`require_levels: false`). The
-/// 0.9.2 adapter (turian/torchzimtohrli#330) emits all four raw excursion
-/// outputs (`require_levels: true`), which the recount requires for 0.9.2.
-pub const RECOUNT_RELEASES: [RecountRelease; 2] = [
+/// 0.9.2 and 0.9.3 adapters (turian/torchzimtohrli#330) emit all four raw
+/// excursion outputs (`require_levels: true`), which the recount requires for
+/// 0.9.2 and 0.9.3.
+pub const RECOUNT_RELEASES: [RecountRelease; 3] = [
     RecountRelease {
         release: PinnedRelease {
             version: "0.9.1",
@@ -91,6 +103,19 @@ pub const RECOUNT_RELEASES: [RecountRelease; 2] = [
             sdist_sha256: "64451ddbd1a8fc75f03ebe3d0486f7ac82d0696e3668376e275df7bbdf48e0b0",
             manifest_sha256: "69bc5e3a10cb6a3623cadc3cfaebc41c648695b0e7039b3063c7b7f9de712dcc",
             adapter_sha256: "d7bd22caa7b950415017b898be1a80a1b851db266bd90a6ba0a86c84baae9077",
+            require_py_typed: true,
+        },
+        require_levels: true,
+    },
+    RecountRelease {
+        release: PinnedRelease {
+            version: "0.9.3",
+            commit: "3bfe4d3f4282052256942e57eb884c85b37d80ca",
+            modules_sha256: "dba70f6caedbfd8be232e187724a3b58d77d13a2be2e54bea2620e3f3a47010f",
+            wheel_sha256: "534aa7d8aeaeac8fae4766728e0e51cc10c85c2c3c3a1f3fb25385c9690f5a7c",
+            sdist_sha256: "516493ef2d17f83cebe5b7bf5b4c3ae21e6866b4d7842e677815f6af4ceb08b2",
+            manifest_sha256: "ea1613c9568a5b96d992cd64649ae409f7d104f5be3fc531ac17f6643a09f5c4",
+            adapter_sha256: "68808673e64383f6bd7e0d9a5e93bb66b4fc3b9edd702220153974afbb44626d",
             require_py_typed: true,
         },
         require_levels: true,
@@ -128,13 +153,15 @@ mod tests {
 
     #[test]
     fn all_pinned_releases_have_valid_lowercase_hex_digests() {
+        assert_eq!(PINNED_RELEASES.len(), 4);
+        assert_eq!(PINNED_RELEASES[3].version, "0.9.3");
         for entry in PINNED_RELEASES {
             assert_eq!(pinned_release(entry, &PINNED_RELEASES), Ok(entry));
         }
     }
 
     #[test]
-    fn recount_releases_match_pinned_v0_9_1_and_v0_9_2_entries() {
+    fn recount_releases_match_pinned_v0_9_1_through_v0_9_3_entries() {
         assert_eq!(
             pinned_release(RECOUNT_RELEASES[0].release, &PINNED_RELEASES),
             Ok(PINNED_RELEASES[1])
@@ -148,12 +175,19 @@ mod tests {
         );
         assert_eq!(RECOUNT_RELEASES[1].release.version, "0.9.2");
         assert!(RECOUNT_RELEASES[1].require_levels);
+
+        assert_eq!(
+            pinned_release(RECOUNT_RELEASES[2].release, &PINNED_RELEASES),
+            Ok(PINNED_RELEASES[3])
+        );
+        assert_eq!(RECOUNT_RELEASES[2].release.version, "0.9.3");
+        assert!(RECOUNT_RELEASES[2].require_levels);
     }
 
     #[test]
     fn a_changed_controls_pin_without_the_recount_constant_is_refused() {
         let edits: [fn(&mut PinnedRelease); 8] = [
-            |r| r.version = "0.9.3",
+            |r| r.version = "0.9.4",
             |r| r.commit = "330367e8c072aeb00b1a2e993ad3c383202dcaff",
             |r| r.modules_sha256 = "058f1813edfe5716ac368c0f132490ffdb80a4b28bf8f4a94b7c3e516019b2b8",
             |r| r.wheel_sha256 = "efde5e8f745114c87e0b1cac0feef7811a4aae9c9913e1d225b62e9276262527",
@@ -162,7 +196,7 @@ mod tests {
             |r| r.adapter_sha256 = "022a9e019c76167296f16af82e9f910f5cbcb0dedffb5003023ad3957e75bb61",
             |r| r.require_py_typed = false,
         ];
-        for (recount_idx, pinned_idx) in [(0, 1), (1, 2)] {
+        for (recount_idx, pinned_idx) in [(0, 1), (1, 2), (2, 3)] {
             for edit in edits {
                 let mut pinned = PINNED_RELEASES;
                 edit(&mut pinned[pinned_idx]);
@@ -189,6 +223,10 @@ mod tests {
             PinnedRelease {
                 adapter_sha256: "D7bd22caa7b950415017b898be1a80a1b851db266bd90a6ba0a86c84baae9077",
                 ..PINNED_RELEASES[2]
+            },
+            PinnedRelease {
+                wheel_sha256: "534AA7d8aeaeac8fae4766728e0e51cc10c85c2c3c3a1f3fb25385c9690f5a7c",
+                ..PINNED_RELEASES[3]
             },
         ];
         for bad in bad_cases {

@@ -1532,6 +1532,21 @@ mod tests {
         }))
         .unwrap();
 
+        let v093_map: BTreeMap<String, String> = serde_json::from_value(json!({
+            "__init__.py": "859aebb154ff6e16f05ac231c1f7526c8a5cde6bcc201e0faae166b3395713d0",
+            "_alignment.py": "d8307da39074c28caf2aac0a31aec3f5756d37121d2e6b9c81f36d6e5aaf6b2f",
+            "_api.py": "7eca098723a7c0f5687b07e438ec309412c17787690b111f860cde00afee8741",
+            "_cuda_fused.py": "54e332d90bd560826152e94671f0f8a413cf774a755fc7f40ab20bfbe79ee6f2",
+            "_filterbank.py": "5341a6d08be9041dfbaac3195238746e00b4a471429b2e9d97ebc59641fc4a92",
+            "_inputs.py": "1a92c26ba1e463cf645a4ddf972294c1704aeabe8d4d37effb714c001831efe0",
+            "_nsim.py": "588fa730e85bdb23136f169eecc0127aece81b15bb281cc98c9d75ebac23065a",
+            "_perceptual.py": "0cda63d0d76c11edec7692d8b2f4533d543556457aa9735beb52b0d6b213291e",
+            "_resonator.py": "ad56c3718e2bf56516301e00a86ca4ab6869cca9794442234a2651fcbe4153d4",
+            "functional.py": "e6d246ca581d6c97351688e20e744a795af1ce65fedd0331333603a6abc667a4",
+            "metric.py": "a044bb952c9cb0d903f17f3bd1e59df09dd489149f8492fce5852e660fa2eeb4",
+        }))
+        .unwrap();
+
         let r090 = check_modules(&v090_map).unwrap();
         assert_eq!(r090, &PINNED_RELEASES[0]);
         assert!(!r090.require_py_typed);
@@ -1541,6 +1556,9 @@ mod tests {
         let r092 = check_modules(&v092_map).unwrap();
         assert_eq!(r092, &PINNED_RELEASES[2]);
         assert!(r092.require_py_typed);
+        let r093 = check_modules(&v093_map).unwrap();
+        assert_eq!(r093, &PINNED_RELEASES[3]);
+        assert!(r093.require_py_typed);
 
         let mut extra_key = v091_map.clone();
         extra_key.insert("stray.py".into(), "a".repeat(64));
