@@ -898,6 +898,51 @@ theorem dtw_diagonal_discount_unique_minimizer
     have hgap_pos : 0 < (w - mu) * c := Nat.mul_pos (by omega) hc
     exact ⟨hax, by omega, by omega⟩
 
+-- Uniqueness companion to Claim 7: any monotone path from (0, 0) to (n, n)
+-- with n diagonal moves has zero axial moves and equals `diagPath n`.
+theorem monotone_path_full_diagonal_unique
+    (n kr ke : Nat) (ps : List (Nat × Nat))
+    (hpath : MonotonePath 0 0 n n n kr ke ps) :
+    kr = 0 ∧ ke = 0 ∧ ps = diagPath n := by
+  have endpoints : ∀ {i j u v a b d qs}, MonotonePath i j u v a b d qs →
+      u = i + a + b ∧ v = j + a + d := by
+    intro i j u v a b d qs hp
+    induction hp with
+    | nil _ _ => exact ⟨by omega, by omega⟩
+    | diag _ ih =>
+      obtain ⟨hu, hv⟩ := ih
+      exact ⟨by omega, by omega⟩
+    | ref _ ih =>
+      obtain ⟨hu, hv⟩ := ih
+      exact ⟨by omega, by omega⟩
+    | est _ ih =>
+      obtain ⟨hu, hv⟩ := ih
+      exact ⟨by omega, by omega⟩
+  have zero_axial : ∀ {i j u v a b d qs}, MonotonePath i j u v a b d qs →
+      i = j → b = 0 → d = 0 → qs = diagPathFrom i a := by
+    intro i j u v a b d qs hp
+    induction hp with
+    | nil _ _ =>
+      intro hij _ _
+      cases hij
+      rfl
+    | diag _ ih =>
+      intro hij hb hd
+      have htail := ih (by omega) hb hd
+      cases hij
+      cases htail
+      rfl
+    | ref _ _ =>
+      intro _ hb _
+      omega
+    | est _ _ =>
+      intro _ _ hd
+      omega
+  obtain ⟨hx, hy⟩ := endpoints hpath
+  have hkr : kr = 0 := by omega
+  have hke : ke = 0 := by omega
+  exact ⟨hkr, hke, zero_axial hpath rfl hkr hke⟩
+
 -- Claim 8: Modified NSIM structural clamp positivity, flatness below C_8,
 -- strict monotonicity above C_8, and left/right slope kink at C_8.
 def clampedStruct (s c8 : Int) : Int := if s ≤ c8 then c8 else s
@@ -999,6 +1044,9 @@ theorem jasa_and_unit_interval_claims (p q n m f1 f2 u v r num den gridN x y kDi
        pathCost (fun _ _ => c) mu w (diagPath gridN) + (w - mu) * c ≤
          pathCost (fun _ _ => c) mu w ps ∧
        pathCost (fun _ _ => c) mu w (diagPath gridN) < pathCost (fun _ _ => c) mu w ps)) ∧
+    (∀ (diagN kRef0 kEst0 : Nat) (qs : List (Nat × Nat)),
+      MonotonePath 0 0 diagN diagN diagN kRef0 kEst0 qs →
+      kRef0 = 0 ∧ kEst0 = 0 ∧ qs = diagPath diagN) ∧
     (0 < clampedStruct s c8 ∧
      clampedStruct s1 c8 = clampedStruct s2 c8 ∧
      clampedStruct c8 c8 < clampedStruct (c8 + h) c8 ∧
@@ -1027,6 +1075,7 @@ theorem jasa_and_unit_interval_claims (p q n m f1 f2 u v r num den gridN x y kDi
    level_norm_contraction_vs_reversal a b wA wB lu lv scale corA corB hw hab huv hover,
    dtw_lp_quasinorm_and_exponent_separation u v r num den hu hv hr hnum h2p,
    dtw_diagonal_discount_unique_minimizer gridN x y kDiag kRef kEst mu w c ps hmu hmuw hc hk hpath,
+   monotone_path_full_diagonal_unique,
    nsim_structural_clamp_kink s s1 s2 c8 h hc8 hs1 hs2 hh,
    unit_interval_f32_boundary_contract bits hbound⟩
 
@@ -1236,6 +1285,7 @@ theorem forced_tail_rejected (c : Grid) :
 #print axioms level_norm_contraction_vs_reversal
 #print axioms dtw_lp_quasinorm_and_exponent_separation
 #print axioms dtw_diagonal_discount_unique_minimizer
+#print axioms monotone_path_full_diagonal_unique
 #print axioms nsim_structural_clamp_kink
 #print axioms unit_interval_f32_boundary_contract
 #print axioms jasa_and_unit_interval_claims

@@ -44,11 +44,10 @@ metadata and inventory profiles: the published 0.9.0 profile (requiring
 and `torchzimtohrli/py.typed` in the wheel), and the 0.9.3 profile (widening
 the public floors to `>=3.11,<3.16` and `torch>=2.4.0` while keeping the same
 optional `metrics` extra and `py.typed` inventory). We check the Linux CPU
-build matrix,
-the exact file inventories including `_cuda_fused.py` and positive API, metric
-and WAV test counts for both formats. We require identical release metadata,
-module hashes and license hashes across formats. We then hash both archives at
-their fixed names.
+build matrix, the exact file inventories including `_cuda_fused.py` and
+positive API, metric and WAV test counts for both formats. We require
+identical release metadata, module hashes and license hashes across formats.
+We then hash both archives at their fixed names.
 
 We compare both declarations with the eleven fixed source files, plus an empty
 regular `py.typed` marker when the manifest declares the optional `metrics`

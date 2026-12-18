@@ -541,25 +541,35 @@ fn claim8_nsim_structural_clamp_kink_and_patch_support_observability() {
     let two_step_diag = vec![(0, 0), (1, 1)];
     let pos_nsim = nsim(&pos_a, &pos_b, &two_step_diag).unwrap();
     assert_eq!(pos_nsim.window, [2, 1]);
+    let step0 = &pos_nsim.cells[0];
     let step1 = &pos_nsim.cells[1];
+    // Independent closed-form oracle for cell 0 (mean = [1, 0], var = [0.5, 0], cov = 0)
+    // and step 1 (mean = [1, 1], var = [1, 0.5], cov = -0.5) with zero reuse of nsim outputs.
+    let expected_cell0_intensity =
+        (GOOGLE_C1 / (1.0_f32 + GOOGLE_C1)).powf(GOOGLE_INTENSITY_POWER);
+    let expected_cell0_structure = 1.0_f32;
+    let expected_step1_intensity = 1.0_f32;
     let expected_ratio = (GOOGLE_C3 - 0.5_f32) / (GOOGLE_C3 + 0.5_f32.sqrt());
+    assert_eq!(step0.intensity.to_bits(), expected_cell0_intensity.to_bits());
+    assert_eq!(step0.structure.to_bits(), expected_cell0_structure.to_bits());
+    assert_eq!(step1.intensity.to_bits(), expected_step1_intensity.to_bits());
     assert!(
         step1.structure_base > 0.0_f32 && step1.structure_base < GOOGLE_C8 as f32,
         "expected positive subfloor ratio in (0, C_8), got {}",
         step1.structure_base
     );
-    assert!((step1.structure_base - expected_ratio).abs() < 1e-6);
+    assert_eq!(step1.structure_base.to_bits(), expected_ratio.to_bits());
     let expected_clamped = (GOOGLE_C8 as f32).powf(GOOGLE_P1 as f32);
-    let expected_unclamped = step1.structure_base.powf(GOOGLE_P1 as f32);
+    let expected_unclamped = expected_ratio.powf(GOOGLE_P1 as f32);
     assert_eq!(step1.structure.to_bits(), expected_clamped.to_bits());
     assert!(step1.structure > expected_unclamped);
-    let expected_clamped_sim = ((f64::from(pos_nsim.cells[0].intensity)
-        * f64::from(pos_nsim.cells[0].structure)
-        + f64::from(step1.intensity) * f64::from(expected_clamped))
+    let expected_clamped_sim = ((f64::from(expected_cell0_intensity)
+        * f64::from(expected_cell0_structure)
+        + f64::from(expected_step1_intensity) * f64::from(expected_clamped))
         / 2.0) as f32;
-    let expected_unclamped_sim = ((f64::from(pos_nsim.cells[0].intensity)
-        * f64::from(pos_nsim.cells[0].structure)
-        + f64::from(step1.intensity) * f64::from(expected_unclamped))
+    let expected_unclamped_sim = ((f64::from(expected_cell0_intensity)
+        * f64::from(expected_cell0_structure)
+        + f64::from(expected_step1_intensity) * f64::from(expected_unclamped))
         / 2.0) as f32;
     assert_eq!(pos_nsim.similarity.to_bits(), expected_clamped_sim.to_bits());
     assert!(pos_nsim.similarity > expected_unclamped_sim);
@@ -569,15 +579,30 @@ fn claim8_nsim_structural_clamp_kink_and_patch_support_observability() {
     let neg_a = vec![vec![4.0_f32], vec![0.0_f32]];
     let neg_b = vec![vec![0.0_f32], vec![4.0_f32]];
     let neg_nsim = nsim(&neg_a, &neg_b, &two_step_diag).unwrap();
+    let neg_step0 = &neg_nsim.cells[0];
     let neg_step1 = &neg_nsim.cells[1];
+    let expected_neg_cell0_intensity =
+        (GOOGLE_C1 / (2.0_f32 + GOOGLE_C1)).powf(GOOGLE_INTENSITY_POWER);
+    let expected_neg_ratio = (-2.0_f32 + GOOGLE_C3) / (4.0_f32.sqrt() * 2.0_f32.sqrt() + GOOGLE_C3);
+    assert_eq!(
+        neg_step0.intensity.to_bits(),
+        expected_neg_cell0_intensity.to_bits()
+    );
+    assert_eq!(neg_step0.structure.to_bits(), 1.0_f32.to_bits());
+    assert_eq!(neg_step1.intensity.to_bits(), 1.0_f32.to_bits());
+    assert_eq!(neg_step1.structure_base.to_bits(), expected_neg_ratio.to_bits());
     assert!(
         neg_step1.structure_base < 0.0_f32,
         "expected negative structure_base, got {}",
         neg_step1.structure_base
     );
     assert_eq!(neg_step1.structure.to_bits(), expected_clamped.to_bits());
+    let expected_neg_sim = ((f64::from(expected_neg_cell0_intensity) * f64::from(1.0_f32)
+        + f64::from(1.0_f32) * f64::from(expected_clamped))
+        / 2.0) as f32;
+    assert_eq!(neg_nsim.similarity.to_bits(), expected_neg_sim.to_bits());
     assert!(neg_nsim.similarity.is_finite());
-    assert!(neg_step1.structure_base.powf(GOOGLE_P1 as f32).is_nan());
+    assert!(expected_neg_ratio.powf(GOOGLE_P1 as f32).is_nan());
 
     // Part 2: Localized impulse distinguishing JASA 5x5 vs pinned Google 8x5 NSIM windows.
     let height = 9;
