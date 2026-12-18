@@ -24,7 +24,7 @@ files, plus the empty regular PEP 561 `py.typed` marker on `0.9.1+` releases
 non-empty markers, linked modules, subdirectories, cached bytecode, compiled
 extensions and unexpected files before import. Python’s `-B` prevents cache
 writes but still permits reads. This check covers the package directory
-against the independently pinned release digests. We rely on the launcher for
+against the independently [pinned release digests](../src/releases.rs). We rely on the launcher for
 the interpreter and surrounding environment.
 
 ```sh

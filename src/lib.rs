@@ -10,5 +10,6 @@ pub mod holdout;
 pub mod json;
 pub mod odaq;
 pub mod reference_claims;
+pub mod releases;
 pub mod schema;
 pub mod synthetic;

@@ -9,6 +9,7 @@ use std::{collections::BTreeMap, env, fs, path::Path, process::ExitCode, sync::O
 use verifyzimtohrli::{
     json::{UniqueValue, deserialize_unique_value, parse_unique_value},
     odaq::valid_distance,
+    releases::{PINNED_RELEASES, PinnedRelease},
     synthetic,
 };
 
@@ -30,26 +31,6 @@ const PACKAGE_MODULES: [&str; 11] = [
     "metric.py",
 ];
 const PY_TYPED: &str = "py.typed";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct PinnedRelease {
-    modules_sha256: &'static str,
-    require_py_typed: bool,
-}
-
-// Compact sorted module_sha256 maps for pinned torchzimtohrli releases. See docs/controls.md.
-const PINNED_RELEASES: [PinnedRelease; 2] = [
-    // 0.9.0 (330367e8c072aeb00b1a2e993ad3c383202dcaff)
-    PinnedRelease {
-        modules_sha256: "058f1813edfe5716ac368c0f132490ffdb80a4b28bf8f4a94b7c3e516019b2b8",
-        require_py_typed: false,
-    },
-    // 0.9.1 (e999da870998b0576674b627dc90584c67b4eaef)
-    PinnedRelease {
-        modules_sha256: "bb5d300d9dce239735b89fba48518dd1e583a1ef9e4aa23391a768e33c87673c",
-        require_py_typed: true,
-    },
-];
 const PROFILE: &str = "google_latest";
 const VERSION: &str = "synthetic-scores-v1";
 type Check<T> = Result<T, &'static str>;
@@ -1563,10 +1544,12 @@ mod tests {
         let typed_release = [PinnedRelease {
             modules_sha256: SYNTHETIC_DIGEST,
             require_py_typed: true,
+            ..PINNED_RELEASES[1]
         }];
         let untyped_release = [PinnedRelease {
             modules_sha256: SYNTHETIC_DIGEST,
             require_py_typed: false,
+            ..PINNED_RELEASES[0]
         }];
 
         let scratch = support::Scratch::new();

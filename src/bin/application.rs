@@ -6,12 +6,31 @@ use serde_json::{Number, Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, env, fs, io::Write, path::Path, process::ExitCode};
 use verifyzimtohrli::holdout::read_pinned;
+use verifyzimtohrli::json::parse_unique_str;
 use verifyzimtohrli::odaq::valid_distance;
+use verifyzimtohrli::releases::{PINNED_RELEASES, PinnedRelease, RECOUNT_RELEASE, pinned_release};
 
 const CHALLENGE: &str = "zimtohrli_challenge_era";
 const GOOGLE: &str = "zimtohrli_google_latest";
-const TORCH: &str = "torchzimtohrli_0_9_0_bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94";
+// The provenance record of the pinned Google revision.
+const SOURCE: &str = include_str!("../../provenance/source.json");
 type Check<T> = Result<T, &'static str>;
+
+// The Torch block is labelled with the recount's pinned torchzimtohrli release
+// and the pinned Google revision. It never reads this crate's own version. The
+// v0.9.1 adapter builds the same label in integrations/audio_factors/score_pairs.py
+// lines 25-27 at e999da870998b0576674b627dc90584c67b4eaef.
+fn candidate(source: &str, release: PinnedRelease) -> Check<String> {
+    let release = pinned_release(release, &PINNED_RELEASES)?;
+    let bad = "pinned candidate label";
+    let source = parse_unique_str(source).map_err(|_| bad)?;
+    let revision = source.pointer("/google/revision").and_then(Value::as_str).ok_or(bad)?;
+    let commit = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+    if revision.len() != 40 || !revision.bytes().all(commit) {
+        return Err(bad);
+    }
+    Ok(format!("torchzimtohrli_{}_{revision}", release.version.replace('.', "_")))
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -207,6 +226,7 @@ fn run() -> Check<Value> {
     if private.len() > 1 {
         return Err("unexpected arguments");
     }
+    let label = candidate(SOURCE, RECOUNT_RELEASE)?;
     let bad = "staged manifest identity";
     let pin = pin.to_str().ok_or(bad)?;
     let frozen = read_pinned(Path::new(native_pairs), pin).map_err(|_| bad)?;
@@ -250,7 +270,7 @@ fn run() -> Check<Value> {
         // The native worker concatenates two complete ordered profile blocks.
         let a = channels(&native[i], key, CHALLENGE, c, exclusion)?;
         let b = channels(&native[n + i], key, GOOGLE, c, exclusion)?;
-        let candidate = channels(&torch[i], key, TORCH, c, exclusion)?;
+        let candidate = channels(&torch[i], key, &label, c, exclusion)?;
         if exclusion.is_none() {
             scored += 1;
             total += c;
@@ -262,7 +282,7 @@ fn run() -> Check<Value> {
         return Err("no scored pairs");
     }
     let summary = json!({
-        "candidate":TORCH, "pairs":n, "scored_pairs":scored,
+        "candidate":label, "pairs":n, "scored_pairs":scored,
         "ineligible_pairs":n - scored, "scored_channels":total,
         (CHALLENGE):challenge, (GOOGLE):google, "qualification":"UNMEASURED",
     });
@@ -294,6 +314,53 @@ fn main() -> ExitCode {
         Err(reason) => {
             eprintln!("BLOCKED {reason}");
             ExitCode::from(2)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Expected from the published v0.9.1 adapter (e999da87), lines 25-27:
+    // GOOGLE_PIN = "bca3c9cd…", CANDIDATE = "0.9.1",
+    // METRIC = f"torchzimtohrli_{CANDIDATE.replace('.', '_')}_{GOOGLE_PIN}".
+    const PUBLISHED: &str = "torchzimtohrli_0_9_1_bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94";
+
+    #[test]
+    fn a_crate_version_bump_leaves_the_label_unchanged() {
+        // The label reads no crate version, so a verifier release (0.9.2 in
+        // turian/verifyzimtohrli#359) keeps accepting the pinned 0.9.1 worker.
+        let crate_version = concat!("CARGO_PKG", "_VERSION");
+        assert!(!include_str!("application.rs").contains(crate_version));
+        assert!(!include_str!("../releases.rs").contains(crate_version));
+        assert_eq!(candidate(SOURCE, RECOUNT_RELEASE).unwrap(), PUBLISHED);
+    }
+
+    #[test]
+    fn refuses_a_release_that_is_not_pinned() {
+        let unpinned = PinnedRelease { version: "0.9.2", ..RECOUNT_RELEASE };
+        assert_eq!(
+            candidate(SOURCE, unpinned),
+            Err("recount release is not a pinned release")
+        );
+    }
+
+    #[test]
+    fn refuses_a_malformed_google_pin() {
+        let revision = "bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94";
+        let source = |revision: &str| format!(r#"{{"google":{{"revision":"{revision}"}}}}"#);
+        assert_eq!(candidate(&source(revision), RECOUNT_RELEASE).unwrap(), PUBLISHED);
+        let repeated = format!(r#"{{"google":{{"revision":"{revision}","revision":"{revision}"}}}}"#);
+        for source in [
+            source(revision.to_uppercase().as_str()),
+            source(&revision[1..]),
+            source(format!("{revision}0").as_str()),
+            source(revision.replacen('a', "g", 1).as_str()),
+            repeated,
+            r#"{"google":{}}"#.to_owned(),
+        ] {
+            assert_eq!(candidate(&source, RECOUNT_RELEASE), Err("pinned candidate label"));
         }
     }
 }
