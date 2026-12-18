@@ -114,7 +114,10 @@ Lake packages. On the [hosted worker](../.github/workflows/ci.yml)
 we run `lake build`, `lake build Stress` and then `target/debug/check_axioms`.
 The [audit](../scripts/check_axioms.rs) runs
 `lake env lean --json -DwarningAsError=true -Dpp.fullNames=true -DautoImplicit=false -DrelaxedAutoImplicit=false`
-on each model. We maintain three inventories: 18 alignment and 2 abstract
+on each model. We maintain three inventories: 21 alignment (including
+`forward_walk_incomplete_endpoint`, `forward_walk_strictly_suboptimal`, and their
+Comparator-checked conjunction `forward_walk_incomplete_and_suboptimal` against
+[`Challenge.lean`](../Challenge.lean)) and 2 abstract
 score theorems, three [channel theorems](../PaperChannels.lean) and
 13 [stress theorems](../Stress.lean). We scan for the
 `theorem` keyword even after indentation,

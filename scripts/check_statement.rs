@@ -121,15 +121,17 @@ fn require_rejection(status: ExitStatus, action: &str, output: &str, expected: &
     Ok(())
 }
 
+const TOTAL_PHASES: u64 = WEAKENINGS.len() as u64 + 4;
+
 fn progress(start: Instant, done: u64, phase: &str) {
     let clock = |s: u64| format!("{}m{:02}s", s / 60, s % 60);
     let elapsed = start.elapsed().as_secs();
-    let eta = (elapsed * (7 - done))
+    let eta = (elapsed * (TOTAL_PHASES - done))
         .checked_div(done)
         .map(clock)
         .unwrap_or("unknown".into());
     eprintln!(
-        "Lean {done}/7 complete | {phase} | elapsed {} | ETA {eta}",
+        "Lean {done}/{TOTAL_PHASES} complete | {phase} | elapsed {} | ETA {eta}",
         clock(elapsed)
     );
 }
@@ -148,8 +150,13 @@ const SOURCE: &str = "VerifyZimtohrli.lean";
 const THEOREM: &str = "\ntheorem diagonal_priority (d r e : Nat)";
 
 // Each extra hypothesis narrows the claim while leaving the proof valid.
-const WEAKENINGS: [(&str, &str, &str); 3] = [
+const WEAKENINGS: [(&str, &str, &str); 4] = [
     ("diagonal_priority", THEOREM, " (_same : r = e)"),
+    (
+        "forward_walk_incomplete_and_suboptimal",
+        "\ntheorem forward_walk_incomplete_and_suboptimal (diagWeight axialWeight : Nat)",
+        " (_unit : diagWeight = axialWeight)",
+    ),
     (
         "mutual_zero_substitution",
         "(ba : d b a = 0)",
@@ -231,7 +238,7 @@ fn check(work: &Path) -> Result {
         )?;
     }
 
-    progress(start, 4, "changed selector");
+    progress(start, WEAKENINGS.len() as u64 + 1, "changed selector");
     fs::write(&target, changed_selector(&source)?)?;
     run(Command::new("lake").current_dir(work).arg("check"))?;
     reject(
@@ -240,7 +247,7 @@ fn check(work: &Path) -> Result {
         "Const does not match between challenge and target 'VerifyZimtohrli.choose'",
     )?;
 
-    progress(start, 5, "extra axiom");
+    progress(start, WEAKENINGS.len() as u64 + 2, "extra axiom");
     fs::write(&target, extra_axiom(&source)?)?;
     reject(
         work,
@@ -249,12 +256,12 @@ fn check(work: &Path) -> Result {
     )?;
     reject(work, "comparator", "VerifyZimtohrli.fourth")?;
 
-    progress(start, 6, "restore and recheck");
+    progress(start, WEAKENINGS.len() as u64 + 3, "restore and recheck");
     fs::write(target, source)?;
     replay(work)?;
-    progress(start, 7, "verified");
+    progress(start, TOTAL_PHASES, "verified");
     println!(
-        "Rejected three weaker claims, changed selector and fourth axiom, then rechecked the original."
+        "Rejected four weaker claims, changed selector and fourth axiom, then rechecked the original."
     );
     Ok(())
 }
