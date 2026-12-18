@@ -155,16 +155,25 @@ fn resonator_binary32_subnormal_limit_cycle_and_ftz_negative_control() {
 
     // Planted flush-to-zero (FTZ) negative control: flushing subnormals preserves
     // the normal transient yet completely eliminates subnormal drive samples and
-    // the limit cycle (both accumulators decay to exact zero before sample 6,319).
+    // collapses the 44-sample limit cycle into a period-1 fixed point with exact
+    // zero `acc0` / `drive` and a frozen normal `acc1` below the `2^-126 / |MUL1|`
+    // flush threshold (so `ftz(MUL1 * acc1) == 0.0`).
     let ftz = replay_unit_impulse(true);
     assert_eq!(ftz.first_subnormal, None);
     assert_eq!(ftz.subnormal_drive_count, 0);
     assert!(ftz.nonzero_drive_count > 4_000);
     assert_eq!(ftz.states[0].0.to_bits(), standard.states[0].0.to_bits());
     assert_eq!(ftz.states[0].1.to_bits(), standard.states[0].1.to_bits());
+    let ftz_fixed_y = ftz.states[CYCLE_START].1;
+    assert!(!ftz_fixed_y.is_subnormal());
+    assert!(ftz_fixed_y.abs() < f32::MIN_POSITIVE / MUL1.abs());
+    assert_eq!(flush_subnormal(MUL1 * ftz_fixed_y), 0.0_f32);
     for t in CYCLE_START..SAMPLES {
         let (x, y) = ftz.states[t];
         assert_eq!(x, 0.0_f32, "expected exact zero acc0 under FTZ at sample {t}");
-        assert_eq!(y, 0.0_f32, "expected exact zero acc1 under FTZ at sample {t}");
+        assert!(
+            !y.is_subnormal() && y.to_bits() == ftz_fixed_y.to_bits(),
+            "expected frozen non-subnormal acc1 under FTZ at sample {t}, got {y}"
+        );
     }
 }
