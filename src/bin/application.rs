@@ -56,6 +56,24 @@ struct Row {
 #[serde(deny_unknown_fields)]
 struct Outputs {
     channel_distances: Vec<Measurement>,
+    // Each raw side's level, beside the distances since audio-factors #7795
+    // (metric_environments/zimtohrli/unit_range.py lines 24-29 at c51dd342).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reference_peak_absolute: Option<Measurement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reference_samples_outside_unit_range: Option<Measurement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    estimate_peak_absolute: Option<Measurement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    estimate_samples_outside_unit_range: Option<Measurement>,
+}
+
+// One raw side's largest magnitude over every channel and sample, and its
+// count of samples with magnitude above 1, recomputed from the staged bytes.
+#[derive(Clone, Copy)]
+struct Level {
+    peak: f32,
+    outside: usize,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -86,7 +104,7 @@ fn lines<T: DeserializeOwned + Serialize>(bytes: &[u8], bad: &'static str) -> Ch
 
 // The application's SciPy float32 writer emits RIFF with fmt, fact and
 // data in this order. Check that specific encoding on the hashed snapshot.
-fn staged(path: &str, pin: &str) -> Check<(usize, usize, bool)> {
+fn staged(path: &str, pin: &str) -> Check<(usize, usize, Level)> {
     let wav = read_pinned(Path::new(path), pin).map_err(|_| "staged WAV identity")?;
     let bad = "unsupported staged WAV";
     if wav.len() <= 58 {
@@ -117,24 +135,21 @@ fn staged(path: &str, pin: &str) -> Check<(usize, usize, bool)> {
     {
         return Err(bad);
     }
-    let mut outside = false;
+    let mut level = Level { peak: 0.0, outside: 0 };
     for word in data.chunks_exact(4) {
         let x = f32::from_le_bytes(word.try_into().unwrap());
         if !x.is_finite() {
             return Err(bad);
         }
-        outside |= x.abs() > 1.0;
+        level.peak = level.peak.max(x.abs());
+        level.outside += usize::from(x.abs() > 1.0);
     }
-    Ok((channels, frames, outside))
+    Ok((channels, frames, level))
 }
 
-fn channels(
-    row: &Row,
-    key: &str,
-    metric: &str,
-    count: usize,
-    exclusion: Option<&str>,
-) -> Check<Vec<f64>> {
+// A side outside [-1, 1] is clipped and scored, never ineligible (audio-factors
+// #7795, unit_range.py lines 42-54 at c51dd342). So every channel is scored.
+fn channels(row: &Row, key: &str, metric: &str, count: usize) -> Check<Vec<f64>> {
     if row.pair_key != key || row.metric_name != metric {
         return Err("worker key, order or profile");
     }
@@ -144,30 +159,55 @@ fn channels(
     }
     let mut scores = Vec::new();
     for channel in values {
-        if let Some(reason) = exclusion {
-            if channel.status != "ineligible"
-                || channel.value.is_some()
-                || channel.reason.as_deref() != Some(reason)
-            {
-                return Err("worker eligibility");
-            }
-        } else {
-            if channel.status != "scored" || channel.reason.is_some() {
-                return Err("missing worker measurement");
-            }
-            scores.push(
-                channel
-                    .value
-                    .as_ref()
-                    .and_then(Number::as_f64)
-                    // All three profiles report binary32. Only pinned Google
-                    // is held to the spacing of its similarity complement.
-                    .filter(|&d| valid_distance(d, metric == GOOGLE))
-                    .ok_or("invalid worker distance")?,
-            );
+        if channel.status != "scored" || channel.reason.is_some() {
+            return Err("missing worker measurement");
         }
+        scores.push(
+            channel
+                .value
+                .as_ref()
+                .and_then(Number::as_f64)
+                // All three profiles report binary32. Only pinned Google
+                // is held to the spacing of its similarity complement.
+                .filter(|&d| valid_distance(d, metric == GOOGLE))
+                .ok_or("invalid worker distance")?,
+        );
     }
     Ok(scores)
+}
+
+// Check the worker's four level outputs against our own recount of the same
+// bytes, bit for bit. Both native builds must report them. A worker that
+// reports none, such as the 0.9.1 adapter, passes only when `required` is off.
+fn levels(row: &Row, sides: [Level; 2], required: bool) -> Check<()> {
+    let outputs = &row.outputs;
+    let given = [
+        &outputs.reference_peak_absolute,
+        &outputs.reference_samples_outside_unit_range,
+        &outputs.estimate_peak_absolute,
+        &outputs.estimate_samples_outside_unit_range,
+    ];
+    if !required && given.iter().all(|level| level.is_none()) {
+        return Ok(());
+    }
+    let [reference, estimate] = sides;
+    let expected = [
+        f64::from(reference.peak),
+        reference.outside as f64,
+        f64::from(estimate.peak),
+        estimate.outside as f64,
+    ];
+    for (level, value) in given.into_iter().zip(expected) {
+        let level = level.as_ref().ok_or("worker level")?;
+        let reported = level.value.as_ref().and_then(Number::as_f64);
+        if level.status != "scored"
+            || level.reason.is_some()
+            || reported.map(f64::to_bits) != Some(value.to_bits())
+        {
+            return Err("worker level");
+        }
+    }
+    Ok(())
 }
 
 #[derive(Default, Serialize)]
@@ -245,7 +285,7 @@ fn run() -> Check<Value> {
     }
     let mut seen = HashSet::new();
     let (mut challenge, mut google) = (Comparison::default(), Comparison::default());
-    let (mut scored, mut total) = (0usize, 0usize);
+    let (mut clipped, mut total) = (0usize, 0usize);
     for (i, pair) in pairs.iter().enumerate() {
         let key = &pair.pair_key;
         if key.is_empty()
@@ -260,30 +300,21 @@ fn run() -> Check<Value> {
         if (c, t) != (d, u) {
             return Err("staged shape mismatch");
         }
-        let exclusion = if reference {
-            Some("reference_samples_outside_unit_range")
-        } else if estimate {
-            Some("estimate_samples_outside_unit_range")
-        } else {
-            None
-        };
         // The native worker concatenates two complete ordered profile blocks.
-        let a = channels(&native[i], key, CHALLENGE, c, exclusion)?;
-        let b = channels(&native[n + i], key, GOOGLE, c, exclusion)?;
-        let candidate = channels(&torch[i], key, &label, c, exclusion)?;
-        if exclusion.is_none() {
-            scored += 1;
-            total += c;
-            challenge.add(i, &a, &candidate)?;
-            google.add(i, &b, &candidate)?;
-        }
-    }
-    if scored == 0 {
-        return Err("no scored pairs");
+        let a = channels(&native[i], key, CHALLENGE, c)?;
+        let b = channels(&native[n + i], key, GOOGLE, c)?;
+        let candidate = channels(&torch[i], key, &label, c)?;
+        levels(&native[i], [reference, estimate], true)?;
+        levels(&native[n + i], [reference, estimate], true)?;
+        levels(&torch[i], [reference, estimate], false)?;
+        clipped += usize::from(reference.outside + estimate.outside > 0);
+        total += c;
+        challenge.add(i, &a, &candidate)?;
+        google.add(i, &b, &candidate)?;
     }
     let summary = json!({
-        "candidate":label, "pairs":n, "scored_pairs":scored,
-        "ineligible_pairs":n - scored, "scored_channels":total,
+        "candidate":label, "pairs":n, "scored_pairs":n,
+        "clipped_pairs":clipped, "scored_channels":total,
         (CHALLENGE):challenge, (GOOGLE):google, "qualification":"UNMEASURED",
     });
     if let [path] = private {

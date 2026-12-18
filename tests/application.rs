@@ -57,23 +57,35 @@ fn recount_worker_blocks_in_manifest_order_and_preserve_unequal_channels() {
         }
     };
     stage(&manifest);
-    let block = |metric: &str, values: [f64; 2]| {
+    // Each pair's raw (peak, count above 1) for its reference and estimate, by
+    // hand: a.wav holds 1.0 and 0.0, b.wav -1.25 and 0.0. A magnitude of
+    // exactly 1 is inside the range. Python's worker writes the count as a float.
+    let sides = [
+        [(1.0, 0.0), (1.0, 0.0)],
+        [(1.25, 1.0), (1.25, 1.0)],
+        [(1.0, 0.0), (1.25, 1.0)],
+    ];
+    let scored = |x: f64| json!({"status":"scored", "value":x, "reason":null});
+    // Since audio-factors #7795 every pair is scored, out-of-range sides clipped.
+    // The native worker adds each side's level. The 0.9.1 adapter adds none.
+    let block = |metric: &str, values: [f64; 2], with_levels: bool| {
         let mut rows = Vec::new();
-        for (i, pair) in pairs.iter().enumerate() {
-            let channels = values.map(|x| match i {
-                0 => json!({"status":"scored", "value":x, "reason":null}),
-                _ => json!({"status":"ineligible", "value":null,
-                    "reason":if i == 1 { "reference_samples_outside_unit_range" }
-                             else { "estimate_samples_outside_unit_range" }}),
-            });
+        for (pair, [(rp, ro), (ep, eo)]) in pairs.iter().zip(sides) {
+            let mut outputs = json!({"channel_distances":values.map(scored)});
+            if with_levels {
+                outputs["reference_peak_absolute"] = scored(rp);
+                outputs["reference_samples_outside_unit_range"] = scored(ro);
+                outputs["estimate_peak_absolute"] = scored(ep);
+                outputs["estimate_samples_outside_unit_range"] = scored(eo);
+            }
             rows.push(json!({"pair_key":pair["pair_key"], "metric_name":metric,
-                             "outputs":{"channel_distances":channels}}));
+                             "outputs":outputs}));
         }
         rows
     };
-    let mut native = block(CHALLENGE, [0.0, 0.0]);
-    native.extend(block(GOOGLE, [0.0, 1.0]));
-    let torch = block(TORCH, [0.0, 1.0]);
+    let mut native = block(CHALLENGE, [0.0, 0.0], true);
+    native.extend(block(GOOGLE, [0.0, 1.0], true));
+    let torch = block(TORCH, [0.0, 1.0], false);
     fs::write(root.join("native"), jsonl(&native)).unwrap();
     let command = |frozen: &str| {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_application"));
@@ -92,8 +104,11 @@ fn recount_worker_blocks_in_manifest_order_and_preserve_unequal_channels() {
     };
     let clean = compare(&torch);
     assert_eq!(clean["candidate"], TORCH);
-    assert_eq!(clean["ineligible_pairs"], 2);
-    assert_eq!(clean["scored_channels"], 2);
+    // Both out-of-range pairs are scored, clipped, as #7795 rules.
+    assert_eq!(clean["scored_pairs"], 3);
+    assert_eq!(clean["clipped_pairs"], 2);
+    assert_eq!(clean["scored_channels"], 6);
+    assert!(clean.get("ineligible_pairs").is_none());
     assert_eq!(clean[GOOGLE]["channel_distances"]["different"], 0);
     assert_eq!(clean[CHALLENGE]["distance"]["max_abs"], 0.5);
     assert_eq!(clean[CHALLENGE]["channel_rms"]["max_abs"], 0.5f64.sqrt());
@@ -122,8 +137,8 @@ fn recount_worker_blocks_in_manifest_order_and_preserve_unequal_channels() {
         (CHALLENGE):{"pair_index":0, "channel":1, "native":0.0, "torch":1.0},
         (GOOGLE):null
     }));
-    let swapped = compare(&block(TORCH, [1.0, 0.0]));
-    assert_eq!(swapped[GOOGLE]["channel_distances"]["different"], 2);
+    let swapped = compare(&block(TORCH, [1.0, 0.0], false));
+    assert_eq!(swapped[GOOGLE]["channel_distances"]["different"], 6);
     assert_eq!(swapped[GOOGLE]["distance"]["different"], 0);
     assert_eq!(swapped[GOOGLE]["channel_rms"]["different"], 0);
 
@@ -131,12 +146,12 @@ fn recount_worker_blocks_in_manifest_order_and_preserve_unequal_channels() {
     // the Google words just inside each endpoint and allow both peers the half-step.
     let step = 2.0_f64.powi(-24);
     let half = step / 2.0;
-    let mut neighbors = block(CHALLENGE, [half, 0.5]);
-    neighbors.extend(block(GOOGLE, [step, 1.0 - step]));
+    let mut neighbors = block(CHALLENGE, [half, 0.5], true);
+    neighbors.extend(block(GOOGLE, [step, 1.0 - step], true));
     fs::write(root.join("native"), jsonl(&neighbors)).unwrap();
-    let nearby = compare(&block(TORCH, [half, 0.5]));
+    let nearby = compare(&block(TORCH, [half, 0.5], false));
     assert_eq!(nearby[CHALLENGE]["channel_distances"]["different"], 0);
-    assert_eq!(nearby[GOOGLE]["channel_distances"]["different"], 2);
+    assert_eq!(nearby[GOOGLE]["channel_distances"]["different"], 6);
     fs::write(root.join("native"), jsonl(&native)).unwrap();
     assert_eq!(compare(&torch), clean);
 
@@ -200,13 +215,65 @@ fn recount_worker_blocks_in_manifest_order_and_preserve_unequal_channels() {
         *bad[0].pointer_mut(pointer).unwrap() = value;
         reject("torch", jsonl(&bad).as_bytes(), reason);
     }
-    let mut bad = torch.clone();
-    bad[1]["outputs"] = torch[2]["outputs"].clone();
-    reject("torch", jsonl(&bad).as_bytes(), "worker eligibility");
+    // The rule before #7795 marked an out-of-range pair ineligible on every
+    // channel. A worker still doing that, native or candidate, is refused.
+    for (file, rows, index) in [("native", &native, 1), ("native", &native, 5), ("torch", &torch, 2)] {
+        let mut old_rule = rows.clone();
+        let reason = if index % 3 == 2 { "estimate" } else { "reference" };
+        let ineligible = json!({"status":"ineligible", "value":null,
+                                "reason":format!("{reason}_samples_outside_unit_range")});
+        old_rule[index]["outputs"]["channel_distances"] = json!([ineligible, ineligible]);
+        reject(file, jsonl(&old_rule).as_bytes(), "missing worker measurement");
+    }
+    // An output nobody declared is still refused, on either worker, as is a
+    // level written as null instead of left out.
+    for (file, rows, output, value) in [
+        ("native", &native, "unexpected_output", scored(0.0)),
+        ("torch", &torch, "unexpected_output", scored(0.0)),
+        ("torch", &torch, "reference_peak_absolute", json!(null)),
+    ] {
+        let mut unknown = rows.clone();
+        unknown[0]["outputs"][output] = value;
+        reject(file, jsonl(&unknown).as_bytes(), "invalid score JSONL");
+    }
+    // Each level is recounted from the staged bytes, never taken from the
+    // worker: one float32 step on a peak, one sample on a count, a missing or
+    // unscored level, on either native block, is refused.
+    let peak_up = f64::from(1.25_f32.next_up());
+    let tampered_levels = [
+        ("reference_peak_absolute", scored(peak_up)),
+        ("estimate_peak_absolute", scored(f64::from(1.25_f32.next_down()))),
+        ("reference_samples_outside_unit_range", scored(2.0)),
+        ("estimate_samples_outside_unit_range", scored(0.0)),
+        ("reference_peak_absolute", json!({"status":"failed", "value":null, "reason":"x"})),
+    ];
+    for index in [1, 4] {
+        for (output, value) in &tampered_levels {
+            let mut tampered = native.clone();
+            tampered[index]["outputs"][*output] = value.clone();
+            reject("native", jsonl(&tampered).as_bytes(), "worker level");
+        }
+        let mut missing = native.clone();
+        missing[index]["outputs"].as_object_mut().unwrap().remove("estimate_peak_absolute");
+        reject("native", jsonl(&missing).as_bytes(), "worker level");
+    }
+    // A candidate may report the same four levels; then they are checked too.
+    let leveled = block(TORCH, [0.0, 1.0], true);
+    assert_eq!(compare(&leveled), clean);
+    let mut partial = leveled.clone();
+    partial[1]["outputs"].as_object_mut().unwrap().remove("estimate_peak_absolute");
+    reject("torch", jsonl(&partial).as_bytes(), "worker level");
+    let mut tampered = leveled.clone();
+    tampered[1]["outputs"]["reference_peak_absolute"] = scored(peak_up);
+    reject("torch", jsonl(&tampered).as_bytes(), "worker level");
+    // A native worker that omits every level is the pre-#7795 format: refused.
+    let bare = [block(CHALLENGE, [0.0, 0.0], false), block(GOOGLE, [0.0, 1.0], false)].concat();
+    reject("native", jsonl(&bare).as_bytes(), "worker level");
     // A consistent file from another release or Google pin, so a label taken
     // from the worker's own first row cannot pass.
     for label in [OLD_RELEASE, OTHER_PIN] {
-        reject("torch", jsonl(&block(label, [0.0, 1.0])).as_bytes(), "worker key, order or profile");
+        let other = block(label, [0.0, 1.0], false);
+        reject("torch", jsonl(&other).as_bytes(), "worker key, order or profile");
     }
 
     // Pin each mutation so identity checks cannot mask the intended rejection.
@@ -244,11 +311,15 @@ fn recount_worker_blocks_in_manifest_order_and_preserve_unequal_channels() {
         reject_wave(&changed, reason);
     }
 
-    let excluded = jsonl(&pairs[1..]);
-    stage(&excluded);
+    // A call holding only out-of-range pairs is still scored, every pair clipped.
+    let outside_only = jsonl(&pairs[1..]);
+    stage(&outside_only);
     fs::write(root.join("native"), jsonl(&[&native[1..3], &native[4..]].concat())).unwrap();
     fs::write(root.join("torch"), jsonl(&torch[1..])).unwrap();
-    blocked(&excluded, "no scored pairs");
+    let out = command(&outside_only).output().unwrap();
+    assert!(out.status.success(), "{:?}", out.stderr);
+    let clipped: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!((clipped["scored_pairs"].clone(), clipped["clipped_pairs"].clone()), (json!(2), json!(2)));
     stage(&manifest);
     fs::write(root.join("native"), jsonl(&native)).unwrap();
     assert_eq!(compare(&torch), clean);
