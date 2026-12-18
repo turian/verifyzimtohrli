@@ -631,6 +631,7 @@ footer.report-footer {
 
 @media print {
   :root,
+  :root:not([data-theme="light"]),
   :root[data-theme="dark"],
   :root[data-theme="light"] {
     color-scheme: light;
@@ -744,7 +745,7 @@ footer.report-footer {
       <p class="paper-subtitle">Machine-precision numerical reproduction, empirical co-adaptation analysis, psychoacoustic blind-spot characterization, GPU/CPU performance frontiers, and multi-kernel formal verification across <code>torchzimtohrli</code>, <code>verifyzimtohrli</code>, <code>torch2fmodel</code>, and <code>verify2fmodel</code>.</p>
       <div class="meta-row">
         <span><strong>Pinned references:</strong> <code>google/zimtohrli@bca3c9cd</code> &middot; McGill <code>PQevalAudio-v1r0</code> &amp; <code>AFsp-v9r0</code></span>
-        <span><strong>Formal suite:</strong> 90 axiom-audited Lean 4.36.0 theorems; 47 Comparator-frozen statements replayed on 6 kernels &middot; Rust 1.100.1</span>
+        <span><strong>Formal suite:</strong> 105 axiom-audited Lean 4.36.0 theorems; 62 Comparator-frozen statements replayed on 6 kernels (<code>verifyzimtohrli@e87bfd3</code>, <code>verify2fmodel@10ddaab</code>) &middot; Rust 1.100.1</span>
         <span><strong>Audio provenance:</strong> Zero third-party audio committed</span>
       </div>
     </div>
@@ -761,7 +762,7 @@ footer.report-footer {
 
       <p>Full-reference perceptual audio models such as Google's <strong>Zimtohrli</strong> (<a href="https://arxiv.org/abs/2509.26133v1">Alakuijala et al., 2025</a>; <a href="https://doi.org/10.1121/10.0046909"><em>JASA Express Letters</em> 6(10), 105205, Oct 2026</a>) and the Fraunhofer AudioLabs <strong>2f-model</strong> (<a href="https://doi.org/10.1109/WASPAA.2019.8937179">Kastner &amp; Herre, 2019</a>; <a href="https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS#NewModelParams">April 2020 recalibration</a> atop McGill <code>PQevalAudio-v1r0</code>) underpin modern audio codec, source-separation, and generative-audio benchmarks. Yet practitioners face a recurring methodological paradox: <strong>correcting an apparent implementation bug in a calibrated perceptual model can degrade human listener agreement or invalidate published benchmark comparability</strong>.</p>
 
-      <p>Across two clean-room PyTorch implementations (<code>torchzimtohrli</code> and <code>torch2fmodel</code>) and two independent Rust-and-Lean verification suites (<code>verifyzimtohrli</code> and <code>verify2fmodel</code>), we establish machine-precision reproduction of pinned upstream references, separate safe engineering fixes from co-adapted model behavior, audit 69 psychoacoustic probes and open human listening corpora, map the GPU/CPU speed and memory frontier, and verify discrete algorithmic rules with 90 axiom-audited Lean 4 theorems (47 Comparator-frozen statements replayed across six independent kernels).</p>
+      <p>Across two clean-room PyTorch implementations (<code>torchzimtohrli</code> and <code>torch2fmodel</code>) and two independent Rust-and-Lean verification suites (<code>verifyzimtohrli@e87bfd3</code> and <code>verify2fmodel@10ddaab</code>), we establish machine-precision reproduction of pinned upstream references, separate safe engineering fixes from co-adapted model behavior, audit 69 psychoacoustic probes and open human listening corpora, map the GPU/CPU speed and memory frontier, and verify discrete algorithmic rules with 105 axiom-audited Lean 4 theorems (62 Comparator-frozen statements replayed across six independent kernels).</p>
 
       <div class="kpi-grid">
         <div class="kpi-card">
@@ -777,8 +778,8 @@ footer.report-footer {
           <div class="kpi-label">McGill ITU-R BS.1387 Basic pass rate before &amp; after Table 6 fix <span class="badge badge-measured">MEASURED</span></div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-value">90 audited &middot; 47 on 6 kernels</div>
-          <div class="kpi-label">Lean 4.36.0 theorems (48 + 42); 47 Comparator-frozen on 6 kernels <span class="badge badge-observed">OBSERVED</span></div>
+          <div class="kpi-value">105 audited &middot; 62 on 6 kernels</div>
+          <div class="kpi-label">Lean 4.36.0 theorems (48 + 57); 62 Comparator-frozen on 6 kernels (<code>e87bfd3</code> / <code>10ddaab</code>) <span class="badge badge-observed">OBSERVED</span></div>
         </div>
       </div>
 
@@ -824,7 +825,7 @@ footer.report-footer {
             </tr>
             <tr>
               <td><strong>Zimtohrli numerical &amp; amplitude hazards</strong></td>
-              <td><code>_TrailingSum</code> cancellation shifts valid 17 s scores up to <code>4.77e-7</code> (<code>8</code> ULP) and stage spikes by <code>0.08396</code>; the resonator locks into a 44-sample subnormal limit cycle at sample <code>6,319</code> (<code>88.733%</code> subnormal drive), causing a <code>2.1&times;–4.1&times;</code> Intel Xeon slowdown (<code>4.07&times;–4.12&times;</code> in GitHub Actions; <code>2.57&times;</code> on Modal x86-64 CPU) resolved by caller FTZ at <code>0 ULP</code>; C++ OOM cliff lies at <code>3.80&times;10^12</code>–<code>8.07&times;10^12</code>; unnormalized <code>&plusmn;32768</code> silently corrupts <code>Pyohrli</code> vs normalized <code>[-1, 1]</code> by up to <code>0.013947</code> (<code>est_only</code>) / <code>0.011485</code> (<code>both_scaled</code>), and diverges vs hard-clipped <code>[-1, 1]</code> by up to <code>86.3%</code> (<code>est_only</code>) / <code>435.4%</code> (<code>both_scaled</code>).</td>
+              <td><code>_TrailingSum</code> cancellation shifts valid 17 s scores up to <code>4.77e-7</code> (<code>8</code> ULP) and stage spikes by <code>0.08396</code>; the resonator locks into a 44-sample subnormal limit cycle at sample <code>6,319</code> (<code>88.733%</code> subnormal drive), causing an Intel Xeon slowdown of up to <code>~4.1&times;</code> (<code>2.1&times;–4.1&times;</code> in filterbank microbenchmarks; <code>4.07&times;–4.12&times;</code> on GitHub Actions; <code>2.57&times;</code> on Modal x86-64 CPU) resolved by caller FTZ at <code>0 ULP</code>; C++ OOM cliff lies at <code>3.80&times;10^12</code>–<code>8.07&times;10^12</code>; unnormalized <code>&plusmn;32768</code> silently corrupts <code>Pyohrli</code> vs normalized <code>[-1, 1]</code> by up to <code>0.013947</code> (<code>est_only</code>) / <code>0.011485</code> (<code>both_scaled</code>), and diverges vs hard-clipped <code>[-1, 1]</code> by up to <code>86.3%</code> (<code>est_only</code>) / <code>435.4%</code> (<code>both_scaled</code>).</td>
               <td><span class="badge badge-measured">MEASURED</span> <span class="badge badge-classa">Class A</span> <span class="badge badge-classb">Class B</span></td>
               <td><a href="https://github.com/turian/verifyzimtohrli/blob/main/docs/reference-bugs.md">verifyzimtohrli reference-bugs.md</a>, <a href="https://github.com/turian/verifyzimtohrli/blob/main/tests/resonator_subnormal.rs">resonator_subnormal.rs</a>, <a href="https://github.com/turian/verifyzimtohrli/issues/366#issuecomment-7835854823">verifyzimtohrli#366</a>, <a href="https://github.com/turian/torchzimtohrli/blob/main/docs/filterbank.md#subnormal-decay-on-intel-cpus">torchzimtohrli filterbank.md</a></td>
             </tr>
@@ -848,7 +849,7 @@ footer.report-footer {
             </tr>
             <tr>
               <td><strong>Formal verification architecture</strong></td>
-              <td><strong>90 axiom-audited Lean 4.36.0 theorems</strong> (48 in <code>verifyzimtohrli</code> + 42 in <code>verify2fmodel</code>); <strong>47 Comparator-frozen statements</strong> (5 + 42) replayed on <strong>6 independent kernels</strong> under pure <code>{propext, Quot.sound, Classical.choice}</code>, plus Aeneas/Charon Rust-to-Lean step extractions and planted-mistake Rust negative controls.</td>
+              <td><strong>105 axiom-audited Lean 4.36.0 theorems</strong> (48 in <code>verifyzimtohrli@e87bfd3</code> + 57 in <code>verify2fmodel@10ddaab</code>); <strong>62 Comparator-frozen statements</strong> (5 + 57) replayed on <strong>6 independent kernels</strong> under pure <code>{propext, Quot.sound, Classical.choice}</code>, plus 9 weakening controls and 8 targeted Rust mutants + 35-fixture Rust/Lean replay in <code>verify2fmodel</code>, Aeneas/Charon Rust-to-Lean step extractions, and planted-mistake Rust negative controls.</td>
               <td><span class="badge badge-observed">OBSERVED</span> <span class="badge badge-measured">MEASURED</span></td>
               <td><a href="https://github.com/turian/verifyzimtohrli/blob/main/docs/lean.md">verifyzimtohrli lean.md</a>, <a href="https://github.com/turian/verifyzimtohrli/blob/main/docs/proof-review.md">proof-review.md</a>, <a href="https://github.com/turian/verify2fmodel/blob/main/docs/omnibus.md#independent-statement-check">verify2fmodel omnibus.md</a></td>
             </tr>
@@ -1056,7 +1057,7 @@ footer.report-footer {
       <h3>4.3 <code>_TrailingSum</code> cancellation, resonator subnormal limit cycle, and C++ OOM cliff</h3>
       <ul>
         <li><strong><code>_TrailingSum</code> / <code>WindowMean</code> prefix-sum cancellation <span class="badge badge-measured">MEASURED</span> <span class="badge badge-classb">Class B</span>:</strong> Running <code>float32</code> prefix-sum subtraction lets expired spikes corrupt later quiet windows (<code>var_a</code> drift <code>0.75–3.00</code>, <code>128/128</code> causally disconnected cells corrupted, up to <code>0.08396</code> distance drift on stage spikes). Even on valid 17 s (<code>816,000</code>-sample) <code>[-1, 1]</code> audio, prefix sums grow to <code>~3.22e5</code>, producing <code>1.85e-2</code> peak <code>var_a</code> drift and shifting distance by up to <strong><code>4.77e-7</code></strong> (<code>8</code> ULP, <code>5&times;</code> relative on a 0.5 s burst + 16.5 s quiet tail). <code>torchzimtohrli</code> intentionally mirrors <code>_TrailingSum</code> in forward for <code>0 ULP</code> Google parity while keeping <code>backward</code>/<code>jvp</code> strictly local via <code>_window_sum</code> (<a href="https://github.com/turian/torchzimtohrli/pull/337">torchzimtohrli#337</a>).</li>
-        <li><strong>Resonator <code>binary32</code> subnormal limit cycle <span class="badge badge-measured">MEASURED</span>:</strong> In <a href="https://github.com/turian/verifyzimtohrli/blob/main/tests/resonator_subnormal.rs"><code>tests/resonator_subnormal.rs</code></a> (<a href="https://github.com/turian/verifyzimtohrli/blob/main/docs/reference-bugs.md#binary32-ear-drum-resonator-subnormal-limit-cycle">reference-bugs.md</a>; <a href="https://github.com/turian/torchzimtohrli/blob/main/docs/filterbank.md#subnormal-decay-on-intel-cpus">torchzimtohrli filterbank.md</a>), a 48,000-sample unit impulse through <code>MUL0 = 0x3f78_5e2d</code>, <code>MUL1 = 0xbcb4_fca2</code>, <code>RESONATOR_0 = 0xbbf9_d8ad</code> enters subnormals at sample <code>5,086</code>, produces <strong><code>42,592 / 48,000</code> (<code>88.733%</code>)</strong> subnormal drive samples, and locks at sample <code>6,319</code> into a permanent <strong>44-sample limit cycle</strong> (<code>acc0 &isin; [-16, +16] &middot; 2^-149</code>, <code>acc1 &isin; [-108, +112] &middot; 2^-149</code>). On Intel Xeon CPUs without flush-to-zero, hardware microcode assists slowed <code>frame_energy</code> and scoring by <strong><code>2.1&times;–4.1&times;</code></strong> relative to white noise (<code>4.07&times;–4.12&times;</code> full scoring in GitHub Actions; <code>2.57&times;</code> on Modal x86-64 CPU), whereas AMD EPYC (<code>1.00&times;–1.01&times;</code>), Apple arm64 (<code>0.86&times;–0.99&times;</code>), and NVIDIA L4 CUDA (<code>0.99&times;</code> fused, <code>1.01&times;</code> eager) showed no slowdown. A planted FTZ negative control preserves bit-identical states for every sample <code>&lt; 5,086</code>, yields <code>0</code> subnormal drives, and freezes into a period-1 normal fixed point below <code>2^-126 / |MUL1|</code>. Because <code>_perceptual._NOISE</code> has minimum floor <code>744,465.62</code> (ULP <code>0.0625</code>, <code>&gt;10^36&times;</code> above subnormals), caller-side <code>torch.set_flush_denormal(True)</code> restores <code>1.00&times;–1.01&times;</code> runtime at <code>0 ULP</code> score change on measured unit-impulse, white-noise, and ambient-state batches.</li>
+        <li><strong>Resonator <code>binary32</code> subnormal limit cycle <span class="badge badge-measured">MEASURED</span>:</strong> In <a href="https://github.com/turian/verifyzimtohrli/blob/main/tests/resonator_subnormal.rs"><code>tests/resonator_subnormal.rs</code></a> (<a href="https://github.com/turian/verifyzimtohrli/blob/main/docs/reference-bugs.md#binary32-ear-drum-resonator-subnormal-limit-cycle">reference-bugs.md</a>; <a href="https://github.com/turian/torchzimtohrli/blob/main/docs/filterbank.md#subnormal-decay-on-intel-cpus">torchzimtohrli filterbank.md</a>), a 48,000-sample unit impulse through <code>MUL0 = 0x3f78_5e2d</code>, <code>MUL1 = 0xbcb4_fca2</code>, <code>RESONATOR_0 = 0xbbf9_d8ad</code> enters subnormals at sample <code>5,086</code>, produces <strong><code>42,592 / 48,000</code> (<code>88.733%</code>)</strong> subnormal drive samples, and locks at sample <code>6,319</code> into a permanent <strong>44-sample limit cycle</strong> (<code>acc0 &isin; [-16, +16] &middot; 2^-149</code>, <code>acc1 &isin; [-108, +112] &middot; 2^-149</code>). On Intel Xeon CPUs without flush-to-zero, hardware microcode assists slowed <code>frame_energy</code> and scoring by up to <strong><code>~4.1&times;</code></strong> relative to white noise (<code>2.1&times;–4.1&times;</code> in filterbank microbenchmarks; <code>4.07&times;–4.12&times;</code> on GitHub Actions; <code>2.57&times;</code> on Modal x86-64 CPU), whereas AMD EPYC (<code>1.00&times;–1.01&times;</code>), Apple arm64 (<code>0.86&times;–0.99&times;</code>), and NVIDIA L4 CUDA (<code>0.99&times;</code> fused, <code>1.01&times;</code> eager) showed no slowdown. A planted FTZ negative control preserves bit-identical states for every sample <code>&lt; 5,086</code>, yields <code>0</code> subnormal drives, and freezes into a period-1 normal fixed point below <code>2^-126 / |MUL1|</code>. Because <code>_perceptual._NOISE</code> has minimum floor <code>744,465.62</code> (ULP <code>0.0625</code>, <code>&gt;10^36&times;</code> above subnormals), caller-side <code>torch.set_flush_denormal(True)</code> restores <code>1.00&times;–1.01&times;</code> runtime at <code>0 ULP</code> score change on measured unit-impulse, white-noise, and ambient-state batches.</li>
         <li><strong>Exact C++ OOM cliff &amp; <code>&plusmn;32768</code> hazard <span class="badge badge-measured">MEASURED</span> <span class="badge badge-classa">Class A</span>:</strong> Adversarial <code>&plusmn;1.0</code> pairs are safe (<code>10/10</code> finite, <code>&le; 1</code> ULP; <code>80/80</code> overshoot-clipped pairs match within <code>&le; 2</code> ULP, <code>&le; 1.19e-7</code>), while out-of-range finite inputs hit <code>std::bad_alloc</code> in C++ <code>DTW</code> at <code>3.803042&times;10^12</code>–<code>8.069231&times;10^12</code> (<code>2^41.79</code>–<code>2^42.88</code>). Unnormalized <code>int16</code>-as-<code>float32</code> (<code>&plusmn;32768.0</code>) stays finite yet silently corrupts <code>Pyohrli</code> scores vs normalized <code>[-1, 1]</code> by up to <code>0.013947</code> (<code>est_only</code>) / <code>0.011485</code> (<code>both_scaled</code>), and diverges vs hard-clipped <code>[-1, 1]</code> by up to <code>86.3%</code> (<code>est_only</code>) / <code>435.4%</code> (<code>both_scaled</code>). Conversely, silent hard clipping distorts mild <code>1.01&times;</code> overshoot by up to <strong><code>94.5%</code></strong> relative (<code>|raw &minus; clip| / clip</code>), supporting strict fail-closed rejection outside <code>[-1, 1]</code>.</li>
       </ul>
     </section>
@@ -1392,30 +1393,49 @@ footer.report-footer {
 
       <p>All verification code, adapters, and tests in <code>verifyzimtohrli</code> and <code>verify2fmodel</code> are written strictly in <strong>Rust 1.100.1</strong> and <strong>Lean 4.36.0</strong> (<code>Std</code> only, zero external Lake packages in core models), isolating independent expectations completely from the PyTorch wheels <span class="badge badge-observed">OBSERVED</span>.</p>
 
-      <h3>8.1 Ninety axiom-audited Lean 4 theorems; 47 Comparator-frozen statements replayed on six kernels <span class="badge badge-observed">OBSERVED</span></h3>
+      <h3>8.1 One hundred five axiom-audited Lean 4 theorems; 62 Comparator-frozen statements replayed on six kernels <span class="badge badge-observed">OBSERVED</span></h3>
+      <p>Pinned snapshot: <code>verifyzimtohrli@e87bfd3</code> and <code>verify2fmodel@10ddaab</code>.</p>
       <div class="table-wrap">
         <table>
           <thead>
-            <tr><th>Verifier suite</th><th class="num">Axiom-audited</th><th class="num">Comparator (6 kernels)</th><th>Scope &amp; independent frozen <code>Challenge.lean</code> targets</th></tr>
+            <tr><th>Verifier suite / module</th><th class="num">Axiom-audited</th><th class="num">Comparator (6 kernels)</th><th>Scope &amp; independent frozen <code>Challenge.lean</code> targets</th></tr>
           </thead>
           <tbody>
             <tr>
-              <td><strong><code>verifyzimtohrli</code></strong></td>
+              <td><strong><code>verifyzimtohrli@e87bfd3</code></strong></td>
               <td class="num"><strong>48 audited</strong></td>
               <td class="num"><strong>5 statements</strong></td>
               <td><code>21</code> alignment theorems (including <code>from_origin</code>, <code>runWalk_spec</code>, <code>route_unique</code>, <code>forward_walk_incomplete_endpoint</code>, <code>forward_walk_strictly_suboptimal</code>, bundled in <code>forward_walk_incomplete_and_suboptimal</code>); <code>9</code> <em>JASA</em> 2026 &amp; binary32 boundary theorems (<code>jasa_and_unit_interval_claims</code>); <code>2</code> abstract score theorems (<code>mutual_zero_substitution</code>, <code>ranking_cycle_obstruction</code>); plus <code>3</code> channel-reduction theorems (<code>PaperChannels.lean</code>) and <code>13</code> stress/hypothesis-necessity theorems (<code>Stress.lean</code>) axiom-audited outside <code>comparator.json</code>. Plus Aeneas/Charon extraction of <code>src/alignment_step.rs</code> (replayed on 6 kernels).</td>
             </tr>
             <tr>
-              <td><strong><code>verify2fmodel</code></strong></td>
+              <td><strong><code>verify2fmodel@10ddaab</code> — Core PCM &amp; boundary models</strong></td>
               <td class="num"><strong>42 audited</strong><br>(+ <code>StatementChecks</code>)</td>
               <td class="num"><strong>42 statements</strong></td>
-              <td><code>14</code> in <code>FirstSlice.PcmBounds</code> (<code>fiveMagnitudeSum_le</code>, channel-exchange symmetry, first-window characterizations, witnesses); <code>7</code> in <code>FirstSlice.Historical</code> (<code>reverse_correct</code>, symmetry); <code>12</code> in <code>FirstSlice.EndpointBridge</code> (last-window, <code>bounds</code>, forward/reverse upper-endpoint equivalence); <code>9</code> in <code>FirstSlice.PcmSaturation</code> (wraparound &amp; <code>i16::MIN</code> activity). Plus Aeneas/Charon extraction of <code>five_sample_hit</code> covering all <code>2^80</code> PCM16 windows (Lean-checked without independent 6-kernel replay).</td>
+              <td><code>14</code> in <code>FirstSlice.PcmBounds</code> (<code>fiveMagnitudeSum_le</code>, channel-exchange symmetry, first-window characterizations, witnesses); <code>7</code> in <code>FirstSlice.Historical</code> (<code>reverse_correct</code>, symmetry); <code>12</code> in <code>FirstSlice.EndpointBridge</code> (last-window, <code>bounds</code>, forward/reverse upper-endpoint equivalence); <code>9</code> in <code>FirstSlice.PcmSaturation</code> (wraparound &amp; <code>i16::MIN</code> activity).</td>
             </tr>
             <tr>
-              <td><strong>Combined architecture</strong></td>
-              <td class="num"><strong>90 theorems</strong></td>
-              <td class="num"><strong>47 statements</strong></td>
-              <td>Comparator-frozen statements are replayed via <code>lake comparator --paranoid</code> inside a Bubblewrap <code>0.13.1</code> sandbox across <strong>6 independent kernels</strong>: Lean default, Lean paranoid, <strong><code>lean4lean</code></strong>, <strong><code>nanoda</code></strong>, <strong><code>con-leche</code></strong>, and <strong><code>con-ron</code></strong>.</td>
+              <td><strong><code>verify2fmodel@10ddaab</code> — <code>McGillBlock</code></strong></td>
+              <td class="num"><strong>7 audited</strong></td>
+              <td class="num"><strong>7 statements</strong></td>
+              <td><code>formal/lean/McGillBlock.lean</code> + <code>formal/lean/McGillWinning.lean</code>: <code>2,044</code>-stride block ownership (<code>complete_window_in_block</code>, <code>first_in_block</code>, <code>first_exists</code>), winning-block equivalence (<code>onset_eq_byWinningBlock</code>, <code>onset_of_winning</code>), and the <code>2,043</code>-sample maximum onset lag (<code>onset_delay</code>, <code>onset_delay_tight</code>).</td>
+            </tr>
+            <tr>
+              <td><strong><code>verify2fmodel@10ddaab</code> — <code>BandGeometry</code></strong></td>
+              <td class="num"><strong>5 audited</strong></td>
+              <td class="num"><strong>5 statements</strong></td>
+              <td><code>formal/lean/BandGeometry.lean</code>: exact critical-band and FFT-bin overlap bounds (<code>numerator_bounds</code>), disjointness (<code>disjoint_zero</code>), shared-edge additivity (<code>shared_edge</code>), and native-replay numerator witnesses against <code>band-edges.tsv</code> (<code>edge_witnesses_exact</code>, <code>edge_witnesses</code>).</td>
+            </tr>
+            <tr>
+              <td><strong><code>verify2fmodel@10ddaab</code> — <code>TwoF.Bounds</code></strong></td>
+              <td class="num"><strong>3 audited</strong></td>
+              <td class="num"><strong>3 statements</strong></td>
+              <td><code>formal/lean/BoundsSpec.lean</code>: block-candidate list stability (<code>firstActive_append</code>, <code>laterBlocksPreserveStart</code>) and delayed right-channel preservation (<code>delayedRightChannel</code>). Plus Aeneas/Charon extraction of <code>five_sample_hit</code> covering all <code>2^80</code> PCM16 windows (Lean-checked without independent 6-kernel replay).</td>
+            </tr>
+            <tr>
+              <td><strong>Combined architecture (<code>e87bfd3</code> + <code>10ddaab</code>)</strong></td>
+              <td class="num"><strong>105 theorems</strong><br>(48 + 57)</td>
+              <td class="num"><strong>62 statements</strong><br>(5 + 57)</td>
+              <td>Comparator-frozen statements are replayed via <code>lake comparator --paranoid</code> inside a Bubblewrap <code>0.13.1</code> sandbox across <strong>6 independent kernels</strong>: Lean default, Lean paranoid, <strong><code>lean4lean</code></strong>, <strong><code>nanoda</code></strong>, <strong><code>con-leche</code></strong>, and <strong><code>con-ron</code></strong>. Paired in <code>verify2fmodel@10ddaab</code> with 9 weakening controls, 8 targeted Rust source mutants, and 35-fixture (32 sparse stereo PCM16 + 3 channel controls) cross-language Rust/Lean replay.</td>
             </tr>
           </tbody>
         </table>
