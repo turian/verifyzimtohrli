@@ -4,7 +4,9 @@
 //!
 //! Authority:
 //! - Pinned `google/zimtohrli` `bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94`
-//!   (`cpp/zimt/zimtohrli.h` `Resonator::Update` and `reso_kernel[0]`).
+//!   (`cpp/zimt/zimtohrli.h` `Resonator::Update` and `reso_kernel[0]`), under
+//!   the pinned `-ffp-contract=off` C++ build (GCC's default FP contraction on
+//!   FMA-capable targets could fuse `kMul0 * acc0 + kMul1 * acc1`).
 //! - Pinned `torchzimtohrli` `v0.9.3` (`3bfe4d3f4282052256942e57eb884c85b37d80ca`,
 //!   `src/torchzimtohrli/_resonator.py` and `docs/filterbank.md`).
 //! - Root-cause trace and erratum recorded in
@@ -73,6 +75,8 @@ fn replay_unit_impulse(ftz: bool) -> ReplaySummary {
             y = flush_subnormal(flush_subnormal(y) + x);
             flush_subnormal(x + flush_subnormal(lin))
         } else {
+            // Bit-equivalent to C++ `Resonator::Update` under the pinned
+            // `-ffp-contract=off` build (separate binary32 multiply and add).
             x = (MUL0 * x + MUL1 * y) + u;
             y += x;
             x + lin
@@ -154,7 +158,8 @@ fn resonator_binary32_subnormal_limit_cycle_and_ftz_negative_control() {
     assert_eq!((acc1_min, acc1_max), (-108, 112));
 
     // Planted flush-to-zero (FTZ) negative control: flushing subnormals preserves
-    // the normal transient yet completely eliminates subnormal drive samples and
+    // bit-identical `(acc0, acc1)` states throughout the normal transient before
+    // sample 5,086, yet completely eliminates subnormal drive samples and
     // collapses the 44-sample limit cycle into a period-1 fixed point with exact
     // zero `acc0` / `drive` and a frozen normal `acc1` below the `2^-126 / |MUL1|`
     // flush threshold (so `ftz(MUL1 * acc1) == 0.0`).
@@ -162,8 +167,13 @@ fn resonator_binary32_subnormal_limit_cycle_and_ftz_negative_control() {
     assert_eq!(ftz.first_subnormal, None);
     assert_eq!(ftz.subnormal_drive_count, 0);
     assert!(ftz.nonzero_drive_count > 4_000);
-    assert_eq!(ftz.states[0].0.to_bits(), standard.states[0].0.to_bits());
-    assert_eq!(ftz.states[0].1.to_bits(), standard.states[0].1.to_bits());
+    for t in 0..FIRST_SUBNORMAL_SAMPLE {
+        assert_eq!(
+            (ftz.states[t].0.to_bits(), ftz.states[t].1.to_bits()),
+            state_bits(t),
+            "FTZ diverged from standard IEEE-754 before first subnormal at sample {t}"
+        );
+    }
     let ftz_fixed_y = ftz.states[CYCLE_START].1;
     assert!(!ftz_fixed_y.is_subnormal());
     assert!(ftz_fixed_y.abs() < f32::MIN_POSITIVE / MUL1.abs());
