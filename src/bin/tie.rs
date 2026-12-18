@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use std::{env, fs, process::ExitCode};
 use verifyzimtohrli::alignment::{Position, align, nsim};
 
-const ACCEPTED_VERSIONS: [&str; 3] = ["0.9.0", "0.9.1", env!("CARGO_PKG_VERSION")];
+const ACCEPTED_VERSIONS: [&str; 4] = ["0.9.0", "0.9.1", "0.9.2", env!("CARGO_PKG_VERSION")];
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

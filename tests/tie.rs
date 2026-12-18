@@ -211,8 +211,9 @@ fn absent_or_unbound_evidence_blocks_even_a_plausible_tie_failure() {
         ("/module", json!("checkout/torchzimtohrli/_alignment.py")),
         ("/device", json!("cuda")),
         ("/schema", json!("installed-tie-v0")),
-        ("/version", json!("0.9.3")),
+        ("/version", json!("0.9.4")),
         ("/version", json!("0.0.0")),
+        ("/version", json!("0.9.3rc1")),
         ("/version", json!("0.9.2rc1")),
         ("/version", json!("0.9.1rc1")),
     ] {
@@ -300,8 +301,8 @@ fn installed_wheel_wrong_move_and_restoration() {
 }
 
 #[test]
-fn accepts_0_9_1_and_current_0_9_2_and_rejects_unlisted_versions() {
-    for version in ["0.9.1", "0.9.2"] {
+fn accepts_0_9_1_through_current_0_9_3_and_rejects_unlisted_versions() {
+    for version in ["0.9.1", "0.9.2", "0.9.3"] {
         let mut original = observation();
         original["version"] = json!(version);
         let pass = check(&original, 0, "PASS");
@@ -321,7 +322,7 @@ fn accepts_0_9_1_and_current_0_9_2_and_rejects_unlisted_versions() {
     }
 
     let original = observation();
-    for bad_version in ["0.9.3", "0.0.0", "0.9.2rc1", "0.9.1rc1", ""] {
+    for bad_version in ["0.9.4", "0.0.0", "0.9.3rc1", "0.9.2rc1", "0.9.1rc1", ""] {
         let mut rejected = original.clone();
         rejected["version"] = json!(bad_version);
         check(&rejected, 2, "BLOCKED");

@@ -1,5 +1,5 @@
 name = "verifyzimtohrli"
-version = "0.9.2"
+version = "0.9.3"
 description = "Lean proofs about Zimtohrli alignment, channel aggregation and score properties"
 keywords = ["software-verification", "audio", "zimtohrli"]
 license = "Apache-2.0"
