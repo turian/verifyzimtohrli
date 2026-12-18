@@ -16,14 +16,52 @@ const INVENTORY: &str = "bfb6fba02f9cb89e24056236aeb1bb56ff3b5e3b26c291d0da29339
 const PINS: &str = "7f12c0fd3b9bf14eaaae0ff978efc3b729d3a170fb9456ca1970e4314c42cc9e";
 // https://github.com/turian/verifyzimtohrli/issues/18#issuecomment-7727507983
 const GOOGLE: &str = "570a4b78aec9c0845194a13c75705f237cf953e69531d3c2b7e9f1d15e0974be";
-// Compact sorted module_sha256 map for the pinned Torch revision. See docs/controls.md.
-const MODULES: &str = "058f1813edfe5716ac368c0f132490ffdb80a4b28bf8f4a94b7c3e516019b2b8";
+const PACKAGE_MODULES: [&str; 11] = [
+    "__init__.py",
+    "_alignment.py",
+    "_api.py",
+    "_cuda_fused.py",
+    "_filterbank.py",
+    "_inputs.py",
+    "_nsim.py",
+    "_perceptual.py",
+    "_resonator.py",
+    "functional.py",
+    "metric.py",
+];
+const PY_TYPED: &str = "py.typed";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PinnedRelease {
+    modules_sha256: &'static str,
+    require_py_typed: bool,
+}
+
+// Compact sorted module_sha256 maps for pinned torchzimtohrli releases. See docs/controls.md.
+const PINNED_RELEASES: [PinnedRelease; 2] = [
+    // 0.9.0 (330367e8c072aeb00b1a2e993ad3c383202dcaff)
+    PinnedRelease {
+        modules_sha256: "058f1813edfe5716ac368c0f132490ffdb80a4b28bf8f4a94b7c3e516019b2b8",
+        require_py_typed: false,
+    },
+    // 0.9.1 (e999da870998b0576674b627dc90584c67b4eaef)
+    PinnedRelease {
+        modules_sha256: "bb5d300d9dce239735b89fba48518dd1e583a1ef9e4aa23391a768e33c87673c",
+        require_py_typed: true,
+    },
+];
 const PROFILE: &str = "google_latest";
 const VERSION: &str = "synthetic-scores-v1";
 type Check<T> = Result<T, &'static str>;
 
 fn sha(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
+}
+
+fn hex_lower(s: &str, size: usize) -> bool {
+    s.len() == size
+        && s.bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
 #[derive(Deserialize)]
@@ -394,15 +432,35 @@ fn recount(native: &[Row], candidate: &[Row], pin: &str) -> Check<Comparison> {
     })
 }
 
-fn check_modules(modules: &BTreeMap<String, String>) -> Check<()> {
-    let encoded = serde_json::to_vec(modules).map_err(|_| "module encoding")?;
-    if sha(&encoded) != MODULES {
+fn module_map_digest(modules: &BTreeMap<String, String>) -> Check<String> {
+    if !modules
+        .keys()
+        .map(String::as_str)
+        .eq(PACKAGE_MODULES.iter().copied())
+        || modules.values().any(|digest| !hex_lower(digest, 64))
+    {
         return Err("installed module hashes");
     }
-    Ok(())
+    let encoded = serde_json::to_vec(modules).map_err(|_| "module encoding")?;
+    Ok(sha(&encoded))
 }
 
-fn check_installed(dir: &Path) -> Check<()> {
+fn check_modules_in<'a>(
+    modules: &BTreeMap<String, String>,
+    releases: &'a [PinnedRelease],
+) -> Check<&'a PinnedRelease> {
+    let digest = module_map_digest(modules)?;
+    releases
+        .iter()
+        .find(|release| release.modules_sha256 == digest)
+        .ok_or("installed module hashes")
+}
+
+fn check_modules(modules: &BTreeMap<String, String>) -> Check<&'static PinnedRelease> {
+    check_modules_in(modules, &PINNED_RELEASES)
+}
+
+fn scan_installed(dir: &Path) -> Check<(BTreeMap<String, String>, bool)> {
     let unreadable = "installed module files";
     // Strip a final separator or /. before inspecting the package root itself.
     let dir = dir.components().as_path();
@@ -410,17 +468,44 @@ fn check_installed(dir: &Path) -> Check<()> {
         return Err(unreadable);
     }
     let mut modules = BTreeMap::new();
+    let mut has_py_typed = false;
     for entry in fs::read_dir(dir).map_err(|_| unreadable)? {
         let entry = entry.map_err(|_| unreadable)?;
         let name = entry.file_name().into_string().map_err(|_| unreadable)?;
-        // This pinned package is flat and source-only. Even with -B, Python
-        // can load existing bytecode or an extension instead of a checked module.
-        if !name.ends_with(".py") || !entry.file_type().map_err(|_| unreadable)?.is_file() {
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path).map_err(|_| unreadable)?;
+        // This pinned package is flat and source-only, plus the empty PEP 561
+        // py.typed marker in 0.9.1+. Even with -B, Python can load existing
+        // bytecode or an extension instead of a checked module.
+        if !meta.is_file() {
             return Err(unreadable);
         }
-        modules.insert(name, sha(&fs::read(entry.path()).map_err(|_| unreadable)?));
+        if name == PY_TYPED {
+            if !fs::read(&path).map_err(|_| unreadable)?.is_empty() {
+                return Err(unreadable);
+            }
+            has_py_typed = true;
+            continue;
+        }
+        if !name.ends_with(".py") {
+            return Err(unreadable);
+        }
+        modules.insert(name, sha(&fs::read(&path).map_err(|_| unreadable)?));
     }
-    check_modules(&modules)
+    Ok((modules, has_py_typed))
+}
+
+fn check_installed_in(dir: &Path, releases: &[PinnedRelease]) -> Check<String> {
+    let (modules, has_py_typed) = scan_installed(dir)?;
+    let release = check_modules_in(&modules, releases)?;
+    if has_py_typed != release.require_py_typed {
+        return Err("installed module files");
+    }
+    Ok(release.modules_sha256.into())
+}
+
+fn check_installed(dir: &Path) -> Check<String> {
+    check_installed_in(dir, &PINNED_RELEASES)
 }
 
 fn read_candidate(path: &Path) -> Check<(Candidate, Vec<u8>)> {
@@ -577,8 +662,8 @@ fn run() -> Check<(Value, bool)> {
     if let [mode, dir] = args.as_slice()
         && mode == "check-installed"
     {
-        check_installed(Path::new(dir))?;
-        return Ok((json!({"installed_modules_sha256": MODULES}), true));
+        let digest = check_installed(Path::new(dir))?;
+        return Ok((json!({"installed_modules_sha256": digest}), true));
     }
     if let [mode, path] = args.as_slice()
         && mode == "check-energy"
@@ -657,6 +742,9 @@ fn compare_with_native(
     let (b, second_bytes) = read_candidate(second)?;
     if a.environment.cpu_dispatch != b.environment.cpu_dispatch {
         return Err("candidate dispatch changed");
+    }
+    if a.environment.module_sha256 != b.environment.module_sha256 {
+        return Err("installed module hashes");
     }
     let google = &native.profiles.google_latest.rows;
     check_inputs(&[google, &a.rows, &b.rows])?;
@@ -1386,5 +1474,215 @@ mod tests {
         let (report, passed) = replay(root, &verifier, &wheel, &pin, &dummy_pin).unwrap();
         assert!(!passed);
         assert_eq!(report["cpu_controls"], "FAIL");
+
+        // Mixing 0.9.0 and 0.9.1 module maps across a repeat pair must be rejected.
+        let mut v091_cpu = cpu_json.clone();
+        v091_cpu["environment"]["module_sha256"] = json!({
+            "__init__.py": "859aebb154ff6e16f05ac231c1f7526c8a5cde6bcc201e0faae166b3395713d0",
+            "_alignment.py": "94c280cb9f7ab07241395fdb45e35e469b4b4c15f5b5d0362f3931c82a3f8825",
+            "_api.py": "dbea482b825f2c22c04764e63a30ef014e1747c3b82f40614aa729601808f3b4",
+            "_cuda_fused.py": "52f8718fc65c37b35a5f13ded802001aebb4609a0fa13c743eaa31ccbc986652",
+            "_filterbank.py": "63a5a1ebaec9daf01d58330433402da7f3f493066d768e6adf1eae19d3aea7e5",
+            "_inputs.py": "eeb067a9ead96bf1ff79fbdad9fee603f97d240162f79c19589a11cf9bc7d092",
+            "_nsim.py": "0355a2166f7e22dc77770dd0d914469f7e0aa2d00c132519d7862afb3029ffcc",
+            "_perceptual.py": "436bc173e4767668b69c0d5312f9d791bbdf183bd0b5fff3b53e2a979d5f56eb",
+            "_resonator.py": "9d66ab6aa9410a9da01e08b67a927ba49d8b180265a37af23b66de02f7a5ba7b",
+            "functional.py": "c6a43f92c3b51301715fea4453ad620f2ffd7766f7e8458f5ba462a77cc6210c",
+            "metric.py": "0101df4b88c3a78a6c74f25a2e549d94a7d902da071281733627af8821fac397",
+        });
+        let v091_bytes = serde_json::to_vec(&v091_cpu).unwrap();
+        fs::write(&first_path, &cpu_bytes).unwrap();
+        fs::write(&second_path, &v091_bytes).unwrap();
+        assert_eq!(
+            compare_with_native(&native_val, &repeat_bytes, &first_path, &second_path, &dummy_pin)
+                .err(),
+            Some("installed module hashes")
+        );
+        fs::write(&first_path, &v091_bytes).unwrap();
+        let (_, v091_ok) =
+            compare_with_native(&native_val, &repeat_bytes, &first_path, &second_path, &dummy_pin)
+                .unwrap();
+        assert!(v091_ok);
+    }
+
+    #[test]
+    fn pinned_releases_and_installed_layout_controls() {
+        let v090_map: BTreeMap<String, String> = serde_json::from_value(json!({
+            "__init__.py": "d61f10470ea3f1494bb8a7339da38991ad4f5788dc85eb36231e48c564419a0f",
+            "_alignment.py": "a45fc629f64c9d65771a23aeb6a913cd3f0bb23f994d6c4e345659661cd564ba",
+            "_api.py": "dbea482b825f2c22c04764e63a30ef014e1747c3b82f40614aa729601808f3b4",
+            "_cuda_fused.py": "a84aa52cc3a287a081fb689a70ee4811b049bdeabff1406b0a07fb58901a0680",
+            "_filterbank.py": "63a5a1ebaec9daf01d58330433402da7f3f493066d768e6adf1eae19d3aea7e5",
+            "_inputs.py": "8e8423eed78624a911050bcaae1f7adc2e77a408980b2a6a819661bf8fdea9b5",
+            "_nsim.py": "bb4124e05221a0398df8bdf316a16a0beed4d2ef95c9576233291529f59790f2",
+            "_perceptual.py": "e8a54fa61a7db0606300f02c258ae0aea8a9a7f0692b52592eea08055596c6ea",
+            "_resonator.py": "9d66ab6aa9410a9da01e08b67a927ba49d8b180265a37af23b66de02f7a5ba7b",
+            "functional.py": "48009d55714216cfa12b67fdade5875d9c0a4242f7379c969e1b3c1909e8226c",
+            "metric.py": "24ff8ae6911414ae9563a28bb7a7596e5bbf16d859447fced00a7571e9c72a63",
+        }))
+        .unwrap();
+        let v091_map: BTreeMap<String, String> = serde_json::from_value(json!({
+            "__init__.py": "859aebb154ff6e16f05ac231c1f7526c8a5cde6bcc201e0faae166b3395713d0",
+            "_alignment.py": "94c280cb9f7ab07241395fdb45e35e469b4b4c15f5b5d0362f3931c82a3f8825",
+            "_api.py": "dbea482b825f2c22c04764e63a30ef014e1747c3b82f40614aa729601808f3b4",
+            "_cuda_fused.py": "52f8718fc65c37b35a5f13ded802001aebb4609a0fa13c743eaa31ccbc986652",
+            "_filterbank.py": "63a5a1ebaec9daf01d58330433402da7f3f493066d768e6adf1eae19d3aea7e5",
+            "_inputs.py": "eeb067a9ead96bf1ff79fbdad9fee603f97d240162f79c19589a11cf9bc7d092",
+            "_nsim.py": "0355a2166f7e22dc77770dd0d914469f7e0aa2d00c132519d7862afb3029ffcc",
+            "_perceptual.py": "436bc173e4767668b69c0d5312f9d791bbdf183bd0b5fff3b53e2a979d5f56eb",
+            "_resonator.py": "9d66ab6aa9410a9da01e08b67a927ba49d8b180265a37af23b66de02f7a5ba7b",
+            "functional.py": "c6a43f92c3b51301715fea4453ad620f2ffd7766f7e8458f5ba462a77cc6210c",
+            "metric.py": "0101df4b88c3a78a6c74f25a2e549d94a7d902da071281733627af8821fac397",
+        }))
+        .unwrap();
+
+        let r090 = check_modules(&v090_map).unwrap();
+        assert_eq!(r090, &PINNED_RELEASES[0]);
+        assert!(!r090.require_py_typed);
+        let r091 = check_modules(&v091_map).unwrap();
+        assert_eq!(r091, &PINNED_RELEASES[1]);
+        assert!(r091.require_py_typed);
+
+        let mut extra_key = v091_map.clone();
+        extra_key.insert("stray.py".into(), "a".repeat(64));
+        assert_eq!(check_modules(&extra_key).err(), Some("installed module hashes"));
+
+        let mut missing_key = v091_map.clone();
+        missing_key.remove("_cuda_fused.py");
+        assert_eq!(check_modules(&missing_key).err(), Some("installed module hashes"));
+
+        let mut upper_hex = v091_map.clone();
+        upper_hex.insert("metric.py".into(), "A".repeat(64));
+        assert_eq!(module_map_digest(&upper_hex).err(), Some("installed module hashes"));
+
+        // Exercise check_installed_in directly on disk using an independently
+        // hand-computed SHA-256 literal for `# module <name>\n` across all 11
+        // PACKAGE_MODULES entries (not derived via module_map_digest).
+        const SYNTHETIC_DIGEST: &str =
+            "4c0ffc05c71de59ec8a80fb57cb9ce1c2aeea2eb254c6faced6e1e876ced9e85";
+        let typed_release = [PinnedRelease {
+            modules_sha256: SYNTHETIC_DIGEST,
+            require_py_typed: true,
+        }];
+        let untyped_release = [PinnedRelease {
+            modules_sha256: SYNTHETIC_DIGEST,
+            require_py_typed: false,
+        }];
+
+        let scratch = support::Scratch::new();
+        let pkg = scratch.0.join("torchzimtohrli");
+        fs::create_dir(&pkg).unwrap();
+        for name in PACKAGE_MODULES {
+            fs::write(pkg.join(name), format!("# module {name}\n")).unwrap();
+        }
+        fs::write(pkg.join(PY_TYPED), b"").unwrap();
+
+        // Production check_installed accepts empty py.typed in directory scan
+        // and rejects unpinned module bytes with installed module hashes.
+        assert_eq!(check_installed(&pkg).err(), Some("installed module hashes"));
+
+        // Case 1: require_py_typed = true + empty py.typed present -> PASS.
+        assert_eq!(
+            check_installed_in(&pkg, &typed_release).unwrap(),
+            SYNTHETIC_DIGEST
+        );
+
+        // Case 2: require_py_typed = false + empty py.typed present -> FAIL.
+        assert_eq!(
+            check_installed_in(&pkg, &untyped_release).err(),
+            Some("installed module files")
+        );
+
+        // Case 3: require_py_typed = true + py.typed missing -> FAIL;
+        //         require_py_typed = false + py.typed missing -> PASS.
+        fs::remove_file(pkg.join(PY_TYPED)).unwrap();
+        assert_eq!(
+            check_installed_in(&pkg, &typed_release).err(),
+            Some("installed module files")
+        );
+        assert_eq!(
+            check_installed_in(&pkg, &untyped_release).unwrap(),
+            SYNTHETIC_DIGEST
+        );
+
+        // Case 4: require_py_typed = true + non-empty, directory, or symlink py.typed -> FAIL.
+        fs::write(pkg.join(PY_TYPED), b"partial\n").unwrap();
+        assert_eq!(
+            check_installed_in(&pkg, &typed_release).err(),
+            Some("installed module files")
+        );
+        fs::remove_file(pkg.join(PY_TYPED)).unwrap();
+        fs::create_dir(pkg.join(PY_TYPED)).unwrap();
+        assert_eq!(
+            check_installed_in(&pkg, &typed_release).err(),
+            Some("installed module files")
+        );
+        fs::remove_dir(pkg.join(PY_TYPED)).unwrap();
+        #[cfg(unix)]
+        {
+            let empty_target = scratch.0.join("empty-target");
+            fs::write(&empty_target, b"").unwrap();
+            std::os::unix::fs::symlink(&empty_target, pkg.join(PY_TYPED)).unwrap();
+            assert_eq!(
+                check_installed_in(&pkg, &typed_release).err(),
+                Some("installed module files")
+            );
+            fs::remove_file(pkg.join(PY_TYPED)).unwrap();
+        }
+        fs::write(pkg.join(PY_TYPED), b"").unwrap();
+        assert_eq!(
+            check_installed_in(&pkg, &typed_release).unwrap(),
+            SYNTHETIC_DIGEST
+        );
+
+        // Planted unexpected .py module must be rejected, and removal restores PASS.
+        let stray_py = pkg.join("stray.py");
+        fs::write(&stray_py, b"# stray\n").unwrap();
+        assert_eq!(
+            check_installed_in(&pkg, &typed_release).err(),
+            Some("installed module hashes")
+        );
+        fs::remove_file(&stray_py).unwrap();
+        assert_eq!(
+            check_installed_in(&pkg, &typed_release).unwrap(),
+            SYNTHETIC_DIGEST
+        );
+
+        // Planted unexpected non-.py files and directories must be rejected.
+        for stray in ["stray.txt", "metric.pyc", "metric.abi3.so"] {
+            let path = pkg.join(stray);
+            fs::write(&path, b"stray").unwrap();
+            assert_eq!(
+                check_installed_in(&pkg, &typed_release).err(),
+                Some("installed module files"),
+                "{stray}"
+            );
+            fs::remove_file(&path).unwrap();
+        }
+        let pycache = pkg.join("__pycache__");
+        fs::create_dir(&pycache).unwrap();
+        assert_eq!(
+            check_installed_in(&pkg, &typed_release).err(),
+            Some("installed module files")
+        );
+        fs::remove_dir(&pycache).unwrap();
+
+        // Missing or mutated required module must be rejected, and restoration recovers PASS.
+        let saved_cuda = fs::read(pkg.join("_cuda_fused.py")).unwrap();
+        fs::remove_file(pkg.join("_cuda_fused.py")).unwrap();
+        assert_eq!(
+            check_installed_in(&pkg, &typed_release).err(),
+            Some("installed module hashes")
+        );
+        fs::write(pkg.join("_cuda_fused.py"), b"# mutated\n").unwrap();
+        assert_eq!(
+            check_installed_in(&pkg, &typed_release).err(),
+            Some("installed module hashes")
+        );
+        fs::write(pkg.join("_cuda_fused.py"), &saved_cuda).unwrap();
+        assert_eq!(
+            check_installed_in(&pkg, &typed_release).unwrap(),
+            SYNTHETIC_DIGEST
+        );
     }
 }
