@@ -746,7 +746,7 @@ theorem dtw_lp_quasinorm_and_exponent_separation (u v r num den : Nat)
       rw [Nat.add_comm (u ^ den) (v ^ den), Nat.add_comm (u ^ num) (v ^ num)]
       exact ordered_subadd v u hv hu hvu
   have hjasa : (1 ^ 1000 + 1 ^ 1000) ^ 323 < (1 ^ 323 + 1 ^ 323) ^ 1000 := by
-    simp only [Nat.one_pow]
+    rw [Nat.one_pow 1000, Nat.one_pow 323]
     exact pow_lt_exp 2 323 1000 (by decide) (by decide)
   have hquasi_exp : (den + num) * num < (num + den) * den := by
     rw [Nat.add_comm den num]
