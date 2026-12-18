@@ -105,6 +105,153 @@ fn pin_keyed_summary_matches_pins_json_and_rejects_stale_bumps() {
 }
 
 #[test]
+fn check_pin_summary_rejects_case_count_overflow_and_single_field_mutations() {
+    let base: Value = serde_json::from_slice(SUMMARY_BYTES).unwrap();
+    let assert_rejects = |mutated: &Value, expected_err: &str, label: &str| {
+        let bytes = serde_json::to_vec(mutated).unwrap();
+        let actual = check_pin_summary(PINS_BYTES, &bytes)
+            .expect_err(&format!("{label} unexpectedly passed"));
+        assert_eq!(actual, expected_err, "unexpected error for {label}");
+    };
+
+    // Regression test for cargo-fuzz usize addition overflow in mirror.cpu_cases + mirror.cuda_cases:
+    // both overflow-checked (panic) and unchecked release (wraparound) paths must fail closed.
+    let mut overflow_zero = base.clone();
+    overflow_zero["lanes"]["bidirectional_torch_mirror"]["cpu_cases"] = json!(1_u64 << 63);
+    overflow_zero["lanes"]["bidirectional_torch_mirror"]["cuda_cases"] = json!(1_u64 << 63);
+    overflow_zero["lanes"]["bidirectional_torch_mirror"]["cases_total"] = json!(0_u64);
+    assert_rejects(
+        &overflow_zero,
+        "bidirectional torchzimtohrli mirror lane did not pass",
+        "mirror_case_count_overflow_to_zero",
+    );
+
+    let mut overflow_wrap = base.clone();
+    overflow_wrap["lanes"]["bidirectional_torch_mirror"]["cpu_cases"] = json!(u64::MAX);
+    overflow_wrap["lanes"]["bidirectional_torch_mirror"]["cuda_cases"] = json!(2_u64);
+    overflow_wrap["lanes"]["bidirectional_torch_mirror"]["cases_total"] = json!(1_u64);
+    assert_rejects(
+        &overflow_wrap,
+        "bidirectional torchzimtohrli mirror lane did not pass",
+        "mirror_case_count_overflow_wraparound",
+    );
+
+    // Hex digest validation (length + lowercase hex character class).
+    for (field, bad_val) in [
+        ("pins_sha256", "ABCD"),
+        ("google_archive_sha256", &"Z".repeat(64)),
+        ("highway_archive_sha256", &"a".repeat(63)),
+    ] {
+        let mut m = base.clone();
+        m[field] = json!(bad_val);
+        assert_rejects(&m, "summary digest must be 64-character lowercase hex", field);
+    }
+
+    // Issue URL validation (empty suffix, non-digit suffix, wrong prefix).
+    for (field, bad_url) in [
+        ("source_issue", "https://github.com/turian/verifyzimtohrli/issues/"),
+        ("source_issue", "https://github.com/turian/verifyzimtohrli/issues/307x"),
+        ("pin_bump_lanes_issue", "https://github.com/turian/verifyzimtohrli/issues/abc"),
+    ] {
+        let mut m = base.clone();
+        m[field] = json!(bad_url);
+        assert_rejects(&m, "summary issue link must be a GitHub issue URL", field);
+    }
+
+    // Comment URL validation (empty/non-digit issue number or comment id).
+    for bad_url in [
+        "https://github.com/turian/verifyzimtohrli/issues/#issuecomment-123",
+        "https://github.com/turian/verifyzimtohrli/issues/307x#issuecomment-123",
+        "https://github.com/turian/verifyzimtohrli/issues/307#issuecomment-",
+        "https://github.com/turian/verifyzimtohrli/issues/307#issuecomment-123x",
+    ] {
+        let mut m = base.clone();
+        m["lanes"]["cross_isa_and_fma"]["evidence"] = json!(bad_url);
+        assert_rejects(
+            &m,
+            "characterization lane missing valid GitHub evidence comment URL",
+            bad_url,
+        );
+    }
+
+    // Pin metadata field mismatches (highway_archive_sha256).
+    let mut bad_hwy = base.clone();
+    bad_hwy["highway_archive_sha256"] = json!("0".repeat(64));
+    assert_rejects(
+        &bad_hwy,
+        "summary pin metadata disagrees with adapters/reference/pins.json",
+        "highway_archive_sha256_mismatch",
+    );
+
+    // Single-field negative controls across all five characterization lanes.
+    let lane_cases: Vec<(&str, &str, Value, &str)> = vec![
+        ("cross_isa_and_fma", "baseline", json!("gcc_AVX2"), "cross-ISA / FMA characterization lane did not pass"),
+        ("cross_isa_and_fma", "verified_targets", json!(["AVX2"]), "cross-ISA / FMA characterization lane did not pass"),
+        ("cross_isa_and_fma", "identical_pair_zero_count", json!(9), "cross-ISA / FMA characterization lane did not pass"),
+        ("cross_isa_and_fma", "identical_pair_total", json!(0), "cross-ISA / FMA characterization lane did not pass"),
+        ("cross_isa_and_fma", "sse2_to_sse4_divergence_count", json!(1), "cross-ISA / FMA characterization lane did not pass"),
+        ("cross_isa_and_fma", "silence_cancellation_quantum_bits", json!("00000000"), "cross-ISA / FMA characterization lane did not pass"),
+        ("cross_isa_and_fma", "fpe_traps_on_remaining_finite_pairs", json!(1), "cross-ISA / FMA characterization lane did not pass"),
+        ("cross_isa_and_fma", "finite_pairs_without_traps", json!(0), "cross-ISA / FMA characterization lane did not pass"),
+        ("sanitizer_fuzz", "status", json!("failed"), "sanitizer fuzz characterization lane did not pass"),
+        ("sanitizer_fuzz", "single_target_compile_seconds", json!(0.0), "sanitizer fuzz characterization lane did not pass"),
+        ("sanitizer_fuzz", "planted_controls_caught", json!(2), "sanitizer fuzz characterization lane did not pass"),
+        ("sanitizer_fuzz", "planted_controls_total", json!(0), "sanitizer fuzz characterization lane did not pass"),
+        ("sanitizer_fuzz", "guarded_domain_executions", json!(0), "sanitizer fuzz characterization lane did not pass"),
+        ("sanitizer_fuzz", "guarded_domain_crashes", json!(1), "sanitizer fuzz characterization lane did not pass"),
+        ("stochastic_rounding", "status", json!("failed"), "stochastic rounding characterization lane did not pass"),
+        ("stochastic_rounding", "planted_controls_passed", json!(false), "stochastic rounding characterization lane did not pass"),
+        ("stochastic_rounding", "highway_sse2_ops_matched_emu128_within_pct", json!(-0.1), "stochastic rounding characterization lane did not pass"),
+        ("stochastic_rounding", "silence_zero_max_distance_bits", json!("00000000"), "stochastic rounding characterization lane did not pass"),
+        ("numerical_stability_sanitizer", "status", json!("failed"), "numerical stability sanitizer lane did not pass"),
+        ("numerical_stability_sanitizer", "compile_seconds", json!(0.0), "numerical stability sanitizer lane did not pass"),
+        ("numerical_stability_sanitizer", "planted_controls_caught", json!(1), "numerical stability sanitizer lane did not pass"),
+        ("numerical_stability_sanitizer", "planted_controls_total", json!(0), "numerical stability sanitizer lane did not pass"),
+        ("numerical_stability_sanitizer", "invalid_shadow_loads", json!(1), "numerical stability sanitizer lane did not pass"),
+        ("numerical_stability_sanitizer", "bit_exact_cases", json!(0), "numerical stability sanitizer lane did not pass"),
+        ("numerical_stability_sanitizer", "bit_exact_total", json!(0), "numerical stability sanitizer lane did not pass"),
+        ("bidirectional_torch_mirror", "status", json!("failed"), "bidirectional torchzimtohrli mirror lane did not pass"),
+        ("bidirectional_torch_mirror", "modal_app", json!("bad-123"), "bidirectional torchzimtohrli mirror lane did not pass"),
+        ("bidirectional_torch_mirror", "modal_app", json!("ap-"), "bidirectional torchzimtohrli mirror lane did not pass"),
+        ("bidirectional_torch_mirror", "modal_function", json!("bad-123"), "bidirectional torchzimtohrli mirror lane did not pass"),
+        ("bidirectional_torch_mirror", "modal_function", json!("fu-"), "bidirectional torchzimtohrli mirror lane did not pass"),
+        ("bidirectional_torch_mirror", "torchzimtohrli_commit", json!("not-a-sha"), "bidirectional torchzimtohrli mirror lane did not pass"),
+        ("bidirectional_torch_mirror", "devices", json!(["cuda"]), "bidirectional torchzimtohrli mirror lane did not pass"),
+        ("bidirectional_torch_mirror", "devices", json!(["cpu"]), "bidirectional torchzimtohrli mirror lane did not pass"),
+        ("bidirectional_torch_mirror", "backends", json!(["cuda_fused"]), "bidirectional torchzimtohrli mirror lane did not pass"),
+        ("bidirectional_torch_mirror", "backends", json!(["torch"]), "bidirectional torchzimtohrli mirror lane did not pass"),
+        ("bidirectional_torch_mirror", "cpu_cases", json!(0), "bidirectional torchzimtohrli mirror lane did not pass"),
+        ("bidirectional_torch_mirror", "cuda_cases", json!(0), "bidirectional torchzimtohrli mirror lane did not pass"),
+        ("bidirectional_torch_mirror", "public_cases_rejected_or_bounded", json!(false), "bidirectional torchzimtohrli mirror lane did not pass"),
+        ("bidirectional_torch_mirror", "public_hangs_or_ooms", json!(1), "bidirectional torchzimtohrli mirror lane did not pass"),
+        ("bidirectional_torch_mirror", "public_unexpected_nans", json!(1), "bidirectional torchzimtohrli mirror lane did not pass"),
+    ];
+    for (lane, field, val, err) in lane_cases {
+        let mut m = base.clone();
+        m["lanes"][lane][field] = val;
+        assert_rejects(&m, err, &format!("{lane}.{field}"));
+    }
+
+    // Exact boundary positive control: `highway_sse2_ops_matched_emu128_within_pct == 0.0` is accepted.
+    let mut sr_zero = base.clone();
+    sr_zero["lanes"]["stochastic_rounding"]["highway_sse2_ops_matched_emu128_within_pct"] = json!(0.0);
+    assert!(check_pin_summary(PINS_BYTES, &serde_json::to_vec(&sr_zero).unwrap()).is_ok());
+
+    // Zero-total edge cases where caught == total == 0 must still fail.
+    for (lane, caught_field, total_field, err) in [
+        ("cross_isa_and_fma", "identical_pair_zero_count", "identical_pair_total", "cross-ISA / FMA characterization lane did not pass"),
+        ("sanitizer_fuzz", "planted_controls_caught", "planted_controls_total", "sanitizer fuzz characterization lane did not pass"),
+        ("numerical_stability_sanitizer", "planted_controls_caught", "planted_controls_total", "numerical stability sanitizer lane did not pass"),
+        ("numerical_stability_sanitizer", "bit_exact_cases", "bit_exact_total", "numerical stability sanitizer lane did not pass"),
+    ] {
+        let mut m = base.clone();
+        m["lanes"][lane][caught_field] = json!(0);
+        m["lanes"][lane][total_field] = json!(0);
+        assert_rejects(&m, err, &format!("{lane}.zero_total"));
+    }
+}
+
+#[test]
 fn fma_contraction_canary_distinguishes_uncontracted_zero_from_fused_tail() {
     let (uncontracted, contracted) = evaluate_fma_canary();
     assert_eq!(
