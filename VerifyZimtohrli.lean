@@ -747,7 +747,6 @@ theorem dtw_diagonal_discount_unique_minimizer (n kDiag mu w c : Nat)
       rw [Nat.mul_comm 2 (n - kDiag), Nat.mul_assoc]
     conv => rhs; arg 1; rw [hsplit, Nat.add_mul]
     conv => lhs; rw [hcomm, h2w, Nat.mul_add, ← Nat.add_assoc]
-    rfl
   have heq : uniformGridCost n kDiag mu w c =
       uniformGridCost n n mu w c + (n - kDiag) * (2 * w - mu) * c := by
     rw [hdiag]
@@ -821,7 +820,8 @@ theorem unit_interval_f32_boundary_contract (bits : Nat) (hbound : bits < 2 * f3
       exact hunit.2
   · intro hinf hunit
     rcases hunit with ⟨_, hle⟩
-    unfold f32SignBit f32OneBits f32InfBits at hinf hle
+    unfold f32SignBit f32InfBits at hinf
+    unfold f32SignBit f32OneBits at hle
     omega
 
 theorem jasa_and_unit_interval_claims (p q n m f1 f2 u v expM r num den gridN kDiag mu w c bits : Nat)
