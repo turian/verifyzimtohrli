@@ -824,7 +824,7 @@ fn accept_0_9_1_through_0_9_3_optional_metrics_and_reject_legacy_or_mixed_versio
         prior_version,
         requires_python_variants,
         torch_req,
-        wrong_requires_python,
+        wrong_requires_python_variants,
         wrong_torch_req,
     ) in [
         (
@@ -832,7 +832,7 @@ fn accept_0_9_1_through_0_9_3_optional_metrics_and_reject_legacy_or_mixed_versio
             "0.9.0",
             ["<3.16,>=3.12", ">=3.12,<3.16"],
             "torch>=2.14.1",
-            ">=3.11,<3.16",
+            ["<3.16,>=3.11", ">=3.11,<3.16"],
             "torch>=2.4.0",
         ),
         (
@@ -840,7 +840,7 @@ fn accept_0_9_1_through_0_9_3_optional_metrics_and_reject_legacy_or_mixed_versio
             "0.9.1",
             ["<3.16,>=3.12", ">=3.12,<3.16"],
             "torch>=2.14.1",
-            ">=3.11,<3.16",
+            ["<3.16,>=3.11", ">=3.11,<3.16"],
             "torch>=2.4.0",
         ),
         (
@@ -848,7 +848,7 @@ fn accept_0_9_1_through_0_9_3_optional_metrics_and_reject_legacy_or_mixed_versio
             "0.9.2",
             ["<3.16,>=3.11", ">=3.11,<3.16"],
             "torch>=2.4.0",
-            ">=3.12,<3.16",
+            ["<3.16,>=3.12", ">=3.12,<3.16"],
             "torch>=2.14.1",
         ),
     ] {
@@ -879,8 +879,13 @@ fn accept_0_9_1_through_0_9_3_optional_metrics_and_reject_legacy_or_mixed_versio
         let pin = save(root, &original);
         let expected = probe_versioned(root, &pin, Some(&source), &sdist, &wheel, None);
 
-        // Cross-release Python/Torch floors, uncapped Python, and capped Torch must block.
-        for bad_python in [wrong_requires_python, ">=3.11"] {
+        // Cross-release Python/Torch floors (both producer `<3.16,>=X` and
+        // `>=X,<3.16` orderings), uncapped Python, and capped Torch must block.
+        for bad_python in [
+            wrong_requires_python_variants[0],
+            wrong_requires_python_variants[1],
+            ">=3.11",
+        ] {
             let mut wrong_py = original.clone();
             for row in wrong_py["artifacts"].as_array_mut().unwrap() {
                 row["metadata"]["requires_python"] = json!(bad_python);
@@ -1065,6 +1070,34 @@ fn accept_0_9_1_through_0_9_3_optional_metrics_and_reject_legacy_or_mixed_versio
             expected
         );
     }
+
+    // Legacy 0.9.0 cross-release floor negative control: a 0.9.0 manifest carrying
+    // 0.9.3 Python or Torch floors (in either Python specifier order) must block.
+    let legacy_090 = control(root);
+    let legacy_090_pin = save(root, &legacy_090);
+    check(root, &legacy_090_pin, None);
+    for bad_python in ["<3.16,>=3.11", ">=3.11,<3.16"] {
+        let mut wrong_py = legacy_090.clone();
+        for row in wrong_py["artifacts"].as_array_mut().unwrap() {
+            row["metadata"]["requires_python"] = json!(bad_python);
+        }
+        check(
+            root,
+            &save(root, &wrong_py),
+            Some("unexpected release metadata"),
+        );
+    }
+    let mut wrong_torch_090 = legacy_090.clone();
+    for row in wrong_torch_090["artifacts"].as_array_mut().unwrap() {
+        row["metadata"]["requires_dist"][0] = json!("torch>=2.4.0");
+    }
+    check(
+        root,
+        &save(root, &wrong_torch_090),
+        Some("unexpected release metadata"),
+    );
+    assert_eq!(save(root, &legacy_090), legacy_090_pin);
+    check(root, &legacy_090_pin, None);
 
     // Unlisted, prerelease, and sentinel versions must block.
     for bad_version in ["0.9.4", "0.9.3rc1", "0.9.2rc1", "0.0.0"] {
