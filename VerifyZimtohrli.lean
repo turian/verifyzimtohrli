@@ -63,6 +63,518 @@ theorem diagonal_priority (d r e : Nat) (hr : d ≤ r) (he : d ≤ e) :
     choose d r e = .diagonal := by
   simp [choose, Nat.not_lt.mpr hr, Nat.not_lt.mpr he]
 
+-- We restrict this total function to the rectangle [0,a] × [0,b].
+-- At an interior point all three successors are in bounds.
+abbrev Grid := Nat → Nat → Nat
+
+def advance (i j : Nat) : Move → Nat × Nat
+  | .diagonal => (i + 1, j + 1)
+  | .reference => (i + 1, j)
+  | .estimate => (i, j + 1)
+
+-- Fuel counts moves. Even a truncated result includes its current cell.
+def runWalk (c : Grid) (a b : Nat) : Nat → Nat → Nat → List (Nat × Nat)
+  | 0, i, j => [(i, j)]
+  | fuel + 1, i, j =>
+    if i = a ∨ j = b then [(i, j)] else
+      let p := advance i j (choose (c (i + 1) (j + 1)) (c (i + 1) j) (c i (j + 1)))
+      (i, j) :: runWalk c a b fuel p.1 p.2
+
+-- Exact scaled-integer DTW prefix recurrence matching cpp/zimt/zimtohrli.cc:555-596.
+-- Border cells other than (0, 0) hold `sentinel`. Diagonal moves pay `diagWeight * localCost`
+-- and axial moves pay `axialWeight * localCost`.
+def dtwRow (localCost : Grid) (diagWeight axialWeight sentinel rowIdx : Nat)
+    (prevRow : Nat → Nat) : Nat → Nat
+  | 0 => sentinel
+  | k + 1 =>
+    let cell := localCost rowIdx (k + 1)
+    let sync := prevRow k + diagWeight * cell
+    let refOnly := prevRow (k + 1) + axialWeight * cell
+    let estOnly := dtwRow localCost diagWeight axialWeight sentinel rowIdx prevRow k + axialWeight * cell
+    min sync (min refOnly estOnly)
+
+def dtwCost (localCost : Grid) (diagWeight axialWeight sentinel : Nat) : Nat → Nat → Nat
+  | 0, 0 => 0
+  | 0, _ + 1 => sentinel
+  | i + 1, j =>
+    dtwRow localCost diagWeight axialWeight sentinel (i + 1)
+      (dtwCost localCost diagWeight axialWeight sentinel i) j
+
+def retreat (i j : Nat) : Move → Nat × Nat
+  | .diagonal => (i - 1, j - 1)
+  | .reference => (i - 1, j)
+  | .estimate => (i, j - 1)
+
+def runBacktrackRev (localCost : Grid) (diagWeight axialWeight sentinel : Nat) :
+    Nat → Nat → Nat → List (Nat × Nat)
+  | 0, i, j => [(i, j)]
+  | fuel + 1, i, j =>
+    if i = 0 ∨ j = 0 then [(i, j)] else
+      let cell := localCost i j
+      let d := dtwCost localCost diagWeight axialWeight sentinel (i - 1) (j - 1) + diagWeight * cell
+      let r := dtwCost localCost diagWeight axialWeight sentinel (i - 1) j + axialWeight * cell
+      let e := dtwCost localCost diagWeight axialWeight sentinel i (j - 1) + axialWeight * cell
+      let p := retreat i j (choose d r e)
+      (i, j) :: runBacktrackRev localCost diagWeight axialWeight sentinel fuel p.1 p.2
+
+def runBacktrack (localCost : Grid) (diagWeight axialWeight sentinel a b : Nat) :
+    List (Nat × Nat) :=
+  (runBacktrackRev localCost diagWeight axialWeight sentinel (a + b) a b).reverse
+
+def stepCost (localCost : Grid) (diagWeight axialWeight : Nat)
+    (src dst : Nat × Nat) : Nat :=
+  if dst.1 = src.1 + 1 ∧ dst.2 = src.2 + 1 then
+    diagWeight * localCost dst.1 dst.2
+  else
+    axialWeight * localCost dst.1 dst.2
+
+def pathCost (localCost : Grid) (diagWeight axialWeight : Nat) :
+    List (Nat × Nat) → Nat
+  | [] => 0
+  | [_] => 0
+  | p :: q :: rest =>
+    stepCost localCost diagWeight axialWeight p q +
+      pathCost localCost diagWeight axialWeight (q :: rest)
+
+-- Endpoint incompleteness: on an equal-length 3 × 3 matrix, the pinned forward
+-- greedy walk terminates strictly before (2, 2), while backward DTW traceback
+-- reaches (2, 2) with optimal DP cost.
+theorem forward_walk_incomplete_endpoint (diagWeight axialWeight : Nat)
+    (hpos : 0 < diagWeight) (hle : diagWeight ≤ axialWeight) :
+    ∃ (localCost : Grid) (sentinel : Nat),
+      let dp := dtwCost localCost diagWeight axialWeight sentinel
+      let fwd := runWalk dp 2 2 4 0 0
+      let bwd := runBacktrack localCost diagWeight axialWeight sentinel 2 2
+      (∀ i j, 1 ≤ i → i ≤ 2 → 1 ≤ j → j ≤ 2 → dp i j < sentinel) ∧
+      fwd.head? = some (0, 0) ∧
+      fwd.getLast? ≠ some (2, 2) ∧
+      bwd.head? = some (0, 0) ∧
+      bwd.getLast? = some (2, 2) ∧
+      pathCost localCost diagWeight axialWeight bwd = dp 2 2 := by
+  let localCost : Grid := fun i j => if i = 2 ∧ (j = 1 ∨ j = 2) then 1 else 0
+  let sentinel : Nat := 10 * axialWeight
+  have haw : 0 < axialWeight := Nat.lt_of_lt_of_le hpos hle
+  have h10pos : 0 < sentinel := Nat.mul_pos (by decide) haw
+  have haw_lt_10 : axialWeight < sentinel := by
+    have h1 : 1 * axialWeight < 10 * axialWeight := Nat.mul_lt_mul_of_pos_right (by decide) haw
+    simpa only [Nat.one_mul] using h1
+  have haw_le_10 : axialWeight ≤ sentinel := Nat.le_of_lt haw_lt_10
+  have h11 : dtwCost localCost diagWeight axialWeight sentinel 1 1 = 0 := by
+    change min (0 + diagWeight * 0) (min (sentinel + axialWeight * 0) (sentinel + axialWeight * 0)) = 0
+    simp only [Nat.mul_zero, Nat.add_zero]
+    exact Nat.min_eq_left (Nat.zero_le _)
+  have h12 : dtwCost localCost diagWeight axialWeight sentinel 1 2 = 0 := by
+    change min (sentinel + diagWeight * 0) (min (sentinel + axialWeight * 0)
+      (dtwCost localCost diagWeight axialWeight sentinel 1 1 + axialWeight * 0)) = 0
+    rw [h11]
+    simp only [Nat.mul_zero, Nat.add_zero]
+    rw [Nat.min_eq_right (Nat.zero_le _), Nat.min_eq_right (Nat.zero_le _)]
+  have h21 : dtwCost localCost diagWeight axialWeight sentinel 2 1 = axialWeight := by
+    change min (sentinel + diagWeight * 1)
+      (min (dtwCost localCost diagWeight axialWeight sentinel 1 1 + axialWeight * 1)
+        (sentinel + axialWeight * 1)) = axialWeight
+    rw [h11]
+    simp only [Nat.mul_one, Nat.zero_add]
+    rw [Nat.min_eq_left (Nat.le_add_left _ _),
+      Nat.min_eq_right (Nat.le_trans haw_le_10 (Nat.le_add_right _ _))]
+  have h22 : dtwCost localCost diagWeight axialWeight sentinel 2 2 = diagWeight := by
+    change min (dtwCost localCost diagWeight axialWeight sentinel 1 1 + diagWeight * 1)
+      (min (dtwCost localCost diagWeight axialWeight sentinel 1 2 + axialWeight * 1)
+        (dtwCost localCost diagWeight axialWeight sentinel 2 1 + axialWeight * 1)) = diagWeight
+    rw [h11, h12, h21]
+    simp only [Nat.mul_one, Nat.zero_add]
+    rw [Nat.min_eq_left (Nat.le_add_left _ _), Nat.min_eq_left hle]
+  have hc0 : choose (dtwCost localCost diagWeight axialWeight sentinel 1 1)
+      (dtwCost localCost diagWeight axialWeight sentinel 1 0)
+      (dtwCost localCost diagWeight axialWeight sentinel 0 1) = .diagonal := by
+    rw [h11]
+    change choose 0 sentinel sentinel = .diagonal
+    unfold choose
+    rw [ite_eq_right (Nat.not_lt_zero _), ite_eq_right (Nat.not_lt_zero _)]
+  have hc1 : choose (dtwCost localCost diagWeight axialWeight sentinel 2 2)
+      (dtwCost localCost diagWeight axialWeight sentinel 2 1)
+      (dtwCost localCost diagWeight axialWeight sentinel 1 2) = .estimate := by
+    rw [h22, h21, h12]
+    unfold choose
+    rw [ite_eq_right (Nat.not_lt.mpr hle), ite_eq_left hpos]
+  have hb2 : choose (dtwCost localCost diagWeight axialWeight sentinel 1 1 + diagWeight * localCost 2 2)
+      (dtwCost localCost diagWeight axialWeight sentinel 1 2 + axialWeight * localCost 2 2)
+      (dtwCost localCost diagWeight axialWeight sentinel 2 1 + axialWeight * localCost 2 2) = .diagonal := by
+    rw [h11, h12, h21]
+    change choose (0 + diagWeight * 1) (0 + axialWeight * 1) (axialWeight + axialWeight * 1) = .diagonal
+    simp only [Nat.mul_one, Nat.zero_add]
+    unfold choose
+    rw [ite_eq_right (Nat.not_lt.mpr hle),
+      ite_eq_right (Nat.not_lt.mpr (Nat.le_trans hle (Nat.le_add_left _ _)))]
+  have hb1 : choose (dtwCost localCost diagWeight axialWeight sentinel 0 0 + diagWeight * localCost 1 1)
+      (dtwCost localCost diagWeight axialWeight sentinel 0 1 + axialWeight * localCost 1 1)
+      (dtwCost localCost diagWeight axialWeight sentinel 1 0 + axialWeight * localCost 1 1) = .diagonal := by
+    change choose (0 + diagWeight * 0) (sentinel + axialWeight * 0) (sentinel + axialWeight * 0) = .diagonal
+    simp only [Nat.mul_zero, Nat.add_zero]
+    unfold choose
+    rw [ite_eq_right (Nat.not_lt_zero _), ite_eq_right (Nat.not_lt_zero _)]
+  have hfwd : runWalk (dtwCost localCost diagWeight axialWeight sentinel) 2 2 4 0 0 =
+      [(0, 0), (1, 1), (1, 2)] := by
+    unfold runWalk
+    rw [ite_eq_right (by decide : ¬ (0 = 2 ∨ 0 = 2)), hc0]
+    dsimp only [advance]
+    unfold runWalk
+    rw [ite_eq_right (by decide : ¬ (1 = 2 ∨ 1 = 2)), hc1]
+    dsimp only [advance]
+    unfold runWalk
+    rw [ite_eq_left (by decide : 1 = 2 ∨ 2 = 2)]
+  have hbwd : runBacktrack localCost diagWeight axialWeight sentinel 2 2 =
+      [(0, 0), (1, 1), (2, 2)] := by
+    unfold runBacktrack runBacktrackRev
+    rw [ite_eq_right (by decide : ¬ (2 = 0 ∨ 2 = 0))]
+    dsimp only
+    rw [hb2]
+    dsimp only [retreat]
+    unfold runBacktrackRev
+    rw [ite_eq_right (by decide : ¬ (1 = 0 ∨ 1 = 0))]
+    dsimp only
+    rw [hb1]
+    dsimp only [retreat]
+    unfold runBacktrackRev
+    rw [ite_eq_left (by decide : 0 = 0 ∨ 0 = 0)]
+    rfl
+  refine ⟨localCost, sentinel, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · intro i j hi1 hi2 hj1 hj2
+    match i, j with
+    | 1, 1 => rw [h11]; exact h10pos
+    | 1, 2 => rw [h12]; exact h10pos
+    | 2, 1 => rw [h21]; exact haw_lt_10
+    | 2, 2 => rw [h22]; exact Nat.lt_of_le_of_lt hle haw_lt_10
+    | 0, _ => exact absurd hi1 (by decide)
+    | _, 0 => exact absurd hj1 (by decide)
+    | _ + 3, _ => exact absurd (Nat.le_trans (Nat.le_add_left 3 _) hi2) (by decide)
+    | _, _ + 3 => exact absurd (Nat.le_trans (Nat.le_add_left 3 _) hj2) (by decide)
+  · rw [hfwd]; rfl
+  · rw [hfwd]; decide
+  · rw [hbwd]; rfl
+  · rw [hbwd]; rfl
+  · rw [hbwd, h22]
+    change (if 1 = 0 + 1 ∧ 1 = 0 + 1 then diagWeight * 0 else axialWeight * 0) +
+      ((if 2 = 1 + 1 ∧ 2 = 1 + 1 then diagWeight * 1 else axialWeight * 1) + 0) = diagWeight
+    simp only [Nat.mul_zero, Nat.mul_one, Nat.zero_add, Nat.add_zero, ite_true, and_self]
+
+-- Strict suboptimality: on an equal-length 4 × 4 matrix, both the pinned forward
+-- greedy walk and backward DTW traceback connect (0, 0) to (3, 3), yet the forward
+-- greedy walk incurs strictly higher total accumulated cost than backward traceback.
+theorem forward_walk_strictly_suboptimal (diagWeight axialWeight : Nat)
+    (hpos : 0 < diagWeight) (hle : diagWeight ≤ axialWeight)
+    (hhalf : axialWeight < 2 * diagWeight) :
+    ∃ (localCost : Grid) (sentinel : Nat),
+      let dp := dtwCost localCost diagWeight axialWeight sentinel
+      let fwd := runWalk dp 3 3 6 0 0
+      let bwd := runBacktrack localCost diagWeight axialWeight sentinel 3 3
+      (∀ i j, 1 ≤ i → i ≤ 3 → 1 ≤ j → j ≤ 3 → dp i j < sentinel) ∧
+      fwd.head? = some (0, 0) ∧
+      fwd.getLast? = some (3, 3) ∧
+      bwd.head? = some (0, 0) ∧
+      bwd.getLast? = some (3, 3) ∧
+      pathCost localCost diagWeight axialWeight bwd = dp 3 3 ∧
+      pathCost localCost diagWeight axialWeight bwd <
+        pathCost localCost diagWeight axialWeight fwd := by
+  let localCost : Grid := fun i j =>
+    if i = 1 ∧ j = 1 then 0
+    else if i = 2 ∧ j = 1 then 1
+    else if i = 2 ∧ j = 2 then 2
+    else if i = 3 ∧ j = 3 then 0
+    else 10
+  let sentinel : Nat := 100 * axialWeight
+  have haw : 0 < axialWeight := Nat.lt_of_lt_of_le hpos hle
+  have h100pos : 0 < sentinel := Nat.mul_pos (by decide) haw
+  have mul_lt : ∀ {c d : Nat}, c < d → c * axialWeight < d * axialWeight :=
+    fun h => Nat.mul_lt_mul_of_pos_right h haw
+  have mul_le : ∀ {c d : Nat}, c ≤ d → c * axialWeight ≤ d * axialWeight :=
+    fun h => Nat.mul_le_mul_right axialWeight h
+  have mul_le_d : ∀ {c : Nat}, c * diagWeight ≤ c * axialWeight :=
+    fun {c} => Nat.mul_le_mul_left c hle
+  have h10_le_100 : 10 * axialWeight ≤ sentinel := mul_le (by decide)
+  have h20_le_100 : 20 * axialWeight ≤ sentinel := mul_le (by decide)
+  have h11_le_100 : 11 * axialWeight ≤ sentinel := mul_le (by decide)
+  have haw_le_100 : axialWeight ≤ sentinel := by
+    simpa only [Nat.one_mul] using mul_le (c := 1) (d := 100) (by decide)
+  have h11 : dtwCost localCost diagWeight axialWeight sentinel 1 1 = 0 := by
+    change min (0 + diagWeight * 0) (min (sentinel + axialWeight * 0) (sentinel + axialWeight * 0)) = 0
+    simp only [Nat.mul_zero, Nat.add_zero]
+    exact Nat.min_eq_left (Nat.zero_le _)
+  have h12 : dtwCost localCost diagWeight axialWeight sentinel 1 2 = 10 * axialWeight := by
+    change min (sentinel + diagWeight * 10)
+      (min (sentinel + axialWeight * 10)
+        (dtwCost localCost diagWeight axialWeight sentinel 1 1 + axialWeight * 10)) = 10 * axialWeight
+    rw [h11, Nat.zero_add, Nat.mul_comm axialWeight 10]
+    rw [Nat.min_eq_right (Nat.le_add_left _ _),
+      Nat.min_eq_right (Nat.le_trans h10_le_100 (Nat.le_add_right _ _))]
+  have h13 : dtwCost localCost diagWeight axialWeight sentinel 1 3 = 20 * axialWeight := by
+    change min (sentinel + diagWeight * 10)
+      (min (sentinel + axialWeight * 10)
+        (dtwCost localCost diagWeight axialWeight sentinel 1 2 + axialWeight * 10)) = 20 * axialWeight
+    rw [h12, Nat.mul_comm axialWeight 10, ← Nat.add_mul 10 10 axialWeight]
+    rw [Nat.min_eq_right (Nat.le_trans h20_le_100 (Nat.le_add_right _ _)),
+      Nat.min_eq_right (Nat.le_trans h20_le_100 (Nat.le_add_right _ _))]
+  have h21 : dtwCost localCost diagWeight axialWeight sentinel 2 1 = axialWeight := by
+    change min (sentinel + diagWeight * 1)
+      (min (dtwCost localCost diagWeight axialWeight sentinel 1 1 + axialWeight * 1)
+        (sentinel + axialWeight * 1)) = axialWeight
+    rw [h11]
+    simp only [Nat.mul_one, Nat.zero_add]
+    rw [Nat.min_eq_left (Nat.le_add_left _ _),
+      Nat.min_eq_right (Nat.le_trans haw_le_100 (Nat.le_add_right _ _))]
+  have h2dw_le_2aw : 2 * diagWeight ≤ 2 * axialWeight := mul_le_d
+  have h2dw_le_3aw : 2 * diagWeight ≤ 3 * axialWeight :=
+    Nat.le_trans h2dw_le_2aw (mul_le (by decide))
+  have h22 : dtwCost localCost diagWeight axialWeight sentinel 2 2 = 2 * diagWeight := by
+    change min (dtwCost localCost diagWeight axialWeight sentinel 1 1 + diagWeight * 2)
+      (min (dtwCost localCost diagWeight axialWeight sentinel 1 2 + axialWeight * 2)
+        (dtwCost localCost diagWeight axialWeight sentinel 2 1 + axialWeight * 2)) = 2 * diagWeight
+    rw [h11, h12, h21, Nat.zero_add, Nat.mul_comm diagWeight 2, Nat.mul_comm axialWeight 2]
+    have h3 : axialWeight + 2 * axialWeight = 3 * axialWeight := by
+      conv => lhs; arg 1; rw [← Nat.one_mul axialWeight]
+      rw [← Nat.add_mul]
+    have h12' : 10 * axialWeight + 2 * axialWeight = 12 * axialWeight := by
+      rw [← Nat.add_mul]
+    rw [h3, h12', Nat.min_eq_right (mul_le (by decide)), Nat.min_eq_left h2dw_le_3aw]
+  have h23 : dtwCost localCost diagWeight axialWeight sentinel 2 3 = 2 * diagWeight + 10 * axialWeight := by
+    change min (dtwCost localCost diagWeight axialWeight sentinel 1 2 + diagWeight * 10)
+      (min (dtwCost localCost diagWeight axialWeight sentinel 1 3 + axialWeight * 10)
+        (dtwCost localCost diagWeight axialWeight sentinel 2 2 + axialWeight * 10)) =
+      2 * diagWeight + 10 * axialWeight
+    rw [h12, h13, h22, Nat.mul_comm diagWeight 10, Nat.mul_comm axialWeight 10]
+    have hle1 : 2 * diagWeight + 10 * axialWeight ≤ 20 * axialWeight + 10 * axialWeight :=
+      Nat.add_le_add_right (Nat.le_trans h2dw_le_2aw (mul_le (by decide))) _
+    have hle2 : 2 * diagWeight + 10 * axialWeight ≤ 10 * axialWeight + 10 * diagWeight := by
+      rw [Nat.add_comm (2 * diagWeight) (10 * axialWeight)]
+      exact Nat.add_le_add_left (Nat.mul_le_mul_right diagWeight (by decide)) _
+    rw [Nat.min_eq_right hle1, Nat.min_eq_right hle2]
+  have h31 : dtwCost localCost diagWeight axialWeight sentinel 3 1 = 11 * axialWeight := by
+    change min (sentinel + diagWeight * 10)
+      (min (dtwCost localCost diagWeight axialWeight sentinel 2 1 + axialWeight * 10)
+        (sentinel + axialWeight * 10)) = 11 * axialWeight
+    rw [h21, Nat.mul_comm axialWeight 10]
+    have h11' : axialWeight + 10 * axialWeight = 11 * axialWeight := by
+      conv => lhs; arg 1; rw [← Nat.one_mul axialWeight]
+      rw [← Nat.add_mul]
+    rw [h11', Nat.min_eq_left (Nat.le_trans h11_le_100 (Nat.le_add_right _ _)),
+      Nat.min_eq_right (Nat.le_trans h11_le_100 (Nat.le_add_right _ _))]
+  have h8dw_le_9aw : 8 * diagWeight ≤ 9 * axialWeight :=
+    Nat.le_trans (mul_le_d (c := 8)) (mul_le (by decide))
+  have h32_le_23 : axialWeight + 10 * diagWeight ≤ 2 * diagWeight + 10 * axialWeight := by
+    have h10d : 10 * diagWeight = 2 * diagWeight + 8 * diagWeight := by
+      rw [← Nat.add_mul]
+    have h10a : 10 * axialWeight = axialWeight + 9 * axialWeight := by
+      conv => rhs; arg 1; rw [← Nat.one_mul axialWeight]
+      rw [← Nat.add_mul]
+    rw [h10d, h10a, Nat.add_comm (2 * diagWeight) (axialWeight + 9 * axialWeight),
+      Nat.add_assoc, Nat.add_comm (9 * axialWeight) (2 * diagWeight), ← Nat.add_assoc,
+      Nat.add_assoc axialWeight (2 * diagWeight) (8 * diagWeight)]
+    exact Nat.add_le_add_left (Nat.add_le_add_left h8dw_le_9aw _) _
+  have h32_le_31 : axialWeight + 10 * diagWeight ≤ 11 * axialWeight := by
+    have h11' : axialWeight + 10 * axialWeight = 11 * axialWeight := by
+      conv => lhs; arg 1; rw [← Nat.one_mul axialWeight]
+      rw [← Nat.add_mul]
+    rw [← h11']
+    exact Nat.add_le_add_left (mul_le_d (c := 10)) _
+  have h32 : dtwCost localCost diagWeight axialWeight sentinel 3 2 = axialWeight + 10 * diagWeight := by
+    change min (dtwCost localCost diagWeight axialWeight sentinel 2 1 + diagWeight * 10)
+      (min (dtwCost localCost diagWeight axialWeight sentinel 2 2 + axialWeight * 10)
+        (dtwCost localCost diagWeight axialWeight sentinel 3 1 + axialWeight * 10)) =
+      axialWeight + 10 * diagWeight
+    rw [h21, h22, h31, Nat.mul_comm diagWeight 10, Nat.mul_comm axialWeight 10]
+    have h23_le_31 : 2 * diagWeight + 10 * axialWeight ≤ 11 * axialWeight + 10 * axialWeight :=
+      Nat.add_le_add_right (Nat.le_trans h2dw_le_2aw (mul_le (by decide))) _
+    rw [Nat.min_eq_left h23_le_31, Nat.min_eq_left h32_le_23]
+  have h2dw_lt_32 : 2 * diagWeight < axialWeight + 10 * diagWeight := by
+    have h1 : 2 * diagWeight ≤ 10 * diagWeight := Nat.mul_le_mul_right diagWeight (by decide)
+    have h2 : 10 * diagWeight < axialWeight + 10 * diagWeight := by
+      simpa only [Nat.zero_add] using Nat.add_lt_add_right haw (10 * diagWeight)
+    exact Nat.lt_of_le_of_lt h1 h2
+  have h33 : dtwCost localCost diagWeight axialWeight sentinel 3 3 = 2 * diagWeight := by
+    change min (dtwCost localCost diagWeight axialWeight sentinel 2 2 + diagWeight * 0)
+      (min (dtwCost localCost diagWeight axialWeight sentinel 2 3 + axialWeight * 0)
+        (dtwCost localCost diagWeight axialWeight sentinel 3 2 + axialWeight * 0)) = 2 * diagWeight
+    rw [h22, h23, h32]
+    simp only [Nat.mul_zero, Nat.add_zero]
+    rw [Nat.min_eq_right h32_le_23, Nat.min_eq_left (Nat.le_of_lt h2dw_lt_32)]
+  have hf0 : choose (dtwCost localCost diagWeight axialWeight sentinel 1 1)
+      (dtwCost localCost diagWeight axialWeight sentinel 1 0)
+      (dtwCost localCost diagWeight axialWeight sentinel 0 1) = .diagonal := by
+    rw [h11]
+    change choose 0 sentinel sentinel = .diagonal
+    unfold choose
+    rw [ite_eq_right (Nat.not_lt_zero _), ite_eq_right (Nat.not_lt_zero _)]
+  have hf1 : choose (dtwCost localCost diagWeight axialWeight sentinel 2 2)
+      (dtwCost localCost diagWeight axialWeight sentinel 2 1)
+      (dtwCost localCost diagWeight axialWeight sentinel 1 2) = .reference := by
+    rw [h22, h21, h12]
+    have h1_le_10 : axialWeight ≤ 10 * axialWeight := by
+      simpa only [Nat.one_mul] using mul_le (c := 1) (d := 10) (by decide)
+    unfold choose
+    rw [ite_eq_left hhalf]
+    first | rfl | rw [ite_eq_right (Nat.not_lt.mpr h1_le_10)]
+  have hf2 : choose (dtwCost localCost diagWeight axialWeight sentinel 3 2)
+      (dtwCost localCost diagWeight axialWeight sentinel 3 1)
+      (dtwCost localCost diagWeight axialWeight sentinel 2 2) = .estimate := by
+    rw [h32, h31, h22]
+    unfold choose
+    rw [ite_eq_right (Nat.not_lt.mpr h32_le_31), ite_eq_left h2dw_lt_32]
+  have hf3 : choose (dtwCost localCost diagWeight axialWeight sentinel 3 3)
+      (dtwCost localCost diagWeight axialWeight sentinel 3 2)
+      (dtwCost localCost diagWeight axialWeight sentinel 2 3) = .diagonal := by
+    rw [h33, h32, h23]
+    unfold choose
+    rw [ite_eq_right (Nat.not_lt.mpr (Nat.le_of_lt h2dw_lt_32)),
+      ite_eq_right (Nat.not_lt.mpr (Nat.le_add_right _ _))]
+  have hb3 : choose (dtwCost localCost diagWeight axialWeight sentinel 2 2 + diagWeight * localCost 3 3)
+      (dtwCost localCost diagWeight axialWeight sentinel 2 3 + axialWeight * localCost 3 3)
+      (dtwCost localCost diagWeight axialWeight sentinel 3 2 + axialWeight * localCost 3 3) = .diagonal := by
+    rw [h22, h23, h32]
+    change choose (2 * diagWeight + diagWeight * 0)
+      (2 * diagWeight + 10 * axialWeight + axialWeight * 0)
+      (axialWeight + 10 * diagWeight + axialWeight * 0) = .diagonal
+    simp only [Nat.mul_zero, Nat.add_zero]
+    unfold choose
+    rw [ite_eq_right (Nat.not_lt.mpr (Nat.le_add_right _ _)),
+      ite_eq_right (Nat.not_lt.mpr (Nat.le_of_lt h2dw_lt_32))]
+  have hb2 : choose (dtwCost localCost diagWeight axialWeight sentinel 1 1 + diagWeight * localCost 2 2)
+      (dtwCost localCost diagWeight axialWeight sentinel 1 2 + axialWeight * localCost 2 2)
+      (dtwCost localCost diagWeight axialWeight sentinel 2 1 + axialWeight * localCost 2 2) = .diagonal := by
+    rw [h11, h12, h21]
+    change choose (0 + diagWeight * 2) (10 * axialWeight + axialWeight * 2)
+      (axialWeight + axialWeight * 2) = .diagonal
+    rw [Nat.zero_add, Nat.mul_comm diagWeight 2, Nat.mul_comm axialWeight 2]
+    have h3 : axialWeight + 2 * axialWeight = 3 * axialWeight := by
+      conv => lhs; arg 1; rw [← Nat.one_mul axialWeight]
+      rw [← Nat.add_mul]
+    have h12' : 10 * axialWeight + 2 * axialWeight = 12 * axialWeight := by
+      rw [← Nat.add_mul]
+    rw [h3, h12']
+    unfold choose
+    rw [ite_eq_right (Nat.not_lt.mpr (Nat.le_trans h2dw_le_3aw (mul_le (by decide)))),
+      ite_eq_right (Nat.not_lt.mpr h2dw_le_3aw)]
+  have hb1 : choose (dtwCost localCost diagWeight axialWeight sentinel 0 0 + diagWeight * localCost 1 1)
+      (dtwCost localCost diagWeight axialWeight sentinel 0 1 + axialWeight * localCost 1 1)
+      (dtwCost localCost diagWeight axialWeight sentinel 1 0 + axialWeight * localCost 1 1) = .diagonal := by
+    change choose (0 + diagWeight * 0) (sentinel + axialWeight * 0) (sentinel + axialWeight * 0) = .diagonal
+    simp only [Nat.mul_zero, Nat.add_zero]
+    unfold choose
+    rw [ite_eq_right (Nat.not_lt_zero _), ite_eq_right (Nat.not_lt_zero _)]
+  have hfwd : runWalk (dtwCost localCost diagWeight axialWeight sentinel) 3 3 6 0 0 =
+      [(0, 0), (1, 1), (2, 1), (2, 2), (3, 3)] := by
+    unfold runWalk
+    rw [ite_eq_right (by decide : ¬ (0 = 3 ∨ 0 = 3)), hf0]
+    dsimp only [advance]
+    unfold runWalk
+    rw [ite_eq_right (by decide : ¬ (1 = 3 ∨ 1 = 3)), hf1]
+    dsimp only [advance]
+    unfold runWalk
+    rw [ite_eq_right (by decide : ¬ (2 = 3 ∨ 1 = 3)), hf2]
+    dsimp only [advance]
+    unfold runWalk
+    rw [ite_eq_right (by decide : ¬ (2 = 3 ∨ 2 = 3)), hf3]
+    dsimp only [advance]
+    unfold runWalk
+    rw [ite_eq_left (by decide : 3 = 3 ∨ 3 = 3)]
+  have hbwd : runBacktrack localCost diagWeight axialWeight sentinel 3 3 =
+      [(0, 0), (1, 1), (2, 2), (3, 3)] := by
+    unfold runBacktrack runBacktrackRev
+    rw [ite_eq_right (by decide : ¬ (3 = 0 ∨ 3 = 0))]
+    dsimp only
+    rw [hb3]
+    dsimp only [retreat]
+    unfold runBacktrackRev
+    rw [ite_eq_right (by decide : ¬ (2 = 0 ∨ 2 = 0))]
+    dsimp only
+    rw [hb2]
+    dsimp only [retreat]
+    unfold runBacktrackRev
+    rw [ite_eq_right (by decide : ¬ (1 = 0 ∨ 1 = 0))]
+    dsimp only
+    rw [hb1]
+    dsimp only [retreat]
+    unfold runBacktrackRev
+    rw [ite_eq_left (by decide : 0 = 0 ∨ 0 = 0)]
+    rfl
+  have hcost_bwd : pathCost localCost diagWeight axialWeight
+      [(0, 0), (1, 1), (2, 2), (3, 3)] = 2 * diagWeight := by
+    change (if 1 = 0 + 1 ∧ 1 = 0 + 1 then diagWeight * 0 else axialWeight * 0) +
+      ((if 2 = 1 + 1 ∧ 2 = 1 + 1 then diagWeight * 2 else axialWeight * 2) +
+        ((if 3 = 2 + 1 ∧ 3 = 2 + 1 then diagWeight * 0 else axialWeight * 0) + 0)) = 2 * diagWeight
+    simp only [Nat.mul_zero, Nat.zero_add, Nat.add_zero, ite_true, and_self]
+    exact Nat.mul_comm diagWeight 2
+  have hcost_fwd : pathCost localCost diagWeight axialWeight
+      [(0, 0), (1, 1), (2, 1), (2, 2), (3, 3)] = 3 * axialWeight := by
+    change (if 1 = 0 + 1 ∧ 1 = 0 + 1 then diagWeight * 0 else axialWeight * 0) +
+      ((if 2 = 1 + 1 ∧ 1 = 1 + 1 then diagWeight * 1 else axialWeight * 1) +
+        ((if 2 = 2 + 1 ∧ 2 = 1 + 1 then diagWeight * 2 else axialWeight * 2) +
+          ((if 3 = 2 + 1 ∧ 3 = 2 + 1 then diagWeight * 0 else axialWeight * 0) + 0))) = 3 * axialWeight
+    rw [ite_eq_left (by decide), ite_eq_right (by decide), ite_eq_right (by decide),
+      ite_eq_left (by decide)]
+    simp only [Nat.mul_zero, Nat.mul_one, Nat.zero_add, Nat.add_zero]
+    rw [Nat.mul_comm axialWeight 2]
+    conv => lhs; arg 1; rw [← Nat.one_mul axialWeight]
+    rw [← Nat.add_mul]
+  refine ⟨localCost, sentinel, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · intro i j hi1 hi3 hj1 hj3
+    match i, j with
+    | 1, 1 => rw [h11]; exact h100pos
+    | 1, 2 => rw [h12]; exact mul_lt (by decide)
+    | 1, 3 => rw [h13]; exact mul_lt (by decide)
+    | 2, 1 =>
+      rw [h21]
+      simpa only [Nat.one_mul] using mul_lt (c := 1) (d := 100) (by decide)
+    | 2, 2 => rw [h22]; exact Nat.lt_of_le_of_lt h2dw_le_2aw (mul_lt (by decide))
+    | 2, 3 =>
+      rw [h23]
+      have h12a : 2 * diagWeight + 10 * axialWeight ≤ 12 * axialWeight := by
+        have hsum : 2 * axialWeight + 10 * axialWeight = 12 * axialWeight := by rw [← Nat.add_mul]
+        rw [← hsum]
+        exact Nat.add_le_add_right h2dw_le_2aw _
+      exact Nat.lt_of_le_of_lt h12a (mul_lt (by decide))
+    | 3, 1 => rw [h31]; exact mul_lt (by decide)
+    | 3, 2 => rw [h32]; exact Nat.lt_of_le_of_lt h32_le_31 (mul_lt (by decide))
+    | 3, 3 => rw [h33]; exact Nat.lt_of_le_of_lt h2dw_le_2aw (mul_lt (by decide))
+    | 0, _ => exact absurd hi1 (by decide)
+    | _, 0 => exact absurd hj1 (by decide)
+    | _ + 4, _ => exact absurd (Nat.le_trans (Nat.le_add_left 4 _) hi3) (by decide)
+    | _, _ + 4 => exact absurd (Nat.le_trans (Nat.le_add_left 4 _) hj3) (by decide)
+  · rw [hfwd]; rfl
+  · rw [hfwd]; rfl
+  · rw [hbwd]; rfl
+  · rw [hbwd]; rfl
+  · rw [hbwd, hcost_bwd, h33]
+  · rw [hbwd, hfwd, hcost_bwd, hcost_fwd]
+    exact Nat.lt_of_le_of_lt h2dw_le_2aw (mul_lt (by decide))
+
+theorem forward_walk_incomplete_and_suboptimal (diagWeight axialWeight : Nat)
+    (hpos : 0 < diagWeight) (hle : diagWeight ≤ axialWeight)
+    (hhalf : axialWeight < 2 * diagWeight) :
+    (∃ (localCost : Grid) (sentinel : Nat),
+      let dp := dtwCost localCost diagWeight axialWeight sentinel
+      let fwd := runWalk dp 2 2 4 0 0
+      let bwd := runBacktrack localCost diagWeight axialWeight sentinel 2 2
+      (∀ i j, 1 ≤ i → i ≤ 2 → 1 ≤ j → j ≤ 2 → dp i j < sentinel) ∧
+      fwd.head? = some (0, 0) ∧
+      fwd.getLast? ≠ some (2, 2) ∧
+      bwd.head? = some (0, 0) ∧
+      bwd.getLast? = some (2, 2) ∧
+      pathCost localCost diagWeight axialWeight bwd = dp 2 2) ∧
+    (∃ (localCost : Grid) (sentinel : Nat),
+      let dp := dtwCost localCost diagWeight axialWeight sentinel
+      let fwd := runWalk dp 3 3 6 0 0
+      let bwd := runBacktrack localCost diagWeight axialWeight sentinel 3 3
+      (∀ i j, 1 ≤ i → i ≤ 3 → 1 ≤ j → j ≤ 3 → dp i j < sentinel) ∧
+      fwd.head? = some (0, 0) ∧
+      fwd.getLast? = some (3, 3) ∧
+      bwd.head? = some (0, 0) ∧
+      bwd.getLast? = some (3, 3) ∧
+      pathCost localCost diagWeight axialWeight bwd = dp 3 3 ∧
+      pathCost localCost diagWeight axialWeight bwd <
+        pathCost localCost diagWeight axialWeight fwd) :=
+  ⟨forward_walk_incomplete_endpoint diagWeight axialWeight hpos hle,
+   forward_walk_strictly_suboptimal diagWeight axialWeight hpos hle hhalf⟩
+
 theorem axial_priority (d r : Nat) (hr : r < d) :
     choose d r r = .reference := by
   simp [choose, hr]
@@ -81,15 +593,6 @@ theorem choose_spec (d r e : Nat) : Preferred d r e (choose d r e) := by
 theorem preferred_unique {d r e : Nat} {m n : Move}
     (hm : Preferred d r e m) (hn : Preferred d r e n) : m = n := by
   cases m <;> cases n <;> simp only [Preferred] at hm hn <;> first | rfl | omega
-
--- We restrict this total function to the rectangle [0,a] × [0,b].
--- At an interior point all three successors are in bounds.
-abbrev Grid := Nat → Nat → Nat
-
-def advance (i j : Nat) : Move → Nat × Nat
-  | .diagonal => (i + 1, j + 1)
-  | .reference => (i + 1, j)
-  | .estimate => (i, j + 1)
 
 def Step (c : Grid) (a b i j k l : Nat) : Prop :=
   i < a ∧ j < b ∧
@@ -156,14 +659,6 @@ theorem from_origin (c : Grid) (a b : Nat) :
     (Nat.zero_le _) (Nat.zero_le _) (by omega)
   obtain ⟨hx, hy, edge, count⟩ := walk_bounds w
   exact ⟨x, y, n, w, edge, by omega⟩
-
--- Fuel counts moves. Even a truncated result includes its current cell.
-def runWalk (c : Grid) (a b : Nat) : Nat → Nat → Nat → List (Nat × Nat)
-  | 0, i, j => [(i, j)]
-  | fuel + 1, i, j =>
-    if i = a ∨ j = b then [(i, j)] else
-      let p := advance i j (choose (c (i + 1) (j + 1)) (c (i + 1) j) (c i (j + 1)))
-      (i, j) :: runWalk c a b fuel p.1 p.2
 
 -- Record every cell of a Walk so an incorrect intermediate pair cannot
 -- be hidden by a matching endpoint and move count.
@@ -278,6 +773,9 @@ theorem forced_tail_rejected (c : Grid) :
     exact (Nat.lt_irrefl 0) s.1
 
 #print axioms diagonal_priority
+#print axioms forward_walk_incomplete_endpoint
+#print axioms forward_walk_strictly_suboptimal
+#print axioms forward_walk_incomplete_and_suboptimal
 #print axioms axial_priority
 #print axioms choose_spec
 #print axioms preferred_unique
