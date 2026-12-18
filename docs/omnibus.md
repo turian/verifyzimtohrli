@@ -60,6 +60,7 @@ on hosted workers. We leave deployment disabled.
 
 | Evidence | Where we inspect it |
 | --- | --- |
+| Scientific studies & benchmarks | [Scientific findings and benchmark characterization](scientific-findings.md) (JASA Oct 2026 blind audit, DTW decomposition, out-of-range OOM cliff, 69-probe psychoacoustic suite, cross-corpus listening validation, L4 speed/memory frontier) |
 | Publication only | [Frozen clauses](publication/specification.md) (`arXiv:2509.26133v1`; Oct 2026 *JASA Express Letters* tracked in [#367](https://github.com/turian/verifyzimtohrli/issues/367)), [predictions](publication/predictions.md), [second reading](publication/walkthrough.md) and [review](publication/review.md) |
 | Version and authority | [Source audit](source-audit.md), [profile ledger](profiles.md) and [permissions](permissions.md) |
 | Reference defects | [Reference bugs, findings, and issues](reference-bugs.md) |
