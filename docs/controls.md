@@ -18,11 +18,14 @@ with [the pinned build](../adapters/reference/pins.json) and static SSE2.
 We use one Torch CPU thread, Python 3.13.18 and Torch 2.14.1+cpu.
 Before starting the scorer, the [launcher](../scripts/run_controls.rs)
 runs the following independent check on the host. We require the pinned
-package directory to contain only regular Python source files. We reject
-a linked package root, linked modules, subdirectories, cached bytecode and
-compiled extensions before import. Python’s `-B` prevents cache writes
-but still permits reads. This check covers the package directory. We rely
-on the launcher for the interpreter and surrounding environment.
+package directory to contain only the eleven allowlisted regular Python source
+files, plus the empty regular PEP 561 `py.typed` marker on `0.9.1+` releases
+(and no `py.typed` on `0.9.0`). We reject a linked package root, linked or
+non-empty markers, linked modules, subdirectories, cached bytecode, compiled
+extensions and unexpected files before import. Python’s `-B` prevents cache
+writes but still permits reads. This check covers the package directory
+against the independently pinned release digests. We rely on the launcher for
+the interpreter and surrounding environment.
 
 ```sh
 cargo run --locked --offline --bin controls -- check-installed \

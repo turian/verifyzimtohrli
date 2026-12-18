@@ -609,7 +609,22 @@ fn installed_check_reads_regular_python_files_without_importing_them() {
         std::os::unix::fs::symlink("unexpected.py", root.0.join("metric.py")).unwrap();
         check(&root.0, "installed module files");
         fs::remove_file(root.0.join("metric.py")).unwrap();
+        let empty_target = links.0.join("empty-marker");
+        fs::write(&empty_target, b"").unwrap();
+        std::os::unix::fs::symlink(&empty_target, root.0.join("py.typed")).unwrap();
+        check(&root.0, "installed module files");
+        fs::remove_file(root.0.join("py.typed")).unwrap();
     }
+    // Empty regular py.typed passes the directory scan and reaches the pinned hash check,
+    // while non-empty or directory py.typed is rejected as an invalid file.
+    fs::write(root.0.join("py.typed"), b"").unwrap();
+    check(&root.0, "installed module hashes");
+    fs::write(root.0.join("py.typed"), b"partial\n").unwrap();
+    check(&root.0, "installed module files");
+    fs::remove_file(root.0.join("py.typed")).unwrap();
+    fs::create_dir(root.0.join("py.typed")).unwrap();
+    check(&root.0, "installed module files");
+    fs::remove_dir(root.0.join("py.typed")).unwrap();
     check(&root.0, "installed module hashes");
 }
 
