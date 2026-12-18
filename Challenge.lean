@@ -566,4 +566,471 @@ theorem forward_walk_incomplete_and_suboptimal (diagWeight axialWeight : Nat)
   ⟨forward_walk_incomplete_endpoint diagWeight axialWeight hpos hle,
    forward_walk_strictly_suboptimal diagWeight axialWeight hpos hle hhalf⟩
 
+-- JASA Express Letters 6(10), 105205 (Oct 2026) Claims 4–8 and the binary32
+-- unit-interval boundary contract (turian/verifyzimtohrli#367, #366).
+
+-- Claim 4: Gammatone bandwidth decay monotonicity and Glasberg–Moore ERB ordering.
+def erbArg (fHz : Nat) : Nat := 437 * fHz + 100000
+def erbScaled (fHz : Nat) : Nat := 247 * erbArg fHz
+
+theorem gammatone_decay_strict_bounds_and_monotone (p q n m : Nat)
+    (hp : 0 < p) (hpq : p < q) (hn : 0 < n) (hnm : n < m) :
+    0 < p ^ n ∧ p ^ n < q ^ n ∧ p ^ m * q ^ n < p ^ n * q ^ m := by
+  have pow_pos : ∀ k, 0 < p ^ k := by
+    intro k
+    induction k with
+    | zero => exact Nat.zero_lt_one
+    | succ k ih =>
+      rw [Nat.pow_succ]
+      exact Nat.mul_pos ih hp
+  have pow_lt : ∀ k, 0 < k → p ^ k < q ^ k := by
+    intro k hk
+    induction k with
+    | zero => omega
+    | succ k ih =>
+      cases k with
+      | zero => simpa only [Nat.zero_add, Nat.pow_one] using hpq
+      | succ k' =>
+        have hk' : p ^ (k' + 1) < q ^ (k' + 1) := ih (Nat.succ_pos k')
+        rw [Nat.pow_succ, Nat.pow_succ]
+        have h1 : p ^ (k' + 1) * p < q ^ (k' + 1) * p :=
+          Nat.mul_lt_mul_of_pos_right hk' hp
+        have h2 : q ^ (k' + 1) * p < q ^ (k' + 1) * q :=
+          Nat.mul_lt_mul_of_pos_left hpq (Nat.lt_trans (pow_pos (k' + 1)) hk')
+        exact Nat.lt_trans h1 h2
+  have hpn_pos : 0 < p ^ n := pow_pos n
+  have hpn_lt : p ^ n < q ^ n := pow_lt n hn
+  have hqn_pos : 0 < q ^ n := Nat.lt_trans hpn_pos hpn_lt
+  have hsplit : m = n + (m - n) := by omega
+  have hd : 0 < m - n := by omega
+  refine ⟨hpn_pos, hpn_lt, ?_⟩
+  rw [hsplit, Nat.pow_add, Nat.pow_add]
+  have hlhs : p ^ n * p ^ (m - n) * q ^ n = (p ^ n * q ^ n) * p ^ (m - n) := by
+    rw [Nat.mul_assoc, Nat.mul_comm (p ^ (m - n)) (q ^ n), ← Nat.mul_assoc]
+  have hrhs : p ^ n * (q ^ n * q ^ (m - n)) = (p ^ n * q ^ n) * q ^ (m - n) := by
+    rw [Nat.mul_assoc]
+  rw [hlhs, hrhs]
+  exact Nat.mul_lt_mul_of_pos_left (pow_lt (m - n) hd) (Nat.mul_pos hpn_pos hqn_pos)
+
+theorem glasberg_moore_erb_strict_order (f1 f2 : Nat) (h : f1 < f2) :
+    0 < erbArg f1 ∧ erbArg f1 < erbArg f2 ∧
+    0 < erbScaled f1 ∧ erbScaled f1 < erbScaled f2 := by
+  unfold erbScaled erbArg
+  omega
+
+-- Claim 5: 82% linear gap contraction preserves peak order with exact 0.18 gap,
+-- while overcorrected log-power scaling (cora + corb > scale, as in pinned bca3c9cd)
+-- strictly reverses unequal positive peaks.
+def linearContractA (a b wA : Int) : Int := 100 * a + wA * (b - a)
+def linearContractB (a b wB : Int) : Int := 100 * b - wB * (b - a)
+def logScaleA (u v scale corB : Int) : Int := scale * u + corB * (v - u)
+def logScaleB (u v scale corA : Int) : Int := scale * v - corA * (v - u)
+
+theorem level_norm_contraction_vs_reversal (a b wA wB u v scale corA corB : Int)
+    (hw : wA + wB = 82) (hab : a < b)
+    (huv : u < v) (hover : scale < corA + corB) :
+    linearContractB a b wB - linearContractA a b wA = 18 * (b - a) ∧
+    linearContractA a b wA < linearContractB a b wB ∧
+    logScaleB u v scale corA - logScaleA u v scale corB = (scale - (corA + corB)) * (v - u) ∧
+    logScaleB u v scale corA < logScaleA u v scale corB := by
+  have hlin : linearContractB a b wB - linearContractA a b wA = (100 - (wA + wB)) * (b - a) := by
+    unfold linearContractA linearContractB
+    simp only [Int.sub_mul, Int.add_mul, Int.mul_sub]
+    omega
+  rw [hw] at hlin
+  have hlin18 : linearContractB a b wB - linearContractA a b wA = 18 * (b - a) := by
+    simpa only [show (100 : Int) - 82 = 18 by decide] using hlin
+  have hlog : logScaleB u v scale corA - logScaleA u v scale corB =
+      (scale - (corA + corB)) * (v - u) := by
+    unfold logScaleA logScaleB
+    simp only [Int.sub_mul, Int.add_mul, Int.mul_sub]
+    omega
+  have hpos : (0 : Int) < ((corA + corB) - scale) * (v - u) :=
+    Int.mul_pos (by omega) (by omega)
+  have hneg : ((corA + corB) - scale) * (v - u) = -((scale - (corA + corB)) * (v - u)) := by
+    simp only [Int.sub_mul, Int.add_mul, Int.mul_sub]
+    omega
+  refine ⟨hlin18, by omega, hlog, by omega⟩
+
+-- Claim 6: Exact rational-power subadditivity `(u^den + v^den)^num < (u^num + v^num)^den`
+-- (i.e., `(x + y)^(num/den) < x^(num/den) + y^(num/den)` at `x = u^den, y = v^den`),
+-- concrete JASA `p = 323/1000` instantiation, L_p quasinorm triangle violation,
+-- `p` vs `2p` distinctness, and four-way norm separation on `delta = [2, 2]`.
+theorem dtw_lp_quasinorm_and_exponent_separation (u v r num den : Nat)
+    (hu : 0 < u) (hv : 0 < v)
+    (hr : 2 ≤ r) (hnum : 0 < num) (h2p : 2 * num < den) :
+    (u ^ den + v ^ den) ^ num < (u ^ num + v ^ num) ^ den ∧
+    (1 ^ 1000 + 1 ^ 1000) ^ 323 < (1 ^ 323 + 1 ^ 323) ^ 1000 ∧
+    2 ^ num < 2 ^ den ∧
+    r ^ num < r ^ (2 * num) ∧
+    2 ^ (3 * num) < 2 ^ (6 * num) ∧
+    2 ^ (6 * num) < 2 ^ (2 * (den + num)) ∧
+    2 ^ ((den + num) * num) < 2 ^ ((num + den) * den) := by
+  have pow_mono : ∀ (a b k : Nat), a ≤ b → a ^ k ≤ b ^ k := by
+    intro a b k hab
+    induction k with
+    | zero => exact Nat.le_refl 1
+    | succ k ih =>
+      rw [Nat.pow_succ, Nat.pow_succ]
+      exact Nat.le_trans (Nat.mul_le_mul_right a ih) (Nat.mul_le_mul_left (b ^ k) hab)
+  have pow_strict_base : ∀ (a b k : Nat), 0 < a → a < b → 0 < k → a ^ k < b ^ k := by
+    intro a b k ha hab hk
+    induction k with
+    | zero => omega
+    | succ k ih =>
+      cases k with
+      | zero => simpa only [Nat.zero_add, Nat.pow_one] using hab
+      | succ k' =>
+        have hlt := ih (Nat.succ_pos k')
+        rw [Nat.pow_succ, Nat.pow_succ]
+        exact Nat.lt_trans
+          (Nat.mul_lt_mul_of_pos_right hlt ha)
+          (Nat.mul_lt_mul_of_pos_left hab (Nat.lt_trans (Nat.pow_pos ha) hlt))
+  have pow_exp_lt : ∀ (base a b : Nat), 2 ≤ base → a < b → base ^ a < base ^ b := by
+    intro base a b hbase hab
+    have hsplit : b = a + (b - a) := by omega
+    have hgt1 : 1 < base ^ (b - a) := by
+      cases hdiff : b - a with
+      | zero => omega
+      | succ k =>
+        rw [Nat.pow_succ]
+        have hk_pos : 0 < base ^ k := Nat.pow_pos (by omega)
+        have h1 : 1 * base ≤ base ^ k * base := Nat.mul_le_mul_right base hk_pos
+        omega
+    rw [hsplit, Nat.pow_add]
+    have hlt := Nat.mul_lt_mul_of_pos_left hgt1 (Nat.pow_pos (n := a) (by omega : 0 < base))
+    simpa only [Nat.mul_one] using hlt
+  have subadd_ordered : ∀ (a b : Nat), 0 < a → 0 < b → a ≤ b →
+      (a ^ den + b ^ den) ^ num < (a ^ num + b ^ num) ^ den := by
+    intro a b ha hb hab
+    have hsplit : den = num + (den - num) := by omega
+    have hk : 0 < den - num := by omega
+    have ha_pow : a ^ den = a ^ num * a ^ (den - num) := by
+      conv => lhs; rw [hsplit, Nat.pow_add]
+    have hb_pow : b ^ den = b ^ num * b ^ (den - num) := by
+      conv => lhs; rw [hsplit, Nat.pow_add]
+    have hsum_le : a ^ den + b ^ den ≤ (a ^ num + b ^ num) * b ^ (den - num) := by
+      rw [ha_pow, hb_pow, Nat.add_mul]
+      exact Nat.add_le_add_right
+        (Nat.mul_le_mul_left (a ^ num) (pow_mono a b (den - num) hab)) _
+    have hpow_le : (a ^ den + b ^ den) ^ num ≤ ((a ^ num + b ^ num) * b ^ (den - num)) ^ num :=
+      pow_mono _ _ num hsum_le
+    rw [Nat.mul_pow, ← Nat.pow_mul, Nat.mul_comm (den - num) num, Nat.pow_mul] at hpow_le
+    have han_pos : 0 < a ^ num := Nat.pow_pos ha
+    have hbn_pos : 0 < b ^ num := Nat.pow_pos hb
+    have hstrict := pow_strict_base (b ^ num) (a ^ num + b ^ num) (den - num)
+      hbn_pos (by omega) hk
+    have hmul_lt := Nat.mul_lt_mul_of_pos_left hstrict (Nat.pow_pos (n := num) (by omega : 0 < a ^ num + b ^ num))
+    rw [← Nat.pow_add, ← hsplit] at hmul_lt
+    exact Nat.lt_of_le_of_lt hpow_le hmul_lt
+  have hsub : (u ^ den + v ^ den) ^ num < (u ^ num + v ^ num) ^ den := by
+    by_cases huv : u ≤ v
+    · exact subadd_ordered u v hu hv huv
+    · rw [Nat.add_comm (u ^ den) (v ^ den), Nat.add_comm (u ^ num) (v ^ num)]
+      exact subadd_ordered v u hv hu (by omega)
+  have hjasa : (1 ^ 1000 + 1 ^ 1000) ^ 323 < (1 ^ 323 + 1 ^ 323) ^ 1000 := by
+    rw [Nat.one_pow 1000, Nat.one_pow 323, show (1 : Nat) + 1 = 2 by rfl]
+    exact pow_exp_lt 2 323 1000 (by decide) (by decide)
+  have hquasi_exp : (den + num) * num < (num + den) * den := by
+    rw [Nat.add_comm den num]
+    exact Nat.mul_lt_mul_of_pos_left (by omega) (by omega)
+  exact ⟨hsub, hjasa,
+    pow_exp_lt 2 num den (by decide) (by omega),
+    pow_exp_lt r num (2 * num) hr (by omega),
+    pow_exp_lt 2 (3 * num) (6 * num) (by decide) (by omega),
+    pow_exp_lt 2 (6 * num) (2 * (den + num)) (by decide) (by omega),
+    pow_exp_lt 2 ((den + num) * num) ((num + den) * den) (by decide) hquasi_exp⟩
+
+-- Claim 7: Exact monotone path counting against `pathCost` on a uniform positive grid.
+-- Proves both the corner-to-corner `(2*w - mu)*c` excess and the tight first-edge
+-- stopping `(w - mu)*c` excess over the diagonal path `diagPath n`.
+inductive MonotonePath : Nat → Nat → Nat → Nat → Nat → Nat → Nat → List (Nat × Nat) → Prop where
+  | nil (i j : Nat) : MonotonePath i j i j 0 0 0 [(i, j)]
+  | diag {i j x y kd kr ke : Nat} {rest : List (Nat × Nat)}
+      (h : MonotonePath (i + 1) (j + 1) x y kd kr ke rest) :
+      MonotonePath i j x y (kd + 1) kr ke ((i, j) :: rest)
+  | ref {i j x y kd kr ke : Nat} {rest : List (Nat × Nat)}
+      (h : MonotonePath (i + 1) j x y kd kr ke rest) :
+      MonotonePath i j x y kd (kr + 1) ke ((i, j) :: rest)
+  | est {i j x y kd kr ke : Nat} {rest : List (Nat × Nat)}
+      (h : MonotonePath i (j + 1) x y kd kr ke rest) :
+      MonotonePath i j x y kd kr (ke + 1) ((i, j) :: rest)
+
+def diagPathFrom : Nat → Nat → List (Nat × Nat)
+  | start, 0 => [(start, start)]
+  | start, k + 1 => (start, start) :: diagPathFrom (start + 1) k
+
+def diagPath (n : Nat) : List (Nat × Nat) := diagPathFrom 0 n
+
+theorem dtw_diagonal_discount_unique_minimizer
+    (n x y kd kr ke mu w c : Nat) (ps : List (Nat × Nat))
+    (hmu : 0 < mu) (hmuw : mu < w) (hc : 0 < c) (hk : kd < n)
+    (hpath : MonotonePath 0 0 x y kd kr ke ps) :
+    pathCost (fun _ _ => c) mu w (diagPath n) = n * mu * c ∧
+    0 < pathCost (fun _ _ => c) mu w (diagPath n) ∧
+    (x = n ∧ y = n →
+      kr + ke = 2 * (n - kd) ∧
+      pathCost (fun _ _ => c) mu w ps =
+        pathCost (fun _ _ => c) mu w (diagPath n) + (n - kd) * (2 * w - mu) * c ∧
+      pathCost (fun _ _ => c) mu w (diagPath n) + (2 * w - mu) * c ≤
+        pathCost (fun _ _ => c) mu w ps ∧
+      pathCost (fun _ _ => c) mu w (diagPath n) < pathCost (fun _ _ => c) mu w ps) ∧
+    (x = n ∨ y = n →
+      n - kd ≤ kr + ke ∧
+      pathCost (fun _ _ => c) mu w (diagPath n) + (w - mu) * c ≤
+        pathCost (fun _ _ => c) mu w ps ∧
+      pathCost (fun _ _ => c) mu w (diagPath n) < pathCost (fun _ _ => c) mu w ps) := by
+  have monotone_count_and_cost :
+      ∀ {i j u v a b d qs}, MonotonePath i j u v a b d qs →
+        u = i + a + b ∧ v = j + a + d ∧
+        pathCost (fun _ _ => c) mu w qs = (a * mu + (b + d) * w) * c := by
+    intro i j u v a b d qs hp
+    induction hp with
+    | nil i j =>
+      refine ⟨by omega, by omega, ?_⟩
+      simp only [pathCost, Nat.zero_mul, Nat.add_zero]
+    | @diag i j u v a b d rest h ih =>
+      obtain ⟨hu, hv, hcost⟩ := ih
+      have hrest : ∃ tail, rest = (i + 1, j + 1) :: tail := by
+        cases h with
+        | nil => exact ⟨[], rfl⟩
+        | diag _ => exact ⟨_, rfl⟩
+        | ref _ => exact ⟨_, rfl⟩
+        | est _ => exact ⟨_, rfl⟩
+      obtain ⟨tail, rfl⟩ := hrest
+      have hstep : stepCost (fun _ _ => c) mu w (i, j) (i + 1, j + 1) = mu * c := by
+        unfold stepCost
+        split
+        · rfl
+        · omega
+      refine ⟨by omega, by omega, ?_⟩
+      change stepCost (fun _ _ => c) mu w (i, j) (i + 1, j + 1) +
+          pathCost (fun _ _ => c) mu w ((i + 1, j + 1) :: tail) = _
+      rw [hstep, hcost]
+      simp only [Nat.add_mul, Nat.one_mul]
+      omega
+    | @ref i j u v a b d rest h ih =>
+      obtain ⟨hu, hv, hcost⟩ := ih
+      have hrest : ∃ tail, rest = (i + 1, j) :: tail := by
+        cases h with
+        | nil => exact ⟨[], rfl⟩
+        | diag _ => exact ⟨_, rfl⟩
+        | ref _ => exact ⟨_, rfl⟩
+        | est _ => exact ⟨_, rfl⟩
+      obtain ⟨tail, rfl⟩ := hrest
+      have hstep : stepCost (fun _ _ => c) mu w (i, j) (i + 1, j) = w * c := by
+        unfold stepCost
+        split
+        · omega
+        · rfl
+      refine ⟨by omega, by omega, ?_⟩
+      change stepCost (fun _ _ => c) mu w (i, j) (i + 1, j) +
+          pathCost (fun _ _ => c) mu w ((i + 1, j) :: tail) = _
+      rw [hstep, hcost]
+      simp only [Nat.add_mul, Nat.one_mul]
+      omega
+    | @est i j u v a b d rest h ih =>
+      obtain ⟨hu, hv, hcost⟩ := ih
+      have hrest : ∃ tail, rest = (i, j + 1) :: tail := by
+        cases h with
+        | nil => exact ⟨[], rfl⟩
+        | diag _ => exact ⟨_, rfl⟩
+        | ref _ => exact ⟨_, rfl⟩
+        | est _ => exact ⟨_, rfl⟩
+      obtain ⟨tail, rfl⟩ := hrest
+      have hstep : stepCost (fun _ _ => c) mu w (i, j) (i, j + 1) = w * c := by
+        unfold stepCost
+        split
+        · omega
+        · rfl
+      refine ⟨by omega, by omega, ?_⟩
+      change stepCost (fun _ _ => c) mu w (i, j) (i, j + 1) +
+          pathCost (fun _ _ => c) mu w ((i, j + 1) :: tail) = _
+      rw [hstep, hcost]
+      simp only [Nat.add_mul, Nat.one_mul]
+      omega
+  have diagPathFrom_valid : ∀ (start k : Nat),
+      MonotonePath start start (start + k) (start + k) k 0 0 (diagPathFrom start k) := by
+    intro start k
+    induction k generalizing start with
+    | zero => exact MonotonePath.nil start start
+    | succ k ih =>
+      have h := ih (start + 1)
+      have hadd : start + 1 + k = start + (k + 1) := by omega
+      rw [hadd] at h
+      exact MonotonePath.diag h
+  have hdiag : pathCost (fun _ _ => c) mu w (diagPath n) = n * mu * c := by
+    have ⟨_, _, hc_diag⟩ := monotone_count_and_cost (diagPathFrom_valid 0 n)
+    simpa only [diagPath, Nat.add_zero, Nat.zero_mul] using hc_diag
+  have hdiag_pos : 0 < pathCost (fun _ _ => c) mu w (diagPath n) := by
+    rw [hdiag]
+    exact Nat.mul_pos (Nat.mul_pos (by omega) hmu) hc
+  obtain ⟨hx, hy, hcost⟩ := monotone_count_and_cost hpath
+  refine ⟨hdiag, hdiag_pos, ?_, ?_⟩
+  · rintro ⟨hxn, hyn⟩
+    have hax : kr + ke = 2 * (n - kd) := by omega
+    have hsplit : n = kd + (n - kd) := by omega
+    have h2w : 2 * w = mu + (2 * w - mu) := by omega
+    have hcomm : 2 * (n - kd) * w = (n - kd) * (2 * w) := by
+      rw [Nat.mul_comm 2 (n - kd), Nat.mul_assoc]
+    have hcoeff : kd * mu + 2 * (n - kd) * w = n * mu + (n - kd) * (2 * w - mu) := by
+      conv => rhs; arg 1; rw [hsplit, Nat.add_mul]
+      conv => lhs; rw [hcomm, h2w, Nat.mul_add, ← Nat.add_assoc]
+    have heq : pathCost (fun _ _ => c) mu w ps =
+        pathCost (fun _ _ => c) mu w (diagPath n) + (n - kd) * (2 * w - mu) * c := by
+      rw [hdiag, hcost, hax, hcoeff, Nat.add_mul]
+    have hgap_le : (2 * w - mu) * c ≤ (n - kd) * (2 * w - mu) * c := by
+      have h1 := Nat.mul_le_mul_right (2 * w - mu) (by omega : 1 ≤ n - kd)
+      simpa only [Nat.one_mul] using Nat.mul_le_mul_right c h1
+    have hgap_pos : 0 < (2 * w - mu) * c := Nat.mul_pos (by omega) hc
+    exact ⟨hax, heq, by omega, by omega⟩
+  · intro hedge
+    have hax : n - kd ≤ kr + ke := by omega
+    have hsplit : n = kd + (n - kd) := by omega
+    have hw_split : w = mu + (w - mu) := by omega
+    have hcoeff : kd * mu + (n - kd) * w = n * mu + (n - kd) * (w - mu) := by
+      conv => rhs; arg 1; rw [hsplit, Nat.add_mul]
+      conv => lhs; rw [hw_split, Nat.mul_add, ← Nat.add_assoc]
+    have hle1 : (kd * mu + (n - kd) * w) * c ≤ pathCost (fun _ _ => c) mu w ps := by
+      rw [hcost]
+      exact Nat.mul_le_mul_right c (Nat.add_le_add_left (Nat.mul_le_mul_right w hax) _)
+    rw [hcoeff, Nat.add_mul, ← hdiag] at hle1
+    have hgap_le : (w - mu) * c ≤ (n - kd) * (w - mu) * c := by
+      have h1 := Nat.mul_le_mul_right (w - mu) (by omega : 1 ≤ n - kd)
+      simpa only [Nat.one_mul] using Nat.mul_le_mul_right c h1
+    have hgap_pos : 0 < (w - mu) * c := Nat.mul_pos (by omega) hc
+    exact ⟨hax, by omega, by omega⟩
+
+-- Claim 8: Modified NSIM structural clamp positivity, flatness below C_8,
+-- strict monotonicity above C_8, and left/right slope kink at C_8.
+def clampedStruct (s c8 : Int) : Int := if s ≤ c8 then c8 else s
+
+theorem nsim_structural_clamp_kink (s s1 s2 c8 h : Int)
+    (hc8 : 0 < c8) (hs1 : s1 ≤ c8) (hs2 : s2 ≤ c8) (hh : 0 < h) :
+    0 < clampedStruct s c8 ∧
+    clampedStruct s1 c8 = clampedStruct s2 c8 ∧
+    clampedStruct c8 c8 < clampedStruct (c8 + h) c8 ∧
+    clampedStruct c8 c8 - clampedStruct (c8 - h) c8 = 0 ∧
+    clampedStruct (c8 + h) c8 - clampedStruct c8 c8 = h ∧
+    clampedStruct c8 c8 - clampedStruct (c8 - h) c8 ≠
+      clampedStruct (c8 + h) c8 - clampedStruct c8 c8 := by
+  have hpos : 0 < clampedStruct s c8 := by unfold clampedStruct; split <;> omega
+  have h1 : clampedStruct s1 c8 = c8 := by unfold clampedStruct; split <;> omega
+  have h2 : clampedStruct s2 c8 = c8 := by unfold clampedStruct; split <;> omega
+  have hc : clampedStruct c8 c8 = c8 := by unfold clampedStruct; split <;> omega
+  have hminus : clampedStruct (c8 - h) c8 = c8 := by unfold clampedStruct; split <;> omega
+  have hplus : clampedStruct (c8 + h) c8 = c8 + h := by unfold clampedStruct; split <;> omega
+  refine ⟨hpos, by rw [h1, h2], by rw [hc, hplus]; omega,
+    by rw [hc, hminus]; omega, by rw [hc, hplus]; omega,
+    by rw [hc, hminus, hplus]; omega⟩
+
+-- Issue #366: Exact IEEE-754 binary32 unit-interval [-1, 1] bit-pattern contract.
+def f32SignBit : Nat := 2147483648
+def f32OneBits : Nat := 1065353216
+def f32InfBits : Nat := 2139095040
+
+def inUnitIntervalF32Bits (bits : Nat) : Prop :=
+  bits < 2 * f32SignBit ∧ bits % f32SignBit ≤ f32OneBits
+
+theorem unit_interval_f32_boundary_contract (bits : Nat) (hbound : bits < 2 * f32SignBit) :
+    (inUnitIntervalF32Bits 0 ∧
+     inUnitIntervalF32Bits f32SignBit ∧
+     inUnitIntervalF32Bits 1 ∧
+     inUnitIntervalF32Bits (f32SignBit + 1) ∧
+     inUnitIntervalF32Bits (f32OneBits - 1) ∧
+     inUnitIntervalF32Bits (f32SignBit + f32OneBits - 1) ∧
+     inUnitIntervalF32Bits f32OneBits ∧
+     inUnitIntervalF32Bits (f32SignBit + f32OneBits)) ∧
+    (¬ inUnitIntervalF32Bits (f32OneBits + 1) ∧
+     ¬ inUnitIntervalF32Bits (f32SignBit + f32OneBits + 1) ∧
+     ¬ inUnitIntervalF32Bits f32InfBits ∧
+     ¬ inUnitIntervalF32Bits (f32SignBit + f32InfBits) ∧
+     ¬ inUnitIntervalF32Bits (f32InfBits + 4194304) ∧
+     ¬ inUnitIntervalF32Bits (f32InfBits + 1)) ∧
+    (bits % f32SignBit ≤ f32OneBits ↔ inUnitIntervalF32Bits bits) ∧
+    (f32InfBits ≤ bits % f32SignBit → ¬ inUnitIntervalF32Bits bits) := by
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · unfold inUnitIntervalF32Bits f32SignBit f32OneBits
+    decide
+  · unfold inUnitIntervalF32Bits f32SignBit f32OneBits f32InfBits
+    decide
+  · constructor
+    · intro hle
+      exact ⟨hbound, hle⟩
+    · intro hunit
+      exact hunit.2
+  · intro hinf hunit
+    rcases hunit with ⟨_, hle⟩
+    unfold f32SignBit f32InfBits at hinf
+    unfold f32SignBit f32OneBits at hle
+    omega
+
+theorem jasa_and_unit_interval_claims (p q n m f1 f2 u v r num den gridN x y kDiag kRef kEst mu w c bits : Nat)
+    (ps : List (Nat × Nat))
+    (a b wA wB lu lv scale corA corB s s1 s2 c8 h : Int)
+    (hp : 0 < p) (hpq : p < q) (hn : 0 < n) (hnm : n < m)
+    (hf : f1 < f2)
+    (hw : wA + wB = 82) (hab : a < b) (huv : lu < lv) (hover : scale < corA + corB)
+    (hu : 0 < u) (hv : 0 < v) (hr : 2 ≤ r) (hnum : 0 < num) (h2p : 2 * num < den)
+    (hmu : 0 < mu) (hmuw : mu < w) (hc : 0 < c) (hk : kDiag < gridN)
+    (hpath : MonotonePath 0 0 x y kDiag kRef kEst ps)
+    (hc8 : 0 < c8) (hs1 : s1 ≤ c8) (hs2 : s2 ≤ c8) (hh : 0 < h)
+    (hbound : bits < 2 * f32SignBit) :
+    (0 < p ^ n ∧ p ^ n < q ^ n ∧ p ^ m * q ^ n < p ^ n * q ^ m) ∧
+    (0 < erbArg f1 ∧ erbArg f1 < erbArg f2 ∧ 0 < erbScaled f1 ∧ erbScaled f1 < erbScaled f2) ∧
+    (linearContractB a b wB - linearContractA a b wA = 18 * (b - a) ∧
+     linearContractA a b wA < linearContractB a b wB ∧
+     logScaleB lu lv scale corA - logScaleA lu lv scale corB = (scale - (corA + corB)) * (lv - lu) ∧
+     logScaleB lu lv scale corA < logScaleA lu lv scale corB) ∧
+    ((u ^ den + v ^ den) ^ num < (u ^ num + v ^ num) ^ den ∧
+     (1 ^ 1000 + 1 ^ 1000) ^ 323 < (1 ^ 323 + 1 ^ 323) ^ 1000 ∧
+     2 ^ num < 2 ^ den ∧ r ^ num < r ^ (2 * num) ∧
+     2 ^ (3 * num) < 2 ^ (6 * num) ∧
+     2 ^ (6 * num) < 2 ^ (2 * (den + num)) ∧
+     2 ^ ((den + num) * num) < 2 ^ ((num + den) * den)) ∧
+    (pathCost (fun _ _ => c) mu w (diagPath gridN) = gridN * mu * c ∧
+     0 < pathCost (fun _ _ => c) mu w (diagPath gridN) ∧
+     (x = gridN ∧ y = gridN →
+       kRef + kEst = 2 * (gridN - kDiag) ∧
+       pathCost (fun _ _ => c) mu w ps =
+         pathCost (fun _ _ => c) mu w (diagPath gridN) + (gridN - kDiag) * (2 * w - mu) * c ∧
+       pathCost (fun _ _ => c) mu w (diagPath gridN) + (2 * w - mu) * c ≤
+         pathCost (fun _ _ => c) mu w ps ∧
+       pathCost (fun _ _ => c) mu w (diagPath gridN) < pathCost (fun _ _ => c) mu w ps) ∧
+     (x = gridN ∨ y = gridN →
+       gridN - kDiag ≤ kRef + kEst ∧
+       pathCost (fun _ _ => c) mu w (diagPath gridN) + (w - mu) * c ≤
+         pathCost (fun _ _ => c) mu w ps ∧
+       pathCost (fun _ _ => c) mu w (diagPath gridN) < pathCost (fun _ _ => c) mu w ps)) ∧
+    (0 < clampedStruct s c8 ∧
+     clampedStruct s1 c8 = clampedStruct s2 c8 ∧
+     clampedStruct c8 c8 < clampedStruct (c8 + h) c8 ∧
+     clampedStruct c8 c8 - clampedStruct (c8 - h) c8 = 0 ∧
+     clampedStruct (c8 + h) c8 - clampedStruct c8 c8 = h ∧
+     clampedStruct c8 c8 - clampedStruct (c8 - h) c8 ≠
+       clampedStruct (c8 + h) c8 - clampedStruct c8 c8) ∧
+    ((inUnitIntervalF32Bits 0 ∧
+      inUnitIntervalF32Bits f32SignBit ∧
+      inUnitIntervalF32Bits 1 ∧
+      inUnitIntervalF32Bits (f32SignBit + 1) ∧
+      inUnitIntervalF32Bits (f32OneBits - 1) ∧
+      inUnitIntervalF32Bits (f32SignBit + f32OneBits - 1) ∧
+      inUnitIntervalF32Bits f32OneBits ∧
+      inUnitIntervalF32Bits (f32SignBit + f32OneBits)) ∧
+     (¬ inUnitIntervalF32Bits (f32OneBits + 1) ∧
+      ¬ inUnitIntervalF32Bits (f32SignBit + f32OneBits + 1) ∧
+      ¬ inUnitIntervalF32Bits f32InfBits ∧
+      ¬ inUnitIntervalF32Bits (f32SignBit + f32InfBits) ∧
+      ¬ inUnitIntervalF32Bits (f32InfBits + 4194304) ∧
+      ¬ inUnitIntervalF32Bits (f32InfBits + 1)) ∧
+     (bits % f32SignBit ≤ f32OneBits ↔ inUnitIntervalF32Bits bits) ∧
+     (f32InfBits ≤ bits % f32SignBit → ¬ inUnitIntervalF32Bits bits)) :=
+  ⟨gammatone_decay_strict_bounds_and_monotone p q n m hp hpq hn hnm,
+   glasberg_moore_erb_strict_order f1 f2 hf,
+   level_norm_contraction_vs_reversal a b wA wB lu lv scale corA corB hw hab huv hover,
+   dtw_lp_quasinorm_and_exponent_separation u v r num den hu hv hr hnum h2p,
+   dtw_diagonal_discount_unique_minimizer gridN x y kDiag kRef kEst mu w c ps hmu hmuw hc hk hpath,
+   nsim_structural_clamp_kink s s1 s2 c8 h hc8 hs1 hs2 hh,
+   unit_interval_f32_boundary_contract bits hbound⟩
+
 end VerifyZimtohrli

@@ -150,12 +150,17 @@ const SOURCE: &str = "VerifyZimtohrli.lean";
 const THEOREM: &str = "\ntheorem diagonal_priority (d r e : Nat)";
 
 // Each extra hypothesis narrows the claim while leaving the proof valid.
-const WEAKENINGS: [(&str, &str, &str); 4] = [
+const WEAKENINGS: [(&str, &str, &str); 5] = [
     ("diagonal_priority", THEOREM, " (_same : r = e)"),
     (
         "forward_walk_incomplete_and_suboptimal",
         "\ntheorem forward_walk_incomplete_and_suboptimal (diagWeight axialWeight : Nat)",
         " (_unit : diagWeight = axialWeight)",
+    ),
+    (
+        "jasa_and_unit_interval_claims",
+        "(hf : f1 < f2)",
+        " (_zero_f1 : f1 = 0)",
     ),
     (
         "mutual_zero_substitution",
@@ -261,7 +266,7 @@ fn check(work: &Path) -> Result {
     replay(work)?;
     progress(start, TOTAL_PHASES, "verified");
     println!(
-        "Rejected four weaker claims, changed selector and fourth axiom, then rechecked the original."
+        "Rejected five weaker claims, changed selector and fourth axiom, then rechecked the original."
     );
     Ok(())
 }
