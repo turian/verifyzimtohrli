@@ -34,12 +34,40 @@ fn main() -> ExitCode {
     }
 }
 
+struct ScratchDir(Option<PathBuf>);
+
+impl ScratchDir {
+    fn create(path: PathBuf) -> Result<Self> {
+        fs::DirBuilder::new().mode(0o700).create(&path)?;
+        Ok(Self(Some(path)))
+    }
+
+    fn path(&self) -> &Path {
+        self.0.as_deref().expect("scratch dir already removed")
+    }
+
+    fn remove(mut self) -> Result {
+        if let Some(path) = self.0.take() {
+            fs::remove_dir_all(path)?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = fs::remove_dir_all(path);
+        }
+    }
+}
+
 fn run_in_scratch() -> Result {
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-    let work = env::temp_dir().join(format!("lean-{}-{nonce}", process::id()));
-    fs::DirBuilder::new().mode(0o700).create(&work)?;
-    let result = check(&work);
-    fs::remove_dir_all(work)?;
+    let scratch =
+        ScratchDir::create(env::temp_dir().join(format!("lean-{}-{nonce}", process::id())))?;
+    let result = check(scratch.path());
+    scratch.remove()?;
     result
 }
 
@@ -84,7 +112,24 @@ fn run_logged(cmd: &mut Command, log_path: &Path, desc: &str) -> Result<(ExitSta
 fn emit_log(io_lock: &Mutex<()>, text: &str) {
     let _guard = io_lock.lock().unwrap_or_else(|e| e.into_inner());
     let _ = io::stdout().write_all(text.as_bytes());
+    if !text.is_empty() && !text.ends_with('\n') {
+        let _ = io::stdout().write_all(b"\n");
+    }
     let _ = io::stdout().flush();
+}
+
+fn sandbox_label(sandbox: &Path) -> &str {
+    sandbox
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("<sandbox>")
+}
+
+fn with_sandbox<F>(sandbox: &str, f: F) -> Result
+where
+    F: FnOnce() -> Result,
+{
+    f().map_err(|Failure(code, message)| Failure(code, format!("{sandbox}: {message}")))
 }
 
 fn run_lake_ok(
@@ -96,9 +141,10 @@ fn run_lake_ok(
 ) -> Result<String> {
     let log_path = sandbox.join(log_name);
     let desc = format!("lake {}", args.join(" "));
+    let log_desc = format!("[{}] {desc}", sandbox_label(sandbox));
     let mut cmd = Command::new("lake");
     cmd.current_dir(sandbox).env("TMPDIR", tmp).args(args);
-    let (status, output) = run_logged(&mut cmd, &log_path, &desc)?;
+    let (status, output) = run_logged(&mut cmd, &log_path, &log_desc)?;
     if !status.success() {
         emit_log(io_lock, &output);
     }
@@ -118,7 +164,8 @@ fn replay(sandbox: &Path, tmp: &Path, check_kernels: &Path, io_lock: &Mutex<()>)
     let kernel_log = sandbox.join("kernels.log");
     let mut cmd = Command::new(check_kernels);
     cmd.current_dir(sandbox).arg("paranoid.log");
-    let (status, kernel_out) = run_logged(&mut cmd, &kernel_log, "check_kernels")?;
+    let log_desc = format!("[{}] check_kernels", sandbox_label(sandbox));
+    let (status, kernel_out) = run_logged(&mut cmd, &kernel_log, &log_desc)?;
     if !status.success() {
         emit_log(io_lock, &paranoid_log);
         emit_log(io_lock, &kernel_out);
@@ -146,11 +193,8 @@ fn reject(
             .stderr(log),
     )?;
     let output = fs::read_to_string(path)?;
-    if let Err(err) = require_rejection(status, action, &output, expected) {
-        emit_log(io_lock, &output);
-        return Err(err);
-    }
-    Ok(())
+    emit_log(io_lock, &output);
+    require_rejection(status, action, &output, expected)
 }
 
 fn require_rejection(status: ExitStatus, action: &str, output: &str, expected: &str) -> Result {
@@ -335,6 +379,17 @@ enum Task {
     ChangedSelector,
 }
 
+impl Task {
+    fn sandbox_name(&self) -> &str {
+        match self {
+            Task::ExtraAxiomThenRestore => "extra-axiom-restore",
+            Task::Original => "original",
+            Task::Weaker { slug, .. } => slug.as_str(),
+            Task::ChangedSelector => "changed-selector",
+        }
+    }
+}
+
 fn check(work: &Path) -> Result {
     let bwrap = env::var_os("COMPARATOR_BWRAP")
         .filter(|s| !s.is_empty())
@@ -346,7 +401,8 @@ fn check(work: &Path) -> Result {
     let check_kernels = env::current_exe()?.with_file_name("check_kernels");
 
     // Stage the initial original sandbox first so we validate comparator.json before fanning out.
-    let (original_sandbox, original_tmp) = stage_sandbox(&root, work, "original")?;
+    let (original_sandbox, original_tmp) = stage_sandbox(&root, work, "original")
+        .map_err(|Failure(code, message)| Failure(code, format!("original: {message}")))?;
     // The axiom checker also reads both repository configs relative to the root.
     run(Command::new(&check_axioms)
         .arg("--check-config")
@@ -359,9 +415,9 @@ fn check(work: &Path) -> Result {
     let mut tasks = Vec::with_capacity(WEAKENINGS.len() + 3);
     tasks.push(Task::ExtraAxiomThenRestore);
     tasks.push(Task::Original);
-    for (i, (name, anchor, hypothesis)) in WEAKENINGS.into_iter().enumerate() {
+    for (name, anchor, hypothesis) in WEAKENINGS {
         tasks.push(Task::Weaker {
-            slug: format!("weaker-{i}"),
+            slug: format!("weaker-{name}"),
             name,
             anchor,
             hypothesis,
@@ -385,75 +441,78 @@ fn check(work: &Path) -> Result {
         &format!("starting {workers} clean sandboxes"),
     );
 
-    run_tasks(&tasks, workers, |task| match task {
-        Task::Original => {
-            replay(&original_sandbox, &original_tmp, &check_kernels, &io_lock)?;
-            let n = done.fetch_add(1, Ordering::AcqRel) + 1;
-            progress(&io_lock, start, n, "original statement");
-            Ok(())
-        }
-        Task::Weaker {
-            slug,
-            name,
-            anchor,
-            hypothesis,
-        } => {
-            let (sandbox, tmp) = stage_sandbox(&root, work, slug)?;
-            fs::write(sandbox.join(SOURCE), weaker(&source, anchor, hypothesis)?)?;
-            run_lake_ok(&sandbox, &tmp, &["check"], "check.log", &io_lock)?;
-            reject(
-                &sandbox,
-                &tmp,
-                "comparator",
-                &format!("theorem statement do not match: 'VerifyZimtohrli.{name}'"),
-                &io_lock,
-            )?;
-            let n = done.fetch_add(1, Ordering::AcqRel) + 1;
-            progress(&io_lock, start, n, &format!("weaker {name}"));
-            Ok(())
-        }
-        Task::ChangedSelector => {
-            let (sandbox, tmp) = stage_sandbox(&root, work, "changed-selector")?;
-            fs::write(sandbox.join(SOURCE), changed_selector(&source)?)?;
-            run_lake_ok(&sandbox, &tmp, &["check"], "check.log", &io_lock)?;
-            reject(
-                &sandbox,
-                &tmp,
-                "comparator",
-                "Const does not match between challenge and target 'VerifyZimtohrli.choose'",
-                &io_lock,
-            )?;
-            let n = done.fetch_add(1, Ordering::AcqRel) + 1;
-            progress(&io_lock, start, n, "changed selector");
-            Ok(())
-        }
-        Task::ExtraAxiomThenRestore => {
-            let (sandbox, tmp) = stage_sandbox(&root, work, "extra-axiom-restore")?;
-            let target = sandbox.join(SOURCE);
-            fs::write(&target, extra_axiom(&source)?)?;
-            reject(
-                &sandbox,
-                &tmp,
-                "check",
-                "Axiom 'VerifyZimtohrli.fourth' is not permitted",
-                &io_lock,
-            )?;
-            reject(
-                &sandbox,
-                &tmp,
-                "comparator",
-                "VerifyZimtohrli.fourth",
-                &io_lock,
-            )?;
-            let n = done.fetch_add(1, Ordering::AcqRel) + 1;
-            progress(&io_lock, start, n, "extra axiom");
+    run_tasks(&tasks, workers, |task| {
+        let sandbox_name = task.sandbox_name();
+        with_sandbox(sandbox_name, || match task {
+            Task::Original => {
+                replay(&original_sandbox, &original_tmp, &check_kernels, &io_lock)?;
+                let n = done.fetch_add(1, Ordering::AcqRel) + 1;
+                progress(&io_lock, start, n, "original statement");
+                Ok(())
+            }
+            Task::Weaker {
+                slug,
+                name,
+                anchor,
+                hypothesis,
+            } => {
+                let (sandbox, tmp) = stage_sandbox(&root, work, slug)?;
+                fs::write(sandbox.join(SOURCE), weaker(&source, anchor, hypothesis)?)?;
+                run_lake_ok(&sandbox, &tmp, &["check"], "check.log", &io_lock)?;
+                reject(
+                    &sandbox,
+                    &tmp,
+                    "comparator",
+                    &format!("theorem statement do not match: 'VerifyZimtohrli.{name}'"),
+                    &io_lock,
+                )?;
+                let n = done.fetch_add(1, Ordering::AcqRel) + 1;
+                progress(&io_lock, start, n, &format!("weaker {name}"));
+                Ok(())
+            }
+            Task::ChangedSelector => {
+                let (sandbox, tmp) = stage_sandbox(&root, work, sandbox_name)?;
+                fs::write(sandbox.join(SOURCE), changed_selector(&source)?)?;
+                run_lake_ok(&sandbox, &tmp, &["check"], "check.log", &io_lock)?;
+                reject(
+                    &sandbox,
+                    &tmp,
+                    "comparator",
+                    "Const does not match between challenge and target 'VerifyZimtohrli.choose'",
+                    &io_lock,
+                )?;
+                let n = done.fetch_add(1, Ordering::AcqRel) + 1;
+                progress(&io_lock, start, n, "changed selector");
+                Ok(())
+            }
+            Task::ExtraAxiomThenRestore => {
+                let (sandbox, tmp) = stage_sandbox(&root, work, sandbox_name)?;
+                let target = sandbox.join(SOURCE);
+                fs::write(&target, extra_axiom(&source)?)?;
+                reject(
+                    &sandbox,
+                    &tmp,
+                    "check",
+                    "Axiom 'VerifyZimtohrli.fourth' is not permitted",
+                    &io_lock,
+                )?;
+                reject(
+                    &sandbox,
+                    &tmp,
+                    "comparator",
+                    "VerifyZimtohrli.fourth",
+                    &io_lock,
+                )?;
+                let n = done.fetch_add(1, Ordering::AcqRel) + 1;
+                progress(&io_lock, start, n, "extra axiom");
 
-            fs::write(&target, &source)?;
-            replay(&sandbox, &tmp, &check_kernels, &io_lock)?;
-            let n = done.fetch_add(1, Ordering::AcqRel) + 1;
-            progress(&io_lock, start, n, "restore and recheck");
-            Ok(())
-        }
+                fs::write(&target, &source)?;
+                replay(&sandbox, &tmp, &check_kernels, &io_lock)?;
+                let n = done.fetch_add(1, Ordering::AcqRel) + 1;
+                progress(&io_lock, start, n, "restore and recheck");
+                Ok(())
+            }
+        })
     })?;
 
     let finished = done.load(Ordering::Acquire);
@@ -544,4 +603,36 @@ fn parallel_scheduler_caps_workers_and_propagates_first_failure() {
     .unwrap_err();
     assert_eq!(err.0, 42);
     assert_eq!(err.1, "planted failure");
+}
+
+#[test]
+fn sandbox_failure_messages_include_sandbox_name() {
+    with_sandbox("extra-axiom-restore", || Ok(())).unwrap();
+    let err = with_sandbox("extra-axiom-restore", || {
+        Err(Failure(7, "lake comparator: exit status: 1".into()))
+    })
+    .unwrap_err();
+    assert_eq!(err.0, 7);
+    assert_eq!(err.1, "extra-axiom-restore: lake comparator: exit status: 1");
+    assert_eq!(
+        sandbox_label(Path::new("/tmp/lean-123/extra-axiom-restore")),
+        "extra-axiom-restore"
+    );
+}
+
+#[test]
+fn scratch_dir_removes_temp_directory_on_panic() {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let path = env::temp_dir().join(format!("lean-scratch-guard-{}-{nonce}", process::id()));
+    let path_for_closure = path.clone();
+    let result = std::panic::catch_unwind(move || {
+        let scratch = ScratchDir::create(path_for_closure).unwrap();
+        assert!(scratch.path().is_dir());
+        panic!("planted worker panic");
+    });
+    assert!(result.is_err());
+    assert!(!path.exists(), "scratch dir was not removed on panic");
 }

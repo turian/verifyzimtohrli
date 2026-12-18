@@ -1021,6 +1021,110 @@ mod tests {
     }
 
     #[test]
+    fn matrix_exclude_filters_combinations_and_fails_closed() {
+        // Excluding an un-checksummed axis combination leaves only rows covered by matrix.include.
+        let excluded_valid = format!(
+            r#"jobs:
+  build:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+        exclude:
+          - os: macos-15
+        include:
+          - os: ubuntu-24.04
+            uv_checksum: '{HEX64_A}'
+    steps:
+      - uses: astral-sh/setup-uv@{SHA}
+        with:
+          version: '0.13.10'
+          checksum: ${{{{ matrix.uv_checksum }}}}"#
+        );
+        Inventory::default().workflow(&excluded_valid).unwrap();
+
+        let doc = yaml(&excluded_valid).unwrap();
+        let (rows, _) = resolve_matrix_rows(&doc["jobs"]["build"]).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["os"], "ubuntu-24.04");
+        assert_eq!(rows[0]["uv_checksum"], HEX64_A);
+
+        // Planted negative control: excluding a non-matching OS leaves macos-15 without uv_checksum.
+        let non_matching_exclude = excluded_valid.replace("- os: macos-15", "- os: windows-2025");
+        assert!(
+            Inventory::default()
+                .workflow(&non_matching_exclude)
+                .is_err()
+        );
+
+        // Planted negative control: excluding only one bad (os, uv_checksum) pair leaves the other
+        // bad pair live and must fail closed; excluding all bad pairs passes.
+        let partial_bad_exclude = format!(
+            r#"jobs:
+  build:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+        uv_checksum: ['{HEX64_A}', 'not-a-hex64']
+        exclude:
+          - os: macos-15
+            uv_checksum: 'not-a-hex64'
+    steps:
+      - uses: astral-sh/setup-uv@{SHA}
+        with:
+          version: '0.13.10'
+          checksum: ${{{{ matrix.uv_checksum }}}}"#
+        );
+        assert!(
+            Inventory::default()
+                .workflow(&partial_bad_exclude)
+                .is_err()
+        );
+
+        let full_bad_exclude = format!(
+            r#"jobs:
+  build:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+        uv_checksum: ['{HEX64_A}', 'not-a-hex64']
+        exclude:
+          - uv_checksum: 'not-a-hex64'
+    steps:
+      - uses: astral-sh/setup-uv@{SHA}
+        with:
+          version: '0.13.10'
+          checksum: ${{{{ matrix.uv_checksum }}}}"#
+        );
+        Inventory::default().workflow(&full_bad_exclude).unwrap();
+
+        // Planted negative control: empty mapping in matrix.exclude fails closed.
+        let empty_exclude_entry = excluded_valid.replace("- os: macos-15", "- {}");
+        assert!(
+            Inventory::default()
+                .workflow(&empty_exclude_entry)
+                .is_err()
+        );
+
+        // Planted negative control: excluding every combination with no include leaves an empty matrix.
+        let exclude_all = format!(
+            r#"jobs:
+  build:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04]
+        uv_checksum: ['{HEX64_A}']
+        exclude:
+          - os: ubuntu-24.04
+    steps:
+      - uses: astral-sh/setup-uv@{SHA}
+        with:
+          version: '0.13.10'
+          checksum: ${{{{ matrix.uv_checksum }}}}"#
+        );
+        assert!(Inventory::default().workflow(&exclude_all).is_err());
+    }
+
+    #[test]
     fn top_level_inventory_enforces_setup_uv_checksums_and_checked_in_workflows() {
         struct Scratch(std::path::PathBuf);
         impl Drop for Scratch {
