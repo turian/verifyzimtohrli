@@ -16,7 +16,8 @@
 //! Tracked in https://github.com/turian/verifyzimtohrli/issues/367 and
 //! https://github.com/turian/verifyzimtohrli/issues/366.
 
-use verifyzimtohrli::alignment::{Position, align, from_costs, nsim};
+use verifyzimtohrli::alignment::{Position, align, from_costs, nsim, valid_path};
+use verifyzimtohrli::reference_claims::validate_reference_waveform;
 
 // Pinned 130-entry center-frequency table from google/zimtohrli bca3c9cd
 // (cpp/zimt/zimtohrli.h:85-105), giving 128 interior filterbank channels
@@ -175,9 +176,24 @@ fn claim5_level_normalization_contraction_vs_google_peak_reversal() {
         assert!((ratio - 0.18).abs() < 1e-12, "expected 0.18 gap ratio, got {ratio}");
 
         // Pinned Google bca3c9cd RescaleToMatchEnergy (cora + corb ~= 1.21385 > 1)
-        // strictly reverses unequal positive peaks.
+        // strictly reverses unequal positive peaks, with asymmetric individual peaks.
         let (a_cpp, b_cpp) = power_rescale_peaks(a, b, GOOGLE_CORA, GOOGLE_CORB);
         assert_eq!(verify_order_reversed(a, b, a_cpp, b_cpp), Ok(()));
+        let (expected_a_cpp, expected_b_cpp) = if a < b {
+            (
+                a * (b / a).powf(GOOGLE_CORB),
+                b * (a / b).powf(GOOGLE_CORA),
+            )
+        } else {
+            (
+                a * (b / a).powf(GOOGLE_CORA),
+                b * (a / b).powf(GOOGLE_CORB),
+            )
+        };
+        assert!(
+            (a_cpp - expected_a_cpp).abs() < 1e-12 && (b_cpp - expected_b_cpp).abs() < 1e-12,
+            "individual peak mismatch: got ({a_cpp}, {b_cpp}), expected ({expected_a_cpp}, {expected_b_cpp})"
+        );
         let log_factor = (b_cpp.ln() - a_cpp.ln()) / (b.ln() - a.ln());
         let expected_log_factor = 1.0 - (GOOGLE_CORA + GOOGLE_CORB);
         assert!(
@@ -186,9 +202,14 @@ fn claim5_level_normalization_contraction_vs_google_peak_reversal() {
         );
 
         // Planted-mistake negative controls:
-        // 1. Google's overcorrected exponents fail the order-preservation check.
+        // 1. Swapping GOOGLE_CORA and GOOGLE_CORB preserves their sum and order
+        //    reversal, yet shifts both individual rescaled peaks and fails exact matching.
+        let (a_swapped, b_swapped) = power_rescale_peaks(a, b, GOOGLE_CORB, GOOGLE_CORA);
+        assert!((a_swapped - expected_a_cpp).abs() > 1e-2);
+        assert!((b_swapped - expected_b_cpp).abs() > 1e-2);
+        // 2. Google's overcorrected exponents fail the order-preservation check.
         assert!(verify_order_preserved(a, b, a_cpp, b_cpp).is_err());
-        // 2. An 82% power contraction (cora = corb = 0.41) fails the reversal check.
+        // 3. An 82% power contraction (cora = corb = 0.41) fails the reversal check.
         let (a_82, b_82) = power_rescale_peaks(a, b, 0.41, 0.41);
         assert!(verify_order_reversed(a, b, a_82, b_82).is_err());
         assert_eq!(verify_order_preserved(a, b, a_82, b_82), Ok(()));
@@ -236,6 +257,13 @@ fn google_delta_norm_dist(x: &[f64], y: &[f64], p: f64) -> f64 {
 fn claim6_dtw_sublinear_lp_quasinorm_and_exponent_separation() {
     let delta = [2.0_f64, 2.0_f64];
     for p in [JASA_DTW_P, GOOGLE_DTW_P] {
+        // Strict subadditivity (x + y)^p < x^p + y^p for positive x, y and 0 < p < 1.
+        for (x_val, y_val) in [(1.0_f64, 1.0_f64), (1.0_f64, 3.0_f64), (2.5_f64, 4.5_f64)] {
+            assert!(
+                (x_val + y_val).powf(p) < x_val.powf(p) + y_val.powf(p),
+                "expected strict subadditivity at p={p} for ({x_val}, {y_val})"
+            );
+        }
         let [l2_to_p, google_sq_to_p, lp_sum, lp_quasi] = dtw_four_conventions(&delta, p);
         assert!(
             l2_to_p < google_sq_to_p && google_sq_to_p < lp_sum && lp_sum < lp_quasi,
@@ -346,16 +374,39 @@ fn dtw_forward_and_backward_paths(
 
 #[test]
 fn claim7_dtw_diagonal_discount_uniqueness_and_detour_observability() {
-    // Part 1: Uniform positive 4x4 grid has unique diagonal minimizer with exact gap >= (2 - mu)*c.
+    // Part 1: Uniform positive 4x4 grid has unique diagonal minimizer.
+    // Corner-to-corner paths ending at (3, 3) incur excess >= (2 - mu)*c, while
+    // first-edge stopping paths such as (0,0)->(1,1)->(2,2)->(2,3) incur the
+    // strictly smaller tight excess (1 - mu)*c < (2 - mu)*c.
     let c = 1.5_f64;
     let uniform = vec![c; 9];
     let trace = from_costs(4, 4, &uniform).unwrap();
     let expected_diag = vec![(0, 0), (1, 1), (2, 2), (3, 3)];
     assert_eq!(trace.path, expected_diag);
-    let diag_cost = 3.0 * GOOGLE_MU_00 * c;
-    let one_detour_cost = (2.0 * GOOGLE_MU_00 + 2.0) * c;
+    assert!(valid_path(4, 4, &expected_diag));
+    let uniform_path_cost = |path: &[Position], mu: f64| -> f64 {
+        path.windows(2)
+            .map(|pair| {
+                let [(i, j), (r, k)] = [pair[0], pair[1]];
+                if r == i + 1 && k == j + 1 {
+                    mu * c
+                } else {
+                    c
+                }
+            })
+            .sum()
+    };
+    let diag_cost = uniform_path_cost(&expected_diag, GOOGLE_MU_00);
     assert!((trace.prefix[3][3] - diag_cost).abs() < 1e-12);
-    assert!((one_detour_cost - diag_cost - (2.0 - GOOGLE_MU_00) * c).abs() < 1e-12);
+    let corner_detour = vec![(0, 0), (1, 1), (1, 2), (2, 3), (3, 3)];
+    assert!(valid_path(4, 4, &corner_detour));
+    let corner_excess = uniform_path_cost(&corner_detour, GOOGLE_MU_00) - diag_cost;
+    assert!((corner_excess - (2.0 - GOOGLE_MU_00) * c).abs() < 1e-12);
+    let first_edge_detour = vec![(0, 0), (1, 1), (2, 2), (2, 3)];
+    assert!(valid_path(4, 4, &first_edge_detour));
+    let first_edge_excess = uniform_path_cost(&first_edge_detour, GOOGLE_MU_00) - diag_cost;
+    assert!((first_edge_excess - (1.0 - GOOGLE_MU_00) * c).abs() < 1e-12);
+    assert!(first_edge_excess > 0.0 && first_edge_excess < corner_excess);
 
     // Part 2: 4x4 localized-cost witness where mu_00 in {0.904, 0.903947862...}
     // keeps the straight diagonal while removing the discount (mu_00 = 1.0)
@@ -478,6 +529,52 @@ fn claim8_nsim_structural_clamp_kink_and_patch_support_observability() {
         assert!((-0.1_f64).powf(p1).is_nan());
     }
 
+    // Part 1b: Exercise verifyzimtohrli::alignment::nsim directly on the positive
+    // subfloor witness from docs/alignment.md (A = [2, 0], B = [0, 2], diagonal
+    // path) and a negative-covariance witness (A = [4, 0], B = [0, 4]).
+    let pos_a = vec![vec![2.0_f32], vec![0.0_f32]];
+    let pos_b = vec![vec![0.0_f32], vec![2.0_f32]];
+    let two_step_diag = vec![(0, 0), (1, 1)];
+    let pos_nsim = nsim(&pos_a, &pos_b, &two_step_diag).unwrap();
+    assert_eq!(pos_nsim.window, [2, 1]);
+    let step1 = &pos_nsim.cells[1];
+    let expected_ratio = (GOOGLE_C3 - 0.5_f32) / (GOOGLE_C3 + 0.5_f32.sqrt());
+    assert!(
+        step1.structure_base > 0.0_f32 && step1.structure_base < GOOGLE_C8 as f32,
+        "expected positive subfloor ratio in (0, C_8), got {}",
+        step1.structure_base
+    );
+    assert!((step1.structure_base - expected_ratio).abs() < 1e-6);
+    let expected_clamped = (GOOGLE_C8 as f32).powf(GOOGLE_P1 as f32);
+    let expected_unclamped = step1.structure_base.powf(GOOGLE_P1 as f32);
+    assert_eq!(step1.structure.to_bits(), expected_clamped.to_bits());
+    assert!(step1.structure > expected_unclamped);
+    let expected_clamped_sim = ((f64::from(pos_nsim.cells[0].intensity)
+        * f64::from(pos_nsim.cells[0].structure)
+        + f64::from(step1.intensity) * f64::from(expected_clamped))
+        / 2.0) as f32;
+    let expected_unclamped_sim = ((f64::from(pos_nsim.cells[0].intensity)
+        * f64::from(pos_nsim.cells[0].structure)
+        + f64::from(step1.intensity) * f64::from(expected_unclamped))
+        / 2.0) as f32;
+    assert_eq!(pos_nsim.similarity.to_bits(), expected_clamped_sim.to_bits());
+    assert!(pos_nsim.similarity > expected_unclamped_sim);
+
+    // Negative-covariance witness through nsim: structure_base < 0, yet nsim
+    // clamps it to C_8 before fractional power P_1; removing the clamp yields NaN.
+    let neg_a = vec![vec![4.0_f32], vec![0.0_f32]];
+    let neg_b = vec![vec![0.0_f32], vec![4.0_f32]];
+    let neg_nsim = nsim(&neg_a, &neg_b, &two_step_diag).unwrap();
+    let neg_step1 = &neg_nsim.cells[1];
+    assert!(
+        neg_step1.structure_base < 0.0_f32,
+        "expected negative structure_base, got {}",
+        neg_step1.structure_base
+    );
+    assert_eq!(neg_step1.structure.to_bits(), expected_clamped.to_bits());
+    assert!(neg_nsim.similarity.is_finite());
+    assert!(neg_step1.structure_base.powf(GOOGLE_P1 as f32).is_nan());
+
     // Part 2: Localized impulse distinguishing JASA 5x5 vs pinned Google 8x5 NSIM windows.
     let height = 9;
     let width = 5;
@@ -544,14 +641,23 @@ fn unit_interval_f32_boundary_contract_and_nan_hole_control() {
         0x3f80_0000, // +1.0
         0xbf80_0000, // -1.0
     ];
+    let mut all_accepted = Vec::with_capacity(accepted_bits.len());
     for bits in accepted_bits {
         let x = f32::from_bits(bits);
+        all_accepted.push(x);
         assert!(
             is_valid_unit_interval_f32(x),
             "expected acceptance for 0x{bits:08x} ({x})"
         );
         assert!(is_valid_unit_interval_f32_bits(bits));
+        assert_eq!(
+            validate_reference_waveform(&[x]),
+            Ok(()),
+            "validate_reference_waveform must accept 0x{bits:08x} ({x})"
+        );
     }
+    assert_eq!(validate_reference_waveform(&all_accepted), Ok(()));
+    assert!(validate_reference_waveform(&[]).is_err());
 
     let rejected_bits: [u32; 8] = [
         0x3f80_0001, // +(1 + 2^-23)
@@ -570,12 +676,22 @@ fn unit_interval_f32_boundary_contract_and_nan_hole_control() {
             "expected rejection for 0x{bits:08x} ({x})"
         );
         assert!(!is_valid_unit_interval_f32_bits(bits));
+        assert!(
+            validate_reference_waveform(&[x]).is_err(),
+            "validate_reference_waveform must reject 0x{bits:08x}"
+        );
+        assert!(
+            validate_reference_waveform(&[0.25_f32, x, -0.5_f32]).is_err(),
+            "validate_reference_waveform must reject mixed vector containing 0x{bits:08x}"
+        );
     }
 
     // Planted-mistake negative control: naive `!(abs().max() > 1.0)` silently
-    // admits NaN-contaminated inputs, whereas the safe guard rejects them.
+    // admits NaN-contaminated inputs, whereas validate_reference_waveform and
+    // the bit-exact guard reject them.
     let nan_contaminated = [0.25_f32, f32::from_bits(0x7fc0_0000), -0.5_f32];
     assert!(buggy_abs_max_guard(&nan_contaminated));
+    assert!(validate_reference_waveform(&nan_contaminated).is_err());
     assert!(!nan_contaminated.iter().copied().all(is_valid_unit_interval_f32));
     assert!(!nan_contaminated.iter().all(|x| is_valid_unit_interval_f32_bits(x.to_bits())));
 }

@@ -661,104 +661,242 @@ theorem level_norm_contraction_vs_reversal (a b wA wB u v scale corA corB : Int)
     omega
   refine ⟨hlin18, by omega, hlog, by omega⟩
 
--- Claim 6: Sub-linear DTW local cost concavity, L_p quasinorm triangle violation,
--- p vs 2p distinctness, and four-way norm separation on delta = [2, 2].
-theorem dtw_lp_quasinorm_and_exponent_separation (u v m r num den : Nat)
-    (hu : 0 < u) (hv : 0 < v) (hm : 2 ≤ m)
+-- Claim 6: Exact rational-power subadditivity `(u^den + v^den)^num < (u^num + v^num)^den`
+-- (i.e., `(x + y)^(num/den) < x^(num/den) + y^(num/den)` at `x = u^den, y = v^den`),
+-- concrete JASA `p = 323/1000` instantiation, L_p quasinorm triangle violation,
+-- `p` vs `2p` distinctness, and four-way norm separation on `delta = [2, 2]`.
+theorem dtw_lp_quasinorm_and_exponent_separation (u v r num den : Nat)
+    (hu : 0 < u) (hv : 0 < v)
     (hr : 2 ≤ r) (hnum : 0 < num) (h2p : 2 * num < den) :
-    u ^ m + v ^ m < (u + v) ^ m ∧
+    (u ^ den + v ^ den) ^ num < (u ^ num + v ^ num) ^ den ∧
+    (1 ^ 1000 + 1 ^ 1000) ^ 323 < (1 ^ 323 + 1 ^ 323) ^ 1000 ∧
     2 ^ num < 2 ^ den ∧
     r ^ num < r ^ (2 * num) ∧
     2 ^ (3 * num) < 2 ^ (6 * num) ∧
     2 ^ (6 * num) < 2 ^ (2 * (den + num)) ∧
     2 ^ ((den + num) * num) < 2 ^ ((num + den) * den) := by
-  have pow_exp_lt : ∀ base a b, 2 ≤ base → a < b → base ^ a < base ^ b := by
+  have pow_le : ∀ x y k, x ≤ y → x ^ k ≤ y ^ k := by
+    intro x y k hxy
+    induction k with
+    | zero => simp only [Nat.pow_zero]; exact Nat.le_refl 1
+    | succ k ih =>
+      rw [Nat.pow_succ, Nat.pow_succ]
+      exact Nat.mul_le_mul ih hxy
+  have pow_lt_base : ∀ x y k, 0 < x → x < y → 0 < k → x ^ k < y ^ k := by
+    intro x y k hx hxy hk
+    induction k with
+    | zero => omega
+    | succ k ih =>
+      cases k with
+      | zero => simpa only [Nat.zero_add, Nat.pow_one] using hxy
+      | succ k' =>
+        have ih' := ih (Nat.succ_pos k')
+        rw [Nat.pow_succ, Nat.pow_succ]
+        have step1 := Nat.mul_lt_mul_of_pos_right ih' hx
+        have step2 := Nat.mul_lt_mul_of_pos_left hxy (Nat.lt_trans (Nat.pow_pos hx) ih')
+        exact Nat.lt_trans step1 step2
+  have pow_lt_exp : ∀ base a b, 2 ≤ base → a < b → base ^ a < base ^ b := by
     intro base a b hbase hab
     have hsplit : b = a + (b - a) := by omega
-    have ha_pos : 0 < base ^ a := Nat.pow_pos (by omega)
+    have hbase_pos : 0 < base := by omega
     have hgt1 : 1 < base ^ (b - a) := by
       cases hdiff : b - a with
       | zero => omega
       | succ k =>
         rw [Nat.pow_succ]
-        have hk_pos : 0 < base ^ k := Nat.pow_pos (by omega)
-        have h1 : 1 * base ≤ base ^ k * base := Nat.mul_le_mul_right base hk_pos
+        have hk_pos : 0 < base ^ k := Nat.pow_pos hbase_pos
+        have hmul : 1 * base ≤ base ^ k * base := Nat.mul_le_mul_right base hk_pos
         omega
     rw [hsplit, Nat.pow_add]
-    have hlt : base ^ a * 1 < base ^ a * base ^ (b - a) :=
-      Nat.mul_lt_mul_of_pos_left hgt1 ha_pos
+    have hlt := Nat.mul_lt_mul_of_pos_left hgt1 (Nat.pow_pos (n := a) hbase_pos)
     simpa only [Nat.mul_one] using hlt
-  have hsub : u ^ m + v ^ m < (u + v) ^ m := by
-    induction m with
-    | zero => omega
-    | succ k ih =>
-      cases k with
-      | zero => omega
-      | succ k' =>
-        cases k' with
-        | zero =>
-          have huv_pos : 0 < u * v := Nat.mul_pos hu hv
-          simp only [Nat.pow_succ, Nat.pow_zero, Nat.one_mul, Nat.add_mul, Nat.mul_add]
-          omega
-        | succ k'' =>
-          have ih' : u ^ (k'' + 2) + v ^ (k'' + 2) < (u + v) ^ (k'' + 2) := ih (by omega)
-          have hstep : (u ^ (k'' + 2) + v ^ (k'' + 2)) * (u + v) < (u + v) ^ (k'' + 2) * (u + v) :=
-            Nat.mul_lt_mul_of_pos_right ih' (by omega)
-          have h1 : 0 < u ^ (k'' + 2) * v := Nat.mul_pos (Nat.pow_pos hu) hv
-          have h2 : 0 < v ^ (k'' + 2) * u := Nat.mul_pos (Nat.pow_pos hv) hu
-          rw [Nat.pow_succ u, Nat.pow_succ v, Nat.pow_succ (u + v)]
-          have hexp : (u ^ (k'' + 2) + v ^ (k'' + 2)) * (u + v) =
-              u ^ (k'' + 2) * u + u ^ (k'' + 2) * v + (v ^ (k'' + 2) * u + v ^ (k'' + 2) * v) := by
-            simp only [Nat.add_mul, Nat.mul_add]
-            omega
-          omega
+  have ordered_subadd : ∀ x y, 0 < x → 0 < y → x ≤ y →
+      (x ^ den + y ^ den) ^ num < (x ^ num + y ^ num) ^ den := by
+    intro x y hx hy hxy
+    have hsplit : den = num + (den - num) := by omega
+    have hdiff_pos : 0 < den - num := by omega
+    have hsum_le : x ^ den + y ^ den ≤ (x ^ num + y ^ num) * y ^ (den - num) := by
+      have hx_eq : x ^ den = x ^ num * x ^ (den - num) := by
+        conv => lhs; rw [hsplit, Nat.pow_add]
+      have hy_eq : y ^ den = y ^ num * y ^ (den - num) := by
+        conv => lhs; rw [hsplit, Nat.pow_add]
+      rw [hx_eq, hy_eq, Nat.add_mul]
+      exact Nat.add_le_add_right
+        (Nat.mul_le_mul_left (x ^ num) (pow_le x y (den - num) hxy)) _
+    have h1 : (x ^ den + y ^ den) ^ num ≤
+        (x ^ num + y ^ num) ^ num * (y ^ num) ^ (den - num) := by
+      have hp := pow_le _ _ num hsum_le
+      rw [Nat.mul_pow, ← Nat.pow_mul, Nat.mul_comm (den - num) num, Nat.pow_mul] at hp
+      exact hp
+    have hxn_pos : 0 < x ^ num := Nat.pow_pos hx
+    have hyn_pos : 0 < y ^ num := Nat.pow_pos hy
+    have h2 : (x ^ num + y ^ num) ^ num * (y ^ num) ^ (den - num) <
+        (x ^ num + y ^ num) ^ den := by
+      have hstrict := pow_lt_base (y ^ num) (x ^ num + y ^ num) (den - num)
+        hyn_pos (by omega) hdiff_pos
+      have hmul := Nat.mul_lt_mul_of_pos_left hstrict
+        (Nat.pow_pos (n := num) (by omega : 0 < x ^ num + y ^ num))
+      rw [← Nat.pow_add, ← hsplit] at hmul
+      exact hmul
+    exact Nat.lt_of_le_of_lt h1 h2
+  have hsub : (u ^ den + v ^ den) ^ num < (u ^ num + v ^ num) ^ den := by
+    cases Nat.le_total u v with
+    | inl huv => exact ordered_subadd u v hu hv huv
+    | inr hvu =>
+      rw [Nat.add_comm (u ^ den) (v ^ den), Nat.add_comm (u ^ num) (v ^ num)]
+      exact ordered_subadd v u hv hu hvu
+  have hjasa : (1 ^ 1000 + 1 ^ 1000) ^ 323 < (1 ^ 323 + 1 ^ 323) ^ 1000 := by
+    simp only [Nat.one_pow]
+    exact pow_lt_exp 2 323 1000 (by decide) (by decide)
   have hquasi_exp : (den + num) * num < (num + den) * den := by
     rw [Nat.add_comm den num]
     exact Nat.mul_lt_mul_of_pos_left (by omega) (by omega)
-  exact ⟨hsub,
-    pow_exp_lt 2 num den (by decide) (by omega),
-    pow_exp_lt r num (2 * num) hr (by omega),
-    pow_exp_lt 2 (3 * num) (6 * num) (by decide) (by omega),
-    pow_exp_lt 2 (6 * num) (2 * (den + num)) (by decide) (by omega),
-    pow_exp_lt 2 ((den + num) * num) ((num + den) * den) (by decide) hquasi_exp⟩
+  exact ⟨hsub, hjasa,
+    pow_lt_exp 2 num den (by decide) (by omega),
+    pow_lt_exp r num (2 * num) hr (by omega),
+    pow_lt_exp 2 (3 * num) (6 * num) (by decide) (by omega),
+    pow_lt_exp 2 (6 * num) (2 * (den + num)) (by decide) (by omega),
+    pow_lt_exp 2 ((den + num) * num) ((num + den) * den) (by decide) hquasi_exp⟩
 
--- Claim 7: On a uniform positive n×n grid with diagonal discount 0 < mu < w,
--- the purely diagonal path is the unique minimizer with strict gap >= (2*w - mu)*c.
-def uniformGridCost (n kDiag mu w c : Nat) : Nat :=
-  (kDiag * mu + 2 * (n - kDiag) * w) * c
+-- Claim 7: Exact monotone path counting against `pathCost` on a uniform positive grid.
+-- Proves both the corner-to-corner `(2*w - mu)*c` excess and the tight first-edge
+-- stopping `(w - mu)*c` excess over the diagonal path `diagPath n`.
+inductive MonotonePath : Nat → Nat → Nat → Nat → Nat → Nat → Nat → List (Nat × Nat) → Prop where
+  | nil (i j : Nat) : MonotonePath i j i j 0 0 0 [(i, j)]
+  | diag {i j x y kd kr ke : Nat} {rest : List (Nat × Nat)}
+      (h : MonotonePath (i + 1) (j + 1) x y kd kr ke rest) :
+      MonotonePath i j x y (kd + 1) kr ke ((i, j) :: rest)
+  | ref {i j x y kd kr ke : Nat} {rest : List (Nat × Nat)}
+      (h : MonotonePath (i + 1) j x y kd kr ke rest) :
+      MonotonePath i j x y kd (kr + 1) ke ((i, j) :: rest)
+  | est {i j x y kd kr ke : Nat} {rest : List (Nat × Nat)}
+      (h : MonotonePath i (j + 1) x y kd kr ke rest) :
+      MonotonePath i j x y kd kr (ke + 1) ((i, j) :: rest)
 
-theorem dtw_diagonal_discount_unique_minimizer (n kDiag mu w c : Nat)
-    (hmu : 0 < mu) (hmuw : mu < w) (hc : 0 < c) (hk : kDiag < n) :
-    0 < uniformGridCost n n mu w c ∧
-    uniformGridCost n kDiag mu w c =
-      uniformGridCost n n mu w c + (n - kDiag) * (2 * w - mu) * c ∧
-    uniformGridCost n n mu w c + (2 * w - mu) * c ≤ uniformGridCost n kDiag mu w c ∧
-    uniformGridCost n n mu w c < uniformGridCost n kDiag mu w c := by
-  have hdiag : uniformGridCost n n mu w c = n * mu * c := by
-    unfold uniformGridCost
-    simp only [Nat.sub_self, Nat.mul_zero, Nat.zero_mul, Nat.add_zero]
-  have hdiag_pos : 0 < uniformGridCost n n mu w c := by
+def diagPathFrom : Nat → Nat → List (Nat × Nat)
+  | start, 0 => [(start, start)]
+  | start, k + 1 => (start, start) :: diagPathFrom (start + 1) k
+
+def diagPath (n : Nat) : List (Nat × Nat) := diagPathFrom 0 n
+
+theorem dtw_diagonal_discount_unique_minimizer
+    (n x y kd kr ke mu w c : Nat) (ps : List (Nat × Nat))
+    (hmu : 0 < mu) (hmuw : mu < w) (hc : 0 < c) (hk : kd < n)
+    (hpath : MonotonePath 0 0 x y kd kr ke ps) :
+    pathCost (fun _ _ => c) mu w (diagPath n) = n * mu * c ∧
+    0 < pathCost (fun _ _ => c) mu w (diagPath n) ∧
+    (x = n ∧ y = n →
+      kr + ke = 2 * (n - kd) ∧
+      pathCost (fun _ _ => c) mu w ps =
+        pathCost (fun _ _ => c) mu w (diagPath n) + (n - kd) * (2 * w - mu) * c ∧
+      pathCost (fun _ _ => c) mu w (diagPath n) + (2 * w - mu) * c ≤
+        pathCost (fun _ _ => c) mu w ps ∧
+      pathCost (fun _ _ => c) mu w (diagPath n) < pathCost (fun _ _ => c) mu w ps) ∧
+    (x = n ∨ y = n →
+      n - kd ≤ kr + ke ∧
+      pathCost (fun _ _ => c) mu w (diagPath n) + (w - mu) * c ≤
+        pathCost (fun _ _ => c) mu w ps ∧
+      pathCost (fun _ _ => c) mu w (diagPath n) < pathCost (fun _ _ => c) mu w ps) := by
+  have head_of_path : ∀ {i j u v a b d qs}, MonotonePath i j u v a b d qs →
+      ∃ tail, qs = (i, j) :: tail := by
+    intro i j u v a b d qs hp
+    cases hp with
+    | nil => exact ⟨[], rfl⟩
+    | diag _ => exact ⟨_, rfl⟩
+    | ref _ => exact ⟨_, rfl⟩
+    | est _ => exact ⟨_, rfl⟩
+  have count_and_cost :
+      ∀ {i j u v a b d qs}, MonotonePath i j u v a b d qs →
+        u = i + a + b ∧ v = j + a + d ∧
+        pathCost (fun _ _ => c) mu w qs = (a * mu + (b + d) * w) * c := by
+    intro i j u v a b d qs hp
+    induction hp with
+    | nil i j =>
+      exact ⟨by omega, by omega, by simp only [pathCost, Nat.zero_mul, Nat.add_zero]⟩
+    | @diag i j u v a b d rest h ih =>
+      obtain ⟨hu, hv, hcost⟩ := ih
+      obtain ⟨tail, rfl⟩ := head_of_path h
+      have hstep : stepCost (fun _ _ => c) mu w (i, j) (i + 1, j + 1) = mu * c := by
+        unfold stepCost; split <;> first | rfl | omega
+      refine ⟨by omega, by omega, ?_⟩
+      change stepCost (fun _ _ => c) mu w (i, j) (i + 1, j + 1) +
+          pathCost (fun _ _ => c) mu w ((i + 1, j + 1) :: tail) = _
+      rw [hstep, hcost]
+      simp only [Nat.add_mul, Nat.one_mul]
+      omega
+    | @ref i j u v a b d rest h ih =>
+      obtain ⟨hu, hv, hcost⟩ := ih
+      obtain ⟨tail, rfl⟩ := head_of_path h
+      have hstep : stepCost (fun _ _ => c) mu w (i, j) (i + 1, j) = w * c := by
+        unfold stepCost; split <;> first | omega | rfl
+      refine ⟨by omega, by omega, ?_⟩
+      change stepCost (fun _ _ => c) mu w (i, j) (i + 1, j) +
+          pathCost (fun _ _ => c) mu w ((i + 1, j) :: tail) = _
+      rw [hstep, hcost]
+      simp only [Nat.add_mul, Nat.one_mul]
+      omega
+    | @est i j u v a b d rest h ih =>
+      obtain ⟨hu, hv, hcost⟩ := ih
+      obtain ⟨tail, rfl⟩ := head_of_path h
+      have hstep : stepCost (fun _ _ => c) mu w (i, j) (i, j + 1) = w * c := by
+        unfold stepCost; split <;> first | omega | rfl
+      refine ⟨by omega, by omega, ?_⟩
+      change stepCost (fun _ _ => c) mu w (i, j) (i, j + 1) +
+          pathCost (fun _ _ => c) mu w ((i, j + 1) :: tail) = _
+      rw [hstep, hcost]
+      simp only [Nat.add_mul, Nat.one_mul]
+      omega
+  have diag_valid : ∀ start k,
+      MonotonePath start start (start + k) (start + k) k 0 0 (diagPathFrom start k) := by
+    intro start k
+    induction k generalizing start with
+    | zero => exact MonotonePath.nil start start
+    | succ k ih =>
+      have h := ih (start + 1)
+      have hadd : start + 1 + k = start + (k + 1) := by omega
+      rw [hadd] at h
+      exact MonotonePath.diag h
+  have hdiag : pathCost (fun _ _ => c) mu w (diagPath n) = n * mu * c := by
+    have ⟨_, _, hc_diag⟩ := count_and_cost (diag_valid 0 n)
+    simpa only [diagPath, Nat.add_zero, Nat.zero_mul] using hc_diag
+  have hdiag_pos : 0 < pathCost (fun _ _ => c) mu w (diagPath n) := by
     rw [hdiag]
     exact Nat.mul_pos (Nat.mul_pos (by omega) hmu) hc
-  have hcoeff : kDiag * mu + 2 * (n - kDiag) * w = n * mu + (n - kDiag) * (2 * w - mu) := by
-    have hsplit : n = kDiag + (n - kDiag) := by omega
+  obtain ⟨hx, hy, hcost⟩ := count_and_cost hpath
+  refine ⟨hdiag, hdiag_pos, ?_, ?_⟩
+  · rintro ⟨hxn, hyn⟩
+    have hax : kr + ke = 2 * (n - kd) := by omega
+    have hsplit : n = kd + (n - kd) := by omega
     have h2w : 2 * w = mu + (2 * w - mu) := by omega
-    have hcomm : 2 * (n - kDiag) * w = (n - kDiag) * (2 * w) := by
-      rw [Nat.mul_comm 2 (n - kDiag), Nat.mul_assoc]
-    conv => rhs; arg 1; rw [hsplit, Nat.add_mul]
-    conv => lhs; rw [hcomm, h2w, Nat.mul_add, ← Nat.add_assoc]
-  have heq : uniformGridCost n kDiag mu w c =
-      uniformGridCost n n mu w c + (n - kDiag) * (2 * w - mu) * c := by
-    rw [hdiag]
-    unfold uniformGridCost
-    rw [hcoeff, Nat.add_mul]
-  have hgap_le : (2 * w - mu) * c ≤ (n - kDiag) * (2 * w - mu) * c := by
-    have hd1 : 1 ≤ n - kDiag := by omega
-    have h1 : 1 * (2 * w - mu) ≤ (n - kDiag) * (2 * w - mu) :=
-      Nat.mul_le_mul_right (2 * w - mu) hd1
-    simpa only [Nat.one_mul] using Nat.mul_le_mul_right c h1
-  have hgap_pos : 0 < (2 * w - mu) * c := Nat.mul_pos (by omega) hc
-  refine ⟨hdiag_pos, heq, by omega, by omega⟩
+    have hcomm : 2 * (n - kd) * w = (n - kd) * (2 * w) := by
+      rw [Nat.mul_comm 2 (n - kd), Nat.mul_assoc]
+    have hcoeff : kd * mu + 2 * (n - kd) * w = n * mu + (n - kd) * (2 * w - mu) := by
+      conv => rhs; arg 1; rw [hsplit, Nat.add_mul]
+      conv => lhs; rw [hcomm, h2w, Nat.mul_add, ← Nat.add_assoc]
+    have heq : pathCost (fun _ _ => c) mu w ps =
+        pathCost (fun _ _ => c) mu w (diagPath n) + (n - kd) * (2 * w - mu) * c := by
+      rw [hdiag, hcost, hax, hcoeff, Nat.add_mul]
+    have hgap_le : (2 * w - mu) * c ≤ (n - kd) * (2 * w - mu) * c := by
+      have h1 := Nat.mul_le_mul_right (2 * w - mu) (by omega : 1 ≤ n - kd)
+      simpa only [Nat.one_mul] using Nat.mul_le_mul_right c h1
+    have hgap_pos : 0 < (2 * w - mu) * c := Nat.mul_pos (by omega) hc
+    exact ⟨hax, heq, by omega, by omega⟩
+  · intro hedge
+    have hax : n - kd ≤ kr + ke := by omega
+    have hsplit : n = kd + (n - kd) := by omega
+    have hw_split : w = mu + (w - mu) := by omega
+    have hcoeff : kd * mu + (n - kd) * w = n * mu + (n - kd) * (w - mu) := by
+      conv => rhs; arg 1; rw [hsplit, Nat.add_mul]
+      conv => lhs; rw [hw_split, Nat.mul_add, ← Nat.add_assoc]
+    have hle1 : (kd * mu + (n - kd) * w) * c ≤ pathCost (fun _ _ => c) mu w ps := by
+      rw [hcost]
+      exact Nat.mul_le_mul_right c (Nat.add_le_add_left (Nat.mul_le_mul_right w hax) _)
+    rw [hcoeff, Nat.add_mul, ← hdiag] at hle1
+    have hgap_le : (w - mu) * c ≤ (n - kd) * (w - mu) * c := by
+      have h1 := Nat.mul_le_mul_right (w - mu) (by omega : 1 ≤ n - kd)
+      simpa only [Nat.one_mul] using Nat.mul_le_mul_right c h1
+    have hgap_pos : 0 < (w - mu) * c := Nat.mul_pos (by omega) hc
+    exact ⟨hax, by omega, by omega⟩
 
 -- Claim 8: Modified NSIM structural clamp positivity, flatness below C_8,
 -- strict monotonicity above C_8, and left/right slope kink at C_8.
@@ -824,13 +962,15 @@ theorem unit_interval_f32_boundary_contract (bits : Nat) (hbound : bits < 2 * f3
     unfold f32SignBit f32OneBits at hle
     omega
 
-theorem jasa_and_unit_interval_claims (p q n m f1 f2 u v expM r num den gridN kDiag mu w c bits : Nat)
+theorem jasa_and_unit_interval_claims (p q n m f1 f2 u v r num den gridN x y kDiag kRef kEst mu w c bits : Nat)
+    (ps : List (Nat × Nat))
     (a b wA wB lu lv scale corA corB s s1 s2 c8 h : Int)
     (hp : 0 < p) (hpq : p < q) (hn : 0 < n) (hnm : n < m)
     (hf : f1 < f2)
     (hw : wA + wB = 82) (hab : a < b) (huv : lu < lv) (hover : scale < corA + corB)
-    (hu : 0 < u) (hv : 0 < v) (hm : 2 ≤ expM) (hr : 2 ≤ r) (hnum : 0 < num) (h2p : 2 * num < den)
+    (hu : 0 < u) (hv : 0 < v) (hr : 2 ≤ r) (hnum : 0 < num) (h2p : 2 * num < den)
     (hmu : 0 < mu) (hmuw : mu < w) (hc : 0 < c) (hk : kDiag < gridN)
+    (hpath : MonotonePath 0 0 x y kDiag kRef kEst ps)
     (hc8 : 0 < c8) (hs1 : s1 ≤ c8) (hs2 : s2 ≤ c8) (hh : 0 < h)
     (hbound : bits < 2 * f32SignBit) :
     (0 < p ^ n ∧ p ^ n < q ^ n ∧ p ^ m * q ^ n < p ^ n * q ^ m) ∧
@@ -839,16 +979,26 @@ theorem jasa_and_unit_interval_claims (p q n m f1 f2 u v expM r num den gridN kD
      linearContractA a b wA < linearContractB a b wB ∧
      logScaleB lu lv scale corA - logScaleA lu lv scale corB = (scale - (corA + corB)) * (lv - lu) ∧
      logScaleB lu lv scale corA < logScaleA lu lv scale corB) ∧
-    (u ^ expM + v ^ expM < (u + v) ^ expM ∧
+    ((u ^ den + v ^ den) ^ num < (u ^ num + v ^ num) ^ den ∧
+     (1 ^ 1000 + 1 ^ 1000) ^ 323 < (1 ^ 323 + 1 ^ 323) ^ 1000 ∧
      2 ^ num < 2 ^ den ∧ r ^ num < r ^ (2 * num) ∧
      2 ^ (3 * num) < 2 ^ (6 * num) ∧
      2 ^ (6 * num) < 2 ^ (2 * (den + num)) ∧
      2 ^ ((den + num) * num) < 2 ^ ((num + den) * den)) ∧
-    (0 < uniformGridCost gridN gridN mu w c ∧
-     uniformGridCost gridN kDiag mu w c =
-       uniformGridCost gridN gridN mu w c + (gridN - kDiag) * (2 * w - mu) * c ∧
-     uniformGridCost gridN gridN mu w c + (2 * w - mu) * c ≤ uniformGridCost gridN kDiag mu w c ∧
-     uniformGridCost gridN gridN mu w c < uniformGridCost gridN kDiag mu w c) ∧
+    (pathCost (fun _ _ => c) mu w (diagPath gridN) = gridN * mu * c ∧
+     0 < pathCost (fun _ _ => c) mu w (diagPath gridN) ∧
+     (x = gridN ∧ y = gridN →
+       kRef + kEst = 2 * (gridN - kDiag) ∧
+       pathCost (fun _ _ => c) mu w ps =
+         pathCost (fun _ _ => c) mu w (diagPath gridN) + (gridN - kDiag) * (2 * w - mu) * c ∧
+       pathCost (fun _ _ => c) mu w (diagPath gridN) + (2 * w - mu) * c ≤
+         pathCost (fun _ _ => c) mu w ps ∧
+       pathCost (fun _ _ => c) mu w (diagPath gridN) < pathCost (fun _ _ => c) mu w ps) ∧
+     (x = gridN ∨ y = gridN →
+       gridN - kDiag ≤ kRef + kEst ∧
+       pathCost (fun _ _ => c) mu w (diagPath gridN) + (w - mu) * c ≤
+         pathCost (fun _ _ => c) mu w ps ∧
+       pathCost (fun _ _ => c) mu w (diagPath gridN) < pathCost (fun _ _ => c) mu w ps)) ∧
     (0 < clampedStruct s c8 ∧
      clampedStruct s1 c8 = clampedStruct s2 c8 ∧
      clampedStruct c8 c8 < clampedStruct (c8 + h) c8 ∧
@@ -875,8 +1025,8 @@ theorem jasa_and_unit_interval_claims (p q n m f1 f2 u v expM r num den gridN kD
   ⟨gammatone_decay_strict_bounds_and_monotone p q n m hp hpq hn hnm,
    glasberg_moore_erb_strict_order f1 f2 hf,
    level_norm_contraction_vs_reversal a b wA wB lu lv scale corA corB hw hab huv hover,
-   dtw_lp_quasinorm_and_exponent_separation u v expM r num den hu hv hm hr hnum h2p,
-   dtw_diagonal_discount_unique_minimizer gridN kDiag mu w c hmu hmuw hc hk,
+   dtw_lp_quasinorm_and_exponent_separation u v r num den hu hv hr hnum h2p,
+   dtw_diagonal_discount_unique_minimizer gridN x y kDiag kRef kEst mu w c ps hmu hmuw hc hk hpath,
    nsim_structural_clamp_kink s s1 s2 c8 h hc8 hs1 hs2 hh,
    unit_interval_f32_boundary_contract bits hbound⟩
 
