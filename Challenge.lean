@@ -579,7 +579,7 @@ theorem gammatone_decay_strict_bounds_and_monotone (p q n m : Nat)
   have pow_pos : ∀ k, 0 < p ^ k := by
     intro k
     induction k with
-    | zero => decide
+    | zero => exact Nat.zero_lt_one
     | succ k ih =>
       rw [Nat.pow_succ]
       exact Nat.mul_pos ih hp
@@ -589,7 +589,7 @@ theorem gammatone_decay_strict_bounds_and_monotone (p q n m : Nat)
     | zero => omega
     | succ k ih =>
       cases k with
-      | zero => simpa only [Nat.pow_one] using hpq
+      | zero => simpa only [Nat.zero_add, Nat.pow_one] using hpq
       | succ k' =>
         have hk' : p ^ (k' + 1) < q ^ (k' + 1) := ih (Nat.succ_pos k')
         rw [Nat.pow_succ, Nat.pow_succ]
@@ -635,7 +635,7 @@ theorem level_norm_contraction_vs_reversal (a b wA wB u v scale corA corB : Int)
     logScaleB u v scale corA < logScaleA u v scale corB := by
   have hlin : linearContractB a b wB - linearContractA a b wA = (100 - (wA + wB)) * (b - a) := by
     unfold linearContractA linearContractB
-    simp only [Int.sub_mul, Int.add_mul, Int.mul_sub, Int.mul_add]
+    simp only [Int.sub_mul, Int.add_mul, Int.mul_sub]
     omega
   rw [hw] at hlin
   have hlin18 : linearContractB a b wB - linearContractA a b wA = 18 * (b - a) := by
@@ -643,12 +643,12 @@ theorem level_norm_contraction_vs_reversal (a b wA wB u v scale corA corB : Int)
   have hlog : logScaleB u v scale corA - logScaleA u v scale corB =
       (scale - (corA + corB)) * (v - u) := by
     unfold logScaleA logScaleB
-    simp only [Int.sub_mul, Int.add_mul, Int.mul_sub, Int.mul_add]
+    simp only [Int.sub_mul, Int.add_mul, Int.mul_sub]
     omega
   have hpos : (0 : Int) < ((corA + corB) - scale) * (v - u) :=
     Int.mul_pos (by omega) (by omega)
   have hneg : ((corA + corB) - scale) * (v - u) = -((scale - (corA + corB)) * (v - u)) := by
-    simp only [Int.sub_mul, Int.add_mul, Int.mul_sub, Int.mul_add]
+    simp only [Int.sub_mul, Int.add_mul, Int.mul_sub]
     omega
   refine ⟨hlin18, by omega, hlog, by omega⟩
 
@@ -701,6 +701,7 @@ theorem dtw_lp_quasinorm_and_exponent_separation (u v m r num den : Nat)
           have hexp : (u ^ (k'' + 2) + v ^ (k'' + 2)) * (u + v) =
               u ^ (k'' + 2) * u + u ^ (k'' + 2) * v + (v ^ (k'' + 2) * u + v ^ (k'' + 2) * v) := by
             simp only [Nat.add_mul, Nat.mul_add]
+            omega
           omega
   have hquasi_exp : (den + num) * num < (num + den) * den := by
     rw [Nat.add_comm den num]
@@ -733,15 +734,16 @@ theorem dtw_diagonal_discount_unique_minimizer (n kDiag mu w c : Nat)
   have hcoeff : kDiag * mu + 2 * (n - kDiag) * w = n * mu + (n - kDiag) * (2 * w - mu) := by
     have hsplit : n = kDiag + (n - kDiag) := by omega
     have h2w : 2 * w = mu + (2 * w - mu) := by omega
-    conv => rhs; arg 1; rw [hsplit, Nat.add_mul]
     have hcomm : 2 * (n - kDiag) * w = (n - kDiag) * (2 * w) := by
       rw [Nat.mul_comm 2 (n - kDiag), Nat.mul_assoc]
-    rw [hcomm, h2w, Nat.mul_add, ← Nat.add_assoc]
-    omega
+    conv => rhs; arg 1; rw [hsplit, Nat.add_mul]
+    conv => lhs; rw [hcomm, h2w, Nat.mul_add, ← Nat.add_assoc]
+    rfl
   have heq : uniformGridCost n kDiag mu w c =
       uniformGridCost n n mu w c + (n - kDiag) * (2 * w - mu) * c := by
+    rw [hdiag]
     unfold uniformGridCost
-    rw [hdiag, hcoeff, Nat.add_mul]
+    rw [hcoeff, Nat.add_mul]
   have hgap_le : (2 * w - mu) * c ≤ (n - kDiag) * (2 * w - mu) * c := by
     have hd1 : 1 ≤ n - kDiag := by omega
     have h1 : 1 * (2 * w - mu) ≤ (n - kDiag) * (2 * w - mu) :=
@@ -763,16 +765,12 @@ theorem nsim_structural_clamp_kink (s s1 s2 c8 h : Int)
     clampedStruct (c8 + h) c8 - clampedStruct c8 c8 = h ∧
     clampedStruct c8 c8 - clampedStruct (c8 - h) c8 ≠
       clampedStruct (c8 + h) c8 - clampedStruct c8 c8 := by
-  have hpos : 0 < clampedStruct s c8 := by
-    unfold clampedStruct
-    by_cases hs : s ≤ c8
-    · rw [if_pos hs]; omega
-    · rw [if_neg hs]; omega
-  have h1 : clampedStruct s1 c8 = c8 := if_pos hs1
-  have h2 : clampedStruct s2 c8 = c8 := if_pos hs2
-  have hc : clampedStruct c8 c8 = c8 := if_pos (Int.le_refl c8)
-  have hminus : clampedStruct (c8 - h) c8 = c8 := if_pos (by omega)
-  have hplus : clampedStruct (c8 + h) c8 = c8 + h := if_neg (by omega)
+  have hpos : 0 < clampedStruct s c8 := by unfold clampedStruct; split <;> omega
+  have h1 : clampedStruct s1 c8 = c8 := by unfold clampedStruct; split <;> omega
+  have h2 : clampedStruct s2 c8 = c8 := by unfold clampedStruct; split <;> omega
+  have hc : clampedStruct c8 c8 = c8 := by unfold clampedStruct; split <;> omega
+  have hminus : clampedStruct (c8 - h) c8 = c8 := by unfold clampedStruct; split <;> omega
+  have hplus : clampedStruct (c8 + h) c8 = c8 + h := by unfold clampedStruct; split <;> omega
   refine ⟨hpos, by rw [h1, h2], by rw [hc, hplus]; omega,
     by rw [hc, hminus]; omega, by rw [hc, hplus]; omega,
     by rw [hc, hminus, hplus]; omega⟩
@@ -813,7 +811,8 @@ theorem unit_interval_f32_boundary_contract (bits : Nat) (hbound : bits < 2 * f3
     · intro hunit
       exact hunit.2
   · intro hinf hunit
-    unfold inUnitIntervalF32Bits f32SignBit f32OneBits f32InfBits at hinf hunit
+    rcases hunit with ⟨_, hle⟩
+    unfold f32SignBit f32OneBits f32InfBits at hinf hle
     omega
 
 theorem jasa_and_unit_interval_claims (p q n m f1 f2 u v expM r num den gridN kDiag mu w c bits : Nat)
