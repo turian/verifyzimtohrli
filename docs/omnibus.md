@@ -11,6 +11,14 @@ A reader working from the paper should freeze that interpretation before
 opening implementation traces. We can then compare predictions, observed
 behavior and unresolved ambiguities in the [profile ledger](https://github.com/turian/verifyzimtohrli/issues/15).
 
+The SHA-256-frozen [publication specification](publication/specification.md) covers
+the September 2025 preprint (`arXiv:2509.26133v1`). The subsequent peer-reviewed
+journal article ([*JASA Express Letters* 6(10), 105205, Oct 2026](https://doi.org/10.1121/10.0046909)),
+which introduces explicit nonlinear resonator equations (Eqs. 3–4) differing from
+pinned C++ `bca3c9cd`, is tracked separately in
+[issue #367](https://github.com/turian/verifyzimtohrli/issues/367) so the frozen
+preprint specification and its `SHA256SUMS` remain intact.
+
 ## Follow a comparison
 
 | Question | Work items |
@@ -52,7 +60,7 @@ on hosted workers. We leave deployment disabled.
 
 | Evidence | Where we inspect it |
 | --- | --- |
-| Publication only | [Frozen clauses](publication/specification.md), [predictions](publication/predictions.md), [second reading](publication/walkthrough.md) and [review](publication/review.md) |
+| Publication only | [Frozen clauses](publication/specification.md) (`arXiv:2509.26133v1`; Oct 2026 *JASA Express Letters* tracked in [#367](https://github.com/turian/verifyzimtohrli/issues/367)), [predictions](publication/predictions.md), [second reading](publication/walkthrough.md) and [review](publication/review.md) |
 | Version and authority | [Source audit](source-audit.md), [profile ledger](profiles.md) and [permissions](permissions.md) |
 | Reference defects | [Reference bugs, findings, and issues](reference-bugs.md) |
 | Native observations | [Compiled target](dispatch.md), [FIR and drive trace](filter.md) and [repeatability](repeatability.md) |

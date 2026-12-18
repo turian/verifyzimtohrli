@@ -38,11 +38,34 @@ We keep this file off the logs and discard it with the predictions.
 
 ## Do different distances change the ranking?
 
-We compare all 21,945 unordered pairs of trial rows. For each scorer
-we ask whether equality of the two ordered PCM digests agrees with
-equality of the stereo RMS scores. Zero disagreements means the
-partitions coincide. We count repeated row pairs, so a group of three
-identical recordings contributes three comparisons.
+Across the 210 trial rows (30 MUSHRA trials × 7 rated conditions), the comparison
+tool ([`src/bin/odaq.rs`](../src/bin/odaq.rs#L187-L303)) currently inspects all
+$\binom{210}{2} = 21,945$ pooled unordered row pairs and reports pooled ordering
+changes, Spearman correlation deltas, and maximum absolute channel/RMS errors
+(`max_abs_channel`, `max_abs_rms`). That pooled denominator decomposes into:
+
+- **630 within-trial MUSHRA condition pairs** ($30 \times \binom{7}{2}$),
+  comparing conditions rated against the same reference by the same listeners, and
+- **21,315 cross-trial pairs**, combining rows from different trials (which can
+  still share source recordings because the 30 trials cover 22 distinct
+  references).
+
+Because every trial row enters 209 pooled pairs—and the 210 rows cover 194
+distinct decoded PCM pairs across 22 distinct references—the 21,945 pooled pairs
+are **non-independent pseudoreplicates**, not 21,945 independent listening
+comparisons. Within-trial and system-mean rank preservation, p99 score errors,
+margins to first rank flip, and score errors relative to listener 95% CIs are
+not yet computed by `src/bin/odaq.rs`; we track those **proposed analyses** as
+primary decision statistics in [issue #370](https://github.com/turian/verifyzimtohrli/issues/370),
+while keeping the existing pooled pair counts strictly as an exhaustive tie- and
+reversal-checking diagnostic. Correlations alone cannot establish numerical
+parity, and because ODAQ was exposed to Google’s upstream tuning, ODAQ residual
+and path comparisons verify parity rather than unseen generalization.
+
+For each scorer, the exhaustive diagnostic asks whether equality of the two
+ordered PCM digests agrees with equality of the stereo RMS scores. Zero
+disagreements means the partitions coincide. We count repeated row pairs, so a
+group of three identical recordings contributes three comparisons.
 
 We count splits of Google ties, new Torch ties and reversals of strict
 order separately. We then count trial rows whose average rank
