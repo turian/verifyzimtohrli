@@ -3,10 +3,14 @@
 use std::env;
 use std::fs::{self, File};
 use std::io::{self, Write};
+use std::num::NonZeroUsize;
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::ExitStatusExt;
-use std::path::Path;
-use std::process::{self, Child, Command, ExitCode, ExitStatus};
+use std::path::{Path, PathBuf};
+use std::process::{self, Command, ExitCode, ExitStatus};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::Mutex;
+use std::thread;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug)]
@@ -39,8 +43,8 @@ fn run_in_scratch() -> Result {
     result
 }
 
-fn start(cmd: &mut Command) -> Result<Child> {
-    cmd.spawn().map_err(|error| {
+fn status_of(cmd: &mut Command) -> Result<ExitStatus> {
+    cmd.status().map_err(|error| {
         let code = match error.kind() {
             io::ErrorKind::NotFound => 127,
             io::ErrorKind::PermissionDenied => 126,
@@ -61,47 +65,92 @@ fn require_success(status: ExitStatus, command: &str) -> Result {
 }
 
 fn run(cmd: &mut Command) -> Result {
-    require_success(start(cmd)?.wait()?, &format!("{cmd:?}"))
+    require_success(status_of(cmd)?, &format!("{cmd:?}"))
 }
 
-// Merge both streams before tee so the checker sees the live verdicts in order.
-fn paranoid(work: &Path, log: &str) -> Result {
-    let (reader, writer) = io::pipe()?;
-    let mut lake = start(
-        Command::new("lake")
-            .current_dir(work)
-            .args(["comparator", "--paranoid"])
-            .stdout(writer.try_clone()?)
-            .stderr(writer),
+// Merge both streams into a per-sandbox log so concurrent workers never interleave output.
+fn run_logged(cmd: &mut Command, log_path: &Path, desc: &str) -> Result<(ExitStatus, String)> {
+    let file = File::create(log_path)?;
+    cmd.stdout(file.try_clone()?).stderr(file);
+    let status = status_of(cmd)?;
+    let output = fs::read_to_string(log_path)?;
+    if status.success() {
+        Ok((status, output))
+    } else {
+        Ok((status, format!("=== {desc} ({status}) ===\n{output}")))
+    }
+}
+
+fn emit_log(io_lock: &Mutex<()>, text: &str) {
+    let _guard = io_lock.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = io::stdout().write_all(text.as_bytes());
+    let _ = io::stdout().flush();
+}
+
+fn run_lake_ok(
+    sandbox: &Path,
+    tmp: &Path,
+    args: &[&str],
+    log_name: &str,
+    io_lock: &Mutex<()>,
+) -> Result<String> {
+    let log_path = sandbox.join(log_name);
+    let desc = format!("lake {}", args.join(" "));
+    let mut cmd = Command::new("lake");
+    cmd.current_dir(sandbox).env("TMPDIR", tmp).args(args);
+    let (status, output) = run_logged(&mut cmd, &log_path, &desc)?;
+    if !status.success() {
+        emit_log(io_lock, &output);
+    }
+    require_success(status, &desc)?;
+    Ok(output)
+}
+
+fn replay(sandbox: &Path, tmp: &Path, check_kernels: &Path, io_lock: &Mutex<()>) -> Result {
+    run_lake_ok(sandbox, tmp, &["check"], "check.log", io_lock)?;
+    let paranoid_log = run_lake_ok(
+        sandbox,
+        tmp,
+        &["comparator", "--paranoid"],
+        "paranoid.log",
+        io_lock,
     )?;
-    let tee = run(Command::new("tee").arg(work.join(log)).stdin(reader));
-    let status = lake.wait()?;
-    tee?;
-    require_success(status, "lake comparator --paranoid")
+    let kernel_log = sandbox.join("kernels.log");
+    let mut cmd = Command::new(check_kernels);
+    cmd.current_dir(sandbox).arg("paranoid.log");
+    let (status, kernel_out) = run_logged(&mut cmd, &kernel_log, "check_kernels")?;
+    if !status.success() {
+        emit_log(io_lock, &paranoid_log);
+        emit_log(io_lock, &kernel_out);
+    }
+    require_success(status, "check_kernels")?;
+    emit_log(io_lock, &paranoid_log);
+    Ok(())
 }
 
-fn replay(work: &Path) -> Result {
-    run(Command::new("lake").current_dir(work).arg("check"))?;
-    paranoid(work, "paranoid.log")?;
-    run(
-        Command::new(env::current_exe()?.with_file_name("check_kernels"))
-            .current_dir(work)
-            .arg("paranoid.log"),
-    )
-}
-
-fn reject(work: &Path, action: &str, expected: &str) -> Result {
-    let path = work.join("rejection.log");
+fn reject(
+    sandbox: &Path,
+    tmp: &Path,
+    action: &str,
+    expected: &str,
+    io_lock: &Mutex<()>,
+) -> Result {
+    let path = sandbox.join("rejection.log");
     let log = File::create(&path)?;
-    let status = Command::new("lake")
-        .current_dir(work)
-        .arg(action)
-        .stdout(log.try_clone()?)
-        .stderr(log)
-        .status()?;
+    let status = status_of(
+        Command::new("lake")
+            .current_dir(sandbox)
+            .env("TMPDIR", tmp)
+            .arg(action)
+            .stdout(log.try_clone()?)
+            .stderr(log),
+    )?;
     let output = fs::read_to_string(path)?;
-    io::stdout().write_all(output.as_bytes())?;
-    require_rejection(status, action, &output, expected)
+    if let Err(err) = require_rejection(status, action, &output, expected) {
+        emit_log(io_lock, &output);
+        return Err(err);
+    }
+    Ok(())
 }
 
 fn require_rejection(status: ExitStatus, action: &str, output: &str, expected: &str) -> Result {
@@ -123,13 +172,14 @@ fn require_rejection(status: ExitStatus, action: &str, output: &str, expected: &
 
 const TOTAL_PHASES: u64 = WEAKENINGS.len() as u64 + 4;
 
-fn progress(start: Instant, done: u64, phase: &str) {
+fn progress(io_lock: &Mutex<()>, start: Instant, done: u64, phase: &str) {
     let clock = |s: u64| format!("{}m{:02}s", s / 60, s % 60);
     let elapsed = start.elapsed().as_secs();
     let eta = (elapsed * (TOTAL_PHASES - done))
         .checked_div(done)
         .map(clock)
         .unwrap_or("unknown".into());
+    let _guard = io_lock.lock().unwrap_or_else(|e| e.into_inner());
     eprintln!(
         "Lean {done}/{TOTAL_PHASES} complete | {phase} | elapsed {} | ETA {eta}",
         clock(elapsed)
@@ -148,6 +198,16 @@ fn replace_once(source: &str, old: &str, new: &str) -> Result<String> {
 
 const SOURCE: &str = "VerifyZimtohrli.lean";
 const THEOREM: &str = "\ntheorem diagonal_priority (d r e : Nat)";
+
+const STAGE_FILES: [&str; 7] = [
+    "lean-toolchain",
+    "lakefile.toml",
+    "lake-manifest.json",
+    "comparator.json",
+    "Challenge.lean",
+    "PaperChannels.lean",
+    SOURCE,
+];
 
 // Each extra hypothesis narrows the claim while leaving the proof valid.
 const WEAKENINGS: [(&str, &str, &str); 5] = [
@@ -201,70 +261,206 @@ fn extra_axiom(source: &str) -> Result<String> {
     )
 }
 
+fn worker_count(task_count: usize, available: usize, override_jobs: Option<&str>) -> Result<usize> {
+    let requested = match override_jobs.filter(|s| !s.trim().is_empty()) {
+        Some(raw) => raw
+            .trim()
+            .parse::<usize>()
+            .ok()
+            .filter(|&n| n > 0)
+            .ok_or_else(|| format!("invalid CHECK_STATEMENT_JOBS={raw:?}"))?,
+        None => available.clamp(1, 4),
+    };
+    Ok(requested.min(task_count.max(1)))
+}
+
+fn run_tasks<T, F>(tasks: &[T], workers: usize, run_one: F) -> Result
+where
+    T: Sync,
+    F: Fn(&T) -> Result + Sync,
+{
+    let next = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+    let first_err: Mutex<Option<Failure>> = Mutex::new(None);
+    let pool_size = workers.max(1).min(tasks.len().max(1));
+
+    thread::scope(|scope| {
+        for _ in 0..pool_size {
+            scope.spawn(|| {
+                while !failed.load(Ordering::Acquire) {
+                    let idx = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(task) = tasks.get(idx) else {
+                        break;
+                    };
+                    if let Err(err) = run_one(task) {
+                        failed.store(true, Ordering::Release);
+                        let mut slot = first_err.lock().unwrap_or_else(|e| e.into_inner());
+                        if slot.is_none() {
+                            *slot = Some(err);
+                        }
+                        break;
+                    }
+                }
+            });
+        }
+    });
+
+    if let Some(err) = first_err.into_inner().unwrap_or_else(|e| e.into_inner()) {
+        return Err(err);
+    }
+    Ok(())
+}
+
+fn stage_sandbox(root: &Path, work: &Path, slug: &str) -> Result<(PathBuf, PathBuf)> {
+    let sandbox = work.join(slug);
+    let tmp = work.join(format!("{slug}.tmp"));
+    fs::DirBuilder::new().mode(0o700).create(&sandbox)?;
+    fs::DirBuilder::new().mode(0o700).create(&tmp)?;
+    // Stage only the model and the independent challenge. Never copy a Lake cache.
+    for file in STAGE_FILES {
+        fs::copy(root.join(file), sandbox.join(file))?;
+    }
+    Ok((sandbox, tmp))
+}
+
+enum Task {
+    ExtraAxiomThenRestore,
+    Original,
+    Weaker {
+        slug: String,
+        name: &'static str,
+        anchor: &'static str,
+        hypothesis: &'static str,
+    },
+    ChangedSelector,
+}
+
 fn check(work: &Path) -> Result {
     let bwrap = env::var_os("COMPARATOR_BWRAP")
         .filter(|s| !s.is_empty())
         .ok_or("COMPARATOR_BWRAP is unset or empty")?;
     run(Command::new(bwrap).args(["--unshare-user", "--ro-bind", "/", "/", "/usr/bin/true"]))?;
 
-    // Stage only the model and the independent challenge. Never copy a Lake cache.
-    for file in [
-        "lean-toolchain",
-        "lakefile.toml",
-        "lake-manifest.json",
-        "comparator.json",
-        "Challenge.lean",
-        "PaperChannels.lean",
-        SOURCE,
-    ] {
-        fs::copy(file, work.join(file))?;
-    }
+    let root = env::current_dir()?;
+    let check_axioms = env::current_exe()?.with_file_name("check_axioms");
+    let check_kernels = env::current_exe()?.with_file_name("check_kernels");
+
+    // Stage the initial original sandbox first so we validate comparator.json before fanning out.
+    let (original_sandbox, original_tmp) = stage_sandbox(&root, work, "original")?;
     // The axiom checker also reads both repository configs relative to the root.
-    run(
-        Command::new(env::current_exe()?.with_file_name("check_axioms"))
-            .arg("--check-config")
-            .arg(work.join("comparator.json")),
-    )?;
+    run(Command::new(&check_axioms)
+        .arg("--check-config")
+        .arg(original_sandbox.join("comparator.json")))?;
 
-    let target = work.join(SOURCE);
-    let source = fs::read_to_string(&target)?;
-    let start = Instant::now();
-    progress(start, 0, "original statement");
-    replay(work)?;
+    let source = fs::read_to_string(original_sandbox.join(SOURCE))?;
 
+    // Order longest task first (extra axiom + restore-and-recheck runs two phases in one sandbox)
+    // to minimize makespan across parallel workers while preserving every phase identically.
+    let mut tasks = Vec::with_capacity(WEAKENINGS.len() + 3);
+    tasks.push(Task::ExtraAxiomThenRestore);
+    tasks.push(Task::Original);
     for (i, (name, anchor, hypothesis)) in WEAKENINGS.into_iter().enumerate() {
-        progress(start, i as u64 + 1, &format!("weaker {name}"));
-        fs::write(&target, weaker(&source, anchor, hypothesis)?)?;
-        run(Command::new("lake").current_dir(work).arg("check"))?;
-        reject(
-            work,
-            "comparator",
-            &format!("theorem statement do not match: 'VerifyZimtohrli.{name}'"),
-        )?;
+        tasks.push(Task::Weaker {
+            slug: format!("weaker-{i}"),
+            name,
+            anchor,
+            hypothesis,
+        });
     }
+    tasks.push(Task::ChangedSelector);
 
-    progress(start, WEAKENINGS.len() as u64 + 1, "changed selector");
-    fs::write(&target, changed_selector(&source)?)?;
-    run(Command::new("lake").current_dir(work).arg("check"))?;
-    reject(
-        work,
-        "comparator",
-        "Const does not match between challenge and target 'VerifyZimtohrli.choose'",
-    )?;
+    let available = thread::available_parallelism()
+        .map(NonZeroUsize::get)
+        .unwrap_or(1);
+    let override_jobs = env::var("CHECK_STATEMENT_JOBS").ok();
+    let workers = worker_count(tasks.len(), available, override_jobs.as_deref())?;
 
-    progress(start, WEAKENINGS.len() as u64 + 2, "extra axiom");
-    fs::write(&target, extra_axiom(&source)?)?;
-    reject(
-        work,
-        "check",
-        "Axiom 'VerifyZimtohrli.fourth' is not permitted",
-    )?;
-    reject(work, "comparator", "VerifyZimtohrli.fourth")?;
+    let start = Instant::now();
+    let io_lock = Mutex::new(());
+    let done = AtomicU64::new(0);
+    progress(
+        &io_lock,
+        start,
+        0,
+        &format!("starting {workers} clean sandboxes"),
+    );
 
-    progress(start, WEAKENINGS.len() as u64 + 3, "restore and recheck");
-    fs::write(target, source)?;
-    replay(work)?;
-    progress(start, TOTAL_PHASES, "verified");
+    run_tasks(&tasks, workers, |task| match task {
+        Task::Original => {
+            replay(&original_sandbox, &original_tmp, &check_kernels, &io_lock)?;
+            let n = done.fetch_add(1, Ordering::AcqRel) + 1;
+            progress(&io_lock, start, n, "original statement");
+            Ok(())
+        }
+        Task::Weaker {
+            slug,
+            name,
+            anchor,
+            hypothesis,
+        } => {
+            let (sandbox, tmp) = stage_sandbox(&root, work, slug)?;
+            fs::write(sandbox.join(SOURCE), weaker(&source, anchor, hypothesis)?)?;
+            run_lake_ok(&sandbox, &tmp, &["check"], "check.log", &io_lock)?;
+            reject(
+                &sandbox,
+                &tmp,
+                "comparator",
+                &format!("theorem statement do not match: 'VerifyZimtohrli.{name}'"),
+                &io_lock,
+            )?;
+            let n = done.fetch_add(1, Ordering::AcqRel) + 1;
+            progress(&io_lock, start, n, &format!("weaker {name}"));
+            Ok(())
+        }
+        Task::ChangedSelector => {
+            let (sandbox, tmp) = stage_sandbox(&root, work, "changed-selector")?;
+            fs::write(sandbox.join(SOURCE), changed_selector(&source)?)?;
+            run_lake_ok(&sandbox, &tmp, &["check"], "check.log", &io_lock)?;
+            reject(
+                &sandbox,
+                &tmp,
+                "comparator",
+                "Const does not match between challenge and target 'VerifyZimtohrli.choose'",
+                &io_lock,
+            )?;
+            let n = done.fetch_add(1, Ordering::AcqRel) + 1;
+            progress(&io_lock, start, n, "changed selector");
+            Ok(())
+        }
+        Task::ExtraAxiomThenRestore => {
+            let (sandbox, tmp) = stage_sandbox(&root, work, "extra-axiom-restore")?;
+            let target = sandbox.join(SOURCE);
+            fs::write(&target, extra_axiom(&source)?)?;
+            reject(
+                &sandbox,
+                &tmp,
+                "check",
+                "Axiom 'VerifyZimtohrli.fourth' is not permitted",
+                &io_lock,
+            )?;
+            reject(
+                &sandbox,
+                &tmp,
+                "comparator",
+                "VerifyZimtohrli.fourth",
+                &io_lock,
+            )?;
+            let n = done.fetch_add(1, Ordering::AcqRel) + 1;
+            progress(&io_lock, start, n, "extra axiom");
+
+            fs::write(&target, &source)?;
+            replay(&sandbox, &tmp, &check_kernels, &io_lock)?;
+            let n = done.fetch_add(1, Ordering::AcqRel) + 1;
+            progress(&io_lock, start, n, "restore and recheck");
+            Ok(())
+        }
+    })?;
+
+    let finished = done.load(Ordering::Acquire);
+    if finished != TOTAL_PHASES {
+        return Err(format!("expected {TOTAL_PHASES} completed Lean phases, got {finished}").into());
+    }
+    progress(&io_lock, start, TOTAL_PHASES, "verified");
     println!(
         "Rejected five weaker claims, changed selector and fourth axiom, then rechecked the original."
     );
@@ -316,4 +512,36 @@ fn rejection_needs_exit_one_and_the_expected_evidence() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn parallel_scheduler_caps_workers_and_propagates_first_failure() {
+    assert_eq!(worker_count(8, 16, None).unwrap(), 4);
+    assert_eq!(worker_count(8, 2, None).unwrap(), 2);
+    assert_eq!(worker_count(2, 8, None).unwrap(), 2);
+    assert_eq!(worker_count(8, 2, Some("6")).unwrap(), 6);
+    assert!(worker_count(8, 4, Some("0")).is_err());
+    assert!(worker_count(8, 4, Some("bad")).is_err());
+
+    let items = [1u32, 2, 3, 4, 5, 6];
+    let seen = Mutex::new(Vec::new());
+    run_tasks(&items, 3, |&x| {
+        seen.lock().unwrap().push(x);
+        Ok(())
+    })
+    .unwrap();
+    let mut got = seen.into_inner().unwrap();
+    got.sort_unstable();
+    assert_eq!(got, items);
+
+    let err = run_tasks(&items, 2, |&x| {
+        if x == 2 {
+            Err(Failure(42, "planted failure".into()))
+        } else {
+            Ok(())
+        }
+    })
+    .unwrap_err();
+    assert_eq!(err.0, 42);
+    assert_eq!(err.1, "planted failure");
 }
