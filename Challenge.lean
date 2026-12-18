@@ -666,14 +666,14 @@ theorem dtw_lp_quasinorm_and_exponent_separation (u v r num den : Nat)
     2 ^ (3 * num) < 2 ^ (6 * num) ∧
     2 ^ (6 * num) < 2 ^ (2 * (den + num)) ∧
     2 ^ ((den + num) * num) < 2 ^ ((num + den) * den) := by
-  have pow_mono : ∀ a b k, a ≤ b → a ^ k ≤ b ^ k := by
+  have pow_mono : ∀ (a b k : Nat), a ≤ b → a ^ k ≤ b ^ k := by
     intro a b k hab
     induction k with
     | zero => exact Nat.le_refl 1
     | succ k ih =>
       rw [Nat.pow_succ, Nat.pow_succ]
       exact Nat.le_trans (Nat.mul_le_mul_right a ih) (Nat.mul_le_mul_left (b ^ k) hab)
-  have pow_strict_base : ∀ a b k, 0 < a → a < b → 0 < k → a ^ k < b ^ k := by
+  have pow_strict_base : ∀ (a b k : Nat), 0 < a → a < b → 0 < k → a ^ k < b ^ k := by
     intro a b k ha hab hk
     induction k with
     | zero => omega
@@ -686,7 +686,7 @@ theorem dtw_lp_quasinorm_and_exponent_separation (u v r num den : Nat)
         exact Nat.lt_trans
           (Nat.mul_lt_mul_of_pos_right hlt ha)
           (Nat.mul_lt_mul_of_pos_left hab (Nat.lt_trans (Nat.pow_pos ha) hlt))
-  have pow_exp_lt : ∀ base a b, 2 ≤ base → a < b → base ^ a < base ^ b := by
+  have pow_exp_lt : ∀ (base a b : Nat), 2 ≤ base → a < b → base ^ a < base ^ b := by
     intro base a b hbase hab
     have hsplit : b = a + (b - a) := by omega
     have hgt1 : 1 < base ^ (b - a) := by
@@ -700,7 +700,7 @@ theorem dtw_lp_quasinorm_and_exponent_separation (u v r num den : Nat)
     rw [hsplit, Nat.pow_add]
     have hlt := Nat.mul_lt_mul_of_pos_left hgt1 (Nat.pow_pos (n := a) (by omega : 0 < base))
     simpa only [Nat.mul_one] using hlt
-  have subadd_ordered : ∀ a b, 0 < a → 0 < b → a ≤ b →
+  have subadd_ordered : ∀ (a b : Nat), 0 < a → 0 < b → a ≤ b →
       (a ^ den + b ^ den) ^ num < (a ^ num + b ^ num) ^ den := by
     intro a b ha hb hab
     have hsplit : den = num + (den - num) := by omega
@@ -849,7 +849,7 @@ theorem dtw_diagonal_discount_unique_minimizer
       rw [hstep, hcost]
       simp only [Nat.add_mul, Nat.one_mul]
       omega
-  have diagPathFrom_valid : ∀ start k,
+  have diagPathFrom_valid : ∀ (start k : Nat),
       MonotonePath start start (start + k) (start + k) k 0 0 (diagPathFrom start k) := by
     intro start k
     induction k generalizing start with

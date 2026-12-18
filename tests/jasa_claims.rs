@@ -398,12 +398,16 @@ fn claim7_dtw_diagonal_discount_uniqueness_and_detour_observability() {
     };
     let diag_cost = uniform_path_cost(&expected_diag, GOOGLE_MU_00);
     assert!((trace.prefix[3][3] - diag_cost).abs() < 1e-12);
-    let corner_detour = vec![(0, 0), (1, 1), (1, 2), (2, 3), (3, 3)];
+    let corner_detour = vec![(0, 0), (1, 1), (1, 2), (2, 2), (3, 3)];
     assert!(valid_path(4, 4, &corner_detour));
     let corner_excess = uniform_path_cost(&corner_detour, GOOGLE_MU_00) - diag_cost;
     assert!((corner_excess - (2.0 - GOOGLE_MU_00) * c).abs() < 1e-12);
+    // Under first-edge stopping, (0,0)->(1,1)->(2,2)->(2,3) stops at edge j=3
+    // with only 1 axial move and tight excess (1 - mu)*c < (2 - mu)*c, while
+    // continuing past edge (2,3) to (3,3) violates valid_path.
     let first_edge_detour = vec![(0, 0), (1, 1), (2, 2), (2, 3)];
     assert!(valid_path(4, 4, &first_edge_detour));
+    assert!(!valid_path(4, 4, &[(0, 0), (1, 1), (1, 2), (2, 3), (3, 3)]));
     let first_edge_excess = uniform_path_cost(&first_edge_detour, GOOGLE_MU_00) - diag_cost;
     assert!((first_edge_excess - (1.0 - GOOGLE_MU_00) * c).abs() < 1e-12);
     assert!(first_edge_excess > 0.0 && first_edge_excess < corner_excess);
