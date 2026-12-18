@@ -1,8 +1,8 @@
 //! Pinned torchzimtohrli releases, shared by the controls and the application recount.
 //!
-//! Each entry names a published tag's commit, archive and manifest SHA-256 digests,
-//! and the SHA-256 of its compact sorted `module_sha256` map. See docs/controls.md
-//! and docs/application.md.
+//! Each entry names a published tag's commit, archive, manifest, and adapter
+//! SHA-256 digests, and the SHA-256 of its compact sorted `module_sha256` map.
+//! See docs/controls.md and docs/application.md.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PinnedRelease {
@@ -12,13 +12,13 @@ pub struct PinnedRelease {
     pub wheel_sha256: &'static str,
     pub sdist_sha256: &'static str,
     pub manifest_sha256: &'static str,
+    pub adapter_sha256: &'static str,
     pub require_py_typed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RecountRelease {
     pub release: PinnedRelease,
-    pub adapter_sha256: &'static str,
     pub require_levels: bool,
 }
 
@@ -29,8 +29,9 @@ pub const PINNED_RELEASES: [PinnedRelease; 3] = [
         commit: "330367e8c072aeb00b1a2e993ad3c383202dcaff",
         modules_sha256: "058f1813edfe5716ac368c0f132490ffdb80a4b28bf8f4a94b7c3e516019b2b8",
         wheel_sha256: "efde5e8f745114c87e0b1cac0feef7811a4aae9c9913e1d225b62e9276262527",
-        sdist_sha256: "d8f90943444d8c061da764fe1d013c60c63d29b033115e2de4f757676f1ccfa",
+        sdist_sha256: "d8f90943444d48c061da764fe1d013c60c63d29b033115e2de4f757676f1ccfa",
         manifest_sha256: "257e786dc6bf439bcea41534decf98dbcd06aae3b7717d3a327c87f5a7292f83",
+        adapter_sha256: "022a9e019c76167296f16af82e9f910f5cbcb0dedffb5003023ad3957e75bb61",
         require_py_typed: false,
     },
     // Tag v0.9.1.
@@ -41,6 +42,7 @@ pub const PINNED_RELEASES: [PinnedRelease; 3] = [
         wheel_sha256: "64df59061702a06a3a64958f1ac89577e0aaa817cf04b812ae7aa88e0ee68993",
         sdist_sha256: "e1f9ed3e6170def2c0a8b42887d83e62ffd81a278baadb8e2447ffd16ede463b",
         manifest_sha256: "00eed03202357ec4d98059e6dba2061a3575412b0181866cd305ae30666df748",
+        adapter_sha256: "464eb3e4d430721912ab9f2c3b06dbaa98a6f6a1bf9e9a0c58ab9af9c2eac721",
         require_py_typed: true,
     },
     // Tag v0.9.2.
@@ -51,6 +53,7 @@ pub const PINNED_RELEASES: [PinnedRelease; 3] = [
         wheel_sha256: "001829b4b979b8059f30a4bb66e75b916024b0be64ad6b8dc3f045471c431f07",
         sdist_sha256: "64451ddbd1a8fc75f03ebe3d0486f7ac82d0696e3668376e275df7bbdf48e0b0",
         manifest_sha256: "69bc5e3a10cb6a3623cadc3cfaebc41c648695b0e7039b3063c7b7f9de712dcc",
+        adapter_sha256: "d7bd22caa7b950415017b898be1a80a1b851db266bd90a6ba0a86c84baae9077",
         require_py_typed: true,
     },
 ];
@@ -60,7 +63,7 @@ pub const PINNED_RELEASES: [PinnedRelease; 3] = [
 /// We pin them here, apart from this crate's own version, so a verifier release
 /// does not move the labels that audio-factors' pinned worker emits. Changing
 /// this list is a reviewed re-pin. Each entry's `release` must equal one entry
-/// of [`PINNED_RELEASES`], field for field.
+/// of [`PINNED_RELEASES`], field for field (including `adapter_sha256`).
 ///
 /// The 0.9.1 adapter emits no level outputs (`require_levels: false`). The
 /// 0.9.2 adapter (turian/torchzimtohrli#330) emits all four raw excursion
@@ -74,9 +77,9 @@ pub const RECOUNT_RELEASES: [RecountRelease; 2] = [
             wheel_sha256: "64df59061702a06a3a64958f1ac89577e0aaa817cf04b812ae7aa88e0ee68993",
             sdist_sha256: "e1f9ed3e6170def2c0a8b42887d83e62ffd81a278baadb8e2447ffd16ede463b",
             manifest_sha256: "00eed03202357ec4d98059e6dba2061a3575412b0181866cd305ae30666df748",
+            adapter_sha256: "464eb3e4d430721912ab9f2c3b06dbaa98a6f6a1bf9e9a0c58ab9af9c2eac721",
             require_py_typed: true,
         },
-        adapter_sha256: "464eb3e4d430721912ab9f2c3b06dbaa98a6f6a1bf9e9a0c58ab9af9c2eac721",
         require_levels: false,
     },
     RecountRelease {
@@ -87,9 +90,9 @@ pub const RECOUNT_RELEASES: [RecountRelease; 2] = [
             wheel_sha256: "001829b4b979b8059f30a4bb66e75b916024b0be64ad6b8dc3f045471c431f07",
             sdist_sha256: "64451ddbd1a8fc75f03ebe3d0486f7ac82d0696e3668376e275df7bbdf48e0b0",
             manifest_sha256: "69bc5e3a10cb6a3623cadc3cfaebc41c648695b0e7039b3063c7b7f9de712dcc",
+            adapter_sha256: "d7bd22caa7b950415017b898be1a80a1b851db266bd90a6ba0a86c84baae9077",
             require_py_typed: true,
         },
-        adapter_sha256: "d7bd22caa7b950415017b898be1a80a1b851db266bd90a6ba0a86c84baae9077",
         require_levels: true,
     },
 ];
@@ -108,6 +111,7 @@ pub fn pinned_release(
         || !hex_lower(release.wheel_sha256, 64)
         || !hex_lower(release.sdist_sha256, 64)
         || !hex_lower(release.manifest_sha256, 64)
+        || !hex_lower(release.adapter_sha256, 64)
     {
         return Err("recount release is not a pinned release");
     }
@@ -121,6 +125,13 @@ pub fn pinned_release(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn all_pinned_releases_have_valid_lowercase_hex_digests() {
+        for entry in PINNED_RELEASES {
+            assert_eq!(pinned_release(entry, &PINNED_RELEASES), Ok(entry));
+        }
+    }
 
     #[test]
     fn recount_releases_match_pinned_v0_9_1_and_v0_9_2_entries() {
@@ -141,13 +152,14 @@ mod tests {
 
     #[test]
     fn a_changed_controls_pin_without_the_recount_constant_is_refused() {
-        let edits: [fn(&mut PinnedRelease); 7] = [
+        let edits: [fn(&mut PinnedRelease); 8] = [
             |r| r.version = "0.9.3",
             |r| r.commit = "330367e8c072aeb00b1a2e993ad3c383202dcaff",
             |r| r.modules_sha256 = "058f1813edfe5716ac368c0f132490ffdb80a4b28bf8f4a94b7c3e516019b2b8",
             |r| r.wheel_sha256 = "efde5e8f745114c87e0b1cac0feef7811a4aae9c9913e1d225b62e9276262527",
-            |r| r.sdist_sha256 = "d8f90943444d8c061da764fe1d013c60c63d29b033115e2de4f757676f1ccfa",
+            |r| r.sdist_sha256 = "d8f90943444d48c061da764fe1d013c60c63d29b033115e2de4f757676f1ccfa",
             |r| r.manifest_sha256 = "257e786dc6bf439bcea41534decf98dbcd06aae3b7717d3a327c87f5a7292f83",
+            |r| r.adapter_sha256 = "022a9e019c76167296f16af82e9f910f5cbcb0dedffb5003023ad3957e75bb61",
             |r| r.require_py_typed = false,
         ];
         for (recount_idx, pinned_idx) in [(0, 1), (1, 2)] {
@@ -164,13 +176,26 @@ mod tests {
 
     #[test]
     fn malformed_digests_are_refused_even_if_present_in_a_custom_table() {
-        let bad = PinnedRelease {
-            wheel_sha256: "001829B4b979b8059f30a4bb66e75b916024b0be64ad6b8dc3f045471c431f07",
-            ..PINNED_RELEASES[2]
-        };
-        assert_eq!(
-            pinned_release(bad, &[bad]),
-            Err("recount release is not a pinned release")
-        );
+        let bad_cases = [
+            PinnedRelease {
+                wheel_sha256: "001829B4b979b8059f30a4bb66e75b916024b0be64ad6b8dc3f045471c431f07",
+                ..PINNED_RELEASES[2]
+            },
+            PinnedRelease {
+                // 63-character truncated sdist digest must be rejected.
+                sdist_sha256: "d8f90943444d8c061da764fe1d013c60c63d29b033115e2de4f757676f1ccfa",
+                ..PINNED_RELEASES[0]
+            },
+            PinnedRelease {
+                adapter_sha256: "D7bd22caa7b950415017b898be1a80a1b851db266bd90a6ba0a86c84baae9077",
+                ..PINNED_RELEASES[2]
+            },
+        ];
+        for bad in bad_cases {
+            assert_eq!(
+                pinned_release(bad, &[bad]),
+                Err("recount release is not a pinned release")
+            );
+        }
     }
 }

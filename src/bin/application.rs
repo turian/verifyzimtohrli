@@ -28,9 +28,6 @@ fn candidate(source: &str, entry: RecountRelease) -> Check<(String, bool)> {
     let hex_lower = |s: &str, len: usize| {
         s.len() == len && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     };
-    if !hex_lower(entry.adapter_sha256, 64) {
-        return Err(bad);
-    }
     let source = parse_unique_str(source).map_err(|_| bad)?;
     let revision = source.pointer("/google/revision").and_then(Value::as_str).ok_or(bad)?;
     if !hex_lower(revision, 40) {
@@ -424,6 +421,16 @@ mod tests {
                 manifest_sha256: "00eed03202357ec4d98059e6dba2061a3575412b0181866cd305ae30666df748",
                 ..base.release
             },
+            // Well-formed 0.9.1 adapter digest substituted into the 0.9.2 release
+            // must be rejected via pinned-release binding, not merely syntax checking.
+            PinnedRelease {
+                adapter_sha256: RECOUNT_RELEASES[0].release.adapter_sha256,
+                ..base.release
+            },
+            PinnedRelease {
+                adapter_sha256: "D7bd22caa7b950415017b898be1a80a1b851db266bd90a6ba0a86c84baae9077",
+                ..base.release
+            },
         ];
         for release in bad_releases {
             assert_eq!(
@@ -431,11 +438,6 @@ mod tests {
                 Err("recount release is not a pinned release")
             );
         }
-        let bad_adapter = RecountRelease {
-            adapter_sha256: "D7bd22caa7b950415017b898be1a80a1b851db266bd90a6ba0a86c84baae9077",
-            ..base
-        };
-        assert_eq!(candidate(SOURCE, bad_adapter), Err("pinned candidate label"));
     }
 
     #[test]
