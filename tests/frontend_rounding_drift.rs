@@ -163,7 +163,9 @@ const SHORT4_T0_LIN_8LANE_BITS: u32 = 0x3db5_a4a1;
 const SHORT4_T0_DRIVE_SSE2_BITS: u32 = 0x3db6_45f4;
 const SHORT4_T0_DRIVE_8LANE_BITS: u32 = 0x3db6_45f3;
 
-// Mechanism 2 pinned words on `short_4` band 1 at sample t = 2 (first nonzero energy step).
+// Mechanism 2 pinned words on `short_4` band 1 at sample t = 2 (first
+// differing energy step; t = 1 already has nonzero energy 0x3369f48c where
+// both fused and unfused produce cur = 0x3369e019).
 const SHORT4_T2_BAND1_UNFUSED_SSE2_BITS: u32 = 0x3568_f114;
 const SHORT4_T2_BAND1_FMA_BITS: u32 = 0x3568_f10f;
 
@@ -192,14 +194,22 @@ const BAND123_ANGLE_BITS: u32 = 0x400f_4b58;
 const BAND123_COS_F64_BITS: u32 = 0xbf1e_9b3d;
 const BAND123_COS_GLIBC_BITS: u32 = 0xbf1e_9b3e;
 
-// Recorded same-path distance witnesses from torchzimtohrli#317 (all 0 ULP when
-// all three frontend differences above are matched).
+// Recorded same-path distance witnesses from torchzimtohrli#317 (all 0 ULP on
+// cpu/torch when all three frontend differences above are matched).
 const RECORDED_SAME_PATH_WITNESSES: [(&str, u32, u32, u32); 4] = [
     ("short_4", 0x0000_0000, 0x3380_0000, 1),
     ("short_8", 0x3ac7_8800, 0x3ac7_8a00, 1),
     ("short_31", 0x3787_0000, 0x3788_0000, 2),
     ("short_34", 0x38a1_0000, 0x38a1_2000, 1),
 ];
+
+const QUANTUM_2_MINUS_24: f32 = f32::from_bits(0x3380_0000); // 2^-24
+const MAX_CPU_CUDA_TORCH_STEPS: u32 = 4;
+
+fn reduce4_sse2(lanes: [f32; 4]) -> f32 {
+    // Highway 7fff3c66 generic_ops-inl.h Reverse4 + Reverse2 horizontal sum.
+    (lanes[0] + lanes[3]) + (lanes[1] + lanes[2])
+}
 
 fn dot32_sse2_4lane(window: &[f32; 32], taps: &[f32; 32]) -> f32 {
     let mut lanes = [0.0_f32; 4];
@@ -209,8 +219,7 @@ fn dot32_sse2_4lane(window: &[f32; 32], taps: &[f32; 32]) -> f32 {
             lanes[lane] = window[idx] * taps[idx] + lanes[lane];
         }
     }
-    // Highway 7fff3c66 generic_ops-inl.h Reverse4 + Reverse2 horizontal sum.
-    (lanes[0] + lanes[3]) + (lanes[1] + lanes[2])
+    reduce4_sse2(lanes)
 }
 
 fn dot32_torch_8lane(window: &[f32; 32], taps: &[f32; 32]) -> f32 {
@@ -300,8 +309,35 @@ fn verify_trig_digests(
     Ok(())
 }
 
+fn verify_same_path_witness(
+    label: &str,
+    torch_bits: u32,
+    cpp_bits: u32,
+    expected_steps: u32,
+) -> Result<(), String> {
+    let torch_dist = f32::from_bits(torch_bits);
+    let cpp_dist = f32::from_bits(cpp_bits);
+    let diff = (torch_dist - cpp_dist).abs();
+    let max_bound = (MAX_CPU_CUDA_TORCH_STEPS as f32) * QUANTUM_2_MINUS_24;
+    if !(diff <= max_bound) {
+        return Err(format!(
+            "{label} exceeds {MAX_CPU_CUDA_TORCH_STEPS} * 2^-24 bound: diff={diff:e} > bound={max_bound:e}"
+        ));
+    }
+    let steps = diff / QUANTUM_2_MINUS_24;
+    if steps.fract() != 0.0_f32 || steps != expected_steps as f32 {
+        return Err(format!(
+            "{label} quantization mismatch: diff={diff:e} is {steps} steps of 2^-24, expected exact integer {expected_steps}"
+        ));
+    }
+    Ok(())
+}
+
 #[test]
 fn dot32_eight_lane_vs_sse2_four_lane_reproduces_short4_drive_drift_and_rejects_wrong_order() {
+    // The `short_4` t = 0 witness separates torchzimtohrli's 8-lane tree from
+    // the 4-lane SSE2 family (not horizontal reduction orderings within the
+    // 4-lane family, which all agree on this sample).
     let window = SHORT4_REF_WINDOW0_BITS.map(f32::from_bits);
     let reso_sse2 = dot32_sse2_4lane(&window, &RESO_KERNEL);
     let reso_8lane = dot32_torch_8lane(&window, &RESO_KERNEL);
@@ -328,20 +364,39 @@ fn dot32_eight_lane_vs_sse2_four_lane_reproduces_short4_drive_drift_and_rejects_
     // exact SSE2 drive parity on short_4 sample t = 0.
     assert_ne!(drive_8lane.to_bits(), SHORT4_T0_DRIVE_SSE2_BITS);
 
-    // Planted-mistake negative control 2: swapping the 4-lane SSE2
-    // Reverse4+Reverse2 reduction `(l0 + l3) + (l1 + l2)` to adjacent pairs
-    // `(l0 + l1) + (l2 + l3)` changes the horizontal sum by 2^-24 on
-    // `[1.0, -1.0, 2^-24, 2^-24]`.
-    let [l0, l1, l2, l3] = [1.0_f32, -1.0_f32, f32::from_bits(0x3380_0000), f32::from_bits(0x3380_0000)];
-    let sse2_horizontal = (l0 + l3) + (l1 + l2);
-    let adjacent_horizontal = (l0 + l1) + (l2 + l3);
-    assert_eq!(sse2_horizontal.to_bits(), 0x3380_0000);
+    // Planted-mistake negative control 2: exercise `reduce4_sse2` and
+    // `dot32_sse2_4lane` directly on a synthetic 4-lane accumulator
+    // `[1.0, -1.0, 2^-24, 2^-24]`. Swapping the helper's Reverse4+Reverse2
+    // order `(l0 + l3) + (l1 + l2)` to adjacent pairs `(l0 + l1) + (l2 + l3)`
+    // changes the result from `2^-24` (`0x33800000`) to `2^-23` (`0x34000000`)
+    // and breaks this check.
+    let syn_lanes = [
+        1.0_f32,
+        -1.0_f32,
+        QUANTUM_2_MINUS_24,
+        QUANTUM_2_MINUS_24,
+    ];
+    let mut syn_window = [0.0_f32; 32];
+    let mut syn_taps = [0.0_f32; 32];
+    syn_window[..4].copy_from_slice(&syn_lanes);
+    syn_taps[..4].fill(1.0_f32);
+
+    let sse2_from_helper = reduce4_sse2(syn_lanes);
+    let sse2_from_dot32 = dot32_sse2_4lane(&syn_window, &syn_taps);
+    let adjacent_horizontal = (syn_lanes[0] + syn_lanes[1]) + (syn_lanes[2] + syn_lanes[3]);
+    assert_eq!(sse2_from_helper.to_bits(), 0x3380_0000);
+    assert_eq!(sse2_from_dot32.to_bits(), 0x3380_0000);
     assert_eq!(adjacent_horizontal.to_bits(), 0x3400_0000);
-    assert_ne!(sse2_horizontal.to_bits(), adjacent_horizontal.to_bits());
+    assert_ne!(sse2_from_dot32.to_bits(), adjacent_horizontal.to_bits());
 }
 
 #[test]
-fn rotator_muladd_fma_vs_sse2_unfused_diverges_at_first_nonzero_energy_step() {
+fn rotator_muladd_fma_vs_sse2_unfused_diverges_at_first_differing_energy_step() {
+    // At t = 1 energy is already nonzero (0x3369f48c) with identical fused and
+    // unfused cur (0x3369e019); t = 2 is the first step where combined FMA
+    // contraction diverges from unfused SSE2 (5 ULP in band 1). This compact
+    // witness checks combined contraction across the six addcmul sites rather
+    // than separating first- and third-stage updates individually.
     let drive = SHORT4_SSE2_DRIVE_0_3_BITS.map(f32::from_bits);
     let weights = WEIGHT_0_3_BITS.map(f32::from_bits);
     let decay = f32::from_bits(BAND1_DECAY_BITS);
@@ -428,23 +483,40 @@ fn filterbank_trig_table_isolates_exact_three_glibc_2_36_one_ulp_deviations() {
 
 #[test]
 fn recorded_same_path_witnesses_quantize_in_steps_of_two_to_the_minus_24() {
-    let quantum = f32::from_bits(0x3380_0000); // 2^-24
-    let max_cpu_cuda_torch_bound = 4.0_f32 * quantum; // 4 ULP of NSIM near 1.0
-
     for (label, torch_bits, cpp_bits, expected_steps) in RECORDED_SAME_PATH_WITNESSES {
-        let torch_dist = f32::from_bits(torch_bits);
-        let cpp_dist = f32::from_bits(cpp_bits);
-        let diff = (torch_dist - cpp_dist).abs();
         assert_eq!(
-            diff,
-            (expected_steps as f32) * quantum,
-            "{label} residual must be an exact multiple of 2^-24"
+            verify_same_path_witness(label, torch_bits, cpp_bits, expected_steps),
+            Ok(()),
+            "{label} failed same-path witness validation"
         );
-        assert!(diff <= max_cpu_cuda_torch_bound);
     }
 
-    // Planted-mistake negative control: a 5 * 2^-24 residual exceeds the
-    // observed 4-ULP CPU/CUDA-torch same-path bound.
-    let planted_exceedance = 5.0_f32 * quantum;
-    assert!(planted_exceedance > max_cpu_cuda_torch_bound);
+    // Planted-mistake negative control 1 (bound check): short_8 with cpp shifted
+    // to 5 steps of 2^-24 (0x3ac7_9200 - 0x3ac7_8800 = 0x0a00 = 5 * 2^-24) must
+    // be rejected by the <= 4 * 2^-24 bound check even when expected_steps = 5.
+    let bound_err = verify_same_path_witness("short_8_5steps", 0x3ac7_8800, 0x3ac7_9200, 5)
+        .expect_err("5-step witness must fail the 4 * 2^-24 bound check");
+    assert!(
+        bound_err.contains("exceeds 4 * 2^-24 bound"),
+        "unexpected bound error: {bound_err}"
+    );
+
+    // Planted-mistake negative control 2 (quantization check): short_8 with cpp
+    // shifted by 1 ULP at 2^-10 (0x3ac7_8a01, diff = 2^-24 + 2^-33) stays inside
+    // the 4 * 2^-24 bound yet must fail exact 2^-24 quantization.
+    let quant_err = verify_same_path_witness("short_8_nonquantum", 0x3ac7_8800, 0x3ac7_8a01, 1)
+        .expect_err("non-quantum 2^-24 + 2^-33 witness must fail quantization check");
+    assert!(
+        quant_err.contains("quantization mismatch"),
+        "unexpected quantization error: {quant_err}"
+    );
+
+    // Planted-mistake negative control 3 (step-count check): short_8 with the
+    // wrong integer step count must also be rejected.
+    let step_err = verify_same_path_witness("short_8_wrong_steps", 0x3ac7_8800, 0x3ac7_8a00, 2)
+        .expect_err("mismatched integer step count must fail quantization check");
+    assert!(
+        step_err.contains("quantization mismatch"),
+        "unexpected step-count error: {step_err}"
+    );
 }

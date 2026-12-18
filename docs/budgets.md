@@ -176,30 +176,45 @@ establish three calibration boundaries that we encode directly in
   reference parity, so we record `T == R` and `R != O` explicitly as a
   permanent characterization check rather than treating it as an
   implementation-only error.
-- **Frontend SIMD, FMA, and glibc trig rounding floor (`1` to `4` steps of
-  `2^-24` on ~19–20% of channels).** In the same-path NSIM drift investigation
-  ([torchzimtohrli#317](https://github.com/turian/torchzimtohrli/issues/317)),
-  supplying pinned Google C++ `bca3c9cd` SSE2 scaled spectrograms directly to
-  `torchzimtohrli`'s `_nsim.py` produced `0 / 198` distance differences across
-  the 150-case discovery smoke suite, confirming zero distance drift inside
-  NSIM. All `37 / 198` (`18.7%`) baseline non-bit-exact channels originate in
-  three frontend arithmetic differences encoded with planted-mistake controls
-  in [the frontend rounding characterization checks](../tests/frontend_rounding_drift.rs):
-  1. **8-lane vs static `SSE2` 4-lane `Dot32` reduction** (`_resonator._dot32`
-     and `_cuda_fused._FIR` vs Highway `HWY_SSE2` `Reverse4`+`Reverse2`
-     `(l0 + l3) + (l1 + l2)`): accounts for `12 / 37` distance differences
-     (`37 -> 25`; `drive` mismatches drop `138 -> 0`).
-  2. **Rotator accumulator/energy FMA contraction** (`torch.addcmul` /
-     `__fmaf_rn` vs static `SSE2` `-ffp-contract=off` unfused `MulAdd`):
-     accounts for another `12 / 37` distance differences (`25 -> 13`), while
-     unfusing the six per-sample updates in eager `_filterbank._process`
-     slows CPU scoring by `26%–32%` (`1.82 s -> 2.30–2.41 s` on `4 × 1 × 48,000`).
-  3. **Glibc 2.36 `cosf`/`sinf` `1 ULP` deviations on three of 128 filterbank
-     bands** (`band 46 -sinf`, `band 80 -sinf`, `band 123 cosf`), where
-     `torchzimtohrli`'s binary64-rounded `cos`/`sin` is strictly closer to the
-     exact mathematical value: matching all three frontend differences eliminates
-     the remaining `13 / 37` distance differences (`0 / 198` across `drive`,
-     `energy`, and `distance`). Because eliminating the remaining differences
-     would either degrade CPU eager throughput by ~30% or hardcode glibc 2.36
-     `1 ULP` trig errors, we keep `torchzimtohrli`'s frontend unchanged and
-     record this `1` to `4` ULP (`5.96e-8` to `2.38e-7`) floor here.
+
+### Frontend SIMD, FMA, and glibc trig rounding floor
+
+In the same-path NSIM drift investigation
+([torchzimtohrli#317](https://github.com/turian/torchzimtohrli/issues/317)),
+the 2,000-case `cpu/torch` and `cuda/torch` discovery sweeps exhibited `1` to
+`4` steps of `2^-24` (`5.96e-8` to `2.38e-7`) on `~19–20%` of channel
+evaluations against pinned static `SSE2` C++, while `cuda/cuda_fused` reached
+up to `3.58e-7` (`6` steps of `2^-24`; per-stage attribution on
+`cuda/cuda_fused` remains `UNMEASURED`). In our stage-by-stage `cpu/torch`
+ablation across the 150-case discovery smoke suite, supplying pinned Google
+C++ `bca3c9cd` `SSE2` scaled spectrograms directly to `torchzimtohrli`'s
+`_nsim.py` produced `0 / 198` distance differences, confirming zero distance
+drift inside NSIM. All `37 / 198` (`18.7%`) `cpu/torch` non-bit-exact channels
+originate in three frontend arithmetic differences encoded with
+planted-mistake controls in
+[the frontend rounding characterization checks](../tests/frontend_rounding_drift.rs):
+
+1. **8-lane vs static `SSE2` 4-lane `Dot32` reduction** (`_resonator._dot32`
+   and `_cuda_fused._FIR` vs Highway `HWY_SSE2` `Reverse4`+`Reverse2`
+   `(l0 + l3) + (l1 + l2)`): accounts for `12 / 37` distance differences
+   (`37 -> 25`; `drive` mismatches drop `138 -> 0`). We keep the fixed 8-lane
+   reduction tree for vectorization alignment across `_resonator._dot32`,
+   `_cuda_fused._FIR`, and AVX/AVX2-width SIMD rather than hardcoding static
+   128-bit `SSE2`.
+2. **Rotator accumulator/energy FMA contraction** (`torch.addcmul` /
+   `__fmaf_rn` vs static `SSE2` `-ffp-contract=off` unfused `MulAdd`):
+   accounts for another `12 / 37` distance differences (`25 -> 13`), while
+   unfusing the six per-sample updates in eager `_filterbank._process`
+   slows CPU scoring by `26%–32%` (`1.82 s -> 2.30–2.41 s` on `4 × 1 × 48,000`).
+3. **glibc 2.36 `cosf`/`sinf` `1 ULP` deviations on three of 128 filterbank
+   bands** (`band 46 -sinf`, `band 80 -sinf`, `band 123 cosf`), where
+   `torchzimtohrli`'s binary64-rounded `cos`/`sin` is strictly closer to the
+   exact mathematical value: matching all three frontend differences eliminates
+   the remaining `13 / 37` `cpu/torch` distance differences (`0 / 198` across
+   `drive`, `energy`, and `distance`).
+
+Because eliminating these frontend differences would either abandon AVX/CUDA
+8-lane vectorization alignment, degrade CPU eager throughput by `~30%`, or
+hardcode glibc 2.36 `1 ULP` trig errors, we keep `torchzimtohrli`'s frontend
+unchanged and record this `1` to `4` ULP (`5.96e-8` to `2.38e-7`)
+`cpu/torch` and `cuda/torch` floor here.
