@@ -547,13 +547,23 @@ fn check() -> Result<&'static str> {
     let [checker, archive, archive_pin, inventory, inventory_pin] = args.as_slice() else {
         return Err(UNREADABLE);
     };
+    const WHEEL_CURRENT: &str = concat!(
+        "torchzimtohrli-",
+        env!("CARGO_PKG_VERSION"),
+        "-py3-none-any.whl"
+    );
+    const SDIST_CURRENT: &str = concat!("torchzimtohrli-", env!("CARGO_PKG_VERSION"), ".tar.gz");
+    const PREFIX_CURRENT: &str = concat!("torchzimtohrli-", env!("CARGO_PKG_VERSION"), "/");
     let archive = Path::new(archive);
     let (destination, prefix) = match archive.file_name().and_then(OsStr::to_str) {
         Some(
-            "torchzimtohrli-0.9.0-py3-none-any.whl" | "torchzimtohrli-0.9.1-py3-none-any.whl",
+            "torchzimtohrli-0.9.0-py3-none-any.whl"
+            | "torchzimtohrli-0.9.1-py3-none-any.whl"
+            | WHEEL_CURRENT,
         ) => ("wheel", ""),
         Some("torchzimtohrli-0.9.0.tar.gz") => ("sdist", "torchzimtohrli-0.9.0/"),
         Some("torchzimtohrli-0.9.1.tar.gz") => ("sdist", "torchzimtohrli-0.9.1/"),
+        Some(SDIST_CURRENT) => ("sdist", PREFIX_CURRENT),
         _ => return Err("unexpected distribution name"),
     };
     let raw = pinned(archive, archive_pin)?;

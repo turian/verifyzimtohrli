@@ -807,124 +807,140 @@ fn control_version(dir: &Path, version: &str, metrics_req: &str) -> Value {
 }
 
 #[test]
-fn accept_0_9_1_optional_metrics_and_reject_legacy_or_mixed_versions() {
+fn accept_0_9_1_and_0_9_2_optional_metrics_and_reject_legacy_or_mixed_versions() {
     let dir = Scratch::new();
     let root = &dir.0;
-    let sdist_091 = "torchzimtohrli-0.9.1.tar.gz";
-    let wheel_091 = "torchzimtohrli-0.9.1-py3-none-any.whl";
-    let source = root.join("private-marker-091");
+    let source = root.join("private-marker-09x");
     write_source_dir(&source, Some(b""));
 
-    for req in [
-        r#"torchmetrics>=1.9; extra == "metrics""#,
-        "torchmetrics>=1.9; extra == 'metrics'",
-        r#"torchmetrics>=1.9 ; extra == "metrics""#,
-        "torchmetrics>=1.9 ; extra == 'metrics'",
-    ] {
-        let manifest = control_version(root, "0.9.1", req);
-        let pin = save(root, &manifest);
-        probe_versioned(root, &pin, None, sdist_091, wheel_091, None);
-        probe_versioned(root, &pin, Some(&source), sdist_091, wheel_091, None);
-    }
+    for (version, prior_version) in [("0.9.1", "0.9.0"), ("0.9.2", "0.9.1")] {
+        let sdist = format!("torchzimtohrli-{version}.tar.gz");
+        let wheel = format!("torchzimtohrli-{version}-py3-none-any.whl");
 
-    let original = control_version(root, "0.9.1", r#"torchmetrics>=1.9; extra == "metrics""#);
-    let pin = save(root, &original);
-    let expected = probe_versioned(root, &pin, Some(&source), sdist_091, wheel_091, None);
+        for req in [
+            r#"torchmetrics>=1.9; extra == "metrics""#,
+            "torchmetrics>=1.9; extra == 'metrics'",
+            r#"torchmetrics>=1.9 ; extra == "metrics""#,
+            "torchmetrics>=1.9 ; extra == 'metrics'",
+        ] {
+            let manifest = control_version(root, version, req);
+            let pin = save(root, &manifest);
+            probe_versioned(root, &pin, None, &sdist, &wheel, None);
+            probe_versioned(root, &pin, Some(&source), &sdist, &wheel, None);
+        }
 
-    // 0.9.1 must reject the legacy profile (omitting provides_extra and py.typed).
-    let mut legacy_091 = original.clone();
-    for (index, marker) in [
-        (0, "src/torchzimtohrli/py.typed"),
-        (1, "torchzimtohrli/py.typed"),
-    ] {
-        let row = &mut legacy_091["artifacts"][index];
-        row["metadata"]
-            .as_object_mut()
-            .unwrap()
-            .remove("provides_extra")
-            .unwrap();
-        row["metadata"]["requires_dist"][1] = json!("torchmetrics>=1.9");
-        row["files"]
+        let original = control_version(root, version, r#"torchmetrics>=1.9; extra == "metrics""#);
+        let pin = save(root, &original);
+        let expected = probe_versioned(root, &pin, Some(&source), &sdist, &wheel, None);
+
+        // Optional-metrics releases must reject the legacy profile (omitting provides_extra and py.typed).
+        let mut legacy = original.clone();
+        for (index, marker) in [
+            (0, "src/torchzimtohrli/py.typed"),
+            (1, "torchzimtohrli/py.typed"),
+        ] {
+            let row = &mut legacy["artifacts"][index];
+            row["metadata"]
+                .as_object_mut()
+                .unwrap()
+                .remove("provides_extra")
+                .unwrap();
+            row["metadata"]["requires_dist"][1] = json!("torchmetrics>=1.9");
+            row["files"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|v| v.as_str() != Some(marker));
+        }
+        probe_versioned(
+            root,
+            &save(root, &legacy),
+            None,
+            &sdist,
+            &wheel,
+            Some("unexpected release metadata"),
+        );
+
+        // Missing py.typed in either archive or non-empty py.typed in source must block.
+        let mut missing_typed = original.clone();
+        missing_typed["artifacts"][1]["files"]
             .as_array_mut()
             .unwrap()
-            .retain(|v| v.as_str() != Some(marker));
+            .retain(|v| v.as_str() != Some("torchzimtohrli/py.typed"));
+        let expected_inventory_err = format!("{wheel}: inventory mismatch");
+        probe_versioned(
+            root,
+            &save(root, &missing_typed),
+            None,
+            &sdist,
+            &wheel,
+            Some(&expected_inventory_err),
+        );
+        save(root, &original);
+        fs::write(source.join("py.typed"), b"private-marker").unwrap();
+        probe_versioned(
+            root,
+            &pin,
+            Some(&source),
+            &sdist,
+            &wheel,
+            Some("py.typed: expected a regular empty file"),
+        );
+        fs::write(source.join("py.typed"), b"").unwrap();
+
+        // Mixed archives and metadata version mismatches must block.
+        let prior = if prior_version == "0.9.0" {
+            control(root)
+        } else {
+            control_version(
+                root,
+                prior_version,
+                r#"torchmetrics>=1.9; extra == "metrics""#,
+            )
+        };
+        let prior_wheel = format!("torchzimtohrli-{prior_version}-py3-none-any.whl");
+        let mut mixed_wheel = original.clone();
+        mixed_wheel["artifacts"][1] = prior["artifacts"][1].clone();
+        let expected_mixed_err = format!("{wheel}: unexpected archive name or order");
+        probe_versioned(
+            root,
+            &save(root, &mixed_wheel),
+            None,
+            &sdist,
+            &prior_wheel,
+            Some(&expected_mixed_err),
+        );
+
+        let mut wrong_meta_version = original.clone();
+        for row in wrong_meta_version["artifacts"].as_array_mut().unwrap() {
+            row["metadata"]["version"] = json!(prior_version);
+        }
+        let expected_meta_err = format!("{sdist}: unexpected release metadata");
+        probe_versioned(
+            root,
+            &save(root, &wrong_meta_version),
+            None,
+            &sdist,
+            &wheel,
+            Some(&expected_meta_err),
+        );
+
+        // Restoring the valid manifest recovers byte-for-byte.
+        assert_eq!(save(root, &original), pin);
+        assert_eq!(
+            probe_versioned(root, &pin, Some(&source), &sdist, &wheel, None),
+            expected
+        );
     }
-    probe_versioned(
-        root,
-        &save(root, &legacy_091),
-        None,
-        sdist_091,
-        wheel_091,
-        Some("unexpected release metadata"),
-    );
 
-    // 0.9.1 must reject missing py.typed in either archive or non-empty py.typed in source.
-    let mut missing_typed = original.clone();
-    missing_typed["artifacts"][1]["files"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|v| v.as_str() != Some("torchzimtohrli/py.typed"));
+    // Unlisted 0.9.3 must block.
+    let unlisted_093 = control_version(root, "0.9.3", r#"torchmetrics>=1.9; extra == "metrics""#);
     probe_versioned(
         root,
-        &save(root, &missing_typed),
+        &save(root, &unlisted_093),
         None,
-        sdist_091,
-        wheel_091,
-        Some("torchzimtohrli-0.9.1-py3-none-any.whl: inventory mismatch"),
-    );
-    save(root, &original);
-    fs::write(source.join("py.typed"), b"private-marker").unwrap();
-    probe_versioned(
-        root,
-        &pin,
-        Some(&source),
-        sdist_091,
-        wheel_091,
-        Some("py.typed: expected a regular empty file"),
-    );
-    fs::write(source.join("py.typed"), b"").unwrap();
-
-    // Mixed 0.9.1 / 0.9.0 archives, metadata version mismatches, and unlisted 0.9.2 must block.
-    let legacy_090 = control(root);
-    let mut mixed_wheel = original.clone();
-    mixed_wheel["artifacts"][1] = legacy_090["artifacts"][1].clone();
-    probe_versioned(
-        root,
-        &save(root, &mixed_wheel),
-        None,
-        sdist_091,
-        WHEEL,
-        Some("torchzimtohrli-0.9.1-py3-none-any.whl: unexpected archive name or order"),
-    );
-
-    let mut wrong_meta_version = original.clone();
-    for row in wrong_meta_version["artifacts"].as_array_mut().unwrap() {
-        row["metadata"]["version"] = json!("0.9.0");
-    }
-    probe_versioned(
-        root,
-        &save(root, &wrong_meta_version),
-        None,
-        sdist_091,
-        wheel_091,
-        Some("torchzimtohrli-0.9.1.tar.gz: unexpected release metadata"),
-    );
-
-    let unlisted_092 = control_version(root, "0.9.2", r#"torchmetrics>=1.9; extra == "metrics""#);
-    probe_versioned(
-        root,
-        &save(root, &unlisted_092),
-        None,
-        "torchzimtohrli-0.9.2.tar.gz",
-        "torchzimtohrli-0.9.2-py3-none-any.whl",
+        "torchzimtohrli-0.9.3.tar.gz",
+        "torchzimtohrli-0.9.3-py3-none-any.whl",
         Some("unexpected archive name or order"),
-    );
-
-    // Restoring the valid 0.9.1 manifest recovers byte-for-byte.
-    assert_eq!(save(root, &original), pin);
-    assert_eq!(
-        probe_versioned(root, &pin, Some(&source), sdist_091, wheel_091, None),
-        expected
     );
 }
 
