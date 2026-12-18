@@ -15,13 +15,20 @@ struct Release {
     require_optional_metrics: bool,
 }
 
-const RELEASES: [Release; 2] = [
+const RELEASES: [Release; 3] = [
     Release {
         version: "0.9.0",
         sdist: "torchzimtohrli-0.9.0.tar.gz",
         wheel: "torchzimtohrli-0.9.0-py3-none-any.whl",
         dist_info: "torchzimtohrli-0.9.0.dist-info",
         require_optional_metrics: false,
+    },
+    Release {
+        version: "0.9.1",
+        sdist: "torchzimtohrli-0.9.1.tar.gz",
+        wheel: "torchzimtohrli-0.9.1-py3-none-any.whl",
+        dist_info: "torchzimtohrli-0.9.1.dist-info",
+        require_optional_metrics: true,
     },
     Release {
         version: env!("CARGO_PKG_VERSION"),
