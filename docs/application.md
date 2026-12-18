@@ -13,9 +13,10 @@ the working directory for relative paths through the recount. We include
 a known-good pair and a stereo pair with unequal channel distances.
 We use absolute paths for these already staged inputs:
 
-- `AF` points to the read-only [Audio Factors checkout at 6de41a16](https://github.com/turian-2027/audio-factors/blob/6de41a16d526a97936abeb8dee538215abd675c3/metric_environments/zimtohrli/README.md).
+- `AF` points to the read-only [Audio Factors checkout at c51dd342](https://github.com/turian-2027/audio-factors/blob/c51dd342b248ff88ad715777991c3e2c6c0861d6/metric_environments/zimtohrli/README.md),
+  whose worker follows #7795.
   `RUNTIME` is the unpacked sealed runtime whose archive was verified against
-  the [zimtohrli runtime_sha256](https://github.com/turian-2027/audio-factors/blob/6de41a16d526a97936abeb8dee538215abd675c3/config/reconstruction_scoring.yaml#L148-L153).
+  the [zimtohrli runtime_sha256](https://github.com/turian-2027/audio-factors/blob/c51dd342b248ff88ad715777991c3e2c6c0861d6/config/reconstruction_scoring.yaml#L151-L155).
 - `TZ_ROOT` points to the [adapter checkout at v0.9.1 (e999da87)](https://github.com/turian/torchzimtohrli/blob/e999da870998b0576674b627dc90584c67b4eaef/docs/adapter.md).
   `CANDIDATE_PYTHON` is the isolated interpreter with the staged 0.9.1
   wheel, Torch, NumPy and SciPy. We retain the wheel hash and imported
@@ -53,9 +54,23 @@ pair key we verify both file digests and read the same bytes as 48 kHz
 mono or stereo float32. We support the application’s
 [SciPy RIFF layout](https://github.com/scipy/scipy/blob/v1.18.1/scipy/io/wavfile.py#L877-L930)
 with `fmt`, `fact` and `data` chunks. We reject other layouts, mismatched
-shapes, empty WAVs and nonfinite samples. A sample outside [−1, 1] makes
-the entire pair ineligible. We require the corresponding reason on every
-channel of all three results, with the reference taking precedence.
+shapes, empty WAVs and nonfinite samples.
+
+A sample outside [−1, 1] no longer excludes a pair. Since
+[audio-factors #7795](https://github.com/turian-2027/audio-factors/pull/7795)
+the native worker clips each side to [−1, 1] and scores the pair
+([`unit_range.py` lines 42-54](https://github.com/turian-2027/audio-factors/blob/c51dd342b248ff88ad715777991c3e2c6c0861d6/metric_environments/zimtohrli/unit_range.py#L42-L54)).
+So we require every channel of all three results to be scored. We refuse the
+earlier `ineligible` rows. Beside the distances, the native worker reports
+each raw side's largest magnitude over every channel and sample, and its count
+of samples with magnitude above 1
+([lines 24-29](https://github.com/turian-2027/audio-factors/blob/c51dd342b248ff88ad715777991c3e2c6c0861d6/metric_environments/zimtohrli/unit_range.py#L24-L29)).
+We do not take these four levels from the worker. We recount them from the
+staged WAV bytes and require both native blocks to match bit for bit. The
+Torch block reports all four or none. The 0.9.1 adapter reports none, and it
+still marks an out-of-range pair ineligible, so such a pair blocks a 0.9.1
+recount. We refuse any other output name. The summary counts the scored pairs
+that had a side out of range as `clipped_pairs`.
 
 We require one block in manifest order for `zimtohrli_challenge_era`
 followed by one for `zimtohrli_google_latest`. The Torch file must contain
@@ -72,15 +87,16 @@ The [candidate](candidate.md) and [installed tie](installed-tie.md) readers
 still accept 0.9.0 archives. The recount accepts one release because it checks
 the one worker call that audio-factors runs.
 An incomplete measurement, including a failed candidate or an undefined
-native distance, blocks this comparison. We require at least one scored pair.
+native distance, blocks this comparison.
 
 For each native build we count unequal channel words and report the
 largest absolute difference from Torch. We then do the same for the
 arithmetic mean (`distance`) and root mean square (`channel_rms`) computed
 in binary64. The [CLI test](../tests/application.rs) swaps the two values
 0 and 1. Both channel words differ while the mean and RMS stay fixed.
-It also challenges coverage, profile labels, identities, digests and
-eligibility, then restores the files and requires the original summary.
+It also challenges coverage, profile labels, identities, digests, the clip
+rule, unknown outputs and each level, then restores the files and requires
+the original summary.
 
 Exit 0 means the recount completed. Exit 2 means evidence was missing,
 invalid or unsupported. We print aggregate diagnostics without paths,
