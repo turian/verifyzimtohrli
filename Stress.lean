@@ -471,6 +471,11 @@ example : runWalk detour 2 2 4 0 0 = [(0, 0), (1, 0), (1, 1), (2, 2)] ∧
     runWalk detour 2 2 2 0 0 = [(0, 0), (1, 0), (1, 1)] := by
   decide
 
+-- Satisfiability witness for `monotone_path_full_diagonal_unique` on a 2-step diagonal path.
+example : 0 = 0 ∧ 0 = 0 ∧ [(0, 0), (1, 1), (2, 2)] = diagPath 2 :=
+  monotone_path_full_diagonal_unique 2 0 0 [(0, 0), (1, 1), (2, 2)]
+    (MonotonePath.diag (MonotonePath.diag (MonotonePath.nil 2 2)))
+
 #print axioms halfDist_tri
 #print axioms half_substitution
 #print axioms cyclic_obstruction
