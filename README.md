@@ -22,7 +22,7 @@ equations (Eqs. 3–4) that still differ from Google’s pinned C++ revision `bc
 ## Key Findings
 
 > [!NOTE]
-> For the consolidated `1.0` technical report across both Zimtohrli and the 2f-model (*"When Correcting a Perceptual Audio Model Changes What It Predicts"*), see [the technical report](docs/report/report.md) (searchable static HTML source in [`docs/report/index.html`](docs/report/index.html)). For the underlying Zimtohrli scientific and benchmark studies—our blind audit of [*JASA Express Letters* 6(10), 105205 (Oct 2026)](docs/scientific-findings.md#1-jasa-express-letters-oct-2026-blind-audit), the 5-way [DTW correlation-drop decomposition and Sakoe-Chiba refutation](docs/scientific-findings.md#2-dtw-correlation-drop-paradox-and-sakoe-chiba-refutation), the [out-of-range amplitude and C++ OOM cliff characterization](docs/scientific-findings.md#3-out-of-range-amplitudes-c-oom-cliff-and-32768-hazard), and the [69-probe psychoacoustic blind-spot suite, open cross-corpus listening validation, and NVIDIA L4 speed/memory frontier](docs/scientific-findings.md#4-psychoacoustic-blind-spots-cross-corpus-listening-validation-and-speedmemory-frontier)—see [scientific findings and benchmarks](docs/scientific-findings.md).
+> For the standalone Zimtohrli `1.0` technical report (draft, unpublished; *"When Correcting a Perceptual Audio Model Changes What It Predicts: Reproduction, Co-Adaptation, and Verification of Zimtohrli"*), see [the Zimtohrli technical report](docs/report/report.md) (searchable static HTML source in [`docs/report/index.html`](docs/report/index.html); the companion 2f-model technical report lives in [verify2fmodel](https://github.com/turian/verify2fmodel/blob/main/docs/report/report.md)). For the underlying Zimtohrli scientific and benchmark studies—our blind audit of [*JASA Express Letters* 6(10), 105205 (Oct 2026)](docs/scientific-findings.md#1-jasa-express-letters-oct-2026-blind-audit), the 5-way [DTW correlation-drop decomposition and Sakoe-Chiba refutation](docs/scientific-findings.md#2-dtw-correlation-drop-paradox-and-sakoe-chiba-refutation), the [out-of-range amplitude and C++ OOM cliff characterization](docs/scientific-findings.md#3-out-of-range-amplitudes-c-oom-cliff-and-32768-hazard), and the [69-probe psychoacoustic blind-spot suite, open cross-corpus listening validation, and NVIDIA L4 speed/memory frontier](docs/scientific-findings.md#4-psychoacoustic-blind-spots-cross-corpus-listening-validation-and-speedmemory-frontier)—see [scientific findings and benchmarks](docs/scientific-findings.md).
 
 Two recordings can have zero dissimilarity in both directions yet [rank two other
 recordings in opposite orders](#zero-dissimilarity-can-hide-opposite-rankings).
@@ -112,7 +112,7 @@ current suite version `0.9.3`), including [alignment](#one-float32-step-can-chan
 [analytical counterexample](https://github.com/turian/verifyzimtohrli/issues/215)
 in Lean.
 
-[1.0 technical report](docs/report/report.md) · [Scientific findings](docs/scientific-findings.md) · [Evidence](#evidence) · [What we have tested](#what-we-have-tested) · [Use the verifier](#use-the-verifier)
+[Zimtohrli 1.0 technical report (draft)](docs/report/report.md) · [Scientific findings](docs/scientific-findings.md) · [Evidence](#evidence) · [What we have tested](#what-we-have-tested) · [Use the verifier](#use-the-verifier)
 
 ## Evidence
 
@@ -429,7 +429,7 @@ Maintainers use [`make verify`](docs/omnibus.md#working-in-this-checkout) with
 For a local audit we can
 [read the paper, reference and verifier together](docs/omnibus.md#read-the-sources-together).
 
-[1.0 technical report](docs/report/report.md) · [Research guide](docs/omnibus.md) · [Scientific findings](docs/scientific-findings.md) · [Reference bugs](docs/reference-bugs.md) · [All issues](https://github.com/turian/verifyzimtohrli/issues) · [PyTorch roadmap](https://github.com/turian/torchzimtohrli/issues/1)
+[Zimtohrli 1.0 technical report (draft)](docs/report/report.md) · [Research guide](docs/omnibus.md) · [Scientific findings](docs/scientific-findings.md) · [Reference bugs](docs/reference-bugs.md) · [All issues](https://github.com/turian/verifyzimtohrli/issues) · [PyTorch roadmap](https://github.com/turian/torchzimtohrli/issues/1)
 
 ## Citation and license
 
