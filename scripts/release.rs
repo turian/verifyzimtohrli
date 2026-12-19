@@ -2298,6 +2298,7 @@ mod tests {
             })
             .collect();
         let bad_input = devbox_receipt::ReceiptInput {
+            archive_receipt: None,
             commit: REF.into(),
             os: "linux".into(),
             arch: "x86_64".into(),

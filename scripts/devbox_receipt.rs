@@ -338,6 +338,7 @@ pub struct Toolchains {
 
 #[derive(Clone, Debug)]
 pub struct ReceiptInput {
+    pub archive_receipt: Option<String>,
     pub commit: String,
     pub os: String,
     pub arch: String,
@@ -509,6 +510,22 @@ pub fn validate_timing_consistency(
     Ok(())
 }
 
+fn run_inputs(pins: &RepoPins, archive_receipt: Option<&str>) -> Result<Value, String> {
+    let mut inputs = pins.inputs_value();
+    if let Some(digest) = archive_receipt {
+        if !is_sha256(digest) {
+            return Err("invalid pinned-archives receipt digest".into());
+        }
+        // reference_image identifies the hosted comparison baseline, not the local compiler.
+        inputs["devbox"] = json!({
+            "pinned_archives_receipt_sha256": digest,
+            "manifest_sha256": format!("{:x}", Sha256::digest(include_bytes!("../.devbox/pinned-archives.json"))),
+            "native_runtime": "debian-13-gcc-14.2.0-bubblewrap",
+        });
+    }
+    Ok(inputs)
+}
+
 pub fn build_receipt_value(input: &ReceiptInput) -> std::result::Result<Value, String> {
     if !is_sha1(&input.commit) {
         return Err("commit must be a 40-character lowercase SHA-1".into());
@@ -580,7 +597,7 @@ pub fn build_receipt_value(input: &ReceiptInput) -> std::result::Result<Value, S
         },
         "extraction_pins": input.pins.extraction_pins_value(),
         "finished_utc": input.finished_utc,
-        "inputs": input.pins.inputs_value(),
+        "inputs": run_inputs(&input.pins, input.archive_receipt.as_deref())?,
         "repository": REPOSITORY,
         "run_duration_s": input.run_duration_s,
         "run_id": input.run_id,
@@ -871,7 +888,13 @@ fn inspect_receipt_core(
             "devbox receipt extraction_pins do not match extraction.toml".into(),
         );
     }
-    if root["inputs"] != pins.inputs_value() {
+    let archive_receipt = root["inputs"].get("devbox")
+        .and_then(|staged| staged.get("pinned_archives_receipt_sha256"))
+        .and_then(Value::as_str);
+    let Ok(expected_inputs) = run_inputs(pins, archive_receipt) else {
+        return InspectionOutcome::Blocked("invalid staged input receipt".into());
+    };
+    if root["inputs"] != expected_inputs {
         return InspectionOutcome::Blocked(
             "devbox receipt inputs do not match repository pins".into(),
         );
