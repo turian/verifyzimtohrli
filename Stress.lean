@@ -476,6 +476,28 @@ example : 0 = 0 ∧ 0 = 0 ∧ [(0, 0), (1, 1), (2, 2)] = diagPath 2 :=
   monotone_path_full_diagonal_unique 2 0 0 [(0, 0), (1, 1), (2, 2)]
     (MonotonePath.diag (MonotonePath.diag (MonotonePath.nil 2 2)))
 
+
+-- A gap of exactly 2ε can disappear. The diagonal wins the resulting tie.
+example : ¬ separated 1 3 1 5 ∧ choose 3 1 5 = .reference ∧
+    choose 2 2 5 = .diagonal := by
+  unfold separated
+  decide
+
+-- Reversing a grid with an axial minimum tie breaks transposition on the
+-- first move. A diagonal tie still commutes with reversal.
+example : flipMove (choose 2 1 1) ≠ choose 2 1 1 ∧
+    flipMove (choose 1 1 2) = choose 1 2 1 := by decide
+
+-- The largest false step spans two rows. No axial cost can certify it.
+example : ¬ adjacentCell 0 0 2 1 ∧
+    stepCost (fun _ _ => 3) 2 5 (0,0) (2,1) = 0 := by
+  unfold adjacentCell
+  decide
+
+-- At the last valid accumulation width, one additional exponent bit
+-- would exceed the positive signed range of eleven 64-bit limbs.
+example : 148 + 48 + 2*253 < 11*64-1 ∧ ¬ (149 + 48 + 2*253 < 11*64-1) := by decide
+
 #print axioms halfDist_tri
 #print axioms half_substitution
 #print axioms cyclic_obstruction

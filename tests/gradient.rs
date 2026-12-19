@@ -729,7 +729,29 @@ fn exponent_separated_displacement_preserves_exact_projected_changes() {
 }
 
 #[test]
-fn update_decreased_revalidates_all_invariants_after_mutation() {
+fn nonpeak_nan_is_rejected_even_when_the_updated_digest_matches() {
+    use sha2::{Digest, Sha256};
+
+    let mut update = descent(&X, &G, analytic).unwrap();
+    assert!(update.decreased());
+    let original = update.estimate[0];
+    let digest = update.updated_sha256.clone();
+    update.estimate[0] = f32::NAN;
+    assert_eq!(
+        update.estimate.iter().map(|x| x.abs()).fold(0.0, f32::max),
+        update.end_peak
+    );
+    let bytes: Vec<_> = update.estimate.iter().flat_map(|x| x.to_le_bytes()).collect();
+    update.updated_sha256 = format!("{:x}", Sha256::digest(bytes));
+    assert_ne!(update.updated_sha256, digest);
+    assert!(!update.decreased());
+    update.estimate[0] = original;
+    update.updated_sha256 = digest;
+    assert!(update.decreased());
+}
+
+#[test]
+fn update_decreased_revalidates_recorded_invariants_after_mutation() {
     let make = || descent(&X, &G, analytic).unwrap();
     assert!(make().decreased());
 

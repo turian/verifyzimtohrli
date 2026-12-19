@@ -9,16 +9,16 @@ private def observation (path : List (Nat × Nat)) : List Nat :=
 private def firstDiff (expected actual : List Nat) : Option Nat :=
   (List.range (max expected.length actual.length)).find? fun k => expected[k]? != actual[k]?
 
--- On a 3×3 grid of binary local costs the two axial increments are
--- either zero or one. The final diagonal increment is zero or the
--- discount, so neither axial predecessor can be cheaper. Encode these
--- three ordered increments by 0, 1, 2 and reserve 4 for the sentinel.
-private def threeRanks (bits : Nat) : List Nat :=
-  let base := bits % 2
-  let e := base + 2 * ((bits / 2) % 2)
-  let r := base + 2 * ((bits / 4) % 2)
-  let d := base + (bits / 8) % 2
-  let costs := [0, 4, 4, 4, base, e, 4, r, d]
+-- The binary64 discount is exactly 2035509627558203 / 2^51.
+-- On at most 3 × 3 interior cells a shortest-step path costs at most 3.
+-- Each finite predecessor plus a new increment is therefore at most 4,
+-- and every multiple of 2^-51 through 4 is exactly representable.
+private def predictedRanks (a b bits : Nat) : List Nat :=
+  let unit : Nat := 2^51
+  let localCost : Grid := fun i j => (bits / 2^((i-1)*b+j-1)) % 2
+  let prefixCost := dtwCost localCost 2035509627558203 unit (8*unit)
+  let costs := (List.range (a+1)).flatMap fun i =>
+    (List.range (b+1)).map (prefixCost i)
   costs.map fun x => (costs.filter fun y => decide (y < x)).length
 
 private inductive Fault where
@@ -52,10 +52,9 @@ private def checkRow (a b bits : Nat) (line : String) : IO (Option Mutation) := 
       let r := grid i j
       unless (if border then r == ordinary else decide (r < ordinary)) do
         throw <| IO.userError s!"wrong border rank at {key}, cell ({i},{j}): {r}"
-  if rows == 3 && cols == 3 then
-    let predicted := threeRanks bits
-    if let some k := firstDiff predicted ranks then
-      throw <| IO.userError s!"grid {key}, rank {k}: expected {predicted[k]!}, got {ranks[k]!}"
+  let predicted := predictedRanks a b bits
+  if let some k := firstDiff predicted ranks then
+    throw <| IO.userError s!"grid {key}, rank {k}: expected {predicted[k]!}, got {ranks[k]!}"
   if key == [4, 4, 320] then
     unless grid 2 2 == grid 2 1 && grid 2 2 == grid 1 2 do
       throw <| IO.userError "missing three-way tie at (1,1)"
@@ -124,14 +123,22 @@ def main (args : List String) : IO Unit := do
     replay 1 badBorder s!"wrong border rank at {[1, 2, 0]}, cell (0,1): 0"
     -- Mask 9 is the supplied one-band axial tie. Mask 8 immediately
     -- precedes it and takes exactly the same route on different ranks.
+    let mut interior := 0
     let mut axial := 0
     for index in [:lines.size] do
+      if lines[index]!.startsWith "4 4 1 " then
+        -- The first bit lifts every interior prefix by the same discount.
+        -- Rank multiplicities and the entire walk stay valid on mask zero.
+        let previous := (lines[index - 1]!.splitOn " ").toArray
+        let row := String.intercalate " " (previous.set! 2 "1").toList
+        replay index row s!"grid {[4,4,1]}, rank 5: expected 1, got 0"
+        interior := interior + 1
       if lines[index]!.startsWith "3 3 9 " then
         let key := [3, 3, 9]
         let previous := (lines[index - 1]!.splitOn " ").toArray
         let mislabeled := String.intercalate " " (previous.set! 2 "9").toList
         replay index mislabeled s!"grid {key}, rank 4: expected 1, got 0"
-        let ranks := threeRanks 9
+        let ranks := predictedRanks 2 2 9
         let winner := advance 1 1 (changedTie ranks[8]! ranks[7]! ranks[5]!)
         unless winner == (1, 2) do throw <| IO.userError "missing axial tie reversal"
         let expected := observation [(0, 0), (1, 1), (2, 1)]
@@ -139,6 +146,7 @@ def main (args : List String) : IO Unit := do
         let row := String.intercalate " " ((key ++ ranks ++ wrong).map toString)
         replay index row s!"grid {key}, field 1: Lean {expected}, Rust {wrong}"
         axial := axial + 1
+    unless interior == 1 do throw <| IO.userError "missing 4×4 rank control"
     unless axial == 1 do throw <| IO.userError "missing axial control"
     let mut rejected : List Fault := []
     for (index, mutation) in changes do

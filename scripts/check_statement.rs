@@ -283,6 +283,51 @@ const WEAKENINGS: &[(&str, &str, &str)] = &[
         "(lt : S → S → Prop)",
         " (_total : ∀ x y, x = y ∨ lt x y ∨ lt y x)",
     ),
+    (
+        "backward_minimum",
+        "\ntheorem backward_minimum (g : Grid) (d w s : Nat)",
+        " (_unit : d = w)",
+    ),
+    (
+        "transpose_law",
+        "\ntheorem transpose_law (g : Grid) (a b : Nat)",
+        " (_square : a = b)",
+    ),
+    (
+        "stability_gap",
+        "\ntheorem stability_gap (g other : Grid) (a b eps : Nat)",
+        " (_equal_grids : g = other)",
+    ),
+    (
+        "rolling_refinement",
+        "\ntheorem rolling_refinement (g : Grid) (d w s : Nat)",
+        " (_free : w = 0)",
+    ),
+    (
+        "triangle_violation",
+        "\ntheorem triangle_violation {R : Type} [OfNat R 0] [OfNat R 1] [Add R] [LT R]\n    (score : Nat → Nat → Nat → Nat → Nat → R) (finish : R → R)",
+        " (_constant : ∀ z, finish z = 0)",
+    ),
+    (
+        "resonator_bounds",
+        "\ntheorem resonator_bounds (u v : Nat → Int) (n : Nat)",
+        " (_same_input : u = v)",
+    ),
+    (
+        "causal_suffix",
+        "\ntheorem causal_suffix {R P : Type} [OfNat R 0] [Sub R] [Div R]\n    (start : Nat) (evaluate : (Fin (start + 32) → R) → P → R) (peak : (Nat → R) → P)\n    (x : R → Nat → R) (near : R → Prop)",
+        " (_origin : start = 0)",
+    ),
+    (
+        "product_and_step",
+        "\ntheorem product_and_step (m k n l count : Nat)",
+        " (_one_product : count = 1)",
+    ),
+    (
+        "finite_candidates",
+        "\ntheorem finite_candidates (p r e x d w cap : Nat)",
+        " (_zero_local : x = 0)",
+    ),
 ];
 
 fn weaker(source: &str, anchor: &str, hypothesis: &str) -> Result<String> {
@@ -301,6 +346,87 @@ fn changed_selector(source: &str) -> Result<String> {
     )?;
     changed.push_str("\nexample : choose 3 2 1 = .reference := by decide\nend VerifyZimtohrli\n");
     Ok(changed)
+}
+
+// Keep one provable mutation per clean sandbox. The original and restored
+// runs check the full modules. For each negative control we trim both files
+// independently to avoid compiling unrelated proofs 17 times. The new
+// statements use only Move through pathCost and their own definitions.
+fn control_module(source: &str, name: &str) -> Result<String> {
+    let (original, additions) = source
+        .split_once("\ndef adjacentCell ")
+        .ok_or("missing alignment extensions")?;
+    let anchor = format!("\ntheorem {name} ");
+    if original.contains(&anchor) {
+        return Ok(format!("{original}\nend VerifyZimtohrli\n"));
+    }
+    let start = source.find("\ninductive Move ").ok_or("missing Move")?;
+    let stop = source
+        .find("\n-- Endpoint incompleteness")
+        .ok_or("missing path boundary")?;
+    let (definitions, _) = additions
+        .split_once("\ntheorem backward_minimum ")
+        .ok_or("missing first extended theorem")?;
+    let (_, rest) = additions
+        .split_once(&anchor)
+        .ok_or("missing mutation target")?;
+    let end = ["\ntheorem ", "\nset_option ", "\n#print ", "\nend VerifyZimtohrli"]
+        .iter()
+        .filter_map(|needle| rest.find(needle))
+        .min()
+        .ok_or("unterminated mutation target")?;
+    let core = source.get(start..stop).ok_or("reversed core delimiters")?;
+    let proof = &rest[..end];
+    Ok(format!(
+        "import Std\nnamespace VerifyZimtohrli\n{core}\ndef adjacentCell {definitions}\n\
+         set_option exponentiation.threshold 1024 in{anchor}{proof}\nend VerifyZimtohrli\n"
+    ))
+}
+
+fn control_config(config: &str, changed: &str) -> Result<String> {
+    let (head, fields) = config
+        .split_once("\"theorem_names\": [")
+        .ok_or("missing theorem inventory")?;
+    let (_, tail) = fields
+        .split_once(']')
+        .ok_or("unterminated theorem inventory")?;
+    let mut targets = Vec::new();
+    for &(name, _, _) in WEAKENINGS {
+        let key = format!("\"VerifyZimtohrli.{name}\"");
+        if !config.contains(&key) {
+            return Err(format!("missing {key}").into());
+        }
+        if changed.contains(&format!("theorem {name} ")) {
+            targets.push(key);
+        }
+    }
+    if !targets.iter().any(|k| k == "\"VerifyZimtohrli.diagonal_priority\"") {
+        return Err("missing selector target".into());
+    }
+    Ok(format!(
+        "{head}\"theorem_names\": [{}]{tail}",
+        targets.join(", ")
+    ))
+}
+
+fn write_control(
+    sandbox: &Path,
+    check_axioms: &Path,
+    name: &str,
+    altered: &str,
+) -> Result {
+    let challenge = sandbox.join("Challenge.lean");
+    let independent = control_module(&fs::read_to_string(&challenge)?, name)?;
+    let config = sandbox.join("comparator.json");
+    let selected = control_config(&fs::read_to_string(&config)?, altered)?;
+    if !selected.contains(&format!("\"VerifyZimtohrli.{name}\"")) {
+        return Err(format!("missing control for {name}").into());
+    }
+    fs::write(challenge, independent)?;
+    fs::write(&config, selected)?;
+    run(Command::new(check_axioms).arg("--check-config").arg(config))?;
+    fs::write(sandbox.join(SOURCE), altered)?;
+    Ok(())
 }
 
 fn extra_axiom(source: &str) -> Result<String> {
@@ -464,7 +590,8 @@ fn check(work: &Path) -> Result {
                 hypothesis,
             } => {
                 let (sandbox, tmp) = stage_sandbox(&root, work, slug)?;
-                fs::write(sandbox.join(SOURCE), weaker(&source, anchor, hypothesis)?)?;
+                let changed = weaker(&control_module(&source, name)?, anchor, hypothesis)?;
+                write_control(&sandbox, &check_axioms, name, &changed)?;
                 run_lake_ok(&sandbox, &tmp, &["check"], "check.log", &io_lock)?;
                 reject(
                     &sandbox,
@@ -479,7 +606,8 @@ fn check(work: &Path) -> Result {
             }
             Task::ChangedSelector => {
                 let (sandbox, tmp) = stage_sandbox(&root, work, sandbox_name)?;
-                fs::write(sandbox.join(SOURCE), changed_selector(&source)?)?;
+                let changed = changed_selector(&source)?;
+                write_control(&sandbox, &check_axioms, "diagonal_priority", &changed)?;
                 run_lake_ok(&sandbox, &tmp, &["check"], "check.log", &io_lock)?;
                 reject(
                     &sandbox,
@@ -538,11 +666,25 @@ fn check(work: &Path) -> Result {
 fn independent_mutations() {
     let original = include_str!("../VerifyZimtohrli.lean");
     let changed = changed_selector(original).unwrap();
+    let config = include_str!("../comparator.json");
+    let selector = control_config(config, &changed).unwrap();
     for &(name, anchor, hypothesis) in WEAKENINGS {
-        let weak = weaker(original, anchor, hypothesis).unwrap();
-        assert_eq!(weak.replace(hypothesis, ""), original);
+        let module = control_module(original, name).unwrap();
+        let challenge = control_module(include_str!("../Challenge.lean"), name).unwrap();
+        let weak = weaker(&module, anchor, hypothesis).unwrap();
+        assert!(challenge.contains(anchor));
+        assert!(!challenge.contains(hypothesis));
+        assert_eq!(
+            control_config(config, &challenge).unwrap(),
+            control_config(config, &weak).unwrap()
+        );
+        assert_eq!(weak.replace(hypothesis, ""), module);
         assert!(weaker(&original.repeat(2), anchor, hypothesis).is_err());
-        assert!(changed.contains(&format!("theorem {name} ")));
+        assert!(original.contains(&format!("theorem {name} ")));
+        assert_eq!(
+            selector.contains(&format!("\"VerifyZimtohrli.{name}\"")),
+            changed.contains(&format!("theorem {name} "))
+        );
     }
     assert!(changed.contains("if reference < diagonal then\n    .reference\n"));
     assert!(changed.contains("example : choose 3 2 1 = .reference := by decide"));

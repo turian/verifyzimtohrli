@@ -9,7 +9,16 @@
     "VerifyZimtohrli.jasa_and_unit_interval_claims",
     "VerifyZimtohrli.metric_state_checked_addition_contract",
     "VerifyZimtohrli.mutual_zero_substitution",
-    "VerifyZimtohrli.ranking_cycle_obstruction"
+    "VerifyZimtohrli.ranking_cycle_obstruction",
+    "VerifyZimtohrli.backward_minimum",
+    "VerifyZimtohrli.transpose_law",
+    "VerifyZimtohrli.stability_gap",
+    "VerifyZimtohrli.rolling_refinement",
+    "VerifyZimtohrli.triangle_violation",
+    "VerifyZimtohrli.resonator_bounds",
+    "VerifyZimtohrli.causal_suffix",
+    "VerifyZimtohrli.product_and_step",
+    "VerifyZimtohrli.finite_candidates"
   ],
   "permitted_axioms": [
     "propext",
