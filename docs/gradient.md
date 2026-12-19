@@ -249,6 +249,22 @@ and perturbation hashes, so full directional-sweep replay against an
 installed run still requires an adapter in `torchzimtohrli` that exports
 those operands alongside the documented flag order and margin calculation.
 
+## Can a nonfinite component escape a maximum?
+
+We checked the three explicit `f64::max` folds. [Gradient conditioning](../src/gradient.rs)
+counts nonfinite entries before computing either norm. The [ODAQ comparison](../src/bin/odaq.rs)
+validates channel ranges and finite RMS values before taking differences.
+The [constant-table test](../tests/constant_tables.rs) asserts finiteness first.
+A planted NaN in [the conditioning control](../verification/waveform_boundaries.rs)
+shows that a bare fold would still have returned a finite maximum.
+
+We also checked the method form `max_abs.max(x.abs())` in the
+[scaled derivative norm](../verification/autograd_edges.rs). The old
+zero shortcut mapped `[0, NaN]` to zero. We now require finite components
+before updating the maximum and test rejection of that vector. This is an
+internal oracle precondition. We have no evidence of a nonfinite input in
+the pinned derivative cases.
+
 ## Second-order and singular-edge oracles and live pinned replay
 
 Alongside first-order directional sweeps on interior waveforms, we check

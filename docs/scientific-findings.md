@@ -1,6 +1,6 @@
 # Scientific findings and benchmark characterization
 
-We synthesize seven headline scientific and benchmark studies conducted across pinned Google C++ `google/zimtohrli` (`bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94`), [torchzimtohrli](https://github.com/turian/torchzimtohrli) (`0.9.2`–`0.9.3`), sibling [torch2fmodel](https://github.com/turian/torch2fmodel) (`0.9.3`), and McGill `PQevalAudio-v1r0`. Every claim is explicitly labelled `MEASURED` (from executed runs), `OBSERVED` (from byte-verified source or metadata inspection), or `UNMEASURED` (untested or blocked).
+We synthesize eight headline scientific and benchmark studies conducted across pinned Google C++ `google/zimtohrli` (`bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94`), [torchzimtohrli](https://github.com/turian/torchzimtohrli) (`0.9.2`–`0.9.3`), sibling [torch2fmodel](https://github.com/turian/torch2fmodel) (`0.9.3`), and McGill `PQevalAudio-v1r0`. Every claim is explicitly labelled `MEASURED` (from executed runs), `OBSERVED` (from byte-verified source or metadata inspection), or `UNMEASURED` (untested or blocked).
 
 All third-party audio corpora were staged strictly inside ephemeral cloud containers; no third-party audio or raw listening ratings are committed to this repository. Links to Modal app runs below require workspace login. Our SHA-256-frozen [publication specification](publication/specification.md) remains pinned to `arXiv:2509.26133v1` and is unchanged by this summary.
 
@@ -13,6 +13,7 @@ All third-party audio corpora were staged strictly inside ephemeral cloud contai
 | [5. Real-corpus branch-margin census & counterfactual DTW tie-break flip replay](#5-real-corpus-branch-margin-census-and-counterfactual-dtw-tie-break-flip-replay) | Across `1,199,286` real forward-greedy DTW steps (`4` corpora, `torchzimtohrli==0.9.3`), `0` exact ties and `0` `≤ 1 ULP` near-ties occur (min margin `1.360e-6` / `2.99M` ULPs on `NISQA_TEST_P501`), yet counterfactual single-step 1%-tail flips amplify (`MEASURED`) into `3.402e-4` (worst ODAQ 1%-tail channel, `24`-step detour—consistent [`INFERRED`, not replayed on the `ffmpeg`-perturbed input; `~2.3×` smaller than `7.736e-4` on a different ODAQ pair] with `ffmpeg` `7.736e-4`) and up to `2.074e-3` (`NISQA_TEST_P501`). NSIM `C_8 = 0.6325126` clamps `1.674%` ODAQ `420`-ch / `0.132%` EARS / `5.75%–5.77%` NISQA (`245,540` negative VoIP cells, `3` exact `== C_8_f32` hits); `RescaleToMatchEnergy` hits `2/420` exact ODAQ peak ties; `WindowMean` reaches cancellation ratio up to `2^40` (`floor(log2(\|prefix\|/\|window\|))` up to `40`, beyond binary32's 24-bit significand so the window value is pure rounding residue; `0.1462` window err, `0` negative variance) while end-to-end drift stays `≤ 5.96e-7` (proposed `INFERRED` mechanism: `C_3 = 1.952` stabilization) | [verifyzimtohrli#396](https://github.com/turian/verifyzimtohrli/issues/396#issuecomment-7860849748), [`tests/margins_and_jasa_ablation_receipt.rs`](../tests/margins_and_jasa_ablation_receipt.rs) |
 | [6. Single-factor & joint `WindowMean` and *JASA* (Oct 2026) rank-flip ablation](#6-single-factor-and-joint-windowmean-and-jasa-oct-2026-rank-flip-ablation) | Fixing Class B `WindowMean` (`F1_direct_win_f32`) produces **`0 / 8,286` within-group & `0 / 89,601` global rank flips** (`Δ\|ρ\| = 0.000000 [0, 0]`, max `\|Δscore\| ≤ 5.96e-7`) across all 4 corpora—ranking-inert, keeping `prefix_f32` canonical for `0 ULP` parity. *JASA* `82%` linear level contraction (`F4`) significantly improves both held-out VoIP corpora (`TEST_FOR +0.0361 [+0.0138, +0.0609]`, `TEST_P501 +0.0347 [+0.0029, +0.0759]`) while mildly lowering `ODAQ`-all (`-0.0072 [-0.0137, -0.0017]`) and non-significantly lowering `EARS` (`-0.0124 [-0.0391, +0.0070]`). `F3a` significantly degrades all four corpora (`-0.1176` worst); `F3b` and `F3c` have negative point estimates on all four with `NISQA_TEST_P501` (both) and `EARS` `F3c` (`-0.0008 [-0.0099, +0.0080]`, neutral) crossing zero; `F2` `5×5` degrades VoIP (`-0.0322`/`-0.0140`); and joint *JASA* 2026 shifts `\|ρ\|` by `-0.0102` to `-0.1016` across all four corpora (where `NISQA_TEST_P501` crosses zero on all six joint arms `J_jasa_lp_sum`, `J_jasa_lp_quasi`, and `J_jasa_l2_p`, each with and without `F1`, and `EARS` crosses zero on `J_jasa_l2_p` and `J_jasa_l2_p_F1`) | [verifyzimtohrli#397](https://github.com/turian/verifyzimtohrli/issues/397#issuecomment-7860849946), [`tests/margins_and_jasa_ablation_receipt.rs`](../tests/margins_and_jasa_ablation_receipt.rs) |
 | [7. Nonzero binary32 NSIM self-distance on identical supplied spectrograms and 128-band waveform reachability](#7-nonzero-binary32-nsim-self-distance-on-identical-supplied-spectrograms-and-128-band-waveform-reachability) | On identical supplied spectrograms with `x = 11589/512` (`0x41b51400`), `fl(sqrt(var) * sqrt(var)) > var` (`+1 ULP`) produces **`distance = 0x33800000 = 2^-24 > 0`** identically (`0 ULP`) across pinned Google C++ `bca3c9cd` (`Zimtohrli::Distance`, `DistanceWithoutDtw`, `NSIM`), `torchzimtohrli==0.9.3` (CPU and CUDA L4), and `verifyzimtohrli::alignment::nsim` on both `2 × 1` (`2/2` cells) and `2 × 128` (`222/256` C++/Torch cells, `0` `> 1.0`). Strictly separately, a receipted bounded search across **`470,783`** valid `[-1, 1]` 48 kHz waveforms scored by `torchzimtohrli==0.9.3` on CUDA (with `3` top near-misses re-scored on pinned Google C++ `bca3c9cd` SSE2) found **`0`** end-to-end `d(w, w) > 0` hits, while surfacing an interior cell-count disagreement on those `3` waveforms (`55/256` fused CUDA vs `47/256` recomputed C++ SSE2 on `t2_L25`; `47/256` CUDA `torch` vs `33/256` recomputed C++ SSE2 on `coord_fused_N1128` & `coord_torch_N1128`, all distances `0x00000000`, below the `> 50%` threshold) | [verifyzimtohrli#417](https://github.com/turian/verifyzimtohrli/issues/417), [receipts](https://github.com/turian/verifyzimtohrli/issues/417#issuecomment-7864232734), [`tests/nsim_sqrt.rs`](../tests/nsim_sqrt.rs), [`tests/alignment.rs`](../tests/alignment.rs), [reference bugs](reference-bugs.md#nonzero-binary32-nsim-self-distance-on-identical-supplied-spectrograms) |
+| [8. Waveform boundaries and FIR reduction](#8-waveform-boundaries-and-fir-reduction) | One common silent sample increased distance from 0.00096 to 0.01702. Sign reversal cancelled a stereo downmix at zero distance. | [Waveform tests](../verification/waveform_boundaries.rs), [measurements](../verification/waveform-boundaries.json) |
 
 ---
 
@@ -424,5 +425,130 @@ Three distinct findings follow:
 1. **Cell-level reachability (`MEASURED`):** Real 48 kHz `[-1, 1]` waveforms **do** reach the underlying cell-level `fl(sqrt(v) * sqrt(v)) > v` rounding defect on both implementations—up to `47/256` (`18.36%`) cells recomputed on pinned Google C++ `bca3c9cd` SSE2 and `55/256` (`21.48%`) on `torchzimtohrli==0.9.3` CUDA `_cuda_fused.frontend` (`0` compensating cells `> 1.0`, making the `binary64` pre-narrowing similarity strictly `< 1.0`).
 2. **Observed CUDA-vs-C++ interior cell-count disagreement on identical waveforms (`MEASURED`, classification `INFERRED`):** On the `3` near-miss waveforms re-scored by pinned Google C++ `bca3c9cd` SSE2, every backend that scored each waveform returned `distance = 0x00000000`—specifically CUDA `_cuda_fused.frontend` and pinned C++ SSE2 (`Zimtohrli::Distance`, `DistanceWithoutDtw`) on `t2_L25` (not scored on `torchzimtohrli` CPU or CUDA `torch`), and pinned C++ SSE2 plus all five `torchzimtohrli` public checks (`zimtohrli` CPU, `distance` CPU, CUDA `torch`, CUDA `cuda_fused`, and `PCM16`-quantized CPU) on `coord_fused_N1128` and `coord_torch_N1128`. However, interior `structure < 1.0` counts differed between CUDA and pinned C++ SSE2 (`t2_L25`: `55/256` fused CUDA vs `47/256` recomputed C++ SSE2; `coord_fused_N1128`: `47/256` fused CUDA and CUDA `torch` vs `33/256` recomputed C++ SSE2; `coord_torch_N1128`: `47/256` CUDA `torch` vs `33/256` recomputed C++ SSE2; witness `f32le` SHA-256 digests in [#417 receipt comment](https://github.com/turian/verifyzimtohrli/issues/417#issuecomment-7864232734) and exact `samples_hex` bytes in [verifyzimtohrli#430](https://github.com/turian/verifyzimtohrli/issues/430)). We classify this interior cell-count disagreement as consistent (`INFERRED`) with the documented frontend SIMD, FMA, and glibc trig rounding floor ([`docs/budgets.md`](budgets.md#frontend-simd-fma-and-glibc-trig-rounding-floor), [torchzimtohrli#317](https://github.com/turian/torchzimtohrli/issues/317), [`tests/frontend_rounding_drift.rs`](../tests/frontend_rounding_drift.rs)) until the first differing frontend operand is isolated in [verifyzimtohrli#430](https://github.com/turian/verifyzimtohrli/issues/430).
 3. **Why no full-waveform `d(w, w) > 0` appeared (`MEASURED` binade statistics, `INFERRED` filterbank mechanism; global existence `UNMEASURED`):** Across every `97`th `binary32` value in binades `[16, 512)`, `fl(sqrt(v) * sqrt(v)) > v` holds on `29.11%` of the values in each even binade `[2^(2k), 2^(2k+1))` and `20.48%` of the values in each odd binade `[2^(2k+1), 2^(2k+2))`, while the fraction actually yielding `structure < 1.0` (`structure_base <= 0x3f7ffffe`) is only `5.35%–8.88%` per full binade (`7.40%` on `[16, 32)`, `5.35%` on `[32, 64)`, `8.56%` on `[64, 128)`, `5.67%` on `[128, 256)`, `8.88%` on `[256, 512)`; at most `~10%` per full binade across `[16, 512)`). We infer (`INFERRED`) that overlapping ERB gammatone filters and per-band `LoudnessDb` gains (`0.4645..1.7663`; measured silence floor `[6.289, 23.889]`, single-band peak `[12.615, 56.914]`) couple adjacent bands and spread cell variances across binades, making simultaneous alignment of `> 50%` of cells onto the `< 10%` `structure < 1.0` subset difficult. Existence of a valid 48 kHz waveform with `d(w, w) > 0` outside this bounded `470,783`-waveform CUDA search remains `UNMEASURED`.
+
+## 8. Waveform boundaries and FIR reduction
+
+**MEASURED.** We compared 28 synthetic pairs at 48 kHz on [Google C++](reference-bugs.md#pinned-reference-identity)
+(`bca3c9cd`, GCC 14.2.0, static Highway SSE2 with contraction disabled)
+and torchzimtohrli 0.9.3 (Torch 2.16.0+cu132 on CPU and NVIDIA L4).
+For each pair, we passed identical binary32 inputs to all three implementations.
+All 28 routes agreed. Distances differed by at most $2^{-24}$ in absolute terms.
+These are observations on these inputs. Listener judgments remain `UNMEASURED`.
+
+### Why a shared zero can move the score
+
+At a full block of 564 samples, the analyzer emits the current frame and
+keeps the overlap for the next frame. A partial final block folds its
+remaining overlap into the last frame. One more sample can therefore
+change which frame gets the energy, even when both recordings end in silence.
+
+We put a 0.25 impulse at sample zero in both signals. Only the reference
+has a second impulse, amplitude 0.875 at sample $B-h$ (zero-based). Each
+row keeps both impulses fixed and varies only trailing silence. We report
+the native distances and the sum over 128 bands of the unscaled energy
+carried into the next block at $B$. We observed the same carry for $B+1$
+at the first $B$ samples on each implementation. The native and both
+Torch sums agreed to within one part per million.
+
+| Boundary B | Offset h | Distance at B−1 / B / B+1 | Change B → B+1 | Carry at B, reference / estimate |
+| ---: | ---: | ---: | ---: | ---: |
+| 564 | 48 | 0.00921685 / 0.00096160 / 0.01702070 | 0.01605910 | 7.58501e+12 / 8.31557e+7 |
+| 564 | 282 | 0.00662267 / 0.00746715 / 0.00715089 | -0.00031626 | 4.18150e+12 / 8.31557e+7 |
+| 1128 | 48 | 0.02052134 / 0.00241423 / 0.01496172 | 0.01254749 | 7.58493e+12 / 1.48828e+6 |
+| 1128 | 282 | 0.02185172 / 0.01752204 / 0.01672465 | -0.00079739 | 4.18144e+12 / 1.48828e+6 |
+| 2256 | 48 | 0.01459956 / 0.00043511 / 0.01311308 | 0.01267797 | 7.58493e+12 / 8.25140e+3 |
+| 2256 | 282 | 0.01553732 / 0.01235723 / 0.01460040 | 0.00224316 | 4.18144e+12 / 8.25140e+3 |
+
+For $B=564k$, the frame counts were $k,k,k+1$. All paths were diagonal
+except at exactly 2,256 samples with $h=48$. The path
+`(0,0) (1,1) (1,2) (2,2) (2,3)` skipped the final reference frame.
+Placing the transient nearer the center reduced or reversed the jump.
+The [receipt](../verification/waveform-boundaries.json) includes both
+signals' carry sums before the final fold at $B-1$, and the exact distances,
+frame counts and routes for each length.
+
+### When unvisited samples matter
+
+We used the [two shifted fixtures](https://github.com/turian/torchzimtohrli/blob/48a4e14c4a4e316028f788af061aa69871c6b938/tests/test_gradient_direction.py)
+of length 4,096. The baseline paths ended at frame pair `(7,5)`. Estimate
+frame 5 ends at step 3,383. Its last contributing drive sample is 3,382,
+so the 32-tap FIR reads through 3,413. Subsequent samples can still affect
+global scaling and route selection. All three implementations gave these results.
+
+* For shifted noise, replacing samples from 3,414 onward with zeros preserved
+  the route and distance (0.00134182). Zeroing the preceding 564 samples
+  instead gave 0.00134873.
+* A 5,745.49 Hz burst starting at 3,978 preserved the first seven unscaled
+  estimate frames bit for bit and moved the estimate peak from frame 2 to
+  frame 7. Replaying NSIM on the **original route** gave 0.00163597, isolating
+  the scaling effect. The new route ended at `(7,6)` and gave 0.00438839.
+* For shifted tones, replacing only samples from 3,414 onward preserved
+  the first six unscaled estimate frames, the maximum and its index. The
+  walk changed only its final step to `(7,6)`, changing the distance from
+  0.00306880 to 0.00297928 without changing the scale.
+
+### Which polarity changes disappear
+
+We generated 1,128 samples $x_i=((37i\bmod 257)-128)/256$. For
+`[x,x]` against `[x,−x]`, both native single-channel distances and the
+two Torch stereo means were zero. The estimate downmixed to exact silence.
+Comparing $x$ to silence gave 0.01223719, including the actual Torch mono
+downmix. Halving the inverted channel yielded a positive channel distance
+on every build. In [Lean](../VerifyZimtohrli.lean), `polarity_energy`
+proves that if a sign flip negates both analyzer components, the sum of their
+squares is unchanged. A linear real analyzer satisfies this hypothesis.
+The statement assumes the displayed scalar sign laws and makes no assertion
+about rounding or the full nonlinear pipeline.
+
+### Where the filters first differ
+
+We replayed [five input generators](https://github.com/turian/torchzimtohrli/blob/48a4e14c4a4e316028f788af061aa69871c6b938/tools/probe_resonator.py)
+through `ChunkedAnalyzer::Process` inside `Analyze` and through the eager Torch
+resonator on CPU and CUDA. Static SSE2 accumulates four lanes and combines
+them as $(a+d)+(b+c)$. Torch folds eight lanes by halves. On 2,464 samples
+these different associations first changed the **linear FIR** as follows.
+The counts compare binary32 words for each FIR before feedback or addition.
+
+| Input | Samples | First differing sample | Native / Torch linear words | Resonator / linear mismatches |
+| --- | ---: | ---: | --- | ---: |
+| Cross-group impulses | 64 | 9 | `3f9c16f8` / `3f9c16f9` | 7 / 8 |
+| Broadband | 96 | 0 | `bf709307` / `bf709308` | 63 / 49 |
+| Alternating signs | 96 | 0 | `3f926786` / `3f926788` | 37 / 70 |
+| Near cancellation | 96 | 0 | `b8d14000` / `b8d10000` | 64 / 59 |
+| Across sample 2,048 | 2,112 | 0 | `c00c21ff` / `c00c21fe` | 1,371 / 1,242 |
+
+The [Rust tests](../verification/waveform_boundaries.rs) independently
+reconstruct both reduction trees and the two feedback states. We compare
+the complete row-major streams of 12,320 little-endian words per schedule
+by SHA-256. Each row contains resonator FIR, linear FIR, updated first and
+second states, and drive. The three Torch schedules were whole input,
+2,048-sample blocks and the irregular split in the linked generator.
+We planted a wrong reduction and a chunk reset. The latter first drops a
+lookahead operand at sample 2,017.
+
+### Replaying the evidence
+
+We captured [CPU and L4 outputs](https://modal.com/apps/turian/main/ap-zVyTmzIO8BKHWvo9u9vLpT)
+with the installed public distance function, then used a separate
+`_diagnose` replay for paths and peaks, checking that scores agreed.
+For the overlap we replayed `_filterbank._process` on the diagnostic drive.
+We [replayed the exact inputs on Google](https://modal.com/apps/turian/main/ap-o5SacyX8Be3Olyc2gmEZ5h),
+recording FIR operands, pending overlap before the swap and the walk inside
+`Distance`. We checked the reported path against a fresh DTW call on the
+rescaled features, and compared the scores, routes and unscaled estimate
+frames with an uninstrumented build. Fused CUDA FIR operands remain `UNMEASURED`.
+
+The [input file](../fixtures/filter/waveform-boundaries.f32le) concatenates
+the five FIR inputs in table order, followed by the shifted-noise reference
+and estimate (4,096 each), burst replacement (118), shifted-tone reference
+and estimate (4,096 each), and aligned replacement (682). Each sample is
+little-endian binary32. We regenerate the polarity and padding inputs in Rust.
+The mono silence control uses $0 \times x_i$ including signed zeros. Pair digests
+hash the reference then the estimate. Scores, overlap, fixed-route scores,
+peak indices and values, and unscaled prefix digests follow the order
+native, CPU, CUDA. We store one common path after comparing all three.
+The stereo rows record Torch mean distance, peak absolute downmix sample
+and mono distance. PR checks validate frozen measurements and rerun the
+filter arithmetic. They do not launch GPU work or qualify another wheel.
 
 [Research guide](omnibus.md) · [Reference bugs](reference-bugs.md) · [Source audit](source-audit.md) · [Back to the project](../README.md)

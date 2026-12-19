@@ -88,7 +88,7 @@ fn verify_doc_consistency(
     profiles_md: &str,
     readme_md: &str,
 ) -> Result<(), String> {
-    if !check_statement_rs.contains("const WEAKENINGS: [(&str, &str, &str); 6]")
+    if !check_statement_rs.contains("const WEAKENINGS: [(&str, &str, &str); 7]")
         || !check_statement_rs.contains("const TOTAL_PHASES: u64 = WEAKENINGS.len() as u64 + 4;")
     {
         return Err("unexpected statement-checker phase constants; update doc assertions".into());
@@ -96,15 +96,15 @@ fn verify_doc_consistency(
     if release_md.contains("seven phases") || release_md.contains("three weaker") {
         return Err("docs/release.md has stale Lean phase or weakening counts".into());
     }
-    if !release_md.contains("ten phases") || !release_md.contains("six weaker theorems") {
-        return Err("docs/release.md must document ten phases and six weaker theorems".into());
+    if !release_md.contains("eleven phases") || !release_md.contains("seven weaker theorems") {
+        return Err("docs/release.md must document eleven phases and seven weaker theorems".into());
     }
     if omnibus_md.contains("five separate copies") || omnibus_md.contains("Three weaken one statement")
     {
         return Err("docs/omnibus.md has stale Lean mutation counts".into());
     }
-    if !omnibus_md.contains("eight mutated copies") || !omnibus_md.contains("Six weaken") {
-        return Err("docs/omnibus.md must document eight mutated copies and six weakenings".into());
+    if !omnibus_md.contains("nine mutated copies") || !omnibus_md.contains("Seven weaken") {
+        return Err("docs/omnibus.md must document nine mutated copies and seven weakenings".into());
     }
 
     if !run_controls_rs.contains("fn encode_frame") || !run_controls_rs.contains("fn decode_frame") {
@@ -243,7 +243,7 @@ fn docs_match_live_code_and_evidence_matrix_with_negative_controls() {
     .unwrap();
 
     // Planted-mistake negative controls: reintroducing stale doc text or dropping the matrix must fail.
-    let stale_release = release_md.replacen("ten phases", "seven phases", 1);
+    let stale_release = release_md.replacen("eleven phases", "seven phases", 1);
     assert!(verify_doc_consistency(
         check_statement_rs,
         run_controls_rs,
@@ -255,7 +255,7 @@ fn docs_match_live_code_and_evidence_matrix_with_negative_controls() {
     )
     .is_err());
 
-    let stale_omnibus = omnibus_md.replacen("eight mutated copies", "five separate copies", 1);
+    let stale_omnibus = omnibus_md.replacen("nine mutated copies", "five separate copies", 1);
     assert!(verify_doc_consistency(
         check_statement_rs,
         run_controls_rs,

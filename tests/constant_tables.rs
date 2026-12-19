@@ -47,6 +47,9 @@ const VERIFIER_ISSUE: &str = "https://github.com/turian/verifyzimtohrli/issues/3
 const PINNED_RECEIPT_BYTES: &[u8] =
     include_bytes!("../verification/constant-tables-receipt-0.9.3.json");
 
+#[path = "../verification/waveform_boundaries.rs"]
+mod waveform_boundaries;
+
 const BLOCK: usize = 564;
 const BANDS: usize = 128;
 
