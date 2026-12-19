@@ -524,8 +524,8 @@ mod tests {
             }
             assert_eq!(digest(&pending)?, installed["predictions_sha256"]);
 
-            // Even with a consistently re-pinned blind manifest, join() must reject
-            // non-canonical blind manifests (extra fields, leaked IDs, reordered trials, real MOS).
+            // Even after re-pinning, reject an extra pair field, a leaked
+            // trial ID or a non-placeholder MOS.
             let canonical_blind: Value = serde_json::from_str(&raw)?;
             let mut extra_field = canonical_blind.clone();
             extra_field["pairs"][0]["leak"] = json!("private");

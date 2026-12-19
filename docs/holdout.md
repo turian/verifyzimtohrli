@@ -19,10 +19,11 @@ that shared payload, we conservatively exclude both from confirmation.
 We require at least 192 distinct licensed PCM pairs with a changed estimate
 from at least 32 reference recordings overall. Frozen before candidate
 inspection, the sealed confirmation (holdout) subset must independently
-supply at least 1 held group, 8 held active sources, 48 held changed pairs,
-2 distinct published impairment conditions counted on changed pairs only
-(identities excluded), 2 distinct material categories, and both densities
-(`quiet`, `dense`) and both envelopes (`sustained`, `transient`). We take
+supply at least 2 connected groups, 8 active sources, 48 changed pairs and
+2 distinct published impairment conditions counted on changed pairs only.
+Within this subset we require both speech and music, mono and asymmetric
+stereo references, both densities (`quiet`, `dense`) and both envelopes
+(`sustained`, `transient`). We take
 both waveforms and the condition labels from the provider. We never
 generate an impaired signal or count a clean recording alone. We use the
 [version 2 inventory](confirmation.md) to check the provider mapping, both
@@ -37,8 +38,13 @@ The check detects exact bytes only and cannot certify provenance.
 
 We assign one stable source ID per original recording. We group associated
 speakers, artists and excerpts before splitting and review possible development
-and upstream tuning overlap. We keep at least one group sealed from tuning and
-use disjoint access for confirmation. After failed confirmation we retain the
+and upstream tuning overlap. We keep at least two groups sealed from tuning
+so that a single speaker or artist group cannot supply the whole confirmation.
+We require both materials and both channel layouts here because coverage
+confined to development tells us nothing about these cases on unseen sources.
+These are marginal coverage checks. They establish neither a balanced design
+nor statistical independence. We use disjoint access for confirmation.
+After failed confirmation we retain the
 failure, record exposed groups and require a documented decision before reuse.
 We do not replace missing entries with synthetic audio or lower the minima.
 
@@ -68,10 +74,8 @@ We count changed pairs once in reference-first order and report identities
 separately. We report the clear development subset in
 `clear_development_sources` and `clear_development_pairs`. Only
 `held_groups`, `held_sources`, `held_pairs`, `held_conditions` and
-`held_materials` describe the sealed subset, which must meet the frozen
-confirmation-subset floors (at least 1 held group, 8 held sources, 48 held
-changed pairs, 2 impairment conditions counted on changed pairs only, 2
-material categories, and both densities and envelopes). A development group
+`held_materials` describe the sealed subset, which must meet the
+[frozen coverage requirements](#freeze-before-candidate-inspection). A development group
 can be clear of known upstream overlap and still be used for tuning.
 
 ### Why is a development group outside the clear subset?
@@ -110,10 +114,10 @@ The [count checks](../tests/holdout.rs) use published totals only.
   168 changes leave shortfalls of 18 references and 24 changed pairs.
 
 Neither study supplies a sealed confirmation subset (leaving full
-shortfalls of 1 held group, 8 held sources, 48 held changed pairs, 2 held
+shortfalls of 2 held groups, 8 held sources, 48 held changed pairs, 2 held
 conditions and 2 held materials). Meeting all seven numerical minima would
-still leave the file, permission and coverage checks (including both
-densities and both envelopes in the holdout).
+still leave the file, permission and coverage checks. For example, a
+holdout of speech and effects meets the material count but lacks music.
 
 ## What remains unmeasured?
 
