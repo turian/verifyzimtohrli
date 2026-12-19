@@ -48,6 +48,9 @@ const REQUIRED: &[&str] = &[
     "VerifyZimtohrli.nsim_structural_clamp_kink",
     "VerifyZimtohrli.unit_interval_f32_boundary_contract",
     "VerifyZimtohrli.jasa_and_unit_interval_claims",
+    "VerifyZimtohrli.checked_int64_add_precondition",
+    "VerifyZimtohrli.metric_state_consistency_preserved",
+    "VerifyZimtohrli.metric_state_checked_addition_contract",
     "VerifyZimtohrli.axial_priority",
     "VerifyZimtohrli.choose_spec",
     "VerifyZimtohrli.preferred_unique",
@@ -104,6 +107,9 @@ const CHALLENGE_CLAIMS: &[&str] = &[
     "VerifyZimtohrli.nsim_structural_clamp_kink",
     "VerifyZimtohrli.unit_interval_f32_boundary_contract",
     "VerifyZimtohrli.jasa_and_unit_interval_claims",
+    "VerifyZimtohrli.checked_int64_add_precondition",
+    "VerifyZimtohrli.metric_state_consistency_preserved",
+    "VerifyZimtohrli.metric_state_checked_addition_contract",
 ];
 
 const EXTRACTION_CLAIMS: &[&str] = &[

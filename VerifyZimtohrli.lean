@@ -1079,6 +1079,73 @@ theorem jasa_and_unit_interval_claims (p q n m f1 f2 u v r num den gridN x y kDi
    nsim_structural_clamp_kink s s1 s2 c8 h hc8 hs1 hs2 hh,
    unit_interval_f32_boundary_contract bits hbound⟩
 
+-- Metric-state checked int64 count addition and zero-count consistency contract
+-- (turian/verifyzimtohrli#423, paired with turian/torchzimtohrli#359).
+def int64Max : Nat := 9223372036854775807
+
+def stateConsistent (sumScaled total : Nat) : Prop :=
+  total = 0 → sumScaled = 0
+
+theorem checked_int64_add_precondition (cur inc : Nat)
+    (hcur : cur ≤ int64Max) (hinc : inc ≤ int64Max) :
+    (cur + inc ≤ int64Max ↔ cur ≤ int64Max - inc) ∧
+    (cur + inc ≤ int64Max ↔ inc ≤ int64Max - cur) ∧
+    (int64Max - inc < cur → int64Max < cur + inc) ∧
+    (cur = int64Max → 0 < inc → int64Max < cur + inc) ∧
+    (cur = inc → int64Max / 2 < cur → int64Max < cur + inc) ∧
+    2 ^ 63 = int64Max + 1 := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, rfl⟩
+  · constructor <;> intro h <;> omega
+  · constructor <;> intro h <;> omega
+  · intro h
+    omega
+  · intro hEq hPos
+    omega
+  · intro hEq hHalf
+    omega
+
+theorem metric_state_consistency_preserved (s1 t1 s2 t2 : Nat)
+    (h1 : stateConsistent s1 t1) (h2 : stateConsistent s2 t2) :
+    stateConsistent 0 0 ∧
+    (0 < s1 → ¬ stateConsistent s1 0) ∧
+    ((t1 = 0 ∧ s1 = 0) ∨ 0 < t1) ∧
+    stateConsistent (s1 + s2) (t1 + t2) ∧
+    (0 < t1 → 0 < t1 + t2) := by
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  · intro _
+    rfl
+  · intro hs hcon
+    have h0 := hcon rfl
+    omega
+  · cases t1 with
+    | zero => exact Or.inl ⟨rfl, h1 rfl⟩
+    | succ k => exact Or.inr (Nat.succ_pos k)
+  · intro hsum0
+    have ht1 : t1 = 0 := by omega
+    have ht2 : t2 = 0 := by omega
+    have hs1 : s1 = 0 := h1 ht1
+    have hs2 : s2 = 0 := h2 ht2
+    omega
+  · intro ht1
+    omega
+
+theorem metric_state_checked_addition_contract (cur inc s1 t1 s2 t2 : Nat)
+    (hcur : cur ≤ int64Max) (hinc : inc ≤ int64Max)
+    (h1 : stateConsistent s1 t1) (h2 : stateConsistent s2 t2) :
+    ((cur + inc ≤ int64Max ↔ cur ≤ int64Max - inc) ∧
+     (cur + inc ≤ int64Max ↔ inc ≤ int64Max - cur) ∧
+     (int64Max - inc < cur → int64Max < cur + inc) ∧
+     (cur = int64Max → 0 < inc → int64Max < cur + inc) ∧
+     (cur = inc → int64Max / 2 < cur → int64Max < cur + inc) ∧
+     2 ^ 63 = int64Max + 1) ∧
+    (stateConsistent 0 0 ∧
+     (0 < s1 → ¬ stateConsistent s1 0) ∧
+     ((t1 = 0 ∧ s1 = 0) ∨ 0 < t1) ∧
+     stateConsistent (s1 + s2) (t1 + t2) ∧
+     (0 < t1 → 0 < t1 + t2)) :=
+  ⟨checked_int64_add_precondition cur inc hcur hinc,
+   metric_state_consistency_preserved s1 t1 s2 t2 h1 h2⟩
+
 theorem axial_priority (d r : Nat) (hr : r < d) :
     choose d r r = .reference := by
   simp [choose, hr]
@@ -1289,6 +1356,9 @@ theorem forced_tail_rejected (c : Grid) :
 #print axioms nsim_structural_clamp_kink
 #print axioms unit_interval_f32_boundary_contract
 #print axioms jasa_and_unit_interval_claims
+#print axioms checked_int64_add_precondition
+#print axioms metric_state_consistency_preserved
+#print axioms metric_state_checked_addition_contract
 #print axioms axial_priority
 #print axioms choose_spec
 #print axioms preferred_unique
