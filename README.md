@@ -126,7 +126,8 @@ aligns the recordings and check the tests used to validate it.
 **Release evidence.** We track release-wheel qualification, including
 [alignment](#one-float32-step-can-change-the-alignment) and [ODAQ compatibility](docs/odaq.md),
 from the [0.9.0 qualification record](https://github.com/turian/verifyzimtohrli/issues/9)
-to the current suite version `0.9.3`. We plan to formalize the
+through `0.9.3`. We are preparing [0.9.4](https://github.com/turian/torchzimtohrli/issues/375).
+We plan to formalize the
 [analytical counterexample](https://github.com/turian/verifyzimtohrli/issues/215)
 in Lean.
 
@@ -466,8 +467,8 @@ from the clean checkout used in the study.
 @software{turian_verifyzimtohrli,
   author = {Turian, Joseph},
   title = {{verifyzimtohrli}},
-  version = {0.9.3},
-  year = {2026},
+  version = {0.9.4},
+  note = {Development snapshot},
   url = {https://github.com/turian/verifyzimtohrli}
 }
 ```
