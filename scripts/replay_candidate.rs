@@ -37,6 +37,7 @@ fn offline(program: impl AsRef<Path>, work: &Path) -> Command {
     let mut cmd = Command::new("sh");
     cmd.args(["-c", r#"umask 077 && exec "$@""#, "replay"])
         .arg(program.as_ref())
+        .env_remove("UV_CONFIG_FILE")
         .env("UV_PROJECT_ENVIRONMENT", work)
         .env("UV_PYTHON", "3.13.18")
         .env("UV_OFFLINE", "1");
@@ -353,6 +354,17 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn offline_strips_ambient_uv_config_file() {
+        let cmd = offline("uv", Path::new("/tmp/work"));
+        let envs: Vec<_> = cmd.get_envs().collect();
+        assert!(
+            envs.contains(&(OsStr::new("UV_CONFIG_FILE"), None)),
+            "offline command must clear UV_CONFIG_FILE so pyproject.toml lock settings apply"
+        );
+    }
 
     #[test]
     fn failed_probe_restores_the_original_and_leaves_cache_bytes_untouched() -> Result<()> {

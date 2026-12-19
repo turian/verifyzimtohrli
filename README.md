@@ -325,6 +325,12 @@ numerical agreement.
 
 ## What we have tested
 
+We organize all verification claims into the
+[five-level evidence matrix](docs/omnibus.md#five-level-evidence-matrix)
+(mathematical proofs, refinement and extraction, floating-point fidelity,
+installed artifact identity, and perceptual and training usefulness) so a
+result at one level is never overstated as evidence at another.
+
 In a [development replay](https://github.com/turian/verifyzimtohrli/issues/199#issuecomment-7749713438)
 with the [updated rotations](https://github.com/turian/torchzimtohrli/pull/169),
 we recorded the 420 paths that Torch passed to its similarity calculation on

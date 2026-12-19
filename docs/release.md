@@ -161,9 +161,11 @@ We run `make verify` to follow the hosted checks. While we wait, stderr
 shows the active workflow, completed count and elapsed time every 30 seconds.
 The final `suite: PASS 0` covers hosted checks only.
 
-In the hosted Lean log we count seven phases. We check the original, reject
-three weaker theorems, a changed selector and an extra axiom, then recheck the
-original. We estimate the time left from the first completed phase onward.
+In the hosted Lean log we count ten phases (`TOTAL_PHASES = 10` in
+[`scripts/check_statement.rs`](../scripts/check_statement.rs)). We check the
+original, reject six weaker theorems, a changed selector and an extra axiom,
+then recheck the original. We estimate the time left from the first completed
+phase onward.
 For [standalone Torch scoring](https://github.com/turian/torchzimtohrli/blob/main/docs/odaq.md#diagnose-a-private-run)
 we use `--progress` when redirecting stderr. The private replay stays silent.
 

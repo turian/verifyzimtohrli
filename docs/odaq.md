@@ -24,7 +24,10 @@ disclaimer with the private stage. The full study includes **CC BY-NC**
 sources. The [119-row subset](https://github.com/turian/verifyzimtohrli/issues/6#issuecomment-7725892925)
 has a different denominator. We run the full study only where the terms
 allow it. We exclude the recordings, ratings and individual observations
-from published artifacts, packages and ordinary CI.
+from published artifacts, packages and ordinary CI. Public documentation and
+summaries report aggregate ODAQ statistics (counts, maxima, quantiles and
+correlations) only and omit individual trial filenames, pair indices and
+per-trial scores.
 
 ## Select the input source in [Native references](../.github/workflows/reference.yml)
 
@@ -34,10 +37,12 @@ Hugging Face mirror `turian/ODAQ-Collection` at full 40-character commit
 signed out in [the mirror publication](https://github.com/turian/ODAQ/issues/5)).
 Direct Zenodo downloads are disabled by default and never run automatically on
 failure: a failed Hub check stops the run. To opt in to downloading the
-original Zenodo archives instead, we pass `odaq_source=zenodo` explicitly.
-We can also select another verified 40-character Hub commit through
-`odaq_source`; any non-commit value other than `zenodo` fails before fetching
-audio.
+original Zenodo archives instead, we pass exact lowercase `odaq_source=zenodo`
+explicitly. We can also select another verified 40-character lowercase
+hexadecimal Hub commit through `odaq_source`; an unconditional case-sensitive
+`bash` validation step (`id: odaq_source`, `LC_ALL=C`) rejects any other value
+(including mixed-case `ZENODO`, uppercase hex, tags or surrounding whitespace)
+before fetching audio.
 
 The [shared reader](https://github.com/turian/torchzimtohrli/blob/5fbaf1bf30a3ecb42384e8ad6705c1fd4fd935ae/benchmarks/odaq_collection.py)
 fetches 240 WAVs, 42 XML responses and two notices from the 2024 cohorts.

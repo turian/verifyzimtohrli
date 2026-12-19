@@ -32,6 +32,21 @@ preprint specification and its `SHA256SUMS` remain intact.
 | Which local derivatives did we check? | [Gradient protocol](https://github.com/turian/verifyzimtohrli/issues/8) |
 | What may we report for the release? | [Prerelease runbook](release.md) and [Exact-wheel qualification](https://github.com/turian/verifyzimtohrli/issues/9) |
 
+## Five-level evidence matrix
+
+We separate five distinct evidence levels so readers never conflate a theorem
+about an abstract model with floating-point fidelity, installed wheel identity
+or perceptual utility (`verifyzimtohrli 0.9.3`, paired with
+`torchzimtohrli 0.9.3`):
+
+| Level | Scope of claim | Current pinned evidence (`verifyzimtohrli 0.9.3`) | What this level does **not** establish |
+| --- | --- | --- | --- |
+| **1. Mathematical proofs** | Properties of abstract discrete and rational models (`choose`, forward-walk progress, uniqueness and incompleteness, score-axiom implications, channel reductions, `MetricState` checked addition and *JASA* scalar/norm separations) | Lean `4.36.0` ([`VerifyZimtohrli.lean`](../VerifyZimtohrli.lean), [`PaperChannels.lean`](../PaperChannels.lean)) checked against frozen [`Challenge.lean`](../Challenge.lean) via `lake comparator --paranoid` (`propext`, `Quot.sound`, `Classical.choice`), six independent kernels and ten-phase statement/mutation checks ([`scripts/check_statement.rs`](../scripts/check_statement.rs)) | Floating-point rounding, compiled C++/Python/CUDA implementations, waveform reachability or listener preference |
+| **2. Refinement and extraction** | Equivalence between one extracted Rust alignment step (`src/alignment_step.rs`) and the ranked Lean model, plus finite-grid route checks | Pinned Charon `f981ec14` + Aeneas `nightly-2026.12.13-b89ab1e` + Lean `4.36.0` ([`docs/extraction.md`](extraction.md), [`extraction/StepRefinement.lean`](../extraction/StepRefinement.lean)) with branch-flip mutation/restoration and six-kernel replay, plus the 689-grid walk bridge ([`docs/walk-bridge.md`](walk-bridge.md)) | Full DTW loop, `binary32`/`binary64` front-end arithmetic, PyTorch/CUDA kernels or unrelated Aeneas library modules |
+| **3. Floating-point fidelity** | Bitwise or bounded numerical agreement between pinned Google C++ `bca3c9cd` (GCC `14.2.0-bookworm`, static SSE2, `-ffp-contract=off`), Rust models and `torchzimtohrli` (CPU and CUDA) | Fresh-process native repeatability on 129 synthetic pairs (154 channels, [`docs/repeatability.md`](repeatability.md)), FIR/drive traces ([`docs/filter.md`](filter.md)), `19/19` `0 ULP` constant-table and `L4:2` multi-GPU receipts for `torchzimtohrli==0.9.3` ([`tests/constant_tables.rs`](../tests/constant_tables.rs), [`tests/multigpu_receipt.rs`](../tests/multigpu_receipt.rs)), paired CPU controls ([`docs/controls.md`](controls.md)) and numerical bug/boundary witnesses ([`docs/reference-bugs.md`](reference-bugs.md)) | Untested hardware or compiler targets outside the pinned builds, release-wheel qualification across all platforms or training stability |
+| **4. Installed artifact identity** | Exact byte identity and provenance of a built sdist/wheel, its installed modules and its bound replay receipts | [`src/bin/candidate.rs`](../src/bin/candidate.rs), [`scripts/stage_candidate.rs`](../scripts/stage_candidate.rs) and [`scripts/replay_candidate.rs`](../scripts/replay_candidate.rs) with archive, module, launcher and receipt tamper controls (`0.9.0`–`0.9.3` digests in [`src/releases.rs`](../src/releases.rs); [`docs/candidate.md`](candidate.md), [`docs/release.md`](release.md)) | Correctness of unreviewed upstream dependencies, unseen-device behavior or release qualification without per-version CPU and CUDA receipts |
+| **5. Perceptual and training usefulness** | Listener-rating correlation across domains and suitability as a differentiable training objective | Aggregate correlations and ablations across exposed ODAQ (210 trials) and held-out `EARS-EMO-OpenACE` (144) and `NISQA_TEST_FOR`/`P501` (240 each) ([`docs/scientific-findings.md`](scientific-findings.md)), plus narrow local derivative checks ([`docs/gradient.md`](gradient.md)); unseen post-release confirmation ([`docs/holdout.md`](holdout.md)) and general training utility remain **`UNMEASURED`** | Mathematical proofs, extraction or floating-point parity never establish listener preference or training effectiveness |
+
 ## Separate research work
 
 We compare the [complete route on 689 grids](walk-bridge.md) and check
@@ -118,18 +133,22 @@ We run `target/debug/check_statement` with Lean 4.36.0.
 We follow [Lean Eval’s sandbox setup](https://github.com/leanprover/lean-eval/blob/063acb7e9c63ae1c1a6b40fcecd58c5406796994/scripts/install_bwrap.sh)
 and grant namespace creation only to the pinned binary on the temporary worker. We build the default model from source in a
 fresh directory and run `lake check`. We use `lake comparator --paranoid`
-to compare the [diagonal tie rule and two score implications](../VerifyZimtohrli.lean)
+to compare the six frozen statements in [the Lean model](../VerifyZimtohrli.lean)
 against the independent [challenge](../Challenge.lean), including the definitions
 in the statements. We restrict the [axioms](../comparator.json) to `propext`,
 `Quot.sound` and `Classical.choice`. We require all bundled checkers, including
 nanoda, to accept the proofs.
 
-We test five separate copies. Three weaken one statement each by requiring equal
-axial costs, adding symmetry or adding totality. A fourth changes the selector
-to overlook a cheaper estimate. All four pass `lake check`, and we require
-Comparator to reject each weakened statement and the changed definition. A fifth
-proves `diagonal_priority` with a forbidden fourth axiom. We require rejection
-of that dependency and replay the original with all six kernels.
+We run ten logged phases in [`scripts/check_statement.rs`](../scripts/check_statement.rs)
+across the original checkout and eight mutated copies. Six weaken one statement
+each (`diagonal_priority`, `forward_walk_incomplete_and_suboptimal`,
+`jasa_and_unit_interval_claims`, `metric_state_checked_addition_contract`,
+`mutual_zero_substitution` and `ranking_cycle_obstruction`). A seventh changes
+the selector to overlook a cheaper estimate. All seven pass `lake check`, and
+we require Comparator to reject each weakened statement and the changed
+definition. An eighth proves `diagonal_priority` with a forbidden fourth axiom.
+We require rejection of that dependency and then restore and replay the
+original with all six kernels.
 
 We [check the same three-axiom policy](../scripts/check_axioms.rs) in the
 model and [extraction](../extraction/comparator.json) configurations.
@@ -141,10 +160,15 @@ public PyTorch call each require separate evidence.
 
 ## Checking dependencies
 
-We use uv 0.13.10 in CI and for the maintenance commands. For historical
-producer checkouts we select the [patched installer](../.github/producer-uv.toml)
-through `UV_CONFIG_FILE`. The checked-out files and their lock hashes remain
-unchanged. We still require locked resolution.
+We use uv 0.13.10 in CI and for the maintenance commands. We retired the
+earlier `.github/producer-uv.toml` `UV_CONFIG_FILE` override because the
+pinned producer checkout (`330367e8`) no longer pins an older `uv`
+`required-version` in `pyproject.toml`, and setting `UV_CONFIG_FILE` would
+shadow the producer’s 14-day `exclude-newer` cutoff and explicit CPU wheel
+index. Both [`scripts/stage_candidate.rs`](../scripts/stage_candidate.rs) and
+[`scripts/replay_candidate.rs`](../scripts/replay_candidate.rs) clear any
+ambient `UV_CONFIG_FILE` before invoking `uv` while keeping the checked-out
+files, lock hashes and locked resolution unchanged.
 
 We run `make check-deps` in CI to check weekly Dependabot coverage, the
 14-day cooldown for routine proposals and consistent GitHub Action pins.
