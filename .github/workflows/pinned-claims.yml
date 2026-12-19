@@ -111,16 +111,20 @@ jobs:
         working-directory: ${{ runner.temp }}
         env:
           VIRTUAL_ENV: ${{ runner.temp }}/env
+          ZIMT_WHEEL_SHA256: b5cdb3c190ce92b862e80304873b87e57db26aab5642aa54bdc445f1f5fbbe44
         run: >-
           set -o pipefail &&
           wheel="$RUNNER_TEMP/env/torchzimtohrli-0.9.3-py3-none-any.whl" &&
+          echo "$ZIMT_WHEEL_SHA256  $wheel" | sha256sum --strict --check &&
           uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel" &&
           observer="$GITHUB_WORKSPACE/metric-observer/tools/observe_metric_state_v2.py" &&
           helper="$GITHUB_WORKSPACE/metric-observer/tools/verification/verify_wheel.py" &&
           claims="$GITHUB_WORKSPACE/verifier/target/debug/metric-state-claims" &&
           "$claims" inputs --contract v2 > metric-v2-recipe.json &&
           sha256sum metric-v2-recipe.json &&
-          ZIMT_WHEEL_SHA256="$(sha256sum "$wheel" | cut -d " " -f1)" env/bin/python -IB "$helper" "$observer" < metric-v2-recipe.json |
+          (! ZIMT_WHEEL_SHA256=534aa7d8aeaeac8fae4766728e0e51cc10c85c2c3c3a1f3fb25385c9690f5a7c env/bin/python -IB "$helper" --check-only 2> wrong-version.txt) &&
+          grep -F 'wrong wheel digest' wrong-version.txt &&
+          env/bin/python -IB "$helper" "$observer" < metric-v2-recipe.json |
           "$claims" check --allow-candidate-pins --wheel "$wheel" --observer "$observer" --installation-helper "$helper" &&
           rm "$wheel"
       - name: Fetch, verify and install the pinned torchzimtohrli 0.9.3 wheel

@@ -1716,15 +1716,16 @@ fn run_controls() -> Result<(usize, usize), String> {
         )?;
     }
 
+    // A nonzero gap of 2^-14 defeats a weakened inequality-only check.
     let mut close = v2_baseline.clone();
     let stereo = &mut close["metric_collection_grouping"]["standalone"]["stereo_rms"];
     stereo["sum_distance"] = json!({
         "dtype":"torch.float64", "shape":[], "is_integer":false, "is_finite":true,
-        "value":1.0, "decimal":"1.0", "hex":"0x1.0000000000000p+0",
-        "f64_bits_hex":"3ff0000000000000"
+        "value":1.000244140625, "decimal":"1.000244140625", "hex":"0x1.0010000000000p+0",
+        "f64_bits_hex":"3ff0010000000000"
     });
-    stereo["compute"] =
-        v2_baseline["metric_collection_grouping"]["standalone"]["mono"]["compute"].clone();
+    stereo["compute"]["value"] = json!(0.25006103515625);
+    stereo["compute"]["f64_bits_hex"] = json!("3fd0010000000000");
     expect_v2_err(
         "insufficient member gap",
         &close.to_string(),
