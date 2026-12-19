@@ -36,10 +36,10 @@ Hugging Face mirror `turian/ODAQ-Collection` at full 40-character commit
 `64f2f2e7f8bc43a788d534a6c95a1372eacccf3b` (tag `zenodo-23425817`, verified
 signed out in [the mirror publication](https://github.com/turian/ODAQ/issues/5)).
 Direct Zenodo downloads are disabled by default and never run automatically on
-failure: a failed Hub check stops the run. To opt in to downloading the
+failure. A failed Hub check stops the run. To opt in to downloading the
 original Zenodo archives instead, we pass exact lowercase `odaq_source=zenodo`
 explicitly. We can also select another verified 40-character lowercase
-hexadecimal Hub commit through `odaq_source`; an unconditional case-sensitive
+hexadecimal Hub commit through `odaq_source`. An unconditional case-sensitive
 `bash` validation step (`id: odaq_source`, `LC_ALL=C`) rejects any other value
 (including mixed-case `ZENODO`, uppercase hex, tags or surrounding whitespace)
 before fetching audio.

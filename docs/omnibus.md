@@ -13,10 +13,10 @@ behavior and unresolved ambiguities in the [profile ledger](https://github.com/t
 
 The SHA-256-frozen [publication specification](publication/specification.md) covers
 the September 2025 preprint (`arXiv:2509.26133v1`). The subsequent peer-reviewed
-journal article ([*JASA Express Letters* 6(10), 105205, Oct 2026](https://doi.org/10.1121/10.0046909)),
-which introduces explicit nonlinear resonator equations (Eqs. 3–4) differing from
-pinned C++ `bca3c9cd`, is tracked separately in
-[issue #367](https://github.com/turian/verifyzimtohrli/issues/367) so the frozen
+journal article ([*JASA Express Letters* 6(10), 105205, Oct 2026](https://doi.org/10.1121/10.0046909))
+introduces explicit nonlinear resonator equations (Eqs. 3–4) that differ from
+pinned C++ `bca3c9cd`. We track it separately in
+[issue #367](https://github.com/turian/verifyzimtohrli/issues/367) so that the frozen
 preprint specification and its `SHA256SUMS` remain intact.
 
 ## Follow a comparison
@@ -160,7 +160,7 @@ public PyTorch call each require separate evidence.
 ## Checking dependencies
 
 We use uv 0.13.10 in CI and for the maintenance commands. We retired the
-earlier `.github/producer-uv.toml` `UV_CONFIG_FILE` override because the
+earlier `.github/producer-uv.toml` `UV_CONFIG_FILE` override. The
 pinned producer checkout (`330367e8`) no longer pins an older `uv`
 `required-version` in `pyproject.toml`, and setting `UV_CONFIG_FILE` would
 shadow the producer’s 14-day `exclude-newer` cutoff and explicit CPU wheel

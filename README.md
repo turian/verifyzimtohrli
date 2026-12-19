@@ -1,8 +1,16 @@
 # verifyzimtohrli
 
-**verifyzimtohrli uses Rust tests and scoped Lean proofs to find bugs and discrepancies
-between the Zimtohrli paper, Google’s reference code,
-[torchzimtohrli](https://github.com/turian/torchzimtohrli), and downstream engineering assumptions.**
+verifyzimtohrli checks how Google’s Zimtohrli implementation and
+[torchzimtohrli](https://github.com/turian/torchzimtohrli) compare two recordings.
+We use Rust tests to reproduce scores and Lean proofs to check selected rules.
+
+In both implementations, two recordings scored zero dissimilarity in both
+directions. As references, they [ranked two other recordings in opposite
+orders](#zero-dissimilarity-can-hide-opposite-rankings). When we forced frames
+at matching times to align, both references picked the same recording.
+
+[Use the verifier](#use-the-verifier) to rerun the synthetic checks with one
+`cargo install` or import the Lean alignment model into another project.
 
 ## Background
 
@@ -14,41 +22,44 @@ Alakuijala et al. describe it as a psychoacoustic audio similarity metric in the
 evaluation sense, while Google’s C++ and Python APIs (`Zimtohrli::Distance` and
 `Pyohrli.distance`) name `1 - NSIM` as a distance to mean lower-is-closer
 dissimilarity. It aligns short audio frames before comparing them. Our frozen
-[publication specification](docs/publication/specification.md) covers `arXiv:2509.26133v1`,
-while the October 2026 *JASA Express Letters* article adds explicit nonlinear resonator
-equations (Eqs. 3–4) that still differ from Google’s pinned C++ revision `bca3c9cd`
-(tracked separately in [issue #367](https://github.com/turian/verifyzimtohrli/issues/367)).
+[publication specification](docs/publication/specification.md) covers `arXiv:2509.26133v1`.
+The October 2026 *JASA Express Letters* article adds explicit nonlinear resonator
+equations (Eqs. 3–4), which still differ from Google’s pinned C++ revision `bca3c9cd`.
+We track that difference separately in [issue #367](https://github.com/turian/verifyzimtohrli/issues/367).
 
 ## Key Findings
 
 > [!NOTE]
-> For the standalone Zimtohrli `1.0` technical report (draft, unpublished; *"When Correcting a Perceptual Audio Model Changes What It Predicts: Reproduction, Co-Adaptation, and Verification of Zimtohrli"*), see [the Zimtohrli technical report](docs/report/report.md) (searchable static HTML source in [`docs/report/index.html`](docs/report/index.html); the companion 2f-model technical report lives in [verify2fmodel](https://github.com/turian/verify2fmodel/blob/main/docs/report/report.md)). For the underlying Zimtohrli scientific and benchmark studies—our blind audit of [*JASA Express Letters* 6(10), 105205 (Oct 2026)](docs/scientific-findings.md#1-jasa-express-letters-oct-2026-blind-audit), the 5-way [DTW correlation-drop decomposition and Sakoe-Chiba refutation](docs/scientific-findings.md#2-dtw-correlation-drop-paradox-and-sakoe-chiba-refutation), the [out-of-range amplitude and C++ OOM cliff characterization](docs/scientific-findings.md#3-out-of-range-amplitudes-c-oom-cliff-and-32768-hazard), and the [69-probe psychoacoustic blind-spot suite, open cross-corpus listening validation, and NVIDIA L4 speed/memory frontier](docs/scientific-findings.md#4-psychoacoustic-blind-spots-cross-corpus-listening-validation-and-speedmemory-frontier)—see [scientific findings and benchmarks](docs/scientific-findings.md).
+> The standalone Zimtohrli `1.0` technical report, *"When Correcting a Perceptual Audio Model Changes What It Predicts: Reproduction, Co-Adaptation, and Verification of Zimtohrli"*, is a draft and unpublished. Read [the Zimtohrli technical report](docs/report/report.md) or its searchable static HTML source in [`docs/report/index.html`](docs/report/index.html). The companion 2f-model technical report lives in [verify2fmodel](https://github.com/turian/verify2fmodel/blob/main/docs/report/report.md).
+>
+> [Scientific findings and benchmarks](docs/scientific-findings.md) holds the underlying Zimtohrli studies. These are our blind audit of [*JASA Express Letters* 6(10), 105205 (Oct 2026)](docs/scientific-findings.md#1-jasa-express-letters-oct-2026-blind-audit), the 5-way [DTW correlation-drop decomposition and Sakoe-Chiba refutation](docs/scientific-findings.md#2-dtw-correlation-drop-paradox-and-sakoe-chiba-refutation), the [out-of-range amplitude and C++ OOM cliff characterization](docs/scientific-findings.md#3-out-of-range-amplitudes-c-oom-cliff-and-32768-hazard), and the [69-probe psychoacoustic blind-spot suite, open cross-corpus listening validation, and NVIDIA L4 speed/memory frontier](docs/scientific-findings.md#4-psychoacoustic-blind-spots-cross-corpus-listening-validation-and-speedmemory-frontier).
 
-Two recordings can have zero dissimilarity in both directions yet [rank two other
-recordings in opposite orders](#zero-dissimilarity-can-hide-opposite-rankings).
-A scorer can behave this way and still follow its specification. We examine
-the mathematical assumptions behind these rankings separately from the
-rules each implementation is meant to follow.
+A scorer can follow its specification and still reverse a ranking. We check
+the mathematical assumptions behind common uses of the score separately
+from differences between the paper and the implementations.
 
 ### Mathematical expectations
 
 Alakuijala et al. do not claim to define a mathematical metric or distance.
-In psychoacoustics, perceptual dissimilarity models are **premetrics or divergences at best**:
-models of directed auditory masking need not be symmetric, models with a just-noticeable
-difference (JND) threshold can assign zero dissimilarity to distinct inputs (violating strict
-definiteness), thresholded perceptual relations (such as Luce semiorders; Tversky 1977) can
-violate the triangle inequality, and perceptual dissimilarity need not vary monotonically with
+In psychoacoustics, perceptual dissimilarity models are **premetrics or divergences at best**.
+Models of directed auditory masking need not be symmetric. Models with a just-noticeable
+difference (JND) threshold can assign zero dissimilarity to distinct inputs, which violates strict
+definiteness. Thresholded perceptual relations (such as Luce semiorders; Tversky 1977) can
+violate the triangle inequality. Perceptual dissimilarity need not vary monotonically with
 time-domain sample MSE.
-We still check these properties as **downstream engineering guardrails** because
-machine-learning and audio engineers routinely plug perceptual scores into training losses,
-nearest-neighbor retrieval, or symmetry-assuming benchmarks where non-symmetry,
+
+We still check these properties as **downstream engineering guardrails**.
+Machine-learning and audio engineers routinely plug perceptual scores into training losses,
+nearest-neighbor retrieval, or symmetry-assuming benchmarks. In those settings non-symmetry,
 ranking cycles, or non-monotonic error scaling silently break downstream assumptions.
-Below we separate properties that are not required of psychoacoustic models in general (`ℹ️`)
-from genuine algorithmic and premetric defects in the implementation (`🔴`/`⚠️`) on Zimtohrli’s
+
+The table below covers Zimtohrli’s
 [per-channel dissimilarity](https://github.com/turian/verifyzimtohrli/issues/212#results-on-the-score-axioms)
-$d(x,y)$ (returned by `Zimtohrli::Distance`, `Pyohrli.distance`, and
-`torchzimtohrli.distance()`), where lower values indicate greater similarity. The numerical
-witnesses below establish score and alignment behavior only; listener audibility and causal
+$d(x,y)$, returned by `Zimtohrli::Distance`, `Pyohrli.distance`, and
+`torchzimtohrli.distance()`. Lower values indicate greater similarity. We mark properties that
+psychoacoustic models in general need not satisfy with `ℹ️`, and genuine algorithmic and
+premetric defects in the implementation with `🔴`/`⚠️`. The numerical
+witnesses establish score and alignment behavior only. Listener audibility and causal
 attribution to masking or perceptual thresholds remain `UNMEASURED`.
 
 | Property | [Google’s C++ scorer and torchzimtohrli](https://github.com/turian/verifyzimtohrli/issues/212) · 48 kHz mono waveforms |
@@ -72,10 +83,10 @@ $d(a,a) = 2^{-24} > 0$ across pinned Google C++ `bca3c9cd`, torchzimtohrli
 Our [waveform search](https://github.com/turian/verifyzimtohrli/issues/417#issuecomment-7864232734)
 left the existence of such a nonempty waveform open.
 
-Because perceptual dissimilarity models are premetrics or divergences at best—and need not
-satisfy symmetry, strict definiteness, or the triangle inequality—non-metricity alone is not
-an upstream bug. We separate those general model properties from genuine algorithmic and
-premetric defects in [reference bugs](docs/reference-bugs.md#model-properties-and-practitioner-guardrails-not-upstream-bugs).
+A perceptual dissimilarity model need not satisfy symmetry, strict definiteness, or the
+triangle inequality, so non-metricity alone is not an upstream bug. The
+[reference bugs](docs/reference-bugs.md#model-properties-and-practitioner-guardrails-not-upstream-bugs)
+ledger separates those general model properties from genuine algorithmic and premetric defects.
 
 ### Discrepancies and verified rules
 
@@ -88,8 +99,9 @@ aligns the recordings and check the tests used to validate it.
   In five test cases, reversing Google’s tie-breaking rule
   [exchanged the scores for the two input orders](#argument-order-can-change-the-score).
 - **Implementation differences.** An earlier development wheel of torchzimtohrli
-  matched Google’s rankings on [210 ODAQ stereo trials](docs/odaq.md#what-we-measure)
-  (exposed to upstream tuning; used here for numerical parity, not unseen generalization).
+  matched Google’s rankings on [210 ODAQ stereo trials](docs/odaq.md#what-we-measure).
+  These trials were exposed to upstream tuning, so we use them for numerical parity and
+  claim nothing about generalization to unseen audio.
   Of 420 channel alignments, [one on CPU and two on an A100 differed](#identical-rankings-can-hide-different-alignments)
   from paths recomputed from Google’s rescaled features. Updated rotations
   removed the three path differences on those trials.
@@ -111,10 +123,10 @@ aligns the recordings and check the tests used to validate it.
   one Google CPU worker took 0.254 s and our L4 took 0.967 s. Four CPU
   workers also beat the L4 at 14 and 16 pairs. The L4 was faster at 32.
 
-**Release evidence.** We track release-wheel qualification (starting with the
-[0.9.0 qualification record](https://github.com/turian/verifyzimtohrli/issues/9);
-current suite version `0.9.3`), including [alignment](#one-float32-step-can-change-the-alignment) and
-[ODAQ compatibility](docs/odaq.md). We plan to formalize the
+**Release evidence.** We track release-wheel qualification, including
+[alignment](#one-float32-step-can-change-the-alignment) and [ODAQ compatibility](docs/odaq.md),
+from the [0.9.0 qualification record](https://github.com/turian/verifyzimtohrli/issues/9)
+to the current suite version `0.9.3`. We plan to formalize the
 [analytical counterexample](https://github.com/turian/verifyzimtohrli/issues/215)
 in Lean.
 

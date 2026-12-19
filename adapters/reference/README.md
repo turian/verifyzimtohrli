@@ -23,7 +23,8 @@ Python 3.11 or later, curl, GNU tar and Docker. The digest-pinned container has 
 A read-only stage and isolated CPython 3.13.9 processes keep the two extensions
 named `_pyohrli` apart. We check both wrapper and extension paths and digests.
 The replay uses an already trusted stage and local image. The build manifest
-detects accidental substitution, and provides no signature for untrusted stages.
+detects accidental substitution. It carries no signature, so it cannot vouch for an
+untrusted stage.
 
 ```sh
 cargo build --locked --bin build_reference --bin native_repeat
@@ -51,10 +52,10 @@ compare the pristine and instrumented [alignment probe](../../fixtures/alignment
 outputs byte for byte and retain its observations in `v09.jsonl`.
 
 We write `fixtures.json` in the [synthetic inventory](../../fixtures/synthetic/v1.json)
-order after checking the exported hashes. For the challenge profile we mark
-inputs of 3,948 samples or fewer unsupported. The [challenge source distribution](https://pypi.org/project/zimtohrli/0.2.1.post1/#files)
-copies eight rows for the NSIM window, and we cannot guarantee eight frames
-for those inputs. We do not infer the precise wheel implementation from this
+order after checking the exported hashes. The [challenge source distribution](https://pypi.org/project/zimtohrli/0.2.1.post1/#files)
+copies eight rows for the NSIM window. Inputs of 3,948 samples or fewer cannot
+guarantee eight frames, so we mark them unsupported for the challenge profile.
+We do not infer the precise wheel implementation from this
 source. Google and challenge results can legitimately differ.
 
 The private `native-smoke-v1` reports contain build and platform details,

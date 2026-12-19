@@ -22,7 +22,7 @@ Each contains `version` 1, a nonempty `id` and `budgets`. We include one
 fold. We leave unlisted operands exact. Each rule names its `field`, uses
 `units` equal to `dimensionless` and supplies finite nonnegative `absolute`
 and `relative` numbers. For Google value $x$ we allow $a+r|x|$, so only
-$a$ contributes at zero; a zero allowance requires the exact word,
+$a$ contributes at zero. A zero allowance requires the exact word,
 including the sign of zero. Different policy bytes require different IDs.
 These files cannot grant tolerances for branches, paths or other stages.
 
@@ -127,11 +127,11 @@ cargo run --locked --offline --bin odaq -- compare "$MANIFEST" "$MANIFEST_SHA256
 ```
 
 We check all 420 channel residuals against the channel rule, and we always check
-all 210 stereo RMS residuals: if the policy specifies `distance`, we apply that
-rule (`rms_budget: "policy"`); if `distance` is omitted, we leave the unlisted
+all 210 stereo RMS residuals. If the policy specifies `distance`, we apply that
+rule (`rms_budget: "policy"`). If `distance` is omitted, we leave the unlisted
 RMS operand exact with zero tolerance (`rms_budget: "exact"`), matching
 [the generic comparator](../src/compare.rs). A difference equal to a positive
-allowance passes; a zero allowance requires the exact word, including the sign
+allowance passes. A zero allowance requires the exact word, including the sign
 of zero. We reject a changed policy or an exceeded allowance. For the installed
 run we add the
 [device and wheel receipt](odaq.md#compare-the-installed-implementations)
@@ -140,7 +140,7 @@ runs the diagnostic comparison without a budget (`rms_checked: false`).
 
 We use a fresh path in a private directory for each comparison. Both the public
 summary and private locator record `rms_checked` (`true` in budgeted mode,
-`false` in diagnostic mode), and budgeted runs additionally record `device`,
+`false` in diagnostic mode). Budgeted runs also record `device`,
 `rms_budget` (`"policy"` or `"exact"`), `registration_sha256` and
 `policy_sha256` in both outputs. The private locator alone records the first
 violation for each rule in manifest order (`first_channel_over_budget` and
@@ -175,12 +175,12 @@ establish three calibration boundaries that we encode directly in
   sums by subtracting an expired binary32 prefix sum
   ([torchzimtohrli#289](https://github.com/turian/torchzimtohrli/issues/289)).
   After a leading `1e4` spike, post-spike active-window variance collapses to
-  `0.0` instead of the exact active-window oracle `0.25`, and on public 17 s
+  `0.0` where the exact active-window oracle gives `0.25`. On public 17 s
   unit-range waveforms the same mechanism shifts `distance` by up to `4.77e-7`
   relative to a direct active-window oracle while matching Google C++ to
   `0 ULP`. Replacing `_TrailingSum` with a direct window sum would break strict
-  reference parity, so we record `T == R` and `R != O` explicitly as a
-  permanent characterization check rather than treating it as an
+  reference parity. We therefore record `T == R` and `R != O` explicitly as a
+  permanent characterization check of this shared behavior, which is not an
   implementation-only error.
 
 ### Frontend SIMD, FMA, and glibc trig rounding floor
@@ -202,28 +202,27 @@ planted-mistake controls in
 
 1. **8-lane vs static `SSE2` 4-lane `Dot32` reduction** (`_resonator._dot32`
    and `_cuda_fused._FIR` vs Highway `HWY_SSE2` `Reverse4`+`Reverse2`
-   `(l0 + l3) + (l1 + l2)`): accounts for `12 / 37` distance differences
-   (`37 -> 25`; `drive` mismatches drop `138 -> 0`). We keep the fixed 8-lane
+   `(l0 + l3) + (l1 + l2)`). This accounts for `12 / 37` distance differences
+   (`37 -> 25`, and `drive` mismatches drop `138 -> 0`). We keep the fixed 8-lane
    reduction tree for vectorization alignment across `_resonator._dot32`,
    `_cuda_fused._FIR`, and AVX/AVX2-width SIMD rather than hardcoding static
    128-bit `SSE2`.
 2. **Rotator accumulator/energy FMA contraction** (`torch.addcmul` /
-   `__fmaf_rn` vs static `SSE2` `-ffp-contract=off` unfused `MulAdd`):
-   accounts for another `12 / 37` distance differences (`25 -> 13`), while
-   unfusing the six per-sample updates in eager `_filterbank._process`
+   `__fmaf_rn` vs static `SSE2` `-ffp-contract=off` unfused `MulAdd`).
+   This accounts for another `12 / 37` distance differences (`25 -> 13`).
+   Unfusing the six per-sample updates in eager `_filterbank._process`
    slows CPU scoring by `26%–32%` (`1.82 s -> 2.30–2.41 s` on `4 × 1 × 48,000`).
 3. **glibc 2.36 `cosf`/`sinf` `1 ULP` deviations on three of 128 filterbank
    bands** (`band 46 -sinf`, `band 80 -sinf`, `band 123 cosf`), where
    `torchzimtohrli`'s binary64-rounded `cos`/`sin` is strictly closer to the
-   exact mathematical value: matching all three frontend differences eliminates
+   exact mathematical value. Matching all three frontend differences eliminates
    the remaining `13 / 37` `cpu/torch` distance differences (`0 / 198` across
    `drive`, `energy`, and `distance`).
 
-Because eliminating these frontend differences would either abandon AVX/CUDA
-8-lane vectorization alignment, degrade CPU eager throughput by `~30%`, or
-hardcode glibc 2.36 `1 ULP` trig errors, we keep `torchzimtohrli`'s frontend
-unchanged and record this `1` to `4` ULP (`5.96e-8` to `2.38e-7`)
-`cpu/torch` and `cuda/torch` floor here.
+We keep `torchzimtohrli`'s frontend unchanged and record this `1` to `4` ULP
+(`5.96e-8` to `2.38e-7`) `cpu/torch` and `cuda/torch` floor here. Eliminating
+these frontend differences would abandon AVX/CUDA 8-lane vectorization alignment,
+degrade CPU eager throughput by `~30%`, or hardcode glibc 2.36 `1 ULP` trig errors.
 
 ### First differing operands on three self-comparisons
 

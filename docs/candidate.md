@@ -32,18 +32,29 @@ cargo run --locked --offline --bin candidate -- --source-modules "$MODULE_DIR" \
   "$SDIST_SHA256" "$WHEEL_SHA256"
 ```
 
+The JSON result records `identity` as `MATCH` (exit 0) or `BLOCKED` with the
+first inconsistency (exit 2). In both cases `qualification` is `UNMEASURED`.
+On failure we identify the fixed input or check and, for an inventory
+difference, the first zero-based index. We omit private paths, supplied pins,
+unexpected filenames and raw parser messages from both failure streams.
+
 We hash the original manifest bytes before parsing them. We require the
 producer’s `torchzimtohrli-distributions-v1` encoding with sorted keys,
 two-space indentation and a final newline. We enforce exact per-release v1
-metadata and inventory profiles: the published 0.9.0 profile (requiring
-`>=3.12,<3.16` and `torch>=2.14.1`, omitting `provides_extra`, requiring
-`torchmetrics>=1.9` unconditionally and omitting `py.typed`), the 0.9.1 and
-0.9.2 profile (requiring `>=3.12,<3.16`, `torch>=2.14.1`, `provides_extra:
-["metrics"]`, `torchmetrics>=1.9` gated solely under `extra == "metrics"` or
-`extra == 'metrics'`, and shipping `src/torchzimtohrli/py.typed` in the sdist
-and `torchzimtohrli/py.typed` in the wheel), and the 0.9.3 profile (widening
-the public floors to `>=3.11,<3.16` and `torch>=2.4.0` while keeping the same
-optional `metrics` extra and `py.typed` inventory). We check the Linux CPU
+metadata and inventory profiles.
+
+- The published 0.9.0 profile requires
+  `>=3.12,<3.16` and `torch>=2.14.1`, omits `provides_extra`, requires
+  `torchmetrics>=1.9` unconditionally and omits `py.typed`.
+- The 0.9.1 and 0.9.2 profile requires `>=3.12,<3.16`, `torch>=2.14.1`, `provides_extra:
+  ["metrics"]`, `torchmetrics>=1.9` gated solely under `extra == "metrics"` or
+  `extra == 'metrics'`, and ships `src/torchzimtohrli/py.typed` in the sdist
+  and `torchzimtohrli/py.typed` in the wheel.
+- The 0.9.3 profile widens
+  the public floors to `>=3.11,<3.16` and `torch>=2.4.0` while keeping the same
+  optional `metrics` extra and `py.typed` inventory.
+
+We check the Linux CPU
 build matrix, the exact file inventories including `_cuda_fused.py` and
 positive API, metric and WAV test counts for both formats. We require
 identical release metadata, module hashes and license hashes across formats.
@@ -57,11 +68,6 @@ marker. We require `source_modules_checked: 11` for release. The
 historical six-argument mode omits this field and can accept two matching
 declarations of the same wrong digest.
 
-The JSON result records `identity` as `MATCH` (exit 0) or `BLOCKED` with the
-first inconsistency (exit 2). In both cases `qualification` is `UNMEASURED`.
-On failure we identify the fixed input or check and, for an inventory
-difference, the first zero-based index. We omit private paths, supplied pins,
-unexpected filenames and raw parser messages from both failure streams.
 The [controls](../tests/candidate.rs) use opaque byte strings, swap and restore
 them, change the manifest and test inconsistent disclosures even under a new
 manifest digest.
