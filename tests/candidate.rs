@@ -813,7 +813,7 @@ fn control_version(
 }
 
 #[test]
-fn accept_0_9_1_through_0_9_3_optional_metrics_and_reject_legacy_or_mixed_versions() {
+fn accept_0_9_1_through_0_9_4_optional_metrics_and_reject_legacy_or_mixed_versions() {
     let dir = Scratch::new();
     let root = &dir.0;
     let source = root.join("private-marker-09x");
@@ -846,6 +846,14 @@ fn accept_0_9_1_through_0_9_3_optional_metrics_and_reject_legacy_or_mixed_versio
         (
             "0.9.3",
             "0.9.2",
+            ["<3.16,>=3.11", ">=3.11,<3.16"],
+            "torch>=2.4.0",
+            ["<3.16,>=3.12", ">=3.12,<3.16"],
+            "torch>=2.14.1",
+        ),
+        (
+            "0.9.4",
+            "0.9.3",
             ["<3.16,>=3.11", ">=3.11,<3.16"],
             "torch>=2.4.0",
             ["<3.16,>=3.12", ">=3.12,<3.16"],
@@ -1015,16 +1023,22 @@ fn accept_0_9_1_through_0_9_3_optional_metrics_and_reject_legacy_or_mixed_versio
         let prior = if prior_version == "0.9.0" {
             control(root)
         } else {
+            let (python, torch) = match prior_version {
+                "0.9.1" | "0.9.2" => (">=3.12,<3.16", "torch>=2.14.1"),
+                "0.9.3" => (">=3.11,<3.16", "torch>=2.4.0"),
+                _ => unreachable!(),
+            };
             control_version(
                 root,
                 prior_version,
-                ">=3.12,<3.16",
-                "torch>=2.14.1",
+                python,
+                torch,
                 r#"torchmetrics>=1.9; extra == "metrics""#,
             )
         };
         let prior_sdist = format!("torchzimtohrli-{prior_version}.tar.gz");
         let prior_wheel = format!("torchzimtohrli-{prior_version}-py3-none-any.whl");
+        probe_versioned(root, &save(root, &prior), None, &prior_sdist, &prior_wheel, None);
         let mut mixed_wheel = original.clone();
         mixed_wheel["artifacts"][1] = prior["artifacts"][1].clone();
         let expected_mixed_err = format!("{wheel}: unexpected archive name or order");
@@ -1100,7 +1114,7 @@ fn accept_0_9_1_through_0_9_3_optional_metrics_and_reject_legacy_or_mixed_versio
     check(root, &legacy_090_pin, None);
 
     // Unlisted, prerelease, and sentinel versions must block.
-    for bad_version in ["0.9.4", "0.9.3rc1", "0.9.2rc1", "0.0.0"] {
+    for bad_version in ["0.9.5", "0.9.4rc1", "0.9.3rc1", "0.9.2rc1", "0.0.0"] {
         let unlisted = control_version(
             root,
             bad_version,

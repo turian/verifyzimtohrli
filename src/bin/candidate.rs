@@ -17,7 +17,7 @@ struct Release {
     requires_python: [&'static str; 2],
 }
 
-const RELEASES: [Release; 4] = [
+const RELEASES: [Release; 5] = [
     Release {
         version: "0.9.0",
         sdist: "torchzimtohrli-0.9.0.tar.gz",
@@ -44,6 +44,15 @@ const RELEASES: [Release; 4] = [
         require_optional_metrics: true,
         torch_requirement: "torch>=2.14.1",
         requires_python: ["<3.16,>=3.12", ">=3.12,<3.16"],
+    },
+    Release {
+        version: "0.9.3",
+        sdist: "torchzimtohrli-0.9.3.tar.gz",
+        wheel: "torchzimtohrli-0.9.3-py3-none-any.whl",
+        dist_info: "torchzimtohrli-0.9.3.dist-info",
+        require_optional_metrics: true,
+        torch_requirement: "torch>=2.4.0",
+        requires_python: ["<3.16,>=3.11", ">=3.11,<3.16"],
     },
     Release {
         version: env!("CARGO_PKG_VERSION"),

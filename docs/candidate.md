@@ -8,7 +8,7 @@ SHA-256 digests for `uv.lock`, the sdist and the wheel. We use lowercase
 hexadecimal. A checksum supplied with a replacement archive cannot authorize
 a change to any of these values.
 
-We stage `manifest.json` alongside the matching `0.9.0`, `0.9.1`, `0.9.2` or `0.9.3` archives
+We stage `manifest.json` alongside the matching `0.9.0`, `0.9.1`, `0.9.2`, `0.9.3` or `0.9.4` archives
 (`torchzimtohrli-<version>.tar.gz` and
 `torchzimtohrli-<version>-py3-none-any.whl`) as regular files in a private,
 immutable directory outside both checkouts. We take `SOURCE_COMMIT` from
@@ -50,7 +50,7 @@ metadata and inventory profiles.
   ["metrics"]`, `torchmetrics>=1.9` gated solely under `extra == "metrics"` or
   `extra == 'metrics'`, and ships `src/torchzimtohrli/py.typed` in the sdist
   and `torchzimtohrli/py.typed` in the wheel.
-- The 0.9.3 profile widens
+- The 0.9.3 and 0.9.4 profiles widen
   the public floors to `>=3.11,<3.16` and `torch>=2.4.0` while keeping the same
   optional `metrics` extra and `py.typed` inventory.
 
@@ -93,9 +93,9 @@ CPU workflow uses Python 3.13.18, `torch==2.14.1+cpu`, `torchmetrics==1.9.0`
 and `uv-build==0.13.8`. We check the Python patch release in the manifest.
 Both archives must declare their release's exact public minimums (`torch>=2.14.1`
 and `>=3.12,<3.16` for 0.9.0 through 0.9.2; `torch>=2.4.0` and `>=3.11,<3.16`
-for 0.9.3) and `torchmetrics>=1.9` (unconditionally for the pinned 0.9.0
+for 0.9.3 and 0.9.4) and `torchmetrics>=1.9` (unconditionally for the pinned 0.9.0
 producer, or gated under `extra == "metrics"` or `extra == 'metrics'` alongside
-`provides_extra: ["metrics"]` for 0.9.1 through 0.9.3). We reject the previous
+`provides_extra: ["metrics"]` for 0.9.1 through 0.9.4). We reject the previous
 ceilings, cross-release floor mismatches, unknown extras, malformed markers and
 mismatched `py.typed` inventories even if both records agree.
 
