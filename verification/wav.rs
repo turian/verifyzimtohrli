@@ -1857,25 +1857,25 @@ pub fn run_synthetic_controls() -> Result<(usize, usize), String> {
         Ok(())
     };
 
-    // N1. 0-byte file
+    // Empty 0-byte file
     expect_err("empty_0byte", &[], "empty_file")?;
 
-    // N2. Corrupt RIFF magic
+    // Corrupt RIFF magic
     let mut bad_riff = pcm16_wav.clone();
     bad_riff[0..4].copy_from_slice(b"NOPE");
     expect_err("corrupt_riff_magic", &bad_riff, "invalid_riff_magic")?;
 
-    // N3. Corrupt WAVE header
+    // Corrupt WAVE header
     let mut bad_wave = pcm16_wav.clone();
     bad_wave[8..12].copy_from_slice(b"AVI ");
     expect_err("corrupt_wave_header", &bad_wave, "invalid_wave_header")?;
 
-    // N4. 0xFFFFFFFF sentinel in RIFF size
+    // 0xFFFFFFFF sentinel in RIFF size
     let mut riff_sentinel = pcm16_wav.clone();
     riff_sentinel[4..8].copy_from_slice(&SENTINEL_SIZE.to_le_bytes());
     expect_err("riff_sentinel_u32max", &riff_sentinel, "sentinel_size")?;
 
-    // N5. 0xFFFFFFFF sentinel in data chunk size
+    // 0xFFFFFFFF sentinel in data chunk size
     let mut data_sentinel = pcm16_wav.clone();
     let data_pos = data_sentinel
         .windows(4)
@@ -1884,39 +1884,39 @@ pub fn run_synthetic_controls() -> Result<(usize, usize), String> {
     data_sentinel[data_pos + 4..data_pos + 8].copy_from_slice(&SENTINEL_SIZE.to_le_bytes());
     expect_err("data_sentinel_u32max", &data_sentinel, "sentinel_size")?;
 
-    // N6. Truncated data chunk (outer RIFF size matches actual bytes, inner data claims 192000 bytes)
+    // Truncated data chunk (outer RIFF size matches actual bytes, inner data claims 192000 bytes)
     let mut truncated_data = pcm16_wav.clone();
     truncated_data[data_pos + 4..data_pos + 8].copy_from_slice(&192_000_u32.to_le_bytes());
     expect_err("truncated_data_chunk", &truncated_data, "truncated_chunk")?;
 
-    // N7. RIFF size mismatch / trailing unparsed bytes
+    // RIFF size mismatch / trailing unparsed bytes
     let mut trailing = pcm16_wav.clone();
     trailing.extend_from_slice(b"XXXX");
     expect_err("trailing_garbage_bytes", &trailing, "riff_size_mismatch")?;
 
-    // N8. Partial frame / odd-byte PCM16 stream (5 bytes in stereo PCM16 + valid pad byte)
+    // Partial frame / odd-byte PCM16 stream (5 bytes in stereo PCM16 + valid pad byte)
     let odd_pcm = build_wav_bytes(SampleFormat::Pcm16, 2, 48_000, &[1, 2, 3, 4, 5], &[], &[], false);
     expect_err("partial_frame_odd_bytes", &odd_pcm, "partial_frame")?;
 
-    // N9. Header-only 0-sample WAV
+    // Header-only 0-sample WAV
     let empty_data = build_wav_bytes(SampleFormat::Pcm16, 2, 48_000, &[], &[], &[], false);
     expect_err("header_only_0samples", &empty_data, "empty_data")?;
 
-    // N10. Unsupported sample rate (44100 Hz)
+    // Unsupported sample rate (44100 Hz)
     let sr441 = build_wav_bytes(SampleFormat::Pcm16, 2, 44_100, &pcm16_raw, &[], &[], false);
     expect_err("unsupported_sample_rate", &sr441, "unsupported_sample_rate")?;
 
-    // N11. Unsupported channel layout (3 channels)
+    // Unsupported channel layout (3 channels)
     let ch3_raw = vec![0_u8; 6 * 4];
     let ch3 = build_wav_bytes(SampleFormat::Pcm16, 3, 48_000, &ch3_raw, &[], &[], false);
     expect_err("unsupported_channels", &ch3, "unsupported_channels")?;
 
-    // N12. Unsupported format tag (mu-law 0x0007)
+    // Unsupported format tag (mu-law 0x0007)
     let mut bad_fmt = pcm16_wav.clone();
     bad_fmt[20..22].copy_from_slice(&0x0007_u16.to_le_bytes());
     expect_err("unsupported_format_tag", &bad_fmt, "unsupported_format")?;
 
-    // N13. Non-finite IEEE float32 (NaN / +Inf / -Inf)
+    // Non-finite IEEE float32 (NaN / +Inf / -Inf)
     let nan_raw: Vec<u8> = [0.0_f32, f32::NAN, f32::INFINITY, f32::NEG_INFINITY]
         .iter()
         .flat_map(|s| s.to_le_bytes())
@@ -1924,7 +1924,7 @@ pub fn run_synthetic_controls() -> Result<(usize, usize), String> {
     let nan_wav = build_wav_bytes(SampleFormat::IeeeFloat32, 2, 48_000, &nan_raw, &[], &[], false);
     expect_err("float32_nan_inf", &nan_wav, "non_finite_sample")?;
 
-    // N14. Out-of-range IEEE float32 (|x| > 1.0)
+    // Out-of-range IEEE float32 (|x| > 1.0)
     let oor_raw: Vec<u8> = [0.0_f32, 2.5, -1e6, 0.5]
         .iter()
         .flat_map(|s| s.to_le_bytes())
@@ -1932,7 +1932,7 @@ pub fn run_synthetic_controls() -> Result<(usize, usize), String> {
     let oor_wav = build_wav_bytes(SampleFormat::IeeeFloat32, 2, 48_000, &oor_raw, &[], &[], false);
     expect_err("float32_out_of_range", &oor_wav, "out_of_range_sample")?;
 
-    // N15. Duplicate fmt chunk (identical valid 48 kHz stereo fmt chunk so removing the check accepts it)
+    // Duplicate fmt chunk (identical valid 48 kHz stereo fmt chunk so removing the check accepts it)
     let mut dup_fmt = pcm16_wav.clone();
     let fmt_chunk = pcm16_wav[12..36].to_vec();
     dup_fmt.extend_from_slice(&fmt_chunk);
@@ -1940,7 +1940,7 @@ pub fn run_synthetic_controls() -> Result<(usize, usize), String> {
     dup_fmt[4..8].copy_from_slice(&dup_fmt_riff.to_le_bytes());
     expect_err("duplicate_fmt_chunk", &dup_fmt, "duplicate_chunk")?;
 
-    // N16. Duplicate fact chunk
+    // Duplicate fact chunk
     let mut dup_fact = f32_wav.clone();
     dup_fact.extend_from_slice(b"fact");
     dup_fact.extend_from_slice(&4_u32.to_le_bytes());
@@ -1949,7 +1949,7 @@ pub fn run_synthetic_controls() -> Result<(usize, usize), String> {
     dup_fact[4..8].copy_from_slice(&dup_fact_riff.to_le_bytes());
     expect_err("duplicate_fact_chunk", &dup_fact, "duplicate_chunk")?;
 
-    // N17. Unequal pair lengths regression witness
+    // Unequal pair lengths regression witness
     let short_raw = vec![0_u8; 8];
     let short_wav = build_wav_bytes(SampleFormat::Pcm16, 2, 48_000, &short_raw, &[], &[], false);
     match validate_wav_pair_bytes(&pcm16_wav, &short_wav, &policy) {
@@ -1960,7 +1960,7 @@ pub fn run_synthetic_controls() -> Result<(usize, usize), String> {
         other => return Err(format!("unequal_pair_lengths negative control failed: {other:?}")),
     }
 
-    // N18. Unequal pair channel counts (mono vs stereo under strict_48k)
+    // Unequal pair channel counts (mono vs stereo under strict_48k)
     let mono_4f_raw = vec![0_u8; 8];
     let mono_4f_wav =
         build_wav_bytes(SampleFormat::Pcm16, 1, 48_000, &mono_4f_raw, &[], &[], false);
@@ -1976,7 +1976,7 @@ pub fn run_synthetic_controls() -> Result<(usize, usize), String> {
         }
     }
 
-    // N19. Unequal pair sample rates under a two-rate policy
+    // Unequal pair sample rates under a two-rate policy
     let two_rate_policy = WavPolicy {
         allowed_sample_rates: vec![44_100, 48_000],
         ..WavPolicy::strict_48k()
@@ -1993,7 +1993,7 @@ pub fn run_synthetic_controls() -> Result<(usize, usize), String> {
         }
     }
 
-    // N20. f32le payload validation (positive + non-finite/out-of-range/length negative controls)
+    // Planar f32le payload validation (positive + truncated negative control)
     let f32le_ok: Vec<u8> = [-1.0_f32, 0.0, 0.5, 1.0]
         .iter()
         .flat_map(|s| s.to_le_bytes())

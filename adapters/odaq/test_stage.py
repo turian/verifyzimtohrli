@@ -65,7 +65,24 @@ class Study(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             manifest, receipt = root / "manifest.json", root / "decoder.json"
-            manifest.write_bytes(b'{"version":"odaq-v1-bsu"}')
+            pcm = struct.pack("<4f", -1.0, 0.0, 0.5, 1.0)
+            pcm_sha = stage.digest(pcm)
+            (root / f"{pcm_sha}.f32le").write_bytes(pcm)
+            manifest.write_bytes(
+                stage.canonical(
+                    {
+                        "version": "odaq-v1-bsu",
+                        "pairs": [
+                            {
+                                "id": "trial_test/est.wav",
+                                "reference_sha256": pcm_sha,
+                                "estimate_sha256": pcm_sha,
+                                "samples_per_channel": 2,
+                            }
+                        ],
+                    }
+                )
+            )
             pin = stage.digest(manifest.read_bytes())
             receipt.write_bytes(stage.receipt(build, pin))
             original = receipt.read_bytes()
@@ -325,22 +342,79 @@ class Study(unittest.TestCase):
             backing = root / "backing.f32le"
             est_path.rename(backing)
             est_path.symlink_to(backing)
-            with self.assertRaisesRegex(ValueError, "missing or linked ODAQ PCM"):
+            with self.assertRaisesRegex(ValueError, "missing, linked or truncated stereo audio"):
                 stage.verify_receipt(root, build, decoder_pin, pin)
 
         for label, bad_pcm, pattern in [
-            ("nan", struct.pack("<4f", 0.0, float("nan"), 0.25, -0.25), "non-finite or outside"),
-            ("pos_inf", struct.pack("<4f", 0.0, float("inf"), 0.25, -0.25), "non-finite or outside"),
-            ("neg_inf", struct.pack("<4f", 0.0, float("-inf"), 0.25, -0.25), "non-finite or outside"),
-            ("above_one", struct.pack("<4f", 0.0, 1.0001, 0.25, -0.25), "non-finite or outside"),
-            ("below_neg_one", struct.pack("<4f", 0.0, -1.0001, 0.25, -0.25), "non-finite or outside"),
-            ("truncated", clean_pcm[:12], "byte length"),
+            ("nan", struct.pack("<4f", 0.0, float("nan"), 0.25, -0.25), "unexpected PCM payload"),
+            ("pos_inf", struct.pack("<4f", 0.0, float("inf"), 0.25, -0.25), "unexpected PCM payload"),
+            ("neg_inf", struct.pack("<4f", 0.0, float("-inf"), 0.25, -0.25), "unexpected PCM payload"),
+            ("above_one", struct.pack("<4f", 0.0, 1.0001, 0.25, -0.25), "unexpected PCM payload"),
+            ("below_neg_one", struct.pack("<4f", 0.0, -1.0001, 0.25, -0.25), "unexpected PCM payload"),
+            ("truncated", clean_pcm[:12], "missing, linked or truncated stereo audio"),
         ]:
             with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 pin, _ = write_stage(root, bad_pcm)
                 with self.assertRaisesRegex(ValueError, pattern):
                     stage.verify_receipt(root, build, decoder_pin, pin)
+
+        # Manifests omitting `pairs` or carrying an empty `pairs` list must fail closed.
+        for label, bad_manifest in [
+            ("missing_pairs", {"version": "odaq-v1-bsu", "sample_rate": 48000}),
+            ("empty_pairs", {"version": "odaq-v1-bsu", "sample_rate": 48000, "pairs": []}),
+        ]:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                for name, data in NOTICES.items():
+                    (root / name).write_bytes(data)
+                manifest_bytes = stage.canonical(bad_manifest)
+                manifest_pin = stage.digest(manifest_bytes)
+                (root / "manifest.json").write_bytes(manifest_bytes)
+                (root / "decoder.json").write_bytes(stage.receipt(build, manifest_pin))
+                with self.assertRaisesRegex(ValueError, "unexpected ODAQ manifest"):
+                    stage.verify_receipt(root, build, decoder_pin, manifest_pin)
+
+    def test_decode_deletes_stale_intermediates_before_each_pass(self):
+        pcm_data = struct.pack("<4h", -32768, 0, 16384, 32767)
+        valid_pcm = (
+            struct.pack("<4sI4s", b"RIFF", 36 + len(pcm_data), b"WAVE")
+            + struct.pack("<4sIHHIIHH", b"fmt ", 16, 1, 2, 48000, 48000 * 4, 4, 16)
+            + struct.pack("<4sI", b"data", len(pcm_data))
+            + pcm_data
+        )
+
+        # Pre-seed stale audio.flac and decoded.wav; if pass 1 exits without writing
+        # audio.flac, decode must unlink both stale files and fail closed in pass 2.
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            flac, decoded = work / "audio.flac", work / "decoded.wav"
+            flac.write_bytes(b"stale-flac")
+            decoded.write_bytes(valid_pcm)
+            with (
+                patch.object(stage, "run_strict_ffmpeg", return_value=None),
+                self.assertRaisesRegex(ValueError, "strict WAV decode rejected"),
+            ):
+                stage.decode(valid_pcm, work, Path("/nonexistent-ffmpeg"))
+            self.assertFalse(flac.exists())
+            self.assertFalse(decoded.exists())
+
+        # If a stale decoded.wav appears before pass 2 and pass 2 fails, decoded.wav
+        # must already be removed so prior decoded bytes cannot be reused.
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            flac, decoded = work / "audio.flac", work / "decoded.wav"
+
+            def fake_pass1(_args):
+                flac.write_bytes(b"fLaC-stub")
+                decoded.write_bytes(valid_pcm)
+
+            with (
+                patch.object(stage, "run_strict_ffmpeg", side_effect=fake_pass1),
+                self.assertRaisesRegex(ValueError, "strict WAV decode rejected"),
+            ):
+                stage.decode(valid_pcm, work, Path("/nonexistent-ffmpeg"))
+            self.assertFalse(decoded.exists())
 
 
 if __name__ == "__main__":

@@ -5,7 +5,6 @@ import csv
 import hashlib
 import io
 import json
-import math
 import os
 import platform
 import shutil
@@ -100,33 +99,28 @@ def verify_notices(out):
             raise ValueError(f"missing or changed ODAQ notice: {name}")
 
 
-def validate_f32le_bytes(pcm, expected_samples_per_channel):
-    check_platform()
-    if type(expected_samples_per_channel) is not int or expected_samples_per_channel <= 0:
-        raise ValueError("invalid stereo f32le sample count")
-    if len(pcm) != expected_samples_per_channel * 8:
-        raise ValueError("invalid stereo f32le PCM byte length")
-    samples = array("f")
-    samples.frombytes(pcm)
-    for value in samples:
-        if not math.isfinite(value) or value < -1.0 or value > 1.0:
-            raise ValueError("f32le PCM sample is non-finite or outside [-1, 1]")
-
-
-def wav_guard_binary():
-    env_bin = os.environ.get("ZIMT_WAV_GUARD")
+def rust_tool(name, env_var):
+    env_bin = os.environ.get(env_var)
     if env_bin:
         candidate = Path(env_bin)
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return candidate.resolve(strict=True)
-        raise ValueError("configured ZIMT_WAV_GUARD binary is missing or not executable")
-    repo_bin = Path(__file__).resolve().parents[2] / "target" / "debug" / "wav-guard"
+        raise ValueError(f"configured {env_var} binary is missing or not executable")
+    repo_bin = Path(__file__).resolve().parents[2] / "target" / "debug" / name
     if repo_bin.is_file() and os.access(repo_bin, os.X_OK):
         return repo_bin.resolve(strict=True)
-    found = shutil.which("wav-guard")
+    found = shutil.which(name)
     if found:
         return Path(found).resolve(strict=True)
-    raise ValueError("wav-guard binary is required for ODAQ WAV validation")
+    raise ValueError(f"{name} binary is required for ODAQ staging")
+
+
+def wav_guard_binary():
+    return rust_tool("wav-guard", "ZIMT_WAV_GUARD")
+
+
+def check_stage_binary():
+    return rust_tool("check_stage", "ZIMT_CHECK_STAGE")
 
 
 def validate_wav_file(path):
@@ -140,39 +134,37 @@ def validate_wav_file(path):
         raise ValueError("WAV ingestion guard rejected ODAQ input")
 
 
-def verify_staged_pcm(out, manifest_obj):
-    pairs = manifest_obj.get("pairs")
-    if pairs is None:
-        return
-    if not isinstance(pairs, list):
-        raise ValueError("invalid ODAQ manifest pairs")
-    seen = {}
-    for pair in pairs:
-        if not isinstance(pair, dict):
-            raise ValueError("invalid ODAQ manifest pair")
-        samples = pair.get("samples_per_channel")
-        if type(samples) is not int or samples <= 0:
-            raise ValueError("invalid ODAQ pair sample count")
-        for field in ("reference_sha256", "estimate_sha256"):
-            sha = pair.get(field)
-            if (
-                not isinstance(sha, str)
-                or len(sha) != 64
-                or any(c not in "0123456789abcdef" for c in sha)
-            ):
-                raise ValueError("invalid ODAQ PCM digest")
-            if sha in seen:
-                if seen[sha] != samples:
-                    raise ValueError("inconsistent ODAQ PCM sample count")
-                continue
-            path = out / f"{sha}.f32le"
-            if path.is_symlink() or not path.is_file():
-                raise ValueError("missing or linked ODAQ PCM file")
-            pcm = path.read_bytes()
-            if digest(pcm) != sha:
-                raise ValueError("ODAQ PCM SHA-256 mismatch")
-            validate_f32le_bytes(pcm, samples)
-            seen[sha] = samples
+def decode_strict_wav(source, dest, ffmpeg_binary):
+    guard = wav_guard_binary()
+    result = subprocess.run(
+        [
+            guard,
+            "decode-strict",
+            "--odaq",
+            "--codec",
+            "pcm16",
+            "--ffmpeg",
+            ffmpeg_binary,
+            source,
+            dest,
+        ],
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise ValueError("strict WAV decode rejected ODAQ audio")
+
+
+def verify_staged_pcm(out, manifest_pin):
+    checker = check_stage_binary()
+    result = subprocess.run(
+        [checker, "--pcm-only", manifest_pin, out],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise ValueError(result.stderr.strip() or "ODAQ stage PCM check failed")
 
 
 def verify_receipt(out, build, decoder_pin, manifest_pin):
@@ -183,7 +175,7 @@ def verify_receipt(out, build, decoder_pin, manifest_pin):
     if (out / "decoder.json").read_bytes() != receipt(build, manifest_pin):
         raise ValueError("ODAQ decoder receipt mismatch")
     verify_notices(out)
-    verify_staged_pcm(out, json.loads(manifest_bytes))
+    verify_staged_pcm(out, manifest_pin)
 
 
 def checked_zip(file, expected):
@@ -261,34 +253,17 @@ def run_strict_ffmpeg(args):
 def decode(wav, work, binary):
     # Mirror go/aio.Recode and Load. The first pass matters for float WAVs.
     source, flac, decoded = work / "input.wav", work / "audio.flac", work / "decoded.wav"
+    for stale in (source, flac, decoded):
+        stale.unlink(missing_ok=True)
     source.write_bytes(wav)
     validate_wav_file(source)
     cmd = [binary, *STRICT_FFMPEG_FLAGS]
     run_strict_ffmpeg(
         cmd + ["-y", "-i", source, "-vn", "-sn", "-dn", "-acodec", "flac", "-f", "flac", flac]
     )
-    run_strict_ffmpeg(
-        cmd
-        + [
-            "-y",
-            "-i",
-            flac,
-            "-vn",
-            "-sn",
-            "-dn",
-            "-acodec",
-            "pcm_s16le",
-            "-f",
-            "wav",
-            "-ar",
-            "48000",
-            decoded,
-        ]
-    )
-    validate_wav_file(decoded)
-    pcm = planar(decoded.read_bytes())
-    validate_f32le_bytes(pcm, len(pcm) // 8)
-    return pcm
+    decoded.unlink(missing_ok=True)
+    decode_strict_wav(flac, decoded, binary)
+    return planar(decoded.read_bytes())
 
 
 def stage(audio, totals, out, decoder_pin=None):
