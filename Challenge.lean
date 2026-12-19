@@ -839,10 +839,7 @@ theorem dtw_diagonal_discount_unique_minimizer
         | est _ => exact ⟨_, rfl⟩
       obtain ⟨tail, rfl⟩ := hrest
       have hstep : stepCost (fun _ _ => c) mu w (i, j) (i + 1, j) = w * c := by
-        unfold stepCost
-        split
-        · omega
-        · rfl
+        simp [stepCost]
       refine ⟨by omega, by omega, ?_⟩
       change stepCost (fun _ _ => c) mu w (i, j) (i + 1, j) +
           pathCost (fun _ _ => c) mu w ((i + 1, j) :: tail) = _
@@ -859,10 +856,7 @@ theorem dtw_diagonal_discount_unique_minimizer
         | est _ => exact ⟨_, rfl⟩
       obtain ⟨tail, rfl⟩ := hrest
       have hstep : stepCost (fun _ _ => c) mu w (i, j) (i, j + 1) = w * c := by
-        unfold stepCost
-        split
-        · omega
-        · rfl
+        simp [stepCost]
       refine ⟨by omega, by omega, ?_⟩
       change stepCost (fun _ _ => c) mu w (i, j) (i, j + 1) +
           pathCost (fun _ _ => c) mu w ((i, j + 1) :: tail) = _
@@ -1167,7 +1161,6 @@ theorem metric_state_checked_addition_contract (cur inc s1 t1 s2 t2 : Nat)
   ⟨checked_int64_add_precondition cur inc hcur hinc,
    metric_state_consistency_preserved s1 t1 s2 t2 h1 h2⟩
 
-
 -- An admissible path enters from the origin and never uses another border cell.
 def adjacentCell (x y i j : Nat) : Prop :=
   (i = x + 1 ∧ j = y + 1) ∨ (i = x + 1 ∧ j = y) ∨ (i = x ∧ j = y + 1)
@@ -1234,10 +1227,26 @@ def bandsAt (g : Grid) (d w s : Nat) : Nat → (Nat → Nat) × (Nat → Nat)
 def ringGrid (g : Grid) (d w s : Nat) : Grid :=
   fun i j => (bandsAt g d w s (i + j)).2 i
 
+abbrev Bands := (Nat → Nat) × (Nat → Nat)
+
+def shiftBands (g : Grid) (d w s n : Nat) (p : Bands) : Bands :=
+  (p.2, nextBand g d w s n p.1 p.2)
+
+def rollingWalk (g : Grid) (d w s a b : Nat) :
+    Nat → Nat → Nat → Bands → List (Nat × Nat)
+  | 0, i, j, _ => [(i,j)]
+  | fuel+1, i, j, state =>
+    if i = a ∨ j = b then [(i,j)] else
+      let first := shiftBands g d w s (i+j) state
+      let second := shiftBands g d w s (i+j+1) first
+      let m := choose (second.2 (i+1)) (first.2 (i+1)) (first.2 i)
+      let p := advance i j m
+      (i,j) :: rollingWalk g d w s a b fuel p.1 p.2 (if m = .diagonal then second else first)
+
 def RingRefinement (g : Grid) (d w s : Nat) : Prop :=
   ringGrid g d w s = dtwCost g d w s ∧
-  ∀ a b fuel i j,
-    runWalk (ringGrid g d w s) a b fuel i j = runWalk (dtwCost g d w s) a b fuel i j
+  ∀ a b fuel i j, rollingWalk g d w s a b fuel i j (bandsAt g d w s (i+j)) =
+    runWalk (dtwCost g d w s) a b fuel i j
 
 -- The 3×3 prefix grid when the first two frames are 2,0 on each side.
 -- At (1,1) all costs vanish. The three remaining interior cells store
@@ -1309,8 +1318,8 @@ def SuffixLaw {R P : Type} [OfNat R 0] [Sub R] [Div R]
 def ScalarBudget (m k n l count : Nat) : Prop :=
   m < 2^24 → n < 2^24 → k ≤ 253 → l ≤ 253 → count ≤ 2^148 →
     k + l + 48 ≤ 554 ∧ count * ((m*n)*2^(k+l)) < 2^(11*64-1) ∧
-    ∀ ideal actual : Nat, ideal ≤ 2^(24-9) → actual ≤ ideal + 1 →
-      actual ≤ 2^(24-9) + 2
+    ∀ ideal actual unit : Nat, ideal ≤ 8192*unit → actual ≤ ideal + unit →
+      actual ≤ 8194*unit
 
 -- Bound finite nonnegative operands in a common exact fixed-point scale.
 -- A saturating border is kept out of arithmetic on interior costs.
