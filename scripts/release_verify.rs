@@ -913,23 +913,37 @@ fn run_native_smoke(scratch: &Path, head: &str, staged: &StagedEnv) -> Result<()
         ));
     }
 
-    run_status(
-        Command::new("make")
-            .env("CARGO_NET_OFFLINE", "true")
-            .env("UV_OFFLINE", "1")
-            .arg("check-deps"),
-    )?;
-    run_status(Command::new("target/debug/check_adapters").arg("python"))?;
+    let mut deps = Command::new("make");
+    deps.env("CARGO_NET_OFFLINE", "true").env("UV_OFFLINE", "1").arg("check-deps");
+    let mut adapters = Command::new("target/debug/check_adapters");
+    adapters.env("RUNNER_TEMP", scratch).arg("python");
+    let archives = staged.archives.as_deref();
+    let bwrap = Path::new(&staged.sandbox.binary);
+    if let Some(dir) = archives {
+        native_devbox::tools(dir, scratch, &mut deps, &mut adapters)?;
+    }
+    run_status(&mut deps)?;
+    run_status(&mut adapters)?;
     run_status(Command::new("python3").args(["-I", "-B", "adapters/odaq/test_stage.py"]))?;
 
     let zimt = scratch.join("zimt");
+    let mut triangle = Command::new("cargo");
+    let mut profile = Command::new("target/debug/profile_reference");
+    if let Some(dir) = archives {
+        native_devbox::build(dir, bwrap, &zimt)?;
+        triangle.env("NATIVE_DEVBOX_BWRAP", bwrap);
+        profile.env("NATIVE_DEVBOX_BWRAP", bwrap);
+    } else {
+        run_status(
+            Command::new("python3")
+                .args(["-I", "adapters/reference/stage.py"])
+                .arg(&zimt),
+        )?;
+        triangle.env_remove("NATIVE_DEVBOX_BWRAP");
+        profile.env_remove("NATIVE_DEVBOX_BWRAP");
+    }
     run_status(
-        Command::new("python3")
-            .args(["-I", "adapters/reference/stage.py"])
-            .arg(&zimt),
-    )?;
-    run_status(
-        Command::new("cargo")
+        triangle
             .env("CARGO_NET_OFFLINE", "true")
             .env("RUNNER_TEMP", scratch)
             .args([
@@ -968,7 +982,7 @@ fn run_native_smoke(scratch: &Path, head: &str, staged: &StagedEnv) -> Result<()
             .args(["-I", "-B", "fixtures/filter/trace.py", "--taps"])
             .arg(&header),
     )?;
-    run_status(Command::new("target/debug/profile_reference").arg(&zimt))?;
+    run_status(profile.arg(&zimt))?;
 
     let resonator_output = capture_stdout(&mut Command::new("target/debug/resonator"))?;
     let mut checker = Command::new("python3")
@@ -998,13 +1012,20 @@ fn run_native_smoke(scratch: &Path, head: &str, staged: &StagedEnv) -> Result<()
             .arg("export")
             .arg(&inputs),
     )?;
-    run_status(
-        Command::new("python3")
-            .args(["-I", "adapters/reference/stage.py"])
-            .arg(&zimt)
-            .args(["--replay", "--fixtures"])
-            .arg(&inputs),
-    )?;
+    let replay = || {
+        if archives.is_some() {
+            native_devbox::observe(bwrap, &zimt, Some(&inputs))
+        } else {
+            run_status(
+                Command::new("python3")
+                    .args(["-I", "adapters/reference/stage.py"])
+                    .arg(&zimt)
+                    .args(["--replay", "--fixtures"])
+                    .arg(&inputs),
+            )
+        }
+    };
+    replay()?;
     run_status(
         Command::new("cargo")
             .env("CARGO_NET_OFFLINE", "true")
@@ -1012,13 +1033,7 @@ fn run_native_smoke(scratch: &Path, head: &str, staged: &StagedEnv) -> Result<()
     )?;
     fs::rename(zimt.join("fixtures.json"), zimt.join("first.json"))
         .map_err(|e| StepFailure::from_exit(1, format!("rename fixtures.json: {e}")))?;
-    run_status(
-        Command::new("python3")
-            .args(["-I", "adapters/reference/stage.py"])
-            .arg(&zimt)
-            .args(["--replay", "--fixtures"])
-            .arg(&inputs),
-    )?;
+    replay()?;
     run_status(
         Command::new("target/debug/native_repeat")
             .arg("--allow-non-hosted-baseline")

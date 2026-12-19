@@ -38,11 +38,48 @@ fn text(cmd: &mut Command) -> Result<String> {
     Ok(String::from_utf8(out.stdout)?.trim_end_matches('\n').into())
 }
 
-fn python() -> Result {
+fn python_archive(archives: &Path, version: &str) -> Result<PathBuf> {
+    let name = format!("cpython-{version}.tar.gz");
+    let manifest = parse_unique_str(include_str!("../.devbox/pinned-archives.json"))?;
+    let entries = manifest["entries"]
+        .as_array()
+        .ok_or("missing archive entries")?;
+    let mut pins = entries
+        .iter()
+        .filter(|e| e["name"] == name && e["kind"] == "file");
+    let (Some(pin), None) = (pins.next(), pins.next()) else {
+        return Err(format!("expected exactly one pinned {name}").into());
+    };
+    let path = archives.join(&name);
+    if pin["sha256"] != digest(&path)? {
+        return Err(format!("digest mismatch for {name}").into());
+    }
+    Ok(path)
+}
+
+fn python(root: &Path, staged: Option<&Path>) -> Result {
     for version in ["3.11.18", "3.12.16", "3.13.18", "3.14.10", "3.15.2"] {
-        checked(Command::new("uv").args(["python", "install", version]))?;
-        let interpreter =
-            text(Command::new("uv").args(["python", "find", "--managed-python", version]))?;
+        let interpreter = if let Some(archives) = staged {
+            let prefix = root.join(format!("cpython-{version}"));
+            fs::create_dir(&prefix)?;
+            checked(
+                Command::new("tar")
+                    .arg("-xzf")
+                    .arg(python_archive(archives, version)?)
+                    .arg("-C")
+                    .arg(&prefix)
+                    .args(["--strip-components=1", "--no-same-owner"]),
+            )?;
+            let python = prefix.join("bin/python3");
+            if text(Command::new(&python).args(["-I", "-B", "-V"]))? != format!("Python {version}")
+            {
+                return Err(format!("unexpected staged interpreter for Python {version}").into());
+            }
+            python
+        } else {
+            checked(Command::new("uv").args(["python", "install", version]))?;
+            text(Command::new("uv").args(["python", "find", "--managed-python", version]))?.into()
+        };
         for suite in [
             "-V",
             "adapters/odaq/test_stage.py",
@@ -326,7 +363,17 @@ fn torch(root: &Path, device: &str) -> Result {
 fn main() -> Result<ExitCode> {
     let root = PathBuf::from(env::var("RUNNER_TEMP")?);
     match env::args().nth(1).as_deref() {
-        Some("python") => python()?,
+        Some("python") => {
+            let args: Vec<_> = env::args_os().skip(2).collect();
+            let archives = match args.as_slice() {
+                [] => None,
+                [flag, dir] if flag == "--staged" && !dir.is_empty() => Some(Path::new(dir)),
+                _ => {
+                    return Err("usage: check_adapters python [--staged VERIFIED_ARCHIVES_DIR]".into());
+                }
+            };
+            python(&root, archives)?;
+        }
         Some("receipts") => {
             if !matches!(receipts(&root), Ok(true)) {
                 eprintln!("BLOCKED CPU replay archive or receipt mismatch");
@@ -359,6 +406,18 @@ mod support;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn staged_python_rejects_corruption_before_extracting() {
+        let dir = support::Scratch::new();
+        fs::write(dir.0.join("cpython-3.11.18.tar.gz"), b"changed").unwrap();
+        assert!(
+            python_archive(&dir.0, "3.11.18")
+                .unwrap_err()
+                .to_string()
+                .contains("digest mismatch")
+        );
+    }
 
     #[test]
     fn receipt_binds_archive_and_every_file() -> Result {

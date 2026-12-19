@@ -1,5 +1,7 @@
 //! profile_reference STAGE, from the repository root on the Linux worker.
 //! Run the same binary inside the offline image to link and time the public probe.
+#[path = "../adapters/reference/bubblewrap.rs"]
+mod bubblewrap;
 #[allow(dead_code)]
 mod profile_cpu;
 
@@ -114,6 +116,29 @@ fn main() -> io::Result<()> {
     let uid = output(Command::new("id").arg("-u"))?;
     let gid = output(Command::new("id").arg("-g"))?;
     let probe = env::current_dir()?.join("scripts/profile_google.cc");
+    if let Some(binary) = env::var_os("NATIVE_DEVBOX_BWRAP") {
+        return checked(
+            bubblewrap::sandbox(Path::new(&binary), &stage, false)
+                .arg("--ro-bind")
+                .arg(&probe)
+                .args(["/profile.cc", "--ro-bind"])
+                .arg(env::current_exe()?)
+                .args([
+                    "/profile_reference",
+                    "--setenv",
+                    "CXXFLAGS",
+                    &flags,
+                    "--chdir",
+                    "/stage/source",
+                    "--",
+                    "taskset",
+                    "--cpu-list",
+                    &cpu.to_string(),
+                    "/profile_reference",
+                    "--inside",
+                ]),
+        );
+    }
     let mount =
         |src: &Path, dst: &str| format!("type=bind,src={},dst={dst},readonly", src.display());
     checked(Command::new("docker").args([
