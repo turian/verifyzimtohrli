@@ -6,7 +6,7 @@ argument comes from the implementation under test. We keep the expected
 digest separate because accepting a candidate's own digest would let it
 replace both the observations and the numerical policy.
 
-The command prints one JSON verdict and exits 0 on PASS, 1 on FAIL and 2 when
+`compare` prints one JSON verdict and exits 0 on PASS, 1 on FAIL and 2 when
 evidence is blocked or coverage is incomplete. [Reading a verdict](#reading-a-verdict)
 gives the full contract.
 
