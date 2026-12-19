@@ -140,6 +140,7 @@ impl StructureCheck {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RepoPins {
+    pub archive_manifest_sha256: String,
     pub rust_channel: String,
     pub lean_version: String,
     pub lean_archive_sha256: String,
@@ -196,6 +197,7 @@ impl RepoPins {
         lean_toolchain: &str,
         extraction_toml: &str,
         reference_pins_json: &str,
+        archive_manifest: &str,
     ) -> std::result::Result<Self, String> {
         let rust: RustToolchainFile =
             toml::from_str(rust_toolchain_toml).map_err(|e| format!("rust-toolchain.toml: {e}"))?;
@@ -242,6 +244,7 @@ impl RepoPins {
         }
 
         Ok(Self {
+            archive_manifest_sha256: format!("{:x}", Sha256::digest(archive_manifest.as_bytes())),
             rust_channel,
             lean_version: ext.lean.version,
             lean_archive_sha256: ext.lean.linux_x86_64_sha256,
@@ -265,6 +268,7 @@ impl RepoPins {
             &read("lean-toolchain")?,
             &read("extraction.toml")?,
             &read("adapters/reference/pins.json")?,
+            &read(".devbox/pinned-archives.json")?,
         )
     }
 
@@ -519,7 +523,7 @@ fn run_inputs(pins: &RepoPins, archive_receipt: Option<&str>) -> Result<Value, S
         // reference_image identifies the hosted comparison baseline, not the local compiler.
         inputs["devbox"] = json!({
             "pinned_archives_receipt_sha256": digest,
-            "manifest_sha256": format!("{:x}", Sha256::digest(include_bytes!("../.devbox/pinned-archives.json"))),
+            "manifest_sha256": pins.archive_manifest_sha256,
             "native_runtime": "debian-13-gcc-14.2.0-bubblewrap",
         });
     }

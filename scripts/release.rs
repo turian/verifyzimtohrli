@@ -525,6 +525,7 @@ fn load_revision_pins(run: &mut Runner, revision: &str) -> Result<devbox_receipt
         &show("lean-toolchain")?,
         &show("extraction.toml")?,
         &show("adapters/reference/pins.json")?,
+        &show(".devbox/pinned-archives.json")?,
     )
     .map_err(|_| Read("PinsError"))
 }
@@ -1576,6 +1577,7 @@ mod tests {
             include_str!("../lean-toolchain"),
             include_str!("../extraction.toml"),
             include_str!("../adapters/reference/pins.json"),
+            include_str!("../.devbox/pinned-archives.json"),
         )
         .unwrap()
     }
@@ -1594,6 +1596,7 @@ mod tests {
                     "lean-toolchain" => include_str!("../lean-toolchain"),
                     "extraction.toml" => include_str!("../extraction.toml"),
                     "adapters/reference/pins.json" => include_str!("../adapters/reference/pins.json"),
+                    ".devbox/pinned-archives.json" => include_str!("../.devbox/pinned-archives.json"),
                     other => panic!("unexpected git show {other}"),
                 };
                 Ok((0, text.to_owned()))
@@ -1898,6 +1901,7 @@ mod tests {
                         "lean-toolchain" => include_str!("../lean-toolchain"),
                         "extraction.toml" => include_str!("../extraction.toml"),
                         "adapters/reference/pins.json" => include_str!("../adapters/reference/pins.json"),
+                        ".devbox/pinned-archives.json" => include_str!("../.devbox/pinned-archives.json"),
                         other => panic!("unexpected git show {other}"),
                     },
                     ["log", "--first-parent", "-1", "--format=%H", REF, "--", ..] => SOURCE,

@@ -1513,6 +1513,12 @@ mod tests {
             Some(&config.run_id),
         );
         assert_eq!(verified_file.verdict, Verdict::Pass);
+        let mut other = pins.clone();
+        other.archive_manifest_sha256 = "0".repeat(64);
+        let mismatched = verify_receipt(
+            &json_path, REF, &other, &digest, Some(&config.run_id)
+        );
+        assert_eq!(mismatched.verdict, Verdict::Blocked);
         let structural = check_receipt_structure(&tmp.0, REF, &pins, None, None);
         assert_eq!(structural.verdict, StructureVerdict::Valid, "{}", structural.detail);
     }
