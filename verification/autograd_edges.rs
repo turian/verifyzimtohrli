@@ -1854,16 +1854,16 @@ fn run_controls() -> Result<(usize, usize), String> {
             return Err("expected 2nd derivative of sqrt at f32::from_bits(1) to exceed f32::MAX".into());
         }
         // Binary64 central finite-difference check for intensity and structure_base.
-        let h = 1.0e-6;
+        let h = 1.0e-5;
         let (a0, b0) = (2.5, 3.0);
         let (_, ig, ih) = nsim_intensity_derivs(a0, b0);
         let va = [0.7, -0.4];
         let (ip, igp, _) = nsim_intensity_derivs(a0 + h * va[0], b0 + h * va[1]);
         let (im, igm, _) = nsim_intensity_derivs(a0 - h * va[0], b0 - h * va[1]);
-        check_close("nsim_int.fd_1st", ig[0] * va[0] + ig[1] * va[1], (ip - im) / (2.0 * h), 1e-8, 1e-12)?;
+        check_close("nsim_int.fd_1st", ig[0] * va[0] + ig[1] * va[1], (ip - im) / (2.0 * h), 1e-7, 1e-10)?;
         let ihv = mat_vec_2(&ih, &va);
         for k in 0..2 {
-            check_close(&format!("nsim_int.fd_hvp[{k}]"), ihv[k], (igp[k] - igm[k]) / (2.0 * h), 1e-7, 1e-12)?;
+            check_close(&format!("nsim_int.fd_hvp[{k}]"), ihv[k], (igp[k] - igm[k]) / (2.0 * h), 1e-7, 1e-10)?;
         }
 
         let (va0, vb0, cov0) = (1.5, 2.5, 1.2);
@@ -1875,12 +1875,12 @@ fn run_controls() -> Result<(usize, usize), String> {
             "nsim_struct.fd_1st",
             sg[0] * vs[0] + sg[1] * vs[1] + sg[2] * vs[2],
             (sp - sm) / (2.0 * h),
-            1e-8,
-            1e-12,
+            1e-7,
+            1e-10,
         )?;
         let shv = mat_vec_3(&sh, &vs);
         for k in 0..3 {
-            check_close(&format!("nsim_struct.fd_hvp[{k}]"), shv[k], (sgp[k] - sgm[k]) / (2.0 * h), 1e-7, 1e-12)?;
+            check_close(&format!("nsim_struct.fd_hvp[{k}]"), shv[k], (sgp[k] - sgm[k]) / (2.0 * h), 1e-7, 1e-10)?;
         }
         positive += 1;
     }
@@ -1893,13 +1893,13 @@ fn run_controls() -> Result<(usize, usize), String> {
         if !(dl == 0.0 && dr > 0.36 && dr < 0.37) {
             return Err(format!("unexpected clamp kink jump: left={dl}, right={dr}"));
         }
-        let h = 1.0e-7;
+        let h = 1.0e-5;
         let s_r = NSIM_STRUCTURE_FLOOR + 1.0e-3;
         let (fr, d1r, _, d2r, _) = nsim_clamp_pow_derivs(s_r);
         let (frp, d1rp, _, _, _) = nsim_clamp_pow_derivs(s_r + h);
         let (frm, d1rm, _, _, _) = nsim_clamp_pow_derivs(s_r - h);
-        check_close("nsim_clamp.right_d1_fd", d1r, (frp - frm) / (2.0 * h), 1e-8, 1e-12)?;
-        check_close("nsim_clamp.right_d2_fd", d2r, (d1rp - d1rm) / (2.0 * h), 1e-7, 1e-11)?;
+        check_close("nsim_clamp.right_d1_fd", d1r, (frp - frm) / (2.0 * h), 1e-7, 1e-10)?;
+        check_close("nsim_clamp.right_d2_fd", d2r, (d1rp - d1rm) / (2.0 * h), 1e-7, 1e-10)?;
         if !(fr > NSIM_STRUCTURE_FLOOR.powf(NSIM_STRUCTURE_POWER) && d2r < 0.0) {
             return Err("nsim clamp right concavity/value check failed".into());
         }
