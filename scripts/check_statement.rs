@@ -254,7 +254,7 @@ const STAGE_FILES: [&str; 7] = [
 ];
 
 // Each extra hypothesis narrows the claim while leaving the proof valid.
-const WEAKENINGS: [(&str, &str, &str); 5] = [
+const WEAKENINGS: [(&str, &str, &str); 6] = [
     ("diagonal_priority", THEOREM, " (_same : r = e)"),
     (
         "forward_walk_incomplete_and_suboptimal",
@@ -265,6 +265,11 @@ const WEAKENINGS: [(&str, &str, &str); 5] = [
         "jasa_and_unit_interval_claims",
         "(hf : f1 < f2)",
         " (_zero_f1 : f1 = 0)",
+    ),
+    (
+        "metric_state_checked_addition_contract",
+        "\ntheorem metric_state_checked_addition_contract (cur inc s1 t1 s2 t2 : Nat)",
+        " (_same_inc : cur = inc)",
     ),
     (
         "mutual_zero_substitution",
@@ -521,7 +526,7 @@ fn check(work: &Path) -> Result {
     }
     progress(&io_lock, start, TOTAL_PHASES, "verified");
     println!(
-        "Rejected five weaker claims, changed selector and fourth axiom, then rechecked the original."
+        "Rejected six weaker claims, changed selector and fourth axiom, then rechecked the original."
     );
     Ok(())
 }

@@ -62,7 +62,7 @@ fn autograd_edges_and_metric_state_controls_pass_fast() {
     assert!(out_ms.stderr.is_empty());
     let ms_stdout = String::from_utf8_lossy(&out_ms.stdout);
     assert!(
-        ms_stdout.contains("3 positive controls, 15 planted negative controls"),
+        ms_stdout.contains("6 positive controls, 34 planted negative controls"),
         "unexpected stdout: {ms_stdout}"
     );
 }
@@ -90,6 +90,29 @@ fn inputs_subcommands_emit_canonical_unique_key_recipes() {
         .expect("metric-state recipe must be valid unique-key JSON");
     assert_eq!(ms_recipe["schema"], "metric-state-recipe-v1");
     assert_eq!(ms_recipe["cases"].as_array().unwrap().len(), 3);
+
+    let ms_v2_out = Command::new(METRIC_STATE_BIN)
+        .args(["inputs", "--contract", "v2"])
+        .output()
+        .expect("run metric-state-claims inputs --contract v2");
+    assert!(ms_v2_out.status.success());
+    assert!(ms_v2_out.stderr.is_empty());
+    let ms_v2_recipe = parse_unique_str(std::str::from_utf8(&ms_v2_out.stdout).unwrap())
+        .expect("metric-state v2 recipe must be valid unique-key JSON");
+    assert_eq!(ms_v2_recipe["schema"], "metric-state-recipe-v2");
+    assert_eq!(
+        ms_v2_recipe["merge_state_validation"]["cases"]
+            .as_array()
+            .unwrap()
+            .len(),
+        14
+    );
+    assert!(ms_v2_recipe["checked_accumulation"].is_object());
+    assert!(ms_v2_recipe["strict_load_atomicity"].is_object());
+    assert_eq!(
+        ms_v2_recipe["metric_collection_grouping"]["compute_groups"],
+        false
+    );
 }
 
 #[test]
