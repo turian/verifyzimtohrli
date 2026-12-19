@@ -253,6 +253,16 @@ impl DevelopmentCounts {
     }
 }
 
+/// Frozen minimum coverage floors for the overall real-v2 inventory and the
+/// independent holdout confirmation subset.
+pub const MIN_SOURCES: usize = 32;
+pub const MIN_CHANGED_PAIRS: usize = 192;
+pub const MIN_HELD_GROUPS: usize = 1;
+pub const MIN_HELD_SOURCES: usize = 8;
+pub const MIN_HELD_PAIRS: usize = 48;
+pub const MIN_HELD_CONDITIONS: usize = 2;
+pub const MIN_HELD_MATERIALS: usize = 2;
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Counts {
     pub sources: usize,
@@ -266,6 +276,8 @@ pub struct Counts {
     pub held_groups: usize,
     pub held_sources: usize,
     pub held_pairs: usize,
+    pub held_conditions: usize,
+    pub held_materials: usize,
     pub identities: usize,
     pub conditions: usize,
     pub references: Multiplicity,
@@ -279,13 +291,29 @@ pub struct Shortfall {
     pub sources: usize,
     pub changed_pairs: usize,
     pub held_groups: usize,
+    pub held_sources: usize,
+    pub held_pairs: usize,
+    pub held_conditions: usize,
+    pub held_materials: usize,
 }
 
-pub fn shortfall(sources: usize, changed_pairs: usize, held_groups: usize) -> Shortfall {
+pub fn shortfall(
+    sources: usize,
+    changed_pairs: usize,
+    held_groups: usize,
+    held_sources: usize,
+    held_pairs: usize,
+    held_conditions: usize,
+    held_materials: usize,
+) -> Shortfall {
     Shortfall {
-        sources: 32usize.saturating_sub(sources),
-        changed_pairs: 192usize.saturating_sub(changed_pairs),
-        held_groups: 1usize.saturating_sub(held_groups),
+        sources: MIN_SOURCES.saturating_sub(sources),
+        changed_pairs: MIN_CHANGED_PAIRS.saturating_sub(changed_pairs),
+        held_groups: MIN_HELD_GROUPS.saturating_sub(held_groups),
+        held_sources: MIN_HELD_SOURCES.saturating_sub(held_sources),
+        held_pairs: MIN_HELD_PAIRS.saturating_sub(held_pairs),
+        held_conditions: MIN_HELD_CONDITIONS.saturating_sub(held_conditions),
+        held_materials: MIN_HELD_MATERIALS.saturating_sub(held_materials),
     }
 }
 
@@ -438,6 +466,9 @@ pub fn check_stage(root: &Path, plan: &[u8], grants: &[u8]) -> Result<Counts, St
     let mut staged_by_original = HashMap::new();
     let mut held_sources = 0;
     let mut held_pairs = 0;
+    let mut held_conditions = HashSet::new();
+    let mut held_materials = HashSet::new();
+    let mut held_coverage = HashSet::new();
     let mut clear_development_sources = 0;
     let mut clear_development_pairs = 0;
     let mut documented_archive = DevelopmentCounts::default();
@@ -492,6 +523,7 @@ pub fn check_stage(root: &Path, plan: &[u8], grants: &[u8]) -> Result<Counts, St
         }
         let asymmetric = check_audio(root, &g.reference, g)?;
         let mut changed = 0;
+        let mut recording_conditions = HashSet::new();
         for p in &r.pairs {
             if !ids.insert(&p.id) || !pairs.insert((&r.reference_sha256, &p.estimate_sha256)) {
                 return Err(format!(
@@ -545,6 +577,7 @@ pub fn check_stage(root: &Path, plan: &[u8], grants: &[u8]) -> Result<Counts, St
             } else {
                 changed += 1;
                 conditions.insert(p.condition.as_str());
+                recording_conditions.insert(p.condition.as_str());
             }
         }
         if groups
@@ -564,6 +597,9 @@ pub fn check_stage(root: &Path, plan: &[u8], grants: &[u8]) -> Result<Counts, St
                 held.insert(group);
                 held_sources += 1;
                 held_pairs += changed;
+                held_conditions.extend(recording_conditions);
+                held_materials.insert(r.material.as_str());
+                held_coverage.extend([r.density.as_str(), r.envelope.as_str()]);
             } else if let Some(reasons) = exposure {
                 if reasons.archive {
                     documented_archive.record(first_in_group, changed);
@@ -592,13 +628,23 @@ pub fn check_stage(root: &Path, plan: &[u8], grants: &[u8]) -> Result<Counts, St
         held_groups: held.len(),
         held_sources,
         held_pairs,
+        held_conditions: held_conditions.len(),
+        held_materials: held_materials.len(),
         identities,
         conditions: conditions.len(),
         references: plan.references(),
         ordered_pairs: plan.ordered_pairs(),
         changed_estimates: plan.changed_estimates(),
     };
-    let missing = shortfall(counts.sources, counts.pairs, counts.held_groups);
+    let missing = shortfall(
+        counts.sources,
+        counts.pairs,
+        counts.held_groups,
+        counts.held_sources,
+        counts.held_pairs,
+        counts.held_conditions,
+        counts.held_materials,
+    );
     if missing != Shortfall::default() {
         return Err(format!(
             "insufficient inventory: {counts:?}, missing {missing:?}"
@@ -620,6 +666,11 @@ pub fn check_stage(root: &Path, plan: &[u8], grants: &[u8]) -> Result<Counts, St
     ] {
         if !coverage.contains(key) {
             return Err(format!("missing coverage: {key}"));
+        }
+    }
+    for key in ["quiet", "dense", "sustained", "transient"] {
+        if !held_coverage.contains(key) {
+            return Err(format!("missing holdout coverage: {key}"));
         }
     }
     Ok(counts)

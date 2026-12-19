@@ -126,20 +126,25 @@ cargo run --locked --offline --bin odaq -- compare "$MANIFEST" "$MANIFEST_SHA256
   "$GOOGLE" "$TORCH" "$PRIVATE_LOCATOR" "$DIR" "$REGISTRATION_SHA256" "$DEVICE"
 ```
 
-We check all 420 channel residuals against the channel rule. If the policy
-also specifies `distance`, we check all 210 stereo RMS residuals against
-that rule. A difference equal to a positive allowance passes; a zero
-allowance requires the exact word, including the sign of zero. We reject a changed
-policy or an exceeded allowance. For the installed run we add the
+We check all 420 channel residuals against the channel rule, and we always check
+all 210 stereo RMS residuals: if the policy specifies `distance`, we apply that
+rule (`rms_budget: "policy"`); if `distance` is omitted, we leave the unlisted
+RMS operand exact with zero tolerance (`rms_budget: "exact"`), matching
+[the generic comparator](../src/compare.rs). A difference equal to a positive
+allowance passes; a zero allowance requires the exact word, including the sign
+of zero. We reject a changed policy or an exceeded allowance. For the installed
+run we add the
 [device and wheel receipt](odaq.md#compare-the-installed-implementations)
 before the policy arguments. Omitting the final three arguments
-runs the diagnostic comparison without a budget.
+runs the diagnostic comparison without a budget (`rms_checked: false`).
 
-We use a fresh path in a private directory for each comparison. We retain
-the registration and policy digests and the first violation for each rule
-in manifest order, including the values, limit and channel index when
-applicable. The public failure reports counts. The RMS here is specific
-to ODAQ. We check the [application arithmetic mean](application.md)
+We use a fresh path in a private directory for each comparison. Both the public
+summary and private locator record `rms_checked` (`true` in budgeted mode,
+`false` in diagnostic mode), and budgeted runs additionally record `rms_budget`
+(`"policy"` or `"exact"`), the registration and policy digests, and the first
+violation for each rule in manifest order, including the values, limit and
+channel index when applicable. The public failure reports counts. The RMS here
+is specific to ODAQ. We check the [application arithmetic mean](application.md)
 separately.
 
 ## Reference noise floor, stock cross-ISA dispersion and prefix-sum parity

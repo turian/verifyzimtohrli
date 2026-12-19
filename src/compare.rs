@@ -13,6 +13,19 @@ pub struct Budget {
     pub relative: f64,
 }
 
+impl Budget {
+    /// Compute the effective tolerance `a + r * |reference|` for an optional rule.
+    /// An omitted rule (`None`) enforces exact `0.0` tolerance (never skipped),
+    /// matching `docs/budgets.md` ("We leave unlisted operands exact").
+    pub fn effective_tolerance(rule: Option<&Self>, reference: f64) -> Result<f64, &'static str> {
+        let tolerance = rule.map_or(0.0, |b| b.absolute + b.relative * reference.abs());
+        if !tolerance.is_finite() {
+            return Err("budget overflow");
+        }
+        Ok(tolerance)
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Policy {
@@ -307,10 +320,8 @@ fn compare_array(
             continue;
         }
         report.compared_words += 1;
-        let tolerance = budget.map_or(0.0, |b| b.absolute + b.relative * x.abs());
-        if !tolerance.is_finite() {
-            return Err(format!("{}/{}: budget overflow", case.id, name));
-        }
+        let tolerance = Budget::effective_tolerance(budget, x)
+            .map_err(|why| format!("{}/{}: {why}", case.id, name))?;
         // Zero tolerance requires exact word equality, including the sign of zero.
         if expected.words[i] == actual.words[i] || (tolerance > 0.0 && (x - y).abs() <= tolerance) {
             continue;

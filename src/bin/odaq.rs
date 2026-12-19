@@ -149,7 +149,7 @@ struct Violations {
 impl Violations {
     fn check(
         &mut self,
-        rule: &Budget,
+        rule: Option<&Budget>,
         id: &str,
         index: Option<usize>,
         google: f64,
@@ -158,10 +158,8 @@ impl Violations {
         if !google.is_finite() || !torch.is_finite() {
             return Err("nonfinite score operand".into());
         }
-        let limit = rule.absolute + rule.relative * google.abs();
-        if !limit.is_finite() {
-            return Err("score budget overflow".into());
-        }
+        let limit = Budget::effective_tolerance(rule, google)
+            .map_err(|_| "score budget overflow".to_string())?;
         let diff = (google - torch).abs();
         if !diff.is_finite() {
             return Err("score difference overflow".into());
@@ -258,7 +256,7 @@ fn compare(
             let diff = (a.channels[index] - b.channels[index]).abs();
             if let Some(p) = policy {
                 channels_over.check(
-                    &p.channel, &pair.id, Some(index), a.channels[index], b.channels[index],
+                    Some(&p.channel), &pair.id, Some(index), a.channels[index], b.channels[index],
                 )?;
             }
             different_channels +=
@@ -269,8 +267,8 @@ fn compare(
             }
         }
         let diff = (a.rms - b.rms).abs();
-        if let Some(rule) = policy.and_then(|p| p.rms.as_ref()) {
-            rms_over.check(rule, &pair.id, None, a.rms, b.rms)?;
+        if let Some(p) = policy {
+            rms_over.check(p.rms.as_ref(), &pair.id, None, a.rms, b.rms)?;
         }
         different_rms += usize::from(a.rms.to_bits() != b.rms.to_bits());
         if diff > max_abs_rms {
@@ -278,18 +276,29 @@ fn compare(
             rms = json!({"id": pair.id});
         }
     }
+    let rms_checked = policy.is_some();
     let mut summary = json!({
         "pairs": manifest.pairs.len(), "channels": manifest.pairs.len() * 2,
         "ranks": rank_changes(manifest, &google, &torch),
         "different_channels": different_channels, "different_rms": different_rms,
         "max_abs_channel": max_abs_channel, "max_abs_rms": max_abs_rms,
+        "rms_checked": rms_checked,
     });
-    let mut locator = json!({"manifest_sha256": pin, "channel": channel, "rms": rms});
+    let mut locator = json!({
+        "manifest_sha256": pin, "channel": channel, "rms": rms,
+        "rms_checked": rms_checked,
+    });
     if let Some(b) = budget {
+        let rms_budget = if b.selected.policy.rms.is_some() {
+            "policy"
+        } else {
+            "exact"
+        };
         for report in [&mut summary, &mut locator] {
             report["registration_sha256"] = json!(b.registration_sha256);
             report["policy_sha256"] = json!(b.selected.sha256);
             report["device"] = json!(b.device);
+            report["rms_budget"] = json!(rms_budget);
         }
         locator["first_channel_over_budget"] = json!(channels_over.first);
         locator["first_rms_over_budget"] = json!(rms_over.first);
@@ -735,7 +744,7 @@ mod tests {
             (0.5, f64::NEG_INFINITY),
         ] {
             assert_eq!(
-                violations.check(&rule, "trial0/file0.wav", Some(0), google, torch),
+                violations.check(Some(&rule), "trial0/file0.wav", Some(0), google, torch),
                 Err("nonfinite score operand".into())
             );
             assert_eq!(violations.count, 0);
@@ -750,7 +759,7 @@ mod tests {
             relative: 2.0,
         };
         assert_eq!(
-            violations.check(&rel_rule, "trial0/file0.wav", Some(0), f64::MAX, f64::MAX),
+            violations.check(Some(&rel_rule), "trial0/file0.wav", Some(0), f64::MAX, f64::MAX),
             Err("score budget overflow".into())
         );
         assert_eq!(violations.count, 0);
@@ -765,7 +774,7 @@ mod tests {
         };
         assert_eq!(
             violations.check(
-                &tiny_rule,
+                Some(&tiny_rule),
                 "t0/e0.wav",
                 Some(0),
                 f64::from_bits(0xffefffffffffffff),
@@ -778,7 +787,7 @@ mod tests {
 
         // Positive control: a finite violation records non-null JSON numbers.
         violations
-            .check(&rule, "trial0/file0.wav", Some(0), 0.5, 0.75)
+            .check(Some(&rule), "trial0/file0.wav", Some(0), 0.5, 0.75)
             .unwrap();
         assert_eq!(violations.count, 1);
         let first = violations.first.as_ref().unwrap();
@@ -790,7 +799,7 @@ mod tests {
         // Positive tolerance allows signed zero; zero tolerance requires exact bits.
         let mut positive = Violations::default();
         positive
-            .check(&rule, "trial0/file0.wav", Some(0), 0.0, -0.0)
+            .check(Some(&rule), "trial0/file0.wav", Some(0), 0.0, -0.0)
             .unwrap();
         assert_eq!(positive.count, 0);
 
@@ -800,19 +809,25 @@ mod tests {
             absolute: 0.0,
             relative: 0.0,
         };
-        let mut exact = Violations::default();
-        exact
-            .check(&zero, "trial0/file0.wav", Some(0), 0.0, 0.0)
-            .unwrap();
-        exact
-            .check(&zero, "trial0/file0.wav", Some(0), -0.0, -0.0)
-            .unwrap();
-        assert_eq!(exact.count, 0);
-        exact
-            .check(&zero, "trial0/file0.wav", Some(0), 0.0, -0.0)
-            .unwrap();
-        assert_eq!(exact.count, 1);
-        assert!(exact.first.is_some());
+        for rule in [Some(&zero), None] {
+            let mut exact = Violations::default();
+            exact
+                .check(rule, "trial0/file0.wav", Some(0), 0.0, 0.0)
+                .unwrap();
+            exact
+                .check(rule, "trial0/file0.wav", Some(0), -0.0, -0.0)
+                .unwrap();
+            assert_eq!(exact.count, 0);
+            exact
+                .check(rule, "trial0/file0.wav", Some(0), 0.0, -0.0)
+                .unwrap();
+            assert_eq!(exact.count, 1);
+            assert_eq!(exact.first.as_ref().unwrap()["limit"], json!(0.0));
+            exact
+                .check(rule, "trial0/file0.wav", None, 0.25, 0.25_f64.next_up())
+                .unwrap();
+            assert_eq!(exact.count, 2);
+        }
 
         let invalid = [Observation {
             channels: [256.0, 0.0],

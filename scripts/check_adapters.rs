@@ -8,7 +8,7 @@ mod wav;
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::env;
 use std::fs::{self, File};
 use std::io::Write;
@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::{self, Command, ExitCode, Stdio};
 use verifyzimtohrli::{
     json::{parse_unique_str, parse_unique_value},
-    odaq::{Manifest, validate_manifest},
+    odaq::Manifest,
 };
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -110,22 +110,11 @@ fn inputs(root: &Path, pin: &str) -> Result<String> {
         return Err("wrong ODAQ manifest pin".into());
     }
     let study: Manifest = serde_json::from_slice(&raw)?;
-    validate_manifest(&study).map_err(|_| "invalid ODAQ manifest")?;
+    let blind = odaq_calls::project_blind_manifest(&study)?;
     let dir = root.join("blind-input");
     fs::DirBuilder::new().mode(0o700).create(&dir)?;
-    let mut trials = HashMap::new();
     let mut copied = HashSet::new();
-    let mut rows = Vec::new();
-    for (i, pair) in study.pairs.iter().enumerate() {
-        let (trial, _) = pair.id.split_once('/').ok_or("invalid trial")?;
-        let next = trials.len();
-        let group = trials.entry(trial).or_insert(next);
-        rows.push(json!({
-            "id": format!("trial{group}/row{i}.wav"),
-            "reference_sha256": pair.reference_sha256, "estimate_sha256": pair.estimate_sha256,
-            "channels": pair.channels, "samples_per_channel": pair.samples_per_channel,
-            "ratings": 42, "mos": 0
-        }));
+    for pair in &study.pairs {
         for hash in [&pair.reference_sha256, &pair.estimate_sha256] {
             if copied.insert(hash) {
                 let name = format!("{hash}.f32le");
@@ -143,11 +132,8 @@ fn inputs(root: &Path, pin: &str) -> Result<String> {
             }
         }
     }
-    let raw = serde_json::to_vec(&json!({
-        "version": study.version, "sample_rate": study.sample_rate, "pairs": rows
-    }))?;
-    private(&dir.join("manifest.json"))?.write_all(&raw)?;
-    Ok(format!("{:x}", Sha256::digest(raw)))
+    private(&dir.join("manifest.json"))?.write_all(&blind)?;
+    Ok(format!("{:x}", Sha256::digest(&blind)))
 }
 
 // Use the same pinned image and device selection as run_controls, without
@@ -537,6 +523,60 @@ mod tests {
                 assert_eq!(joined["rows"][i]["distances"], rows[i]["distances"]);
             }
             assert_eq!(digest(&pending)?, installed["predictions_sha256"]);
+
+            // Even with a consistently re-pinned blind manifest, join() must reject
+            // non-canonical blind manifests (extra fields, leaked IDs, reordered trials, real MOS).
+            let canonical_blind: Value = serde_json::from_str(&raw)?;
+            let mut extra_field = canonical_blind.clone();
+            extra_field["pairs"][0]["leak"] = json!("private");
+            let mut leaked_id = canonical_blind.clone();
+            for i in (0..210).step_by(30) {
+                leaked_id["pairs"][i]["id"] = json!(format!("private0/row{i}.wav"));
+            }
+            let mut leaked_mos = canonical_blind.clone();
+            leaked_mos["pairs"][0]["mos"] = json!(97.125);
+            for tampered in [extra_field, leaked_id, leaked_mos] {
+                let bad_dir = support::Scratch::new();
+                let bad_root = &bad_dir.0;
+                fs::create_dir(bad_root.join("odaq"))?;
+                fs::create_dir(bad_root.join("blind-input"))?;
+                fs::copy(&manifest, bad_root.join("odaq/manifest.json"))?;
+                let bad_bytes = serde_json::to_vec(&tampered)?;
+                let bad_pin = format!("{:x}", Sha256::digest(&bad_bytes));
+                fs::write(bad_root.join("blind-input/manifest.json"), &bad_bytes)?;
+                let bad_pairs = tampered["pairs"].as_array().unwrap();
+                let bad_rows: Vec<_> = bad_pairs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| json!({"id": p["id"], "distances": [i as f64 / 256.0, -0.0]}))
+                    .collect();
+                let bad_scores = json!({
+                    "version": masked.version, "profile": "torch", "device": device,
+                    "manifest_sha256": bad_pin, "rows": bad_rows
+                });
+                let bad_pending = bad_root.join("torch.pending");
+                fs::write(&bad_pending, bad_scores.to_string())?;
+                fs::write(
+                    bad_root.join("torch.pending.calls.json"),
+                    serde_json::to_vec(&calls)?,
+                )?;
+                let bad_installed = json!({
+                    "schema": "installed-odaq-v1", "qualification": "UNMEASURED",
+                    "manifest_sha256": bad_pin, "wheel_sha256": wheel, "device": device,
+                    "channels": 420, "predictions_sha256": digest(&bad_pending)?
+                });
+                fs::write(
+                    bad_root.join("torch.pending.installed.json"),
+                    bad_installed.to_string(),
+                )?;
+                assert_eq!(
+                    join(bad_root, &pin, &bad_pin, &wheel, device)
+                        .unwrap_err()
+                        .to_string(),
+                    "non-canonical blind ODAQ manifest"
+                );
+                assert!(!bad_root.join("torch.json").exists());
+            }
         }
         Ok(())
     }
