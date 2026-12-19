@@ -8,7 +8,7 @@
 //! Companion claims for https://github.com/turian/torchzimtohrli/issues/304 and
 //! https://github.com/turian/verifyzimtohrli/issues/417.
 
-use verifyzimtohrli::alignment::{align, nsim};
+use verifyzimtohrli::alignment::{Window, align, nsim};
 
 const C1: f32 = 26.426389124321354_f32;
 const C3: f32 = 1.9522719384622791_f32;
@@ -279,6 +279,119 @@ fn binary64_rounded_sqrt_matches_ieee_nsim_and_rms_and_rejects_one_ulp_drift() {
     );
 }
 
+// Re-evaluate every structure term from alignment::nsim's measured cell
+// operands. Change just one rounding site, then repeat the binary64 reduction
+// and binary32 narrowing that determine the public score.
+fn replay_cells(
+    cells: &[Window],
+    root_product: impl Fn(f32, f32) -> f32,
+    round_power: impl Fn(f32) -> f32,
+) -> (f32, f32, f32) {
+    let mut first = None;
+    let mut sum = 0.0_f64;
+    for cell in cells {
+        let [a, b] = cell.variance;
+        let base = (cell.covariance + C3) / (root_product(a, b) + C3);
+        let power = round_power(base.max(STRUCTURE_FLOOR).powf(STRUCTURE_POWER));
+        first.get_or_insert((base, power));
+        sum += f64::from(cell.intensity) * f64::from(power);
+    }
+    let (base, power) = first.unwrap();
+    let similarity = ((sum / cells.len() as f64) as f32).clamp(0.0, 1.0);
+    (base, power, 1.0 - similarity)
+}
+
+// For the fixed 2 × 128 witness both rows fit the step window. Form the
+// step prefix, the channel prefix, then subtract five channels back. The
+// initial partial windows still have a divisor of ten.
+fn prefix_mean(samples: [[f32; 128]; 2]) -> [[f32; 128]; 2] {
+    std::array::from_fn(|t| {
+        let mut prefix = [0.0_f32; 129];
+        for k in 0..128 {
+            let step_sum = if t == 0 { samples[0][k] } else { samples[0][k] + samples[1][k] };
+            prefix[k + 1] = prefix[k] + step_sum;
+        }
+        std::array::from_fn(|k| {
+            (prefix[k + 1] - prefix[(k + 1).saturating_sub(5)]) * 0.1_f32
+        })
+    })
+}
+
+fn prefix_variances() -> [[f32; 128]; 2] {
+    let means = prefix_mean([[SELF_DIST_X; 128]; 2]);
+    prefix_mean(means.map(|row| row.map(|mean| {
+        let residual = SELF_DIST_X - mean;
+        residual * residual
+    })))
+}
+
+#[test]
+fn original_receipts_bind_the_prefix_counts_and_stage_a_deficit() {
+    use sha2::{Digest, Sha256};
+    let supplied = include_bytes!("../fixtures/alignment/nsim/probe_417_results.json");
+    let coordinate = include_bytes!("../fixtures/alignment/nsim/probe_417_coord_results.json");
+    assert_eq!(
+        format!("{:x}", Sha256::digest(supplied)),
+        "d5873211f382356c3325d608d28c725bf9d8fd8d49ed0a1d698808ddb4a08249"
+    );
+    assert_eq!(
+        format!("{:x}", Sha256::digest(coordinate)),
+        "2b3c2687d5fc4153ede723b9160346513b8e3d4c5a3b80a520d63313d3976761"
+    );
+    let probe: serde_json::Value = serde_json::from_slice(supplied).unwrap();
+    let counts = &probe["cpp_init"]["supplied_2x128"]["inspect"];
+    assert_eq!(counts["n_lt"], 222);
+    assert_eq!(counts["n_eq"], 34);
+    assert_eq!(counts["n_gt"], 0);
+    let stats = &probe["torch_res"]["search_stats"];
+    assert_eq!(stats["stage_a_best_desc"], "wnoise_26_N565");
+    // The logged ratio is a net deficit, not an observation of 38 low cells.
+    assert_eq!(stats["stage_a_best_deficit_ratio"].as_f64().unwrap() * 256.0, 38.0);
+}
+
+#[test]
+fn one_low_cell_past_the_halfway_tie_changes_the_narrowed_mean() {
+    // nsim_rounding_threshold compares exact means. All 256-cell sums
+    // here and division by 256 are exact in binary64.
+    for low in 0..=256 {
+        let sum = f64::from(low) * f64::from(f32::from_bits(SELF_DIST_STRUCTURE_BITS))
+            + f64::from(256 - low);
+        let distance = 1.0 - (sum / 256.0) as f32;
+        let expected = if 2 * low > 256 { SELF_DIST_DISTANCE_BITS } else { 0 };
+        assert_eq!(distance.to_bits(), expected, "low={low}");
+    }
+}
+
+#[test]
+fn every_97th_variance_in_each_binade_reproduces_the_excess_and_deficit_counts() {
+    for (exponent, expected_excess, expected_low) in [
+        (4, 25176, 6399),
+        (5, 17715, 4631),
+        (6, 25176, 7401),
+        (7, 17715, 4900),
+        (8, 25176, 7677),
+    ] {
+        let mut sampled = 0;
+        let mut excess = 0;
+        let mut low = 0;
+        for fraction in (0..1_u32 << 23).step_by(97) {
+            let v = f32::from_bits(((127 + exponent) << 23) | fraction);
+            let root = v.sqrt();
+            let (base, power) = structure_identical_var(v, f32::sqrt);
+            sampled += 1;
+            if root * root > v {
+                excess += 1;
+            }
+            assert_eq!(power < 1.0, base.to_bits() <= SELF_DIST_STRUCTURE_BASE_BITS);
+            if power < 1.0 {
+                low += 1;
+            }
+        }
+        assert_eq!((sampled, excess, low), (86481, expected_excess, expected_low),
+            "binade starting at 2^{exponent}");
+    }
+}
+
 fn verify_self_distance_witness(
     structure_base: f32,
     structure: f32,
@@ -380,7 +493,20 @@ fn identical_supplied_spectrogram_produces_nonzero_binary32_nsim_self_distance()
 
     // Also lock the exact cell (1, 127) operand chain measured under WindowMean prefix-sum
     // rounding on pinned Google C++ bca3c9cd SSE2 and torchzimtohrli==0.9.3 CPU & CUDA L4.
-    let prefix_var = f32::from_bits(SELF_DIST_2X128_PREFIX_LAST_VAR_BITS);
+    let variances = prefix_variances();
+    let mut counts = [0; 3];
+    for &variance in variances.iter().flatten() {
+        let (_, structure) = structure_identical_var(variance, f32::sqrt);
+        counts[match structure.to_bits() {
+            SELF_DIST_STRUCTURE_BITS => 0,
+            0x3f80_0000 => 1,
+            bits if bits > 0x3f80_0000 => 2,
+            other => panic!("unexpected structure word {other:08x}"),
+        }] += 1;
+    }
+    assert_eq!(counts, [222, 34, 0]);
+    let prefix_var = variances[1][127];
+    assert_eq!(prefix_var.to_bits(), SELF_DIST_2X128_PREFIX_LAST_VAR_BITS);
     let prefix_root = prefix_var.sqrt();
     assert_eq!(prefix_root.to_bits(), SELF_DIST_2X128_PREFIX_LAST_SQRT_BITS);
     assert_eq!(
@@ -414,13 +540,15 @@ fn identical_supplied_spectrogram_produces_nonzero_binary32_nsim_self_distance()
     assert_eq!(dist_sqrt_of_sq.to_bits(), 0x0000_0000);
     assert!(verify_self_distance_witness(sb_sqrt_of_sq, st_sqrt_of_sq, dist_sqrt_of_sq).is_err());
 
-    // Control B: clamping denom = cov + C3 (or evaluating exact variance in the denominator)
-    // collapses self-distance to 0.0 and must be rejected.
-    let sb_clamped = (var + C3) / (var + C3);
-    let st_clamped = sb_clamped.max(STRUCTURE_FLOOR).powf(STRUCTURE_POWER);
-    let dist_clamped = 1.0_f32 - st_clamped;
-    assert_eq!(dist_clamped.to_bits(), 0x0000_0000);
-    assert!(verify_self_distance_witness(sb_clamped, st_clamped, dist_clamped).is_err());
+    // Control B keeps both square roots but rounds only after multiplying.
+    let (base, structure, distance) = replay_cells(
+        &score.cells,
+        |a, b| (f64::from(a).sqrt() * f64::from(b).sqrt()) as f32,
+        std::convert::identity,
+    );
+    assert_ne!(base.to_bits(), score.cells[0].structure_base.to_bits());
+    assert_eq!(distance.to_bits(), 0);
+    assert!(verify_self_distance_witness(base, structure, distance).is_err());
 
     // Control C: perturbing sqrt(var) down by 1 ULP (0x41000aa5 -> 0x41000aa4) flips the
     // rounding excess negative (sqrt * sqrt = 0x42801549 < var), pushing structure_base to
@@ -434,9 +562,17 @@ fn identical_supplied_spectrogram_produces_nonzero_binary32_nsim_self_distance()
     assert_eq!(dist_drifted.to_bits(), 0x0000_0000);
     assert!(verify_self_distance_witness(sb_drifted, st_drifted, dist_drifted).is_err());
 
-    // Restoring exact binary32 sqrt(v) * sqrt(v) + C3 recovers the pinned 0x33800000 witness.
-    let (sb_restored, st_restored) = structure_identical_var(var, f32::sqrt);
-    let dist_restored = 1.0_f32 - st_restored;
+    // Control D shifts each computed power upward by one binary32 ULP.
+    // The first discrepancy must be after forming the structure ratio.
+    let product = |a: f32, b: f32| a.sqrt() * b.sqrt();
+    let (base, structure, distance) = replay_cells(&score.cells, product, f32::next_up);
+    assert_eq!(base.to_bits(), score.cells[0].structure_base.to_bits());
+    assert_eq!(structure.to_bits(), score.cells[0].structure.to_bits() + 1);
+    assert_eq!(distance.to_bits(), 0);
+    assert!(verify_self_distance_witness(base, structure, distance).is_err());
+
+    let (sb_restored, st_restored, dist_restored) =
+        replay_cells(&score.cells, product, std::convert::identity);
     assert_eq!(
         verify_self_distance_witness(sb_restored, st_restored, dist_restored),
         Ok(())
@@ -479,16 +615,14 @@ fn self_distance_pow_rounding_neighborhood_matches_pinned_implementations() {
         "expected ~0.01616 ULP below midpoint, got {ulp_margin}"
     );
 
-    // Planted-mistake negative control: a +1 ULP upward powf drift on 0x3f7ffffe -> 0x3f800000
-    // masks the self-distance counterexample and must be rejected.
-    let drifted_structure = f32::from_bits(0x3f80_0000);
-    let drifted_distance = 1.0_f32 - drifted_structure;
-    assert!(
-        verify_self_distance_witness(
-            f32::from_bits(SELF_DIST_STRUCTURE_BASE_BITS),
-            drifted_structure,
-            drifted_distance,
-        )
-        .is_err()
-    );
+    // A quarter power has a different midpoint margin than NSIM's P1.
+    // Exercise libm with runtime operands to exclude constant folding.
+    #[cfg(target_os = "macos")]
+    {
+        let base = std::hint::black_box(f32::from_bits(SELF_DIST_STRUCTURE_BASE_BITS));
+        let quarter = std::hint::black_box(0.25_f32);
+        assert_eq!(base.powf(quarter).to_bits(), SELF_DIST_STRUCTURE_BITS);
+        let margin = (midpoint_below - f64::from(base).powf(0.25)) / 2.0_f64.powi(-24);
+        assert!(margin > 0.0 && margin < 0.00000003);
+    }
 }
