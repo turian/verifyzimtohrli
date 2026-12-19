@@ -203,6 +203,17 @@ We track the custom-CUDA verification matrix (architecture coverage across
 provenance checks in
 [torchzimtohrli#246](https://github.com/turian/torchzimtohrli/issues/246) and
 [verifyzimtohrli#274](https://github.com/turian/verifyzimtohrli/issues/274).
+For `torchzimtohrli==0.9.3`, we verify the pin-keyed two-GPU `L4:2`
+non-current-device (`cuda:1` and bidirectional `cuda:0`), zero-launch
+mixed-device rejection, `Zimtohrli.merge_state`, and `CUDAGraph` capture
+receipt offline in [`tests/multigpu_receipt.rs`](../tests/multigpu_receipt.rs)
+([`verification/multigpu-receipt-0.9.3.json`](../verification/multigpu-receipt-0.9.3.json),
+[verifyzimtohrli#394](https://github.com/turian/verifyzimtohrli/issues/394)),
+and the full 19-table `0 ULP` CPU-vs-CUDA (`torch` and `cuda_fused`) SHA-256
+and analytical `K_FREQ` ERB audit in
+[`tests/constant_tables.rs`](../tests/constant_tables.rs)
+([`verification/constant-tables-receipt-0.9.3.json`](../verification/constant-tables-receipt-0.9.3.json),
+[verifyzimtohrli#395](https://github.com/turian/verifyzimtohrli/issues/395)).
 
 ## Decide
 
