@@ -1108,7 +1108,7 @@ theorem checked_int64_add_precondition (cur inc : Nat)
     (int64Max - inc < cur → int64Max < cur + inc) ∧
     (cur = int64Max → 0 < inc → int64Max < cur + inc) ∧
     (cur = inc → int64Max / 2 < cur → int64Max < cur + inc) ∧
-    2 ^ 63 = int64Max + 1 := by
+    2 ^ 62 ≤ int64Max ∧ 2 ^ 63 = int64Max + 1 := by
   have h1 : cur + inc ≤ int64Max ↔ cur ≤ int64Max - inc :=
     ⟨fun h => by omega, fun h => by omega⟩
   have h2 : cur + inc ≤ int64Max ↔ inc ≤ int64Max - cur :=
@@ -1116,7 +1116,7 @@ theorem checked_int64_add_precondition (cur inc : Nat)
   have h3 : int64Max - inc < cur → int64Max < cur + inc := fun h => by omega
   have h4 : cur = int64Max → 0 < inc → int64Max < cur + inc := fun hEq hPos => by omega
   have h5 : cur = inc → int64Max / 2 < cur → int64Max < cur + inc := fun hEq hHalf => by omega
-  exact ⟨h1, h2, h3, h4, h5, by decide⟩
+  exact ⟨h1, h2, h3, h4, h5, by decide, by decide⟩
 
 theorem metric_state_consistency_preserved (s1 t1 s2 t2 : Nat)
     (h1 : stateConsistent s1 t1) (h2 : stateConsistent s2 t2) :
@@ -1150,7 +1150,7 @@ theorem metric_state_checked_addition_contract (cur inc s1 t1 s2 t2 : Nat)
      (int64Max - inc < cur → int64Max < cur + inc) ∧
      (cur = int64Max → 0 < inc → int64Max < cur + inc) ∧
      (cur = inc → int64Max / 2 < cur → int64Max < cur + inc) ∧
-     2 ^ 63 = int64Max + 1) ∧
+     2 ^ 62 ≤ int64Max ∧ 2 ^ 63 = int64Max + 1) ∧
     (stateConsistent 0 0 ∧
      (0 < s1 → ¬ stateConsistent s1 0) ∧
      ((t1 = 0 ∧ s1 = 0) ∨ 0 < t1) ∧
