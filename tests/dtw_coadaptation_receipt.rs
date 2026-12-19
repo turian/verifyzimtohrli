@@ -6,6 +6,8 @@
 //! Authority:
 //! - Measured receipt comment:
 //!   https://github.com/turian/verifyzimtohrli/issues/368#issuecomment-7857019069
+//! - Contrary single-domain holdout & macro-LOFO addendum:
+//!   https://github.com/turian/verifyzimtohrli/issues/368#issuecomment-7860709235
 //! - Part A (Modal NVIDIA L4, `ap-WwwkckBBMdWgr6yyNMJGyf`, `torchzimtohrli==0.9.3`,
 //!   script SHA-256 `e9bdc57cd4fb45df0958ad9911b56abc770aaa217bacdd878bad3644012ae21c`).
 //! - Part B (Modal NVIDIA H100/H200, `ap-B2cp2qSZedG3fFSQx4RzwO`, `torchzimtohrli==0.9.3`,
@@ -52,9 +54,30 @@ struct CorpusDidRow {
     fg_refit: f64,
     dp_refit: f64,
     recorded_did: f64,
+    did_boot_mean: f64,
     did_ci95_lo: f64,
     did_ci95_hi: f64,
-    require_did_ci_positive: bool,
+    expected_did_sign: ExpectedSign,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct DomainShiftRow {
+    label: &'static str,
+    fg_frozen: f64,
+    dp_frozen: f64,
+    fg_refit: f64,
+    dp_refit: f64,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct GapRecoveryRow {
+    label: &'static str,
+    fg_frozen: f64,
+    dp_frozen: f64,
+    fg_refit: f64,
+    dp_refit: f64,
+    min_recovery: f64,
+    max_recovery: f64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -157,7 +180,7 @@ const PART_A_SIGNIFICANT_ROWS: [PartAContrast; 11] = [
 const FG_FROZEN_MACRO: f64 = 0.7301027881507277;
 const DP_FROZEN_MACRO: f64 = 0.7277301869035101;
 
-const PART_B_MACRO_ROWS: [MacroFactorialRow; 8] = [
+const PART_B_MACRO_ROWS: [MacroFactorialRow; 10] = [
     MacroFactorialRow {
         label: "4-Fold Multi-Domain Tier 1 (lambda=0.01)",
         fg_frozen: FG_FROZEN_MACRO,
@@ -230,9 +253,27 @@ const PART_B_MACRO_ROWS: [MacroFactorialRow; 8] = [
         recorded_did: 0.0081561013214184,
         expect_reversal: true,
     },
+    MacroFactorialRow {
+        label: "Strict LOFO Tier 1 (lambda=0.01, fg beats dp)",
+        fg_frozen: FG_FROZEN_MACRO,
+        dp_frozen: DP_FROZEN_MACRO,
+        fg_refit: 0.7045057496611229,
+        dp_refit: 0.7004632827695862,
+        recorded_did: -0.0016698656443191,
+        expect_reversal: false,
+    },
+    MacroFactorialRow {
+        label: "Strict LOFO Tier 3 (lambda=0.01, fg beats dp)",
+        fg_frozen: FG_FROZEN_MACRO,
+        dp_frozen: DP_FROZEN_MACRO,
+        fg_refit: 0.6935348647959586,
+        dp_refit: 0.6808440739019397,
+        recorded_did: -0.0103181896468013,
+        expect_reversal: false,
+    },
 ];
 
-const PART_B_SIGNIFICANT_CORPUS_DID_ROWS: [CorpusDidRow; 7] = [
+const PART_B_SIGNIFICANT_CORPUS_DID_ROWS: [CorpusDidRow; 10] = [
     CorpusDidRow {
         label: "4-Fold CV ODAQ all Tier 2",
         fg_frozen: 0.8368790790475391,
@@ -240,9 +281,10 @@ const PART_B_SIGNIFICANT_CORPUS_DID_ROWS: [CorpusDidRow; 7] = [
         fg_refit: 0.8298213874542035,
         dp_refit: 0.8296270142348882,
         recorded_did: 0.0154966109849434,
+        did_boot_mean: 0.014650466703722744,
         did_ci95_lo: 0.0026947022805755448,
         did_ci95_hi: 0.02709876086698376,
-        require_did_ci_positive: true,
+        expected_did_sign: ExpectedSign::Positive,
     },
     CorpusDidRow {
         label: "4-Fold CV NISQA_TEST_FOR Tier 1",
@@ -251,9 +293,10 @@ const PART_B_SIGNIFICANT_CORPUS_DID_ROWS: [CorpusDidRow; 7] = [
         fg_refit: 0.6700293370043472,
         dp_refit: 0.7065652802675791,
         recorded_did: 0.0181420993693758,
+        did_boot_mean: 0.018209703631450143,
         did_ci95_lo: 0.0019953066519038084,
         did_ci95_hi: 0.03629170956318941,
-        require_did_ci_positive: true,
+        expected_did_sign: ExpectedSign::Positive,
     },
     CorpusDidRow {
         label: "4-Fold CV NISQA_TEST_FOR Tier 3",
@@ -262,9 +305,10 @@ const PART_B_SIGNIFICANT_CORPUS_DID_ROWS: [CorpusDidRow; 7] = [
         fg_refit: 0.6798651691927157,
         dp_refit: 0.7265715912449615,
         recorded_did: 0.0283125781583897,
+        did_boot_mean: 0.028345451831399315,
         did_ci95_lo: 0.006461665210831096,
         did_ci95_hi: 0.0517268835479644,
-        require_did_ci_positive: true,
+        expected_did_sign: ExpectedSign::Positive,
     },
     CorpusDidRow {
         label: "4-Fold CV NISQA_TEST_P501 Tier 1",
@@ -273,9 +317,10 @@ const PART_B_SIGNIFICANT_CORPUS_DID_ROWS: [CorpusDidRow; 7] = [
         fg_refit: 0.7240555794550764,
         dp_refit: 0.7503477003687254,
         recorded_did: 0.0157713635605541,
+        did_boot_mean: 0.016057703909181185,
         did_ci95_lo: 0.00036486753426069667,
         did_ci95_hi: 0.03719409513369134,
-        require_did_ci_positive: true,
+        expected_did_sign: ExpectedSign::Positive,
     },
     CorpusDidRow {
         label: "Strict LOCO NISQA_TEST_FOR Tier 1",
@@ -284,9 +329,10 @@ const PART_B_SIGNIFICANT_CORPUS_DID_ROWS: [CorpusDidRow; 7] = [
         fg_refit: 0.6554242482039233,
         dp_refit: 0.6891545421460478,
         recorded_did: 0.0153364500482684,
+        did_boot_mean: 0.015347174406350982,
         did_ci95_lo: 0.003460792103903537,
         did_ci95_hi: 0.029013795901046826,
-        require_did_ci_positive: true,
+        expected_did_sign: ExpectedSign::Positive,
     },
     CorpusDidRow {
         label: "Strict LOCO NISQA_TEST_FOR Tier 3",
@@ -295,9 +341,10 @@ const PART_B_SIGNIFICANT_CORPUS_DID_ROWS: [CorpusDidRow; 7] = [
         fg_refit: 0.682290163431117,
         dp_refit: 0.7230423934371144,
         recorded_did: 0.0223583861121413,
+        did_boot_mean: 0.02239460417920196,
         did_ci95_lo: 0.001850453254525941,
         did_ci95_hi: 0.04477549841348885,
-        require_did_ci_positive: true,
+        expected_did_sign: ExpectedSign::Positive,
     },
     CorpusDidRow {
         label: "Strict LOCO NISQA_TEST_P501 Tier 1",
@@ -306,9 +353,108 @@ const PART_B_SIGNIFICANT_CORPUS_DID_ROWS: [CorpusDidRow; 7] = [
         fg_refit: 0.7194618852421872,
         dp_refit: 0.7468083882123411,
         recorded_did: 0.016825745617059,
+        did_boot_mean: 0.017095876811290277,
         did_ci95_lo: 0.003016904524134343,
         did_ci95_hi: 0.03597404210494323,
-        require_did_ci_positive: true,
+        expected_did_sign: ExpectedSign::Positive,
+    },
+    // Contrary single-domain holdout DiDs (95% CIs strictly < 0).
+    CorpusDidRow {
+        label: "Strict LOCO ODAQ no anchors Tier 2 (contrary negative DiD)",
+        fg_frozen: 0.7675690186847058,
+        dp_frozen: 0.7758076143899366,
+        fg_refit: 0.7553017959039351,
+        dp_refit: 0.73901305748112,
+        recorded_did: -0.0245273341280459,
+        did_boot_mean: -0.024110402670722324,
+        did_ci95_lo: -0.040665928129720294,
+        did_ci95_hi: -0.009581962138333356,
+        expected_did_sign: ExpectedSign::Negative,
+    },
+    CorpusDidRow {
+        label: "Strict LOCO ODAQ no anchors Tier 3 (contrary negative DiD)",
+        fg_frozen: 0.7675690186847058,
+        dp_frozen: 0.7758076143899366,
+        fg_refit: 0.7567311940366509,
+        dp_refit: 0.74059890715075,
+        recorded_did: -0.0243708825911317,
+        did_boot_mean: -0.024240160421600404,
+        did_ci95_lo: -0.043707023160642594,
+        did_ci95_hi: -0.008016367840762463,
+        expected_did_sign: ExpectedSign::Negative,
+    },
+    CorpusDidRow {
+        label: "Strict LOFO NISQA_TEST_FOR Tier 3 (contrary negative DiD)",
+        fg_frozen: 0.6392214497576151,
+        dp_frozen: 0.6576152936514712,
+        fg_refit: 0.5882232176052593,
+        dp_refit: 0.5694504547978316,
+        recorded_did: -0.0371666067012838,
+        did_boot_mean: -0.03712701339156221,
+        did_ci95_lo: -0.06038589407399408,
+        did_ci95_hi: -0.015150385745564864,
+        expected_did_sign: ExpectedSign::Negative,
+    },
+];
+
+const PART_B_GAP_RECOVERY_ROWS: [GapRecoveryRow; 3] = [
+    GapRecoveryRow {
+        label: "4-Fold CV ODAQ all Tier 2 (99% recovery)",
+        fg_frozen: 0.8368790790475391,
+        dp_frozen: 0.8211880948432804,
+        fg_refit: 0.8298213874542035,
+        dp_refit: 0.8296270142348882,
+        min_recovery: 0.98,
+        max_recovery: 1.0,
+    },
+    GapRecoveryRow {
+        label: "4-Fold CV EARS Tier 2 (69% point-estimate recovery)",
+        fg_frozen: 0.7437072731599018,
+        dp_frozen: 0.720993251128339,
+        fg_refit: 0.7403968945362424,
+        dp_refit: 0.7333214773407962,
+        min_recovery: 0.68,
+        max_recovery: 0.70,
+    },
+    GapRecoveryRow {
+        label: "4-Fold CV EARS Tier 3 (76% point-estimate recovery)",
+        fg_frozen: 0.7437072731599018,
+        dp_frozen: 0.720993251128339,
+        fg_refit: 0.739333873889724,
+        dp_refit: 0.7338419354645169,
+        min_recovery: 0.75,
+        max_recovery: 0.77,
+    },
+];
+
+const PART_B_DOMAIN_SHIFT_ROWS: [DomainShiftRow; 4] = [
+    DomainShiftRow {
+        label: "Strict LOCO ODAQ all Tier 2 (zero music)",
+        fg_frozen: 0.8368790790475391,
+        dp_frozen: 0.8211880948432804,
+        fg_refit: 0.7984145626772498,
+        dp_refit: 0.7789881353328235,
+    },
+    DomainShiftRow {
+        label: "Strict LOCO ODAQ all Tier 3 (zero music)",
+        fg_frozen: 0.8368790790475391,
+        dp_frozen: 0.8211880948432804,
+        fg_refit: 0.7982026958681961,
+        dp_refit: 0.7760662940504387,
+    },
+    DomainShiftRow {
+        label: "Strict LOFO NISQA_TEST_FOR Tier 2 (zero VoIP)",
+        fg_frozen: 0.6392214497576151,
+        dp_frozen: 0.6576152936514712,
+        fg_refit: 0.5823211106330414,
+        dp_refit: 0.6065940572580855,
+    },
+    DomainShiftRow {
+        label: "Strict LOFO NISQA_TEST_P501 Tier 2 (zero VoIP)",
+        fg_frozen: 0.7006033506378548,
+        dp_frozen: 0.7111241079909497,
+        fg_refit: 0.6546926181954147,
+        dp_refit: 0.6722736601690519,
     },
 ];
 
@@ -425,7 +571,7 @@ fn check_macro_coadaptation(rows: &[MacroFactorialRow]) -> Result<(), String> {
             }
         } else if delta_refit >= 0.0 || did >= 0.0 {
             return Err(format!(
-                "{}: expected overfit control to stay negative, got delta_refit={delta_refit}, did={did}",
+                "{}: expected non-reversal row to stay negative, got delta_refit={delta_refit}, did={did}",
                 row.label
             ));
         }
@@ -448,16 +594,70 @@ fn check_per_corpus_did(rows: &[CorpusDidRow]) -> Result<(), String> {
                 row.label, row.did_ci95_lo, row.did_ci95_hi
             ));
         }
-        if row.require_did_ci_positive {
-            if did <= 0.0 {
-                return Err(format!("{}: expected positive DiD, got {did}", row.label));
+        if !(row.did_ci95_lo < row.did_boot_mean && row.did_boot_mean < row.did_ci95_hi) {
+            return Err(format!(
+                "{}: bootstrap mean {} outside 95% CI [{}, {}]",
+                row.label, row.did_boot_mean, row.did_ci95_lo, row.did_ci95_hi
+            ));
+        }
+        match row.expected_did_sign {
+            ExpectedSign::Positive => {
+                if did <= 0.0 || row.did_boot_mean <= 0.0 {
+                    return Err(format!(
+                        "{}: expected positive DiD (point={did}, boot={})",
+                        row.label, row.did_boot_mean
+                    ));
+                }
+                if row.did_ci95_lo <= 0.0 {
+                    return Err(format!(
+                        "{}: expected DiD 95% CI strictly > 0, got [{}, {}]",
+                        row.label, row.did_ci95_lo, row.did_ci95_hi
+                    ));
+                }
             }
-            if row.did_ci95_lo <= 0.0 {
-                return Err(format!(
-                    "{}: expected DiD 95% CI strictly > 0, got [{}, {}]",
-                    row.label, row.did_ci95_lo, row.did_ci95_hi
-                ));
+            ExpectedSign::Negative => {
+                if did >= 0.0 || row.did_boot_mean >= 0.0 {
+                    return Err(format!(
+                        "{}: expected negative DiD (point={did}, boot={})",
+                        row.label, row.did_boot_mean
+                    ));
+                }
+                if row.did_ci95_hi >= 0.0 {
+                    return Err(format!(
+                        "{}: expected DiD 95% CI strictly < 0, got [{}, {}]",
+                        row.label, row.did_ci95_lo, row.did_ci95_hi
+                    ));
+                }
             }
+        }
+    }
+    Ok(())
+}
+
+fn check_gap_recovery(rows: &[GapRecoveryRow]) -> Result<(), String> {
+    for row in rows {
+        let frozen_gap = (row.dp_frozen - row.fg_frozen).abs();
+        if frozen_gap <= 0.0 {
+            return Err(format!("{}: zero frozen gap", row.label));
+        }
+        let recovery = 1.0 - (row.dp_refit - row.fg_refit).abs() / frozen_gap;
+        if !(row.min_recovery..=row.max_recovery).contains(&recovery) {
+            return Err(format!(
+                "{}: recovery {recovery} outside [{}, {}]",
+                row.label, row.min_recovery, row.max_recovery
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn check_single_domain_holdout_degradation(rows: &[DomainShiftRow]) -> Result<(), String> {
+    for row in rows {
+        if !(row.fg_refit < row.fg_frozen && row.dp_refit < row.dp_frozen) {
+            return Err(format!(
+                "{}: expected both aligners to degrade below frozen baseline under domain holdout (fg {} -> {}, dp {} -> {})",
+                row.label, row.fg_frozen, row.fg_refit, row.dp_frozen, row.dp_refit
+            ));
         }
     }
     Ok(())
@@ -517,54 +717,25 @@ fn dtw_coadaptation_part_a_and_part_b_receipt_invariants() {
     check_part_a_receipt(&PART_A_SIGNIFICANT_ROWS).unwrap();
     check_macro_coadaptation(&PART_B_MACRO_ROWS).unwrap();
     check_per_corpus_did(&PART_B_SIGNIFICANT_CORPUS_DID_ROWS).unwrap();
+    check_gap_recovery(&PART_B_GAP_RECOVERY_ROWS).unwrap();
+    check_single_domain_holdout_degradation(&PART_B_DOMAIN_SHIFT_ROWS).unwrap();
     check_tier3_fold_consensus(&FG_TIER3_FOLD_PARAMS, &DP_TIER3_FOLD_PARAMS).unwrap();
 
-    // Check ODAQ Tier 2 99% gap recovery and EARS Tier 2 (69%) / Tier 3 (76%) recovery.
-    let odaq_t2 = PART_B_SIGNIFICANT_CORPUS_DID_ROWS[0];
-    let odaq_recovery =
-        1.0 - (odaq_t2.dp_refit - odaq_t2.fg_refit).abs() / (odaq_t2.dp_frozen - odaq_t2.fg_frozen).abs();
-    assert!(
-        odaq_recovery > 0.98 && odaq_recovery < 1.0,
-        "unexpected ODAQ Tier 2 recovery fraction: {odaq_recovery}"
-    );
-
-    let ears_frozen_gap = (0.720993251128339_f64 - 0.7437072731599018_f64).abs();
-    let ears_t2_recovery =
-        1.0 - (0.7333214773407962_f64 - 0.7403968945362424_f64).abs() / ears_frozen_gap;
-    let ears_t3_recovery =
-        1.0 - (0.7338419354645169_f64 - 0.739333873889724_f64).abs() / ears_frozen_gap;
-    assert!(
-        (0.68..=0.70).contains(&ears_t2_recovery),
-        "unexpected EARS Tier 2 recovery: {ears_t2_recovery}"
-    );
-    assert!(
-        (0.75..=0.77).contains(&ears_t3_recovery),
-        "unexpected EARS Tier 3 recovery: {ears_t3_recovery}"
-    );
-
-    // Check 4-Fold CV NISQA_TEST_FOR Tier 3 (+0.0467) and NISQA_TEST_P501 Tier 3 (+0.0300)
-    // strictly positive refit leads.
+    // Check 4-Fold CV NISQA_TEST_FOR Tier 3 (+0.0467) and NISQA_TEST_P501 Tier 3 (+0.0300) leads.
     let for_t3 = PART_B_SIGNIFICANT_CORPUS_DID_ROWS[2];
     assert!((for_t3.dp_refit - for_t3.fg_refit - 0.0467064220522458).abs() < ALGEBRAIC_TOL);
     let p501_t3_delta = 0.7841547544965702_f64 - 0.7542024790962217_f64;
     assert!(p501_t3_delta > 0.0299 && p501_t3_delta < 0.0301);
 
-    // Check honest zero-music LOCO and zero-VoIP LOFO domain-shift caveat: withholding an entire
-    // acoustic domain degrades both aligners below Google's frozen baseline.
-    let loco_odaq_fg_refit = 0.7984145626772498_f64;
-    let loco_odaq_dp_refit = 0.7789881353328235_f64;
-    assert!(loco_odaq_fg_refit < odaq_t2.fg_frozen);
-    assert!(loco_odaq_dp_refit < odaq_t2.dp_frozen);
-
-    let lofo_for_fg_refit = 0.5823211106330414_f64;
-    let lofo_for_dp_refit = 0.6065940572580855_f64;
-    assert!(lofo_for_fg_refit < for_t3.fg_frozen);
-    assert!(lofo_for_dp_refit < for_t3.dp_frozen);
-
-    let lofo_p501_fg_refit = 0.6546926181954147_f64;
-    let lofo_p501_dp_refit = 0.6722736601690519_f64;
-    assert!(lofo_p501_fg_refit < 0.7006033506378548_f64);
-    assert!(lofo_p501_dp_refit < 0.7111241079909497_f64);
+    // Check LOCO ODAQ all Tier 3 negative DiD (-0.0064).
+    let loco_odaq_t3 = PART_B_DOMAIN_SHIFT_ROWS[1];
+    let loco_odaq_t3_did = compute_did(
+        loco_odaq_t3.fg_frozen,
+        loco_odaq_t3.dp_frozen,
+        loco_odaq_t3.fg_refit,
+        loco_odaq_t3.dp_refit,
+    );
+    assert!((loco_odaq_t3_did - (-0.0064454176134987)).abs() < ALGEBRAIC_TOL);
 
     // Check equal-length vs length-mismatched NISQA_TEST_FOR w=0 split directly from the table.
     let for_eq_w0 = PART_A_SIGNIFICANT_ROWS[6];
@@ -604,7 +775,21 @@ fn planted_mistake_negative_controls_fail() {
         "Part B macro sign-flipped reversal unexpectedly passed"
     );
 
-    // Control 4: Corrupting recorded DiD so it breaks algebraic identity must fail.
+    // Control 4: Flipping the lambda=0.002 overfit control (expect_reversal=false) positive must fail.
+    let mut overfit_flipped = PART_B_MACRO_ROWS;
+    overfit_flipped[4].dp_refit = overfit_flipped[4].fg_refit + 0.005;
+    overfit_flipped[4].recorded_did = compute_did(
+        overfit_flipped[4].fg_frozen,
+        overfit_flipped[4].dp_frozen,
+        overfit_flipped[4].fg_refit,
+        overfit_flipped[4].dp_refit,
+    );
+    assert!(
+        check_macro_coadaptation(&overfit_flipped).is_err(),
+        "mutated lambda=0.002 expect_reversal=false branch unexpectedly passed"
+    );
+
+    // Control 5: Corrupting recorded DiD so it breaks algebraic identity must fail.
     let mut did_corrupted = PART_B_SIGNIFICANT_CORPUS_DID_ROWS;
     did_corrupted[0].recorded_did += 0.001;
     assert!(
@@ -612,26 +797,54 @@ fn planted_mistake_negative_controls_fail() {
         "inconsistent DiD algebra unexpectedly passed"
     );
 
-    // Control 5: Widening ODAQ Tier 2 DiD 95% CI to include 0 must fail.
-    let mut did_ci_zero = PART_B_SIGNIFICANT_CORPUS_DID_ROWS;
-    did_ci_zero[0].did_ci95_lo = -0.0001;
+    // Control 6: Widening a positive Part B DiD 95% CI (ODAQ Tier 2) to include 0 must fail.
+    let mut did_pos_ci_zero = PART_B_SIGNIFICANT_CORPUS_DID_ROWS;
+    did_pos_ci_zero[0].did_ci95_lo = -0.0001;
     assert!(
-        check_per_corpus_did(&did_ci_zero).is_err(),
-        "Part B DiD 95% CI including zero unexpectedly passed"
+        check_per_corpus_did(&did_pos_ci_zero).is_err(),
+        "positive Part B DiD 95% CI including zero unexpectedly passed"
     );
 
-    // Control 6: Mutating one exact_dp Tier 3 fold back to published (0.32264, 0.90395) must fail.
-    let mut dp_folds_mutated = DP_TIER3_FOLD_PARAMS;
-    dp_folds_mutated[1] = DtwFoldParams {
+    // Control 7: Widening a contrary negative single-domain holdout DiD 95% CI across 0 must fail.
+    let mut did_neg_ci_zero = PART_B_SIGNIFICANT_CORPUS_DID_ROWS;
+    did_neg_ci_zero[7].did_ci95_hi = 0.0005;
+    assert!(
+        check_per_corpus_did(&did_neg_ci_zero).is_err(),
+        "contrary negative single-domain holdout DiD CI straddling zero unexpectedly passed"
+    );
+
+    // Control 8: Corrupting pinned bootstrap mean outside the 95% CI must fail.
+    let mut boot_mean_out = PART_B_SIGNIFICANT_CORPUS_DID_ROWS;
+    boot_mean_out[0].did_boot_mean = 0.05;
+    assert!(
+        check_per_corpus_did(&boot_mean_out).is_err(),
+        "bootstrap mean outside 95% CI unexpectedly passed"
+    );
+
+    // Control 9: Mutating one exact_dp Tier 3 fold back to published (0.32264, 0.90395) must fail.
+    let mut dp_folds_published = DP_TIER3_FOLD_PARAMS;
+    dp_folds_published[1] = DtwFoldParams {
         power: PUBLISHED_DTW_POWER,
         discount: PUBLISHED_DTW_DISCOUNT,
     };
     assert!(
-        check_tier3_fold_consensus(&FG_TIER3_FOLD_PARAMS, &dp_folds_mutated).is_err(),
-        "mutated exact_dp fold consensus unexpectedly passed"
+        check_tier3_fold_consensus(&FG_TIER3_FOLD_PARAMS, &dp_folds_published).is_err(),
+        "mutated exact_dp published fold consensus unexpectedly passed"
     );
 
-    // Control 7: Mutating one forward_greedy Tier 3 fold away from published (0.32264, 0.90395) must fail.
+    // Control 10: Mutating fold 0 of exact_dp above PUBLISHED_DTW_POWER (while preserving 3/4
+    // (0.20, 0.80) and 0/4 published) must fail the power < 0.32264 check.
+    let mut dp_folds_high_power = DP_TIER3_FOLD_PARAMS;
+    dp_folds_high_power[0] = DtwFoldParams {
+        power: 0.50,
+        discount: 1.05,
+    };
+    assert!(
+        check_tier3_fold_consensus(&FG_TIER3_FOLD_PARAMS, &dp_folds_high_power).is_err(),
+        "exact_dp fold with power >= 0.32264 unexpectedly passed"
+    );
+
+    // Control 11: Mutating one forward_greedy Tier 3 fold away from published (0.32264, 0.90395) must fail.
     let mut fg_folds_mutated = FG_TIER3_FOLD_PARAMS;
     fg_folds_mutated[0] = DtwFoldParams {
         power: DP_CONSENSUS_POWER,
@@ -640,5 +853,21 @@ fn planted_mistake_negative_controls_fail() {
     assert!(
         check_tier3_fold_consensus(&fg_folds_mutated, &DP_TIER3_FOLD_PARAMS).is_err(),
         "mutated forward_greedy fold consensus unexpectedly passed"
+    );
+
+    // Control 12: Violating gap-recovery bounds must fail.
+    let mut recovery_mutated = PART_B_GAP_RECOVERY_ROWS;
+    recovery_mutated[0].dp_refit = recovery_mutated[0].dp_frozen;
+    assert!(
+        check_gap_recovery(&recovery_mutated).is_err(),
+        "mutated ODAQ gap recovery unexpectedly passed"
+    );
+
+    // Control 13: Violating single-domain holdout degradation caveat must fail.
+    let mut domain_shift_mutated = PART_B_DOMAIN_SHIFT_ROWS;
+    domain_shift_mutated[0].dp_refit = domain_shift_mutated[0].dp_frozen + 0.01;
+    assert!(
+        check_single_domain_holdout_degradation(&domain_shift_mutated).is_err(),
+        "mutated single-domain holdout caveat unexpectedly passed"
     );
 }
