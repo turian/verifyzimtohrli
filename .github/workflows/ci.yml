@@ -40,6 +40,7 @@ jobs:
           "$RUNNER_TEMP/context-test"
           ./context --repo > /dev/null
           cargo test --workspace --locked --offline
+          target/debug/wav-guard --controls
           cargo install --locked --offline --debug --path . --bin synthetic --root "$RUNNER_TEMP/fixtures"
           (cd "$RUNNER_TEMP/fixtures" && ./bin/synthetic check)
           lean --version

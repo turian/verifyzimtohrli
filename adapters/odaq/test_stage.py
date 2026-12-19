@@ -182,6 +182,166 @@ class Study(unittest.TestCase):
             pcm = stage.planar(wav.getvalue())
             self.assertEqual((root / (stage.digest(pcm) + ".f32le")).read_bytes(), pcm)
 
+    def test_decode_rejects_corrupt_wavs_before_ffmpeg(self):
+        # Build a clean stereo 48 kHz PCM16 WAV and corrupt copies covering all
+        # silent FFmpeg failure classes; wav-guard must reject every one before
+        # FFmpeg is ever spawned.
+        pcm_data = struct.pack("<4h", -32768, 0, 16384, 32767)
+        valid_pcm = (
+            struct.pack("<4sI4s", b"RIFF", 36 + len(pcm_data), b"WAVE")
+            + struct.pack("<4sIHHIIHH", b"fmt ", 16, 1, 2, 48000, 48000 * 4, 4, 16)
+            + struct.pack("<4sI", b"data", len(pcm_data))
+            + pcm_data
+        )
+
+        def make_f32(values):
+            raw = struct.pack(f"<{len(values)}f", *values)
+            return (
+                struct.pack("<4sI4s", b"RIFF", 36 + len(raw), b"WAVE")
+                + struct.pack("<4sIHHIIHH", b"fmt ", 16, 3, 2, 48000, 48000 * 8, 8, 32)
+                + struct.pack("<4sI", b"data", len(raw))
+                + raw
+            )
+
+        corrupt_cases = {
+            "empty_0byte": b"",
+            "riff_sentinel_u32max": b"RIFF\xff\xff\xff\xff" + valid_pcm[8:],
+            "trailing_garbage": valid_pcm + b"XXXX",
+            "truncated_data": valid_pcm[:40] + struct.pack("<I", 192000) + valid_pcm[44:],
+            "partial_frame": (
+                struct.pack("<4sI4s", b"RIFF", 36 + 6, b"WAVE")
+                + struct.pack("<4sIHHIIHH", b"fmt ", 16, 1, 2, 48000, 48000 * 4, 4, 16)
+                + struct.pack("<4sI", b"data", 5)
+                + b"\x00" * 5
+                + b"\x00"
+            ),
+            "header_only_0samples": (
+                struct.pack("<4sI4s", b"RIFF", 36, b"WAVE")
+                + struct.pack("<4sIHHIIHH", b"fmt ", 16, 1, 2, 48000, 48000 * 4, 4, 16)
+                + struct.pack("<4sI", b"data", 0)
+            ),
+            "wrong_sample_rate_44100": (
+                struct.pack("<4sI4s", b"RIFF", 36 + len(pcm_data), b"WAVE")
+                + struct.pack("<4sIHHIIHH", b"fmt ", 16, 1, 2, 44100, 44100 * 4, 4, 16)
+                + struct.pack("<4sI", b"data", len(pcm_data))
+                + pcm_data
+            ),
+            "mono_rejected_under_odaq": (
+                struct.pack("<4sI4s", b"RIFF", 36 + 4, b"WAVE")
+                + struct.pack("<4sIHHIIHH", b"fmt ", 16, 1, 1, 48000, 48000 * 2, 2, 16)
+                + struct.pack("<4sI", b"data", 4)
+                + b"\x00" * 4
+            ),
+            "float32_nan": make_f32([0.0, float("nan"), 0.25, -0.25]),
+            "float32_pos_inf": make_f32([0.0, float("inf"), 0.25, -0.25]),
+            "float32_neg_inf": make_f32([0.0, float("-inf"), 0.25, -0.25]),
+            "float32_out_of_range": make_f32([0.0, 1.0001, 0.25, -0.25]),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            for label, payload in corrupt_cases.items():
+                with self.subTest(case=label):
+                    with self.assertRaisesRegex(ValueError, "WAV ingestion guard rejected"):
+                        stage.decode(payload, work, Path("/nonexistent-ffmpeg-must-not-run"))
+
+    def test_run_strict_ffmpeg_rejects_stderr_and_stdout_on_exit_zero(self):
+        stderr_buf = io.StringIO()
+        stdout_buf = io.StringIO()
+        with (
+            patch.object(sys, "stderr", stderr_buf),
+            patch.object(sys, "stdout", stdout_buf),
+            patch.object(
+                subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess(
+                    ["ffmpeg"], 0, stdout=b"", stderr=b"[wav] Packet corrupt\n"
+                ),
+            ),
+            self.assertRaisesRegex(ValueError, "diagnostics despite exit 0"),
+        ):
+            stage.run_strict_ffmpeg(["ffmpeg"])
+        self.assertIn("Packet corrupt", stderr_buf.getvalue())
+
+        stdout_buf = io.StringIO()
+        stderr_buf = io.StringIO()
+        with (
+            patch.object(sys, "stderr", stderr_buf),
+            patch.object(sys, "stdout", stdout_buf),
+            patch.object(
+                subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess(
+                    ["ffmpeg"], 0, stdout=b"unexpected", stderr=b""
+                ),
+            ),
+            self.assertRaisesRegex(ValueError, "unexpected stdout"),
+        ):
+            stage.run_strict_ffmpeg(["ffmpeg"])
+        self.assertEqual(stdout_buf.getvalue(), "unexpected")
+
+    @patch.object(stage, "NOTICES", NOTICE_PINS)
+    def test_verify_receipt_rejects_non_finite_out_of_range_and_truncated_f32le(self):
+        banner = (
+            b"ffmpeg version example\nconfiguration: --example\n"
+            b"libavcodec  60.1 / 60.1\nlibavformat 60.2 / 60.2\n"
+            b"libavutil 1 / 1\nlibswresample 2 / 2\n"
+        )
+        build = stage.build_record("a" * 64, banner)
+        decoder_pin = stage.digest(stage.canonical(build))
+        clean_pcm = struct.pack("<4f", -1.0, 0.0, 0.5, 1.0)
+
+        def write_stage(root, est_pcm, samples_per_channel=2):
+            for name, data in NOTICES.items():
+                (root / name).write_bytes(data)
+            ref_sha = stage.digest(clean_pcm)
+            est_sha = stage.digest(est_pcm)
+            (root / f"{ref_sha}.f32le").write_bytes(clean_pcm)
+            (root / f"{est_sha}.f32le").write_bytes(est_pcm)
+            manifest = {
+                "version": "odaq-v1-bsu",
+                "sample_rate": 48000,
+                "pairs": [
+                    {
+                        "id": "trial_test/est.wav",
+                        "reference_sha256": ref_sha,
+                        "estimate_sha256": est_sha,
+                        "samples_per_channel": samples_per_channel,
+                    }
+                ],
+            }
+            manifest_bytes = stage.canonical(manifest)
+            manifest_pin = stage.digest(manifest_bytes)
+            (root / "manifest.json").write_bytes(manifest_bytes)
+            (root / "decoder.json").write_bytes(stage.receipt(build, manifest_pin))
+            return manifest_pin, est_sha
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pin, est_sha = write_stage(root, clean_pcm)
+            stage.verify_receipt(root, build, decoder_pin, pin)
+
+            # Symlinked .f32le must fail even with clean bytes.
+            est_path = root / f"{est_sha}.f32le"
+            backing = root / "backing.f32le"
+            est_path.rename(backing)
+            est_path.symlink_to(backing)
+            with self.assertRaisesRegex(ValueError, "missing or linked ODAQ PCM"):
+                stage.verify_receipt(root, build, decoder_pin, pin)
+
+        for label, bad_pcm, pattern in [
+            ("nan", struct.pack("<4f", 0.0, float("nan"), 0.25, -0.25), "non-finite or outside"),
+            ("pos_inf", struct.pack("<4f", 0.0, float("inf"), 0.25, -0.25), "non-finite or outside"),
+            ("neg_inf", struct.pack("<4f", 0.0, float("-inf"), 0.25, -0.25), "non-finite or outside"),
+            ("above_one", struct.pack("<4f", 0.0, 1.0001, 0.25, -0.25), "non-finite or outside"),
+            ("below_neg_one", struct.pack("<4f", 0.0, -1.0001, 0.25, -0.25), "non-finite or outside"),
+            ("truncated", clean_pcm[:12], "byte length"),
+        ]:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                pin, _ = write_stage(root, bad_pcm)
+                with self.assertRaisesRegex(ValueError, pattern):
+                    stage.verify_receipt(root, build, decoder_pin, pin)
+
 
 if __name__ == "__main__":
     result = unittest.main(exit=False).result

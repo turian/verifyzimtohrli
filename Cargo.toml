@@ -107,3 +107,11 @@ path = "adapters/reference/build.rs"
 [[bin]]
 name = "native_repeat"
 path = "adapters/reference/repeat.rs"
+
+[[bin]]
+name = "wav-guard"
+path = "verification/wav_guard.rs"
+
+[[bin]]
+name = "check_stage"
+path = "adapters/odaq/check_stage.rs"

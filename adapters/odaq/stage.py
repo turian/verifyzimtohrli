@@ -5,6 +5,8 @@ import csv
 import hashlib
 import io
 import json
+import math
+import os
 import platform
 import shutil
 import subprocess
@@ -28,6 +30,15 @@ NOTICES = {
 # Independently enumerated keys and [count, sum] over the published XML.
 TOTALS = "5cfb5d7993f47a198264040a9d61c06e5d9dc7e837b230d02a2d0f24933696c8"
 ROOT = "ODAQ/ODAQ_listening_test/"
+STRICT_FFMPEG_FLAGS = [
+    "-v",
+    "error",
+    "-xerror",
+    "-err_detect",
+    "+crccheck+bitstream+buffer+explode",
+    "-nostdin",
+    "-hide_banner",
+]
 
 
 def digest(data):
@@ -89,13 +100,90 @@ def verify_notices(out):
             raise ValueError(f"missing or changed ODAQ notice: {name}")
 
 
+def validate_f32le_bytes(pcm, expected_samples_per_channel):
+    check_platform()
+    if type(expected_samples_per_channel) is not int or expected_samples_per_channel <= 0:
+        raise ValueError("invalid stereo f32le sample count")
+    if len(pcm) != expected_samples_per_channel * 8:
+        raise ValueError("invalid stereo f32le PCM byte length")
+    samples = array("f")
+    samples.frombytes(pcm)
+    for value in samples:
+        if not math.isfinite(value) or value < -1.0 or value > 1.0:
+            raise ValueError("f32le PCM sample is non-finite or outside [-1, 1]")
+
+
+def wav_guard_binary():
+    env_bin = os.environ.get("ZIMT_WAV_GUARD")
+    if env_bin:
+        candidate = Path(env_bin)
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate.resolve(strict=True)
+        raise ValueError("configured ZIMT_WAV_GUARD binary is missing or not executable")
+    repo_bin = Path(__file__).resolve().parents[2] / "target" / "debug" / "wav-guard"
+    if repo_bin.is_file() and os.access(repo_bin, os.X_OK):
+        return repo_bin.resolve(strict=True)
+    found = shutil.which("wav-guard")
+    if found:
+        return Path(found).resolve(strict=True)
+    raise ValueError("wav-guard binary is required for ODAQ WAV validation")
+
+
+def validate_wav_file(path):
+    guard = wav_guard_binary()
+    result = subprocess.run(
+        [guard, "validate", "--odaq", path],
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise ValueError("WAV ingestion guard rejected ODAQ input")
+
+
+def verify_staged_pcm(out, manifest_obj):
+    pairs = manifest_obj.get("pairs")
+    if pairs is None:
+        return
+    if not isinstance(pairs, list):
+        raise ValueError("invalid ODAQ manifest pairs")
+    seen = {}
+    for pair in pairs:
+        if not isinstance(pair, dict):
+            raise ValueError("invalid ODAQ manifest pair")
+        samples = pair.get("samples_per_channel")
+        if type(samples) is not int or samples <= 0:
+            raise ValueError("invalid ODAQ pair sample count")
+        for field in ("reference_sha256", "estimate_sha256"):
+            sha = pair.get(field)
+            if (
+                not isinstance(sha, str)
+                or len(sha) != 64
+                or any(c not in "0123456789abcdef" for c in sha)
+            ):
+                raise ValueError("invalid ODAQ PCM digest")
+            if sha in seen:
+                if seen[sha] != samples:
+                    raise ValueError("inconsistent ODAQ PCM sample count")
+                continue
+            path = out / f"{sha}.f32le"
+            if path.is_symlink() or not path.is_file():
+                raise ValueError("missing or linked ODAQ PCM file")
+            pcm = path.read_bytes()
+            if digest(pcm) != sha:
+                raise ValueError("ODAQ PCM SHA-256 mismatch")
+            validate_f32le_bytes(pcm, samples)
+            seen[sha] = samples
+
+
 def verify_receipt(out, build, decoder_pin, manifest_pin):
     check_decoder(build, decoder_pin)
-    if digest((out / "manifest.json").read_bytes()) != manifest_pin:
+    manifest_bytes = (out / "manifest.json").read_bytes()
+    if digest(manifest_bytes) != manifest_pin:
         raise ValueError("ODAQ manifest SHA-256 mismatch")
     if (out / "decoder.json").read_bytes() != receipt(build, manifest_pin):
         raise ValueError("ODAQ decoder receipt mismatch")
     verify_notices(out)
+    verify_staged_pcm(out, json.loads(manifest_bytes))
 
 
 def checked_zip(file, expected):
@@ -145,16 +233,62 @@ def planar(wav):
     return samples.tobytes()
 
 
+def _forward_stream(stream, data):
+    if not data:
+        return
+    if hasattr(stream, "buffer"):
+        stream.buffer.write(data)
+        stream.buffer.flush()
+    else:
+        stream.write(data.decode("utf-8", errors="replace"))
+        stream.flush()
+
+
+def run_strict_ffmpeg(args):
+    result = subprocess.run(args, capture_output=True, check=False)
+    _forward_stream(sys.stdout, result.stdout)
+    _forward_stream(sys.stderr, result.stderr)
+    if result.returncode != 0:
+        raise subprocess.CalledProcessError(
+            result.returncode, result.args, result.stdout, result.stderr
+        )
+    if result.stderr.strip():
+        raise ValueError("FFmpeg emitted diagnostics despite exit 0")
+    if result.stdout:
+        raise ValueError("FFmpeg emitted unexpected stdout")
+
+
 def decode(wav, work, binary):
     # Mirror go/aio.Recode and Load. The first pass matters for float WAVs.
-    source, flac = work / "input.wav", work / "audio.flac"
+    source, flac, decoded = work / "input.wav", work / "audio.flac", work / "decoded.wav"
     source.write_bytes(wav)
-    cmd = [binary, "-nostdin", "-loglevel", "error"]
-    subprocess.run(cmd + ["-y", "-i", source, "-vn", "-acodec", "flac", "-f", "flac", flac],
-                   check=True)
-    return planar(subprocess.check_output(
-        cmd + ["-i", flac, "-vn", "-acodec", "pcm_s16le", "-f", "wav", "-ar", "48000", "-"]
-    ))
+    validate_wav_file(source)
+    cmd = [binary, *STRICT_FFMPEG_FLAGS]
+    run_strict_ffmpeg(
+        cmd + ["-y", "-i", source, "-vn", "-sn", "-dn", "-acodec", "flac", "-f", "flac", flac]
+    )
+    run_strict_ffmpeg(
+        cmd
+        + [
+            "-y",
+            "-i",
+            flac,
+            "-vn",
+            "-sn",
+            "-dn",
+            "-acodec",
+            "pcm_s16le",
+            "-f",
+            "wav",
+            "-ar",
+            "48000",
+            decoded,
+        ]
+    )
+    validate_wav_file(decoded)
+    pcm = planar(decoded.read_bytes())
+    validate_f32le_bytes(pcm, len(pcm) // 8)
+    return pcm
 
 
 def stage(audio, totals, out, decoder_pin=None):
