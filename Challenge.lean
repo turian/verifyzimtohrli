@@ -3,6 +3,13 @@ import Std
 -- Frozen independently of the solution module.
 namespace VerifyZimtohrli
 
+-- In units of 2^-25, low cells score 33554430 and the others 33554432.
+-- The exact mean must fall strictly below the midpoint to round away from 1.
+theorem nsim_rounding_threshold (low same : Nat) (_nonempty : 0 < low + same) :
+    (2 * (16777215 * low + 16777216 * same) < 33554431 * (low + same)) ↔
+      low + same < 2 * low := by
+  constructor <;> intro h <;> omega
+
 theorem polarity_energy {X R : Type} [Neg X] [Neg R] [Add R] [Mul R]
     (re im : X → R)
     (hr : ∀ s, re (-s) = -(re s)) (hi : ∀ s, im (-s) = -(im s))
