@@ -11,7 +11,23 @@ const MODEL: &str = "VerifyZimtohrli.lean";
 const CHANNELS: &str = "PaperChannels.lean";
 const STRESS: &str = "Stress.lean";
 const CHALLENGE: &str = "Challenge.lean";
-const SOURCES: [&str; 4] = [MODEL, CHANNELS, STRESS, CHALLENGE];
+const STEP_REFINEMENT: &str = "extraction/StepRefinement.lean";
+const STEP_MUTANT: &str = "extraction/StepMutant.lean";
+const STEP_RULES: &str = "extraction/StepRules.lean";
+const STEP_CHALLENGE: &str = "extraction/StepChallenge.lean";
+const WALK_BRIDGE: &str = "scripts/WalkBridge.lean";
+const SOURCES: [&str; 9] = [
+    MODEL,
+    CHANNELS,
+    STRESS,
+    CHALLENGE,
+    STEP_REFINEMENT,
+    STEP_MUTANT,
+    STEP_RULES,
+    STEP_CHALLENGE,
+    WALK_BRIDGE,
+];
+const SKIP_ROOT_DIRS: [&str; 5] = [".git", ".lake", "target", ".venv", "__pycache__"];
 const ALLOWED: [&str; 3] = ["propext", "Classical.choice", "Quot.sound"];
 const CONFIGS: [&str; 2] = ["comparator.json", "extraction/comparator.json"];
 
@@ -71,6 +87,32 @@ const STRESS_CLAIMS: &[&str] = &[
     "VerifyZimtohrli.Stress.runWalk_length",
     "VerifyZimtohrli.Stress.runWalk_fuel_stable",
 ];
+
+const CHALLENGE_CLAIMS: &[&str] = &[
+    "VerifyZimtohrli.mutual_zero_substitution",
+    "VerifyZimtohrli.ranking_cycle_obstruction",
+    "VerifyZimtohrli.diagonal_priority",
+    "VerifyZimtohrli.forward_walk_incomplete_endpoint",
+    "VerifyZimtohrli.forward_walk_strictly_suboptimal",
+    "VerifyZimtohrli.forward_walk_incomplete_and_suboptimal",
+    "VerifyZimtohrli.gammatone_decay_strict_bounds_and_monotone",
+    "VerifyZimtohrli.glasberg_moore_erb_strict_order",
+    "VerifyZimtohrli.level_norm_contraction_vs_reversal",
+    "VerifyZimtohrli.dtw_lp_quasinorm_and_exponent_separation",
+    "VerifyZimtohrli.dtw_diagonal_discount_unique_minimizer",
+    "VerifyZimtohrli.monotone_path_full_diagonal_unique",
+    "VerifyZimtohrli.nsim_structural_clamp_kink",
+    "VerifyZimtohrli.unit_interval_f32_boundary_contract",
+    "VerifyZimtohrli.jasa_and_unit_interval_claims",
+];
+
+const EXTRACTION_CLAIMS: &[&str] = &[
+    "VerifyZimtohrli.Extracted.step_interior",
+    "VerifyZimtohrli.Extracted.step_boundary",
+];
+
+const EXTRACTION_MUTANT_CLAIMS: &[&str] = &["VerifyZimtohrli.Extracted.step_mutant"];
+const NO_CLAIMS: &[&str] = &[];
 
 // Each word bypasses the kernel, hides an implementation, adds an axiom, reopens
 // auto-bound names or invokes metaprogramming commands or attributes.
@@ -482,9 +524,174 @@ fn has_hash_eval(code: &str) -> bool {
     false
 }
 
-fn escape_free(name: &str, text: &str) -> Audit<()> {
+fn collect_lean_files_in(root: &Path, dir: &Path, found: &mut BTreeSet<String>) -> Audit<()> {
+    let entries = fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
+        let kind = entry
+            .file_type()
+            .map_err(|e| format!("{}: {e}", entry.path().display()))?;
+        let path = entry.path();
+        if kind.is_dir() {
+            if dir == root
+                && entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| SKIP_ROOT_DIRS.contains(&name))
+            {
+                continue;
+            }
+            collect_lean_files_in(root, &path, found)?;
+        } else if path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("lean"))
+        {
+            let rel = path
+                .strip_prefix(root)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            let mut parts = Vec::new();
+            for comp in rel.components() {
+                let part = comp
+                    .as_os_str()
+                    .to_str()
+                    .ok_or_else(|| format!("non-UTF-8 Lean path: {}", path.display()))?;
+                parts.push(part);
+            }
+            found.insert(parts.join("/"));
+        }
+    }
+    Ok(())
+}
+
+fn check_lean_file_inventory_at(root: &Path) -> Audit<()> {
+    let mut found = BTreeSet::new();
+    collect_lean_files_in(root, root, &mut found)?;
+    let expected: BTreeSet<String> = SOURCES.iter().map(|&s| s.to_owned()).collect();
+    if found != expected {
+        return Err(format!(
+            "review changed Lean file inventory: expected {expected:?}, found {found:?}"
+        ));
+    }
+    Ok(())
+}
+
+fn check_lean_file_inventory() -> Audit<()> {
+    check_lean_file_inventory_at(Path::new(env!("CARGO_MANIFEST_DIR")))
+}
+
+const DECL_KEYWORDS: [&str; 10] = [
+    "theorem",
+    "def",
+    "lemma",
+    "example",
+    "abbrev",
+    "instance",
+    "structure",
+    "inductive",
+    "class",
+    "end",
+];
+
+fn last_decl_keyword(slice: &str) -> Option<(&'static str, usize)> {
+    let mut best: Option<(&'static str, usize)> = None;
+    for kw in DECL_KEYWORDS {
+        for (idx, _) in slice.match_indices(kw) {
+            if !slice[..idx].ends_with(word)
+                && !slice[idx + kw.len()..].starts_with(word)
+                && best.is_none_or(|(_, prev)| idx > prev)
+            {
+                best = Some((kw, idx));
+            }
+        }
+    }
+    best
+}
+
+fn has_tactic_block(slice: &str) -> bool {
+    let mut prev_assign = false;
+    for tok in slice.split_whitespace() {
+        if prev_assign && tok == "by" {
+            return true;
+        }
+        prev_assign = tok == ":=";
+    }
+    false
+}
+
+fn expected_challenge_theorems(name: &str) -> Option<&'static [&'static str]> {
+    if name == STEP_CHALLENGE {
+        Some(EXTRACTION_CLAIMS)
+    } else {
+        None
+    }
+}
+
+fn check_challenge_sorries(name: &str, code: &str, expected: &[&str]) -> Audit<()> {
+    let mut found_theorems = Vec::new();
+    for (i, _) in code.match_indices("sorry") {
+        let before = &code[..i];
+        let after = &code[i + "sorry".len()..];
+        if !before.ends_with(word) && !after.starts_with(word) {
+            let trimmed_before = before.trim_end();
+            let Some(before_by) = trimmed_before.strip_suffix("by") else {
+                return Err(format!("{name}: sorry outside challenge theorem stub"));
+            };
+            if before_by.ends_with(word) {
+                return Err(format!("{name}: sorry outside challenge theorem stub"));
+            }
+            let Some(before_assign) = before_by.trim_end().strip_suffix(":=") else {
+                return Err(format!("{name}: sorry outside challenge theorem stub"));
+            };
+            let Some((kw, kw_idx)) = last_decl_keyword(before_assign) else {
+                return Err(format!("{name}: sorry outside expected challenge theorem"));
+            };
+            if kw != "theorem" {
+                return Err(format!("{name}: sorry outside expected challenge theorem"));
+            }
+            let after_kw = &before_assign[kw_idx + kw.len()..];
+            if has_tactic_block(after_kw) {
+                return Err(format!("{name}: sorry outside challenge theorem stub"));
+            }
+            let thm_name = after_kw
+                .trim_start()
+                .split(|c| !name_char(c))
+                .next()
+                .unwrap();
+            found_theorems.push(thm_name);
+        }
+    }
+    if found_theorems.len() != expected.len() {
+        return Err(format!(
+            "{name}: expected {} challenge sorry stubs, found {}",
+            expected.len(),
+            found_theorems.len()
+        ));
+    }
+    let mut want: Vec<&str> = expected.iter().map(|s| short(s)).collect();
+    found_theorems.sort_unstable();
+    want.sort_unstable();
+    if found_theorems != want {
+        return Err(format!(
+            "{name}: sorry stubs do not match expected challenge theorems"
+        ));
+    }
+    Ok(())
+}
+
+fn escape_free_with_challenge_theorems(
+    name: &str,
+    text: &str,
+    challenge_theorems: Option<&[&str]>,
+) -> Audit<()> {
     let code = strip_noncode(text, false)?;
     for escape in ESCAPES {
+        if escape == "sorry"
+            && let Some(expected) = challenge_theorems
+        {
+            check_challenge_sorries(name, &code, expected)?;
+            continue;
+        }
         if code.match_indices(escape).any(|(i, _)| {
             !code[..i].ends_with(word) && !code[i + escape.len()..].starts_with(word)
         }) {
@@ -497,32 +704,58 @@ fn escape_free(name: &str, text: &str) -> Audit<()> {
     Ok(())
 }
 
-fn check_escapes() -> Audit<()> {
+#[cfg(test)]
+fn escape_free(name: &str, text: &str) -> Audit<()> {
+    escape_free_with_challenge_theorems(name, text, None)
+}
+
+fn check_escapes_at(root: &Path) -> Audit<()> {
     for name in SOURCES {
-        let source = read(Path::new(name))?;
-        escape_free(name, &source)?;
+        let challenge_theorems = expected_challenge_theorems(name);
+        let source = read(&root.join(name))?;
+        escape_free_with_challenge_theorems(name, &source, challenge_theorems)?;
         for escape in ESCAPES {
             let altered = format!("{source}\n{escape}\n");
-            let reason = format!("{name}: uses {escape}");
-            require_rejection(escape_free(name, &altered), &reason)?;
+            let reason = if escape == "sorry" && challenge_theorems.is_some() {
+                format!("{name}: sorry outside challenge theorem stub")
+            } else {
+                format!("{name}: uses {escape}")
+            };
+            require_rejection(
+                escape_free_with_challenge_theorems(name, &altered, challenge_theorems),
+                &reason,
+            )?;
         }
         for altered in [
             format!("{source}\n#eval 0\n"),
             format!("{source}\n# eval 0\n"),
             format!("{source}\n#eval! 0\n"),
         ] {
-            require_rejection(escape_free(name, &altered), &format!("{name}: uses #eval"))?;
+            require_rejection(
+                escape_free_with_challenge_theorems(name, &altered, challenge_theorems),
+                &format!("{name}: uses #eval"),
+            )?;
         }
         let attr = format!("{source}\n@[init] def _attr_control : IO Unit := pure ()\n");
-        require_rejection(escape_free(name, &attr), &format!("{name}: uses init"))?;
+        require_rejection(
+            escape_free_with_challenge_theorems(name, &attr, challenge_theorems),
+            &format!("{name}: uses init"),
+        )?;
         let ambiguous = format!("{source}\ndef _open := \"{{\"\ndef _close := \"}}\"\n");
-        require_rejection(escape_free(name, &ambiguous), AMBIGUOUS_STRING)?;
+        require_rejection(
+            escape_free_with_challenge_theorems(name, &ambiguous, challenge_theorems),
+            AMBIGUOUS_STRING,
+        )?;
         let masked = format!(
             "{source}\n-- partial\n/- opaque -/\ndef _masked := \"unsafe\"\n-- «autoImplicit»\n"
         );
-        escape_free(name, &masked)?;
+        escape_free_with_challenge_theorems(name, &masked, challenge_theorems)?;
     }
     Ok(())
+}
+
+fn check_escapes() -> Audit<()> {
+    check_escapes_at(Path::new(env!("CARGO_MANIFEST_DIR")))
 }
 
 fn report(data: &str) -> Option<(&str, Option<&str>)> {
@@ -643,7 +876,18 @@ fn lean_messages(out: Output) -> Audit<Vec<Value>> {
     Ok(messages)
 }
 
-fn check_inventory() -> Audit<()> {
+fn check_print_commands(name: &str, commands: &Commands, expected: &[&str]) -> Audit<()> {
+    let mut actual: Vec<&str> = commands.values().map(|s| short(s)).collect();
+    let mut want: Vec<&str> = expected.iter().map(|s| short(s)).collect();
+    actual.sort_unstable();
+    want.sort_unstable();
+    if actual != want {
+        return Err(format!("{name}: review changed #print axioms inventory"));
+    }
+    Ok(())
+}
+
+fn check_inventory_at(root: &Path) -> Audit<()> {
     inventory(
         r###"
   @[simp] theorem attributed' : True := trivial
@@ -657,22 +901,63 @@ private theorem hidden : True := trivial
 "###,
         &["Audit.attributed'", "Audit.hidden", "Audit.visible"],
     )?;
-    for (path, required, name) in [
-        (MODEL, REQUIRED, "runWalk_spec"),
-        (CHANNELS, CHANNEL_CLAIMS, "unequal_channels"),
-        (STRESS, STRESS_CLAIMS, "runWalk_fuel_stable"),
+    for (path, required, prints, rename_target) in [
+        (MODEL, REQUIRED, REQUIRED, Some("runWalk_spec")),
+        (
+            CHANNELS,
+            CHANNEL_CLAIMS,
+            CHANNEL_CLAIMS,
+            Some("unequal_channels"),
+        ),
+        (
+            STRESS,
+            STRESS_CLAIMS,
+            STRESS_CLAIMS,
+            Some("runWalk_fuel_stable"),
+        ),
+        (
+            CHALLENGE,
+            CHALLENGE_CLAIMS,
+            NO_CLAIMS,
+            Some("jasa_and_unit_interval_claims"),
+        ),
+        (
+            STEP_REFINEMENT,
+            EXTRACTION_CLAIMS,
+            EXTRACTION_CLAIMS,
+            Some("step_interior"),
+        ),
+        (
+            STEP_MUTANT,
+            EXTRACTION_MUTANT_CLAIMS,
+            EXTRACTION_MUTANT_CLAIMS,
+            Some("step_mutant"),
+        ),
+        (
+            STEP_CHALLENGE,
+            EXTRACTION_CLAIMS,
+            NO_CLAIMS,
+            Some("step_interior"),
+        ),
+        (STEP_RULES, NO_CLAIMS, NO_CLAIMS, None),
+        (WALK_BRIDGE, NO_CLAIMS, NO_CLAIMS, None),
     ] {
-        let source = read(Path::new(path))?;
-        inventory(&source, required)?;
-        for altered in [
-            format!("{source}\n  private theorem unexpected' : True := trivial\n"),
-            source.replace(name, &format!("{name}'")),
-        ] {
-            require_rejection(inventory(&altered, required), CHANGED)?;
+        let source = read(&root.join(path))?;
+        let commands = inventory(&source, required)?;
+        check_print_commands(path, &commands, prints)?;
+        let extra = format!("{source}\n  private theorem unexpected' : True := trivial\n");
+        require_rejection(inventory(&extra, required), CHANGED)?;
+        if let Some(name) = rename_target {
+            let renamed = source.replace(name, &format!("{name}'"));
+            require_rejection(inventory(&renamed, required), CHANGED)?;
         }
         inventory(&source, required)?;
     }
     Ok(())
+}
+
+fn check_inventory() -> Audit<()> {
+    check_inventory_at(Path::new(env!("CARGO_MANIFEST_DIR")))
 }
 
 fn proof_controls(control: &Path) -> Audit<()> {
@@ -782,6 +1067,7 @@ impl Drop for TempDir {
 
 fn audit() -> Audit<()> {
     check_configs(None)?;
+    check_lean_file_inventory()?;
     check_inventory()?;
     check_escapes()?;
     let model = Path::new(MODEL);
@@ -819,7 +1105,7 @@ fn audit() -> Audit<()> {
     check(stress, &stress_messages, STRESS_CLAIMS)?;
     let total = messages.len() + channel_messages.len() + stress_messages.len();
     println!(
-        "Audited {total} Lean theorems. Rejected extra and shadowed axioms, missing and fake reports and auto-bound names. Scanned {} sources for {} escape and meta-command forms.",
+        "Audited {total} Lean theorems. Rejected extra and shadowed axioms, missing and fake reports and auto-bound names. Inventoried and scanned {} sources for {} escape and meta-command forms.",
         SOURCES.len(),
         ESCAPES.len() + 1,
     );
@@ -1232,6 +1518,155 @@ mod tests {
         })
         .unwrap();
         assert_eq!(parsed, vec![json!({"a": 1})]);
+    }
+
+    #[test]
+    fn reject_unlisted_lean_files_and_extraction_escapes_in_subdirs() {
+        check_lean_file_inventory().unwrap();
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let scratch = TempDir::new().unwrap();
+        for rel in SOURCES {
+            let dst = scratch.0.join(rel);
+            if let Some(parent) = dst.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            fs::copy(manifest.join(rel), &dst).unwrap();
+        }
+        // Generated Lake and Cargo trees must be skipped cleanly.
+        for ignored in [".lake/packages/dep/Dep.lean", "target/debug/Gen.lean"] {
+            let dst = scratch.0.join(ignored);
+            fs::create_dir_all(dst.parent().unwrap()).unwrap();
+            fs::write(&dst, "axiom ignored_generated : False\n").unwrap();
+        }
+        check_lean_file_inventory_at(&scratch.0).unwrap();
+        check_inventory_at(&scratch.0).unwrap();
+        check_escapes_at(&scratch.0).unwrap();
+
+        // Unlisted Lean files in recursive subdirectories—including nested target/.venv
+        // directories and uppercase .LEAN extensions—must fail the file inventory.
+        for unlisted in [
+            "extraction/nested/Sneaky.lean",
+            "extraction/target/Rogue.lean",
+            "scripts/.venv/Rogue.lean",
+            "extraction/Upper.LEAN",
+            "extra/deep/Hidden.lean",
+        ] {
+            let path = scratch.0.join(unlisted);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, "theorem sneaky : True := trivial\n").unwrap();
+            let err = check_lean_file_inventory_at(&scratch.0).unwrap_err();
+            assert!(
+                err.contains(unlisted),
+                "expected unlisted file {unlisted} in error: {err}"
+            );
+            fs::remove_file(&path).unwrap();
+        }
+        check_lean_file_inventory_at(&scratch.0).unwrap();
+
+        // Removing a tracked extraction Lean file must fail the file inventory.
+        let rules_path = scratch.0.join(STEP_RULES);
+        let rules_orig = fs::read_to_string(&rules_path).unwrap();
+        fs::remove_file(&rules_path).unwrap();
+        assert!(check_lean_file_inventory_at(&scratch.0).is_err());
+        fs::write(&rules_path, &rules_orig).unwrap();
+        check_lean_file_inventory_at(&scratch.0).unwrap();
+
+        // Planted escapes in extraction/*.lean must be caught by check_escapes_at.
+        let refine_path = scratch.0.join(STEP_REFINEMENT);
+        let refine_orig = fs::read_to_string(&refine_path).unwrap();
+        for (snippet, expected_err) in [
+            ("theorem bad : False := by sorry\n", "extraction/StepRefinement.lean: uses sorry"),
+            ("axiom bad : False\n", "extraction/StepRefinement.lean: uses axiom"),
+            ("partial def loop : Nat := loop\n", "extraction/StepRefinement.lean: uses partial"),
+            ("#eval 1 + 1\n", "extraction/StepRefinement.lean: uses #eval"),
+        ] {
+            fs::write(&refine_path, format!("{refine_orig}\n{snippet}")).unwrap();
+            require_rejection(check_escapes_at(&scratch.0), expected_err).unwrap();
+        }
+        fs::write(&refine_path, &refine_orig).unwrap();
+
+        // StepChallenge allows only `:= by sorry` directly closing each named EXTRACTION_CLAIMS
+        // theorem; swapping one for a real proof + `def cheat := by sorry`, nested sorry,
+        // wrong count, wrong theorem name, non-stub sorry, or other escapes all fail with
+        // distinct errors.
+        let challenge_path = scratch.0.join(STEP_CHALLENGE);
+        let challenge_orig = fs::read_to_string(&challenge_path).unwrap();
+        let swapped_with_def = format!(
+            "{}\ndef cheat : False := by sorry\n",
+            challenge_orig.replacen(":= by sorry", ":= by trivial", 1)
+        );
+        let swapped_with_other_thm = format!(
+            "{}\ntheorem other : False := by sorry\n",
+            challenge_orig.replacen(":= by sorry", ":= by trivial", 1)
+        );
+        let nested_tactic_sorry = challenge_orig.replacen(
+            ":= by sorry",
+            ":= by\n  have h : False := by sorry\n  exact False.elim h",
+            1,
+        );
+        let dropped_one_sorry = challenge_orig.replacen(":= by sorry", ":= by trivial", 1);
+        for (mutated, expected_err) in [
+            (
+                swapped_with_def,
+                "extraction/StepChallenge.lean: sorry outside expected challenge theorem",
+            ),
+            (
+                swapped_with_other_thm,
+                "extraction/StepChallenge.lean: sorry stubs do not match expected challenge theorems",
+            ),
+            (
+                nested_tactic_sorry,
+                "extraction/StepChallenge.lean: sorry outside challenge theorem stub",
+            ),
+            (
+                dropped_one_sorry,
+                "extraction/StepChallenge.lean: expected 2 challenge sorry stubs, found 1",
+            ),
+            (
+                challenge_orig.replacen(":= by sorry", ":= sorry", 1),
+                "extraction/StepChallenge.lean: sorry outside challenge theorem stub",
+            ),
+            (
+                format!("{challenge_orig}\naxiom bad : False\n"),
+                "extraction/StepChallenge.lean: uses axiom",
+            ),
+            (
+                format!("{challenge_orig}\n#eval 0\n"),
+                "extraction/StepChallenge.lean: uses #eval",
+            ),
+        ] {
+            fs::write(&challenge_path, mutated).unwrap();
+            require_rejection(check_escapes_at(&scratch.0), expected_err).unwrap();
+        }
+        fs::write(&challenge_path, &challenge_orig).unwrap();
+
+        // Planted un-inventoried theorem in extraction/ must fail check_inventory_at.
+        let mutant_path = scratch.0.join(STEP_MUTANT);
+        let mutant_orig = fs::read_to_string(&mutant_path).unwrap();
+        fs::write(
+            &mutant_path,
+            format!("{mutant_orig}\nprivate theorem sneaky : True := trivial\n"),
+        )
+        .unwrap();
+        require_rejection(check_inventory_at(&scratch.0), CHANGED).unwrap();
+        fs::write(&mutant_path, &mutant_orig).unwrap();
+
+        // Removing a #print axioms command from extraction/StepRefinement.lean must fail check_inventory_at.
+        fs::write(
+            &refine_path,
+            refine_orig.replace("#print axioms step_boundary", ""),
+        )
+        .unwrap();
+        require_rejection(
+            check_inventory_at(&scratch.0),
+            "extraction/StepRefinement.lean: review changed #print axioms inventory",
+        )
+        .unwrap();
+        fs::write(&refine_path, &refine_orig).unwrap();
+
+        check_lean_file_inventory_at(&scratch.0).unwrap();
+        check_inventory_at(&scratch.0).unwrap();
+        check_escapes_at(&scratch.0).unwrap();
     }
 
     #[test]
