@@ -165,18 +165,48 @@ fn crosscheck(root: &Path, child: &Path) {
 
 fn source_guard(root: &Path) {
     let script = step("ODAQ acquisition failed: bad_revision");
-    let check = |revision: &str| {
-        Command::new("/bin/bash")
+    let out_file = root.join("odaq-source.github-output");
+    let check = |event_name: &str, study_enabled: &str, odaq_source: &str| {
+        fs::write(&out_file, b"").unwrap();
+        let out = Command::new("/bin/bash")
             .args(["--noprofile", "--norc", "-eo", "pipefail", "-c", &script])
             .env_clear()
             .env("LC_ALL", "C")
-            .env("REVISION", revision)
+            .env("EVENT_NAME", event_name)
+            .env("STUDY_ENABLED", study_enabled)
+            .env("ODAQ_SOURCE", odaq_source)
+            .env("GITHUB_OUTPUT", &out_file)
             .current_dir(root)
             .output()
-            .unwrap()
+            .unwrap();
+        let emitted = fs::read_to_string(&out_file).unwrap();
+        (out, emitted)
     };
-    let ok = check(verifyzimtohrli::odaq::DEFAULT_HUB_REVISION);
+    let (ok, emitted) = check("pull_request", "", "");
     assert!(ok.status.success() && ok.stdout.is_empty() && ok.stderr.is_empty());
+    assert_eq!(emitted, "source=none\n");
+
+    let (ok, emitted) = check(
+        "workflow_dispatch",
+        "true",
+        verifyzimtohrli::odaq::DEFAULT_HUB_REVISION,
+    );
+    assert!(ok.status.success() && ok.stdout.is_empty() && ok.stderr.is_empty());
+    assert_eq!(
+        emitted,
+        format!(
+            "source=hub\nrevision={}\n",
+            verifyzimtohrli::odaq::DEFAULT_HUB_REVISION
+        )
+    );
+
+    let (ok, emitted) = check(
+        "workflow_dispatch",
+        "true",
+        verifyzimtohrli::odaq::EXPLICIT_ZENODO_SOURCE,
+    );
+    assert!(ok.status.success() && ok.stdout.is_empty() && ok.stderr.is_empty());
+    assert_eq!(emitted, "source=zenodo\n");
 
     let short = &verifyzimtohrli::odaq::DEFAULT_HUB_REVISION[..39];
     let long = format!("{}0", verifyzimtohrli::odaq::DEFAULT_HUB_REVISION);
@@ -185,19 +215,25 @@ fn source_guard(root: &Path) {
     for bad in [
         "",
         "main",
-        verifyzimtohrli::odaq::EXPLICIT_ZENODO_SOURCE,
         verifyzimtohrli::odaq::DEFAULT_HUB_TAG,
         "ZENODO",
+        "Zenodo",
+        "zEnOdO",
+        "zenodo ",
+        " zenodo",
+        "zenodo\n",
         short,
         &long,
         &upper,
         &newline,
     ] {
-        let out = check(bad);
+        let (out, emitted) = check("workflow_dispatch", "true", bad);
         assert_eq!(out.status.code(), Some(2), "unexpected exit for {bad:?}");
         assert!(out.stdout.is_empty());
+        assert!(emitted.is_empty(), "must not emit output for {bad:?}");
         assert_eq!(out.stderr, b"ODAQ acquisition failed: bad_revision\n");
     }
+    fs::remove_file(&out_file).unwrap();
 }
 
 #[test]

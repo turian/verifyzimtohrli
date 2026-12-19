@@ -180,6 +180,9 @@ mod tests {
         Manifest, OdaqSource, Pair, VERSION, checked_google_rank_key, is_valid_hub_revision,
         score_policy, select_source, valid_distance, validate_manifest,
     };
+    use std::fs;
+    use std::process::Command;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     const STUDY_GATE: &str = "(inputs.full_odaq || inputs.google_variation)";
 
@@ -230,7 +233,7 @@ mod tests {
             .and_then(serde_json::Value::as_array)
             .ok_or_else(|| "missing jobs.smoke.steps".to_owned())?;
 
-        let mut early_reject_index = None;
+        let mut source_validate_index = None;
         let mut hub_fetch_index = None;
         let mut hub_stage_index = None;
         let mut hub_manifest_index = None;
@@ -238,6 +241,10 @@ mod tests {
         let mut zenodo_index = None;
 
         for (index, step) in steps.iter().enumerate() {
+            let id = step
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
             let cond = step
                 .get("if")
                 .and_then(serde_json::Value::as_str)
@@ -247,62 +254,128 @@ mod tests {
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or_default();
 
-            if run.contains("^[0-9a-f]{40}$")
-                && run.contains("ODAQ acquisition failed: bad_revision")
-            {
-                if !cond.contains(STUDY_GATE)
-                    || !cond.contains("inputs.odaq_source != 'zenodo'")
-                    || cond.contains("inputs.odaq_source == 'zenodo'")
-                {
-                    return Err("early commit check has wrong condition".to_owned());
+            if cond.contains("inputs.odaq_source") {
+                return Err(
+                    "workflow step condition must not compare inputs.odaq_source case-insensitively"
+                        .to_owned(),
+                );
+            }
+            if run.contains("inputs.odaq_source") {
+                return Err(
+                    "workflow step run body must not interpolate inputs.odaq_source inline"
+                        .to_owned(),
+                );
+            }
+
+            if id == "odaq_source" {
+                if source_validate_index.is_some() {
+                    return Err("duplicate odaq_source validation step".to_owned());
                 }
+                if !cond.is_empty() {
+                    return Err("odaq_source validation step must run unconditionally".to_owned());
+                }
+                let shell = step
+                    .get("shell")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default();
                 let env = step
                     .get("env")
                     .and_then(serde_json::Value::as_object)
-                    .ok_or_else(|| "early commit check missing env".to_owned())?;
-                if env.get("LC_ALL").and_then(serde_json::Value::as_str) != Some("C")
-                    || env.get("REVISION").and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| "odaq_source validation step missing env".to_owned())?;
+                if shell != "bash"
+                    || env.get("LC_ALL").and_then(serde_json::Value::as_str) != Some("C")
+                    || env.get("EVENT_NAME").and_then(serde_json::Value::as_str)
+                        != Some("${{ github.event_name }}")
+                    || env.get("STUDY_ENABLED").and_then(serde_json::Value::as_str)
+                        != Some("${{ inputs.full_odaq || inputs.google_variation }}")
+                    || env.get("ODAQ_SOURCE").and_then(serde_json::Value::as_str)
                         != Some("${{ inputs.odaq_source }}")
+                    || !run.contains("\"$ODAQ_SOURCE\" = \"zenodo\"")
+                    || !run.contains("\"${#ODAQ_SOURCE}\" -eq 40")
+                    || !run.contains("^[0-9a-f]{40}$")
+                    || !run.contains("source=none")
+                    || !run.contains("source=zenodo")
+                    || !run.contains("source=hub")
+                    || !run.contains("revision=%s")
+                    || !run.contains("ODAQ acquisition failed: bad_revision")
                 {
-                    return Err("early commit check env must set LC_ALL=C and REVISION".to_owned());
+                    return Err("odaq_source validation step has invalid script or env".to_owned());
                 }
-                early_reject_index = Some(index);
+                source_validate_index = Some(index);
+            } else if let Some(env) = step.get("env").and_then(serde_json::Value::as_object) {
+                if env.values().any(|v| {
+                    v.as_str()
+                        .is_some_and(|s| s.contains("inputs.odaq_source"))
+                }) {
+                    return Err(
+                        "only the odaq_source validation step may read inputs.odaq_source"
+                            .to_owned(),
+                    );
+                }
             }
             if run.contains("benchmarks/odaq_collection.py") {
-                if !cond.contains(STUDY_GATE) || !cond.contains("inputs.odaq_source != 'zenodo'") {
-                    return Err("Hub reader fetch must be gated on study and != 'zenodo'".to_owned());
+                if !cond.contains(STUDY_GATE)
+                    || !cond.contains("steps.odaq_source.outputs.source == 'hub'")
+                    || cond.contains("steps.odaq_source.outputs.source == 'zenodo'")
+                {
+                    return Err(
+                        "Hub reader fetch must be gated on study and validated source == 'hub'"
+                            .to_owned(),
+                    );
                 }
                 hub_fetch_index = Some(index);
             }
             if run.contains("python3 -I collection.py") {
-                if !cond.contains(STUDY_GATE) || !cond.contains("inputs.odaq_source != 'zenodo'") {
-                    return Err("Hub staging must be gated on study and != 'zenodo'".to_owned());
+                if !cond.contains(STUDY_GATE)
+                    || !cond.contains("steps.odaq_source.outputs.source == 'hub'")
+                    || cond.contains("steps.odaq_source.outputs.source == 'zenodo'")
+                {
+                    return Err(
+                        "Hub staging must be gated on study and validated source == 'hub'"
+                            .to_owned(),
+                    );
+                }
+                if step
+                    .pointer("/env/REVISION")
+                    .and_then(serde_json::Value::as_str)
+                    != Some("${{ steps.odaq_source.outputs.revision }}")
+                {
+                    return Err(
+                        "Hub staging must consume validated steps.odaq_source.outputs.revision"
+                            .to_owned(),
+                    );
                 }
                 hub_stage_index = Some(index);
             }
             if run.contains("42ad571d4e6d04da2bc067e900d860efbe989fd999d06a306703d695ffc5ab6d") {
-                if !cond.contains(STUDY_GATE) || !cond.contains("inputs.odaq_source != 'zenodo'") {
+                if !cond.contains(STUDY_GATE)
+                    || !cond.contains("steps.odaq_source.outputs.source == 'hub'")
+                {
                     return Err(
-                        "Hub manifest pin must be gated on study and != 'zenodo'".to_owned()
+                        "Hub manifest pin must be gated on study and validated source == 'hub'"
+                            .to_owned(),
                     );
                 }
                 hub_manifest_index = Some(index);
             }
             if run.contains("--verify-receipt odaq") && run.contains("2>>stage.stderr") {
-                if !cond.contains(STUDY_GATE) || !cond.contains("inputs.odaq_source != 'zenodo'") {
+                if !cond.contains(STUDY_GATE)
+                    || !cond.contains("steps.odaq_source.outputs.source == 'hub'")
+                {
                     return Err(
-                        "Hub receipt verification must be gated on study and != 'zenodo'".to_owned(),
+                        "Hub receipt verification must be gated on study and validated source == 'hub'"
+                            .to_owned(),
                     );
                 }
                 hub_verify_index = Some(index);
             }
             if run.contains("https://zenodo.org/") || run.contains("ODAQ.zip BSU.zip odaq") {
                 if !cond.contains(STUDY_GATE)
-                    || !cond.contains("inputs.odaq_source == 'zenodo'")
-                    || cond.contains("inputs.odaq_source != 'zenodo'")
+                    || !cond.contains("steps.odaq_source.outputs.source == 'zenodo'")
+                    || cond.contains("steps.odaq_source.outputs.source == 'hub'")
                 {
                     return Err(
-                        "Zenodo staging must require study and explicit odaq_source == 'zenodo'"
+                        "Zenodo staging must require study and validated source == 'zenodo'"
                             .to_owned(),
                     );
                 }
@@ -310,8 +383,8 @@ mod tests {
             }
         }
 
-        let early_reject_index =
-            early_reject_index.ok_or_else(|| "missing early bad_revision guard".to_owned())?;
+        let source_validate_index = source_validate_index
+            .ok_or_else(|| "missing unconditional case-sensitive odaq_source guard".to_owned())?;
         let hub_fetch_index =
             hub_fetch_index.ok_or_else(|| "missing Hub reader fetch step".to_owned())?;
         let hub_stage_index =
@@ -323,7 +396,7 @@ mod tests {
         let zenodo_index =
             zenodo_index.ok_or_else(|| "missing explicit Zenodo fallback step".to_owned())?;
 
-        if !(early_reject_index < hub_fetch_index
+        if !(source_validate_index < hub_fetch_index
             && hub_fetch_index < hub_stage_index
             && hub_stage_index < hub_manifest_index
             && hub_manifest_index < hub_verify_index
@@ -417,13 +490,33 @@ mod tests {
             workflow.replacen(&default_needle, &format!("default: {DEFAULT_HUB_TAG}"), 1),
             workflow.replacen(&default_needle, "default: \"\"", 1),
             workflow.replacen(
+                "steps.odaq_source.outputs.source == 'zenodo'",
+                "steps.odaq_source.outputs.source == 'hub'",
+                1,
+            ),
+            workflow.replacen(
+                "steps.odaq_source.outputs.source == 'zenodo'",
                 "inputs.odaq_source == 'zenodo'",
+                1,
+            ),
+            workflow.replacen(
+                "steps.odaq_source.outputs.source == 'hub'",
                 "inputs.odaq_source != 'zenodo'",
                 1,
             ),
             workflow.replacen(
-                "if: &hub (inputs.full_odaq || inputs.google_variation) && inputs.odaq_source != 'zenodo'",
-                "if: &hub inputs.odaq_source != 'zenodo'",
+                "        id: odaq_source\n",
+                "        id: odaq_source\n        if: inputs.full_odaq || inputs.google_variation\n",
+                1,
+            ),
+            workflow.replacen(
+                "REVISION: ${{ steps.odaq_source.outputs.revision }}",
+                "REVISION: ${{ inputs.odaq_source }}",
+                1,
+            ),
+            workflow.replacen(
+                "if: &hub (inputs.full_odaq || inputs.google_variation) && steps.odaq_source.outputs.source == 'hub'",
+                "if: &hub steps.odaq_source.outputs.source == 'hub'",
                 1,
             ),
             workflow.replacen(
@@ -448,6 +541,119 @@ mod tests {
             "{before_hub}{zenodo_marker}{zenodo_block}{hub_marker}{hub_block}{after_zenodo_marker}{after_zenodo}"
         );
         assert!(verify_reference_workflow_source_policy(&zenodo_before_hub).is_err());
+
+        // Execute the exact extracted workflow bash snippet to prove case-sensitive acceptance
+        // and fail-closed rejection on mixed-case Zenodo, uppercase/short/long SHAs, and whitespace.
+        let mut doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(workflow).unwrap();
+        doc.apply_merge().unwrap();
+        let root = serde_json::to_value(doc).unwrap();
+        let validate_run = root
+            .pointer("/jobs/smoke/steps")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s.get("id").and_then(serde_json::Value::as_str) == Some("odaq_source"))
+            .unwrap()
+            .get("run")
+            .unwrap()
+            .as_str()
+            .unwrap();
+        let run_step = |event_name: &str, study_enabled: &str, input: &str| -> (Option<i32>, String, String) {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "reference-odaq-source-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&dir).unwrap();
+            let out_file = dir.join("github_output");
+            fs::write(&out_file, b"").unwrap();
+            let output = Command::new("/bin/bash")
+                .args(["--noprofile", "--norc", "-eo", "pipefail", "-c", validate_run])
+                .env_clear()
+                .env("LC_ALL", "C")
+                .env("EVENT_NAME", event_name)
+                .env("STUDY_ENABLED", study_enabled)
+                .env("ODAQ_SOURCE", input)
+                .env("GITHUB_OUTPUT", &out_file)
+                .output()
+                .unwrap();
+            let outputs = fs::read_to_string(&out_file).unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+            fs::remove_dir_all(&dir).unwrap();
+            (output.status.code(), outputs, stderr)
+        };
+        assert_eq!(
+            run_step("pull_request", "", ""),
+            (Some(0), "source=none\n".to_owned(), String::new())
+        );
+        assert_eq!(
+            run_step("push", "", ""),
+            (Some(0), "source=none\n".to_owned(), String::new())
+        );
+        assert_eq!(
+            run_step("workflow_dispatch", "true", EXPLICIT_ZENODO_SOURCE),
+            (Some(0), "source=zenodo\n".to_owned(), String::new())
+        );
+        assert_eq!(
+            run_step("workflow_dispatch", "true", DEFAULT_HUB_REVISION),
+            (
+                Some(0),
+                format!("source=hub\nrevision={DEFAULT_HUB_REVISION}\n"),
+                String::new()
+            )
+        );
+        assert_eq!(
+            run_step("workflow_dispatch", "false", DEFAULT_HUB_REVISION),
+            (
+                Some(0),
+                format!("source=hub\nrevision={DEFAULT_HUB_REVISION}\n"),
+                String::new()
+            )
+        );
+        let upper = DEFAULT_HUB_REVISION.to_uppercase();
+        let trailing_newline = format!("{DEFAULT_HUB_REVISION}\n");
+        let long = format!("{DEFAULT_HUB_REVISION}0");
+        for (event_name, study_enabled) in [
+            ("workflow_dispatch", "true"),
+            ("workflow_dispatch", "false"),
+            ("pull_request", "true"),
+        ] {
+            for bad in [
+                "ZENODO",
+                "Zenodo",
+                "zEnOdO",
+                "HF",
+                "hf",
+                "zenodo ",
+                " zenodo",
+                "zenodo\n",
+                "",
+                "main",
+                DEFAULT_HUB_TAG,
+                upper.as_str(),
+                trailing_newline.as_str(),
+                &DEFAULT_HUB_REVISION[..39],
+                long.as_str(),
+            ] {
+                let (code, outputs, stderr) = run_step(event_name, study_enabled, bad);
+                assert_eq!(
+                    code,
+                    Some(2),
+                    "expected exit 2 for ({event_name}, {study_enabled}, {bad:?})"
+                );
+                assert!(
+                    outputs.is_empty(),
+                    "must not emit output for ({event_name}, {study_enabled}, {bad:?}): {outputs:?}"
+                );
+                assert_eq!(
+                    stderr,
+                    "ODAQ acquisition failed: bad_revision\n",
+                    "unexpected stderr for ({event_name}, {study_enabled}, {bad:?})"
+                );
+            }
+        }
 
         let docs = include_str!("../docs/odaq.md");
         for expected in [

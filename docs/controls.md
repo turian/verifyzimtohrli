@@ -90,8 +90,11 @@ omit arbitrary environment strings from the public report.
 
 A scalar replay could return the same ordered scores. We run
 `target/debug/run_controls batch-order` and require a separate `torch-cpu-batch-order-v1` receipt
-from the third Torch container. The host separates the two JSON files
-at a literal NUL byte and checks them before the usual score recounts.
+from the third Torch container. The host decodes the two JSON files from
+consecutive 8-byte little-endian length-prefixed frames (`encode_frame` and
+`decode_frame` in [`scripts/run_controls.rs`](../scripts/run_controls.rs),
+preserving any embedded NUL bytes and rejecting truncated or trailing bytes)
+and checks them before the usual score recounts.
 
 ```sh
 batched="$RUNNER_TEMP/candidate-controls-batched.json"

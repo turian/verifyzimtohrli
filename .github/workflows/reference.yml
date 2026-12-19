@@ -42,12 +42,24 @@ jobs:
       LOCK: 44aa79f28ceae093f5d10318bb05586e2ddc165008da9fa206a26cb4bba02076
     timeout-minutes: ${{ (inputs.full_odaq || inputs.google_variation) && 75 || 15 }}
     steps:
-      - name: Reject a non-commit Hub source before fetching audio
-        if: &hub (inputs.full_odaq || inputs.google_variation) && inputs.odaq_source != 'zenodo'
+      - name: Validate the requested ODAQ source case-sensitively before fetching audio
+        id: odaq_source
+        shell: bash
         env:
           LC_ALL: C
-          REVISION: ${{ inputs.odaq_source }}
-        run: '[[ "$REVISION" =~ ^[0-9a-f]{40}$ ]] || (echo "ODAQ acquisition failed: bad_revision" >&2 && exit 2)'
+          EVENT_NAME: ${{ github.event_name }}
+          STUDY_ENABLED: ${{ inputs.full_odaq || inputs.google_variation }}
+          ODAQ_SOURCE: ${{ inputs.odaq_source }}
+        run: >-
+          if [ "$EVENT_NAME" != "workflow_dispatch" ] && [ "$STUDY_ENABLED" != "true" ]; then
+          printf 'source=none\n' >> "$GITHUB_OUTPUT";
+          elif [ "$ODAQ_SOURCE" = "zenodo" ]; then
+          printf 'source=zenodo\n' >> "$GITHUB_OUTPUT";
+          elif [ "${#ODAQ_SOURCE}" -eq 40 ] && [[ "$ODAQ_SOURCE" =~ ^[0-9a-f]{40}$ ]]; then
+          printf 'source=hub\nrevision=%s\n' "$ODAQ_SOURCE" >> "$GITHUB_OUTPUT";
+          else
+          echo "ODAQ acquisition failed: bad_revision" >&2 && exit 2;
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -124,7 +136,7 @@ jobs:
           python3 -I adapters/reference/stage.py "$RUNNER_TEMP/zimt" --replay --fixtures "$RUNNER_TEMP/inputs"
           target/debug/native_repeat "$RUNNER_TEMP/zimt" "$RUNNER_TEMP/inputs"
       - name: Fetch the shared ODAQ collection reader
-        if: *hub
+        if: &hub (inputs.full_odaq || inputs.google_variation) && steps.odaq_source.outputs.source == 'hub'
         working-directory: ${{ runner.temp }}
         run: umask 077 && curl --proto '=https' --proto-redir '=https' -fsSL -o collection.py https://raw.githubusercontent.com/turian/torchzimtohrli/5fbaf1bf30a3ecb42384e8ad6705c1fd4fd935ae/benchmarks/odaq_collection.py
       - if: *hub
@@ -138,7 +150,7 @@ jobs:
         if: *hub
         working-directory: ${{ runner.temp }}
         env:
-          REVISION: ${{ inputs.odaq_source }}
+          REVISION: ${{ steps.odaq_source.outputs.revision }}
         run: umask 077 && python3 -I collection.py --decoder-sha256 "$(cat decoder.sha256)" -- "$REVISION" "$GITHUB_WORKSPACE/adapters/odaq/stage.py" odaq 2>stage.stderr
       - name: Require the historical decoded manifest
         if: *hub
@@ -151,7 +163,7 @@ jobs:
           python3 -I "$GITHUB_WORKSPACE/adapters/odaq/stage.py" --verify-receipt odaq --decoder-sha256 "$(cat decoder.sha256)" --manifest-sha256 "$(cat manifest.sha256)" 2>>stage.stderr
           "$GITHUB_WORKSPACE/target/debug/check_stage" odaq >>stage.stdout 2>>stage.stderr
       - name: Stage both original archives on this worker only (explicit opt-in fallback)
-        if: (inputs.full_odaq || inputs.google_variation) && inputs.odaq_source == 'zenodo'
+        if: (inputs.full_odaq || inputs.google_variation) && steps.odaq_source.outputs.source == 'zenodo'
         run: |
           umask 077
           cd "$RUNNER_TEMP"

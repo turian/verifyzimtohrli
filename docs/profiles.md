@@ -2,8 +2,11 @@
 
 We propose the pinned Google Python **raw distance** as the development
 target. We keep the challenge wheel as a separate comparison. The [profile ledger](https://github.com/turian/verifyzimtohrli/issues/15)
-remains open pending direct measurements. The two builds can differ before
-alignment, even on a 48 kHz pair with exactly the same duration.
+remains open while we record our frozen source predictions alongside the
+operational native observations collected so far (and track the remaining
+unmeasured provenance, journal MathML and unseen-source items below). The two
+builds can differ before alignment, even on a 48 kHz pair with exactly the same
+duration.
 
 We checked the [frozen clauses](publication/specification.md) and
 [predictions](publication/predictions.md) against [their hashes](publication/SHA256SUMS)
@@ -16,9 +19,26 @@ precise build history of the wheel remain unknown.
 
 ## Where to look first
 
-We give source predictions in both implementation columns. **Direct native
-measurements are UNMEASURED in this ledger for every row**. We compare
-the listed operands before interpreting final distances.
+The implementation columns below preserve our pre-measurement source predictions
+for **G** (`bca3c9cd`) and **C** (`zimtohrli==0.2.1.post1`). Direct native
+measurements are now **`MEASURED`** across the linked operational reports—FIR
+taps, resonator drive and split-vs-batch frames ([`docs/filter.md`](filter.md)),
+fresh-process repeatability on 154 Google channels and 88 challenge-wheel
+channels ([`docs/repeatability.md`](repeatability.md)), whole-signal vs
+streaming frame-count divergences at `16,777,309` and `25,233,924` samples
+([`docs/reference-bugs.md`](reference-bugs.md#whole-signal-and-streaming-analysis-disagree-on-frame-count-and-distance)),
+level-adjustment peak reversal, forward greedy DTW and NSIM window behavior
+([`docs/alignment.md`](alignment.md), [`docs/reference-bugs.md`](reference-bugs.md)),
+full ODAQ and cross-corpus studies ([`docs/odaq.md`](odaq.md),
+[`docs/scientific-findings.md`](scientific-findings.md)), and `19/19` `0 ULP`
+constant tables for `torchzimtohrli==0.9.3`
+([`tests/constant_tables.rs`](../tests/constant_tables.rs)). What remains
+**`UNMEASURED`** is the original compiler and build provenance of the prebuilt
+`zimtohrli==0.2.1.post1` wheel ([`docs/source-audit.md`](source-audit.md)),
+the *JASA Express Letters* (Oct 2026) Version-of-Record nonlinear resonator
+MathML (Eqs. 3–4, [`docs/scientific-findings.md`](scientific-findings.md#1-jasa-express-letters-oct-2026-blind-audit))
+and post-release unseen-source confirmation ([`docs/holdout.md`](holdout.md)).
+We still compare the listed operands before interpreting final distances.
 
 | Frozen claim or choice | G | C | First discriminating observation |
 | --- | --- | --- | --- |
@@ -102,13 +122,15 @@ The [upstream tone test](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b
 overwrites its expected distance and subtracts the result from itself.
 Any finite result would pass. We exclude those table entries as evidence.
 
-We need fresh [native runs](../adapters/reference/observe.py) on identical
-bytes, with hashes, selected CPU target and first differing operands.
-We keep short challenge distances with fewer than eight guaranteed frames
-explicitly unsupported. Missing intermediates and opaque wheel internals
-remain unmeasured. We treat changes in stride, endpoint or branch as
-discrete differences and investigate floating-point spread separately
-under [numerical budgets](https://github.com/turian/verifyzimtohrli/issues/17).
+Our hosted [native runs](../adapters/reference/observe.py) now execute both
+builds on identical staged bytes with recorded hashes, selected CPU target and
+first differing operands ([`docs/filter.md`](filter.md),
+[`docs/repeatability.md`](repeatability.md)). We keep short challenge distances
+with fewer than eight guaranteed frames explicitly unsupported, and missing
+intermediates and opaque historical wheel internals remain `UNMEASURED`. We
+treat changes in stride, endpoint or branch as discrete differences and
+investigate floating-point spread separately under
+[numerical budgets](https://github.com/turian/verifyzimtohrli/issues/17).
 
 ## Which published predictions can we test directly?
 

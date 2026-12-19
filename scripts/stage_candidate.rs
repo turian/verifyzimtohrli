@@ -49,6 +49,7 @@ fn text(cmd: &mut Command) -> Result<String> {
 fn producer(program: &str) -> Command {
     let mut cmd = Command::new("sh");
     cmd.args(["-c", r#"umask 077 && exec "$@""#, "producer", program])
+        .env_remove("UV_CONFIG_FILE")
         .current_dir("candidate");
     cmd
 }
@@ -297,6 +298,17 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn producer_strips_ambient_uv_config_file() {
+        let cmd = producer("uv");
+        let envs: Vec<_> = cmd.get_envs().collect();
+        assert!(
+            envs.contains(&(OsStr::new("UV_CONFIG_FILE"), None)),
+            "producer command must clear UV_CONFIG_FILE so pyproject.toml lock settings apply"
+        );
+    }
 
     #[test]
     fn zip_control_only_extends_the_comment() {
