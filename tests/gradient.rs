@@ -599,3 +599,197 @@ fn nonfinite_operands_never_reach_a_directional_verdict() {
     obs.margin = f64::from_bits(0x0000_0000_0000_0000);
     assert!(residual((&obs, &G), (&obs, &G)).unwrap().is_none());
 }
+
+fn linear_observation(distance: f32) -> Observation {
+    Observation {
+        distance,
+        branch: Branch {
+            frames: [2, 2],
+            bands: 1,
+            maxima: [0, 0],
+            scale: Scale::Unscaled,
+            path: vec![(0, 0), (1, 1)],
+            nonlinear: vec![1],
+        },
+        margin: 0.25,
+    }
+}
+
+#[test]
+fn cancellation_witness_rejects_wrong_gradient_and_accepts_true_gradient() {
+    let x = [0.25_f32; 4];
+    let d = [1.0_f32; 4];
+    let wrong_g = [2.0_f32.powi(60), -1.0, -2.0_f32.powi(60), 1.0];
+    let true_g = [0.0_f32, 0.0, 0.0, 1.0];
+    let linear = |v: &[f32]| Ok(linear_observation(0.25 + v[3]));
+
+    // Planted-mistake control: left-to-right binary64 summation absorbs -1 into 2^60,
+    // yielding projection == 1.0 (matching slope == 1.0) and projected_changes == [-h, +h].
+    for h in STEPS {
+        let a = x.map(|v| v - h);
+        let b = x.map(|v| v + h);
+        let span = 2.0 * f64::from(h);
+        let naive_projection = wrong_g
+            .iter()
+            .zip(a.iter().zip(&b))
+            .map(|(&g, (&l, &r))| f64::from(g) * (f64::from(r) - f64::from(l)))
+            .sum::<f64>()
+            / span;
+        assert_eq!(naive_projection, 1.0);
+        let naive_changes = [&a, &b].map(|shifted| {
+            wrong_g
+                .iter()
+                .zip(x.iter().zip(shifted))
+                .map(|(&g, (&base, &y))| f64::from(g) * (f64::from(y) - f64::from(base)))
+                .sum::<f64>()
+        });
+        assert_eq!(naive_changes, [-f64::from(h), f64::from(h)]);
+    }
+
+    // Negative control: exact dyadic accumulation computes g . d == 0 and rejects wrong_g.
+    let wrong = probe(&x, &d, &wrong_g, true, linear).unwrap();
+    assert_eq!(wrong.verdict, Verdict::Mismatch);
+    for diff in &wrong.differences {
+        assert_eq!(diff.slope, 1.0);
+        assert_eq!(diff.projection, 0.0);
+        assert_eq!(diff.projected_changes, [0.0, 0.0]);
+    }
+
+    // Extreme binary32 cancellation near f32::MAX still preserves the exact residual.
+    let max_g = [f32::MAX, -1.0, -f32::MAX, 1.0];
+    let extreme = probe(&x, &d, &max_g, true, linear).unwrap();
+    assert_eq!(extreme.verdict, Verdict::Mismatch);
+    for diff in &extreme.differences {
+        assert_eq!(diff.projection, 0.0);
+        assert_eq!(diff.projected_changes, [0.0, 0.0]);
+    }
+
+    // Positive control: the true gradient agrees with exact slope and projected changes.
+    let good = probe(&x, &d, &true_g, true, linear).unwrap();
+    assert_eq!(good.verdict, Verdict::Agreement);
+    for diff in &good.differences {
+        assert_eq!(diff.slope, 1.0);
+        assert_eq!(diff.projection, 1.0);
+        assert_eq!(
+            diff.projected_changes,
+            [-f64::from(diff.h), f64::from(diff.h)]
+        );
+    }
+}
+
+#[test]
+fn exponent_separated_displacement_preserves_exact_projected_changes() {
+    let x = [2.0_f32.powi(-100), 0.0, 0.25];
+    let d = [1.0_f32; 3];
+    let g = [2.0_f32.powi(100), -2.0_f32.powi(100), 1.0];
+    let linear = |v: &[f32]| Ok(linear_observation(0.25 + v[2]));
+
+    // Planted-mistake control: subtracting f64::from(y) - f64::from(base) before
+    // multiplying by g rounds away 2^-100 and misses the exact -1.0 offset on both sides.
+    for h in STEPS {
+        let a = x.map(|v| v - h);
+        let b = x.map(|v| v + h);
+        assert_eq!(f64::from(a[0]) - f64::from(x[0]), -f64::from(h));
+        assert_eq!(f64::from(b[0]) - f64::from(x[0]), f64::from(h));
+        let unsplit_changes = [&a, &b].map(|shifted| {
+            g.iter()
+                .zip(x.iter().zip(shifted))
+                .map(|(&gv, (&base, &y))| f64::from(gv) * (f64::from(y) - f64::from(base)))
+                .sum::<f64>()
+        });
+        assert_eq!(unsplit_changes, [-f64::from(h), f64::from(h)]);
+    }
+
+    // Splitting into exact products g_i * y_i - g_i * base_i retains the exact -1.0 offset.
+    let agreed = probe(&x, &d, &g, true, linear).unwrap();
+    assert_eq!(agreed.verdict, Verdict::Agreement);
+    for diff in &agreed.differences {
+        assert_eq!(diff.projection, 1.0);
+        assert_eq!(
+            diff.projected_changes,
+            [-1.0 - f64::from(diff.h), -1.0 + f64::from(diff.h)]
+        );
+    }
+
+    let wrong = probe(&x, &d, &[2.0_f32.powi(100), -2.0_f32.powi(100), 0.0], true, linear)
+        .unwrap();
+    assert_eq!(wrong.verdict, Verdict::Mismatch);
+    for diff in &wrong.differences {
+        assert_eq!(diff.projection, 0.0);
+        assert_eq!(diff.projected_changes, [-1.0, -1.0]);
+    }
+}
+
+#[test]
+fn update_decreased_revalidates_all_invariants_after_mutation() {
+    let make = || descent(&X, &G, analytic).unwrap();
+    assert!(make().decreased());
+
+    let cases: &[(&str, fn(&mut verifyzimtohrli::gradient::Update))] = &[
+        ("stale protocol", |u| u.protocol = "directional-f32-v2"),
+        ("updated distance -inf", |u| u.updated.distance = f32::NEG_INFINITY),
+        ("updated distance NaN", |u| u.updated.distance = f32::NAN),
+        ("updated distance negative", |u| u.updated.distance = -0.1),
+        ("updated distance > 1", |u| u.updated.distance = 1.5),
+        ("original and control distance +inf", |u| {
+            u.original.distance = f32::INFINITY;
+            u.control.distance = f32::INFINITY;
+        }),
+        ("original and control distance > 1", |u| {
+            u.original.distance = 1.5;
+            u.control.distance = 1.5;
+        }),
+        ("original and control distance NaN", |u| {
+            u.original.distance = f32::NAN;
+            u.control.distance = f32::NAN;
+        }),
+        ("peak_step +inf", |u| u.peak_step = f32::INFINITY),
+        ("peak_step NaN", |u| u.peak_step = f32::NAN),
+        ("peak_step zero", |u| u.peak_step = 0.0),
+        ("peak_step negative", |u| u.peak_step = -1.0 / 512.0),
+        ("peak_step exceeds step bound", |u| u.peak_step = 1.0),
+        ("original margin +inf", |u| u.original.margin = f64::INFINITY),
+        ("control margin +inf", |u| u.control.margin = f64::INFINITY),
+        ("updated margin +inf", |u| u.updated.margin = f64::INFINITY),
+        ("original margin NaN", |u| u.original.margin = f64::NAN),
+        ("updated margin zero", |u| u.updated.margin = 0.0),
+        ("updated margin negative", |u| u.updated.margin = -0.1),
+        ("consistently malformed path", |u| {
+            u.original.branch.path.clear();
+            u.control.branch.path.clear();
+            u.updated.branch.path.clear();
+        }),
+        ("consistently empty nonlinear flags", |u| {
+            u.original.branch.nonlinear.clear();
+            u.control.branch.nonlinear.clear();
+            u.updated.branch.nonlinear.clear();
+        }),
+        ("consistently out-of-bounds maxima", |u| {
+            u.original.branch.maxima[1] = 99;
+            u.control.branch.maxima[1] = 99;
+            u.updated.branch.maxima[1] = 99;
+        }),
+        ("start_peak out of range", |u| u.start_peak = 1.5),
+        ("start_peak NaN", |u| u.start_peak = f32::NAN),
+        ("start_peak negative zero", |u| u.start_peak = -0.0),
+        ("end_peak mismatch", |u| u.end_peak = 0.0),
+        ("estimate sample out of range", |u| u.estimate[0] = 2.0),
+        ("empty estimate", |u| u.estimate.clear()),
+        ("start_sha256 equals updated_sha256", |u| {
+            u.start_sha256 = u.updated_sha256.clone();
+        }),
+        ("start_sha256 cleared", |u| u.start_sha256.clear()),
+        ("updated_sha256 cleared", |u| u.updated_sha256.clear()),
+    ];
+
+    for &(label, mutate) in cases {
+        let mut update = make();
+        mutate(&mut update);
+        assert!(
+            !update.decreased(),
+            "expected decreased() == false for {label}"
+        );
+    }
+
+    assert!(make().decreased());
+}
