@@ -316,7 +316,7 @@ fn check_directory_count(raw: &[u8], limit: usize) -> Result<()> {
     let zip64 = raw.len() >= 98
         && raw[raw.len() - 98..].starts_with(b"PK\x06\x06")
         && raw[raw.len() - 42..].starts_with(b"PK\x06\x07");
-    let end = raw.len().checked_sub(if zip64 { 98 } else { 22 }).ok_or(invalid)?;
+    let end = raw.len().checked_sub(if zip64 { 98 } else { 22 }).ok_or(UNREADABLE)?;
     let tail = &raw[end..];
     let (declared, size) = if zip64 {
         (u64_le(tail, 32).ok_or(invalid)?, u64_le(tail, 40).ok_or(invalid)?)
@@ -326,12 +326,14 @@ fn check_directory_count(raw: &[u8], limit: usize) -> Result<()> {
             u64::from(u32_le(tail, 12).ok_or(invalid)?),
         )
     };
-    if declared > limit as u64 {
-        return Err(over);
-    }
+    // Only classify a count as oversized after validating the footer.
+    // Trailing junk must not be interpreted as an entry-count field.
     let start = end.checked_sub(usize::try_from(size).map_err(|_| invalid)?).ok_or(invalid)?;
     if !check_end_records(tail, end as u64, start as u64, size, declared) {
         return Err(invalid);
+    }
+    if declared > limit as u64 {
+        return Err(over);
     }
     let mut directory = &raw[start..end];
     let mut count = 0;
@@ -1047,7 +1049,12 @@ mod tests {
         check_directory_count(&zip64, 0).unwrap();
         zip64[24..32].copy_from_slice(&u64::MAX.to_le_bytes());
         zip64[32..40].copy_from_slice(&u64::MAX.to_le_bytes());
+        zip64[84..88].fill(0xff);
         assert_eq!(check_directory_count(&zip64, 4096), over);
+        let mut trailing = zip64.to_vec();
+        trailing.extend_from_slice(b"TAIL");
+        assert_eq!(check_directory_count(&trailing, 4096), Err("invalid ZIP archive"));
+        assert_eq!(check_directory_count(b"invalid distribution", 4096), Err(UNREADABLE));
     }
 
     #[test]
