@@ -404,7 +404,7 @@ For identical supplied spectrograms with `x = 11589/512 = 22.634765625` (`0x41b5
 | **Pinned Google C++ `bca3c9cd` SSE2** | `0x3f7fffff` / **`0x33800000`** (`2/2` cells: `var = 0x4280154a -> sb = 0x3f7ffffe -> st = 0x3f7fffff`) | `Zimtohrli::Distance` = **`0x33800000`**, `DistanceWithoutDtw` = **`0x33800000`** · `222` / `34` / `0` (cell `(1,127)` `var = 0x42801580 -> 0x3f7fffff`) | `0x3f7fffff` (`hn::Pow`, glibc `2.36` `powf`, `f64` `pow`) |
 | **`torchzimtohrli==0.9.3` CPU** | `0x3f7fffff` / **`0x33800000`** (`2/2` cells, `0 ULP` vs C++) | `scale_pair -> align -> nsim` = **`0x33800000`** · `222` / `34` / `0` (`0 ULP` vs C++) | `0x3f7fffff` |
 | **`torchzimtohrli==0.9.3` NVIDIA L4 CUDA** | `0x3f7fffff` / **`0x33800000`** (`2/2` cells, `0 ULP` vs C++) | `scale_pair -> align -> nsim` = **`0x33800000`** · `222` / `34` / `0` (`0 ULP` vs C++) | `0x3f7fffff` |
-| **`verifyzimtohrli::alignment::nsim`** | `0x3f7fffff` / **`0x33800000`** (`2/2` cells, `0 ULP` vs C++) | Direct active-window sum = **`0x33800000`** · `>= 248` / `<= 8` / `0` (`0` `> 1.0`) | `0x3f7fffff` (`f32::powf`, `f64` `pow`) |
+| **`verifyzimtohrli::alignment::nsim`** | `0x3f7fffff` / **`0x33800000`** (`2/2` cells, `0 ULP` vs C++) | Direct active-window sum = **`0x33800000`** · `242` / `14` / `0` (`0` `> 1.0`) | `0x3f7fffff` (`f32::powf`, `f64` `pow`) |
 
 Across all `10` binary32 inputs `0x3f7ffff0..0x3f800003` around `1.0`, Highway SSE2 `hn::Pow`, glibc `2.36` `std::powf`, binary64 `pow`, Rust `f32::powf`, and PyTorch CPU/CUDA `pow` agree bit-for-bit (`0x3f7ffffe -> 0x3f7fffff`, `0x3f800001 -> 0x3f800000`).
 

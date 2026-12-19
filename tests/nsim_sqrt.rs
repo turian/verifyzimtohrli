@@ -358,16 +358,25 @@ fn identical_supplied_spectrogram_produces_nonzero_binary32_nsim_self_distance()
     assert_eq!(score128.similarity.to_bits(), SELF_DIST_SIM_BITS);
     assert_eq!(score128.distance.to_bits(), SELF_DIST_DISTANCE_BITS);
     assert_eq!(score128.cells.iter().filter(|c| c.structure > 1.0).count(), 0);
-    // In direct active-window summation, all 248 interior cells (k >= 4) evaluate to
-    // variance 0x4280154a -> structure 0x3f7fffff (while prefix-sum WindowMean in pinned
-    // Google C++ bca3c9cd and torchzimtohrli==0.9.3 yields 222/256 cells < 1.0, 0 > 1.0,
+    // Because WindowMean runs twice (for mean and then for variance), the 5-channel causal
+    // window has an 8-column transient edge (k < 8). In direct active-window summation, all
+    // 240 steady-state interior cells (k >= 8) evaluate to variance 0x4280154a -> structure
+    // 0x3f7fffff, and 2 edge cells also drop below 1.0, giving exactly 242/256 cells < 1.0,
+    // 14/256 == 1.0, and 0/256 > 1.0 (while prefix-sum WindowMean in pinned Google C++
+    // bca3c9cd and torchzimtohrli==0.9.3 yields 222/256 cells < 1.0, 34/256 == 1.0, 0 > 1.0,
     // and identical Distance(a, a) = 0x33800000).
     let lt_count = score128.cells.iter().filter(|c| c.structure < 1.0).count();
-    assert!(lt_count >= 248, "expected >= 248 interior cells < 1.0, got {lt_count}");
-    let last_direct = score128.cells.last().unwrap();
-    assert_eq!(last_direct.variance[0].to_bits(), SELF_DIST_VAR_BITS);
-    assert_eq!(last_direct.structure_base.to_bits(), SELF_DIST_STRUCTURE_BASE_BITS);
-    assert_eq!(last_direct.structure.to_bits(), SELF_DIST_STRUCTURE_BITS);
+    let eq_count = score128.cells.iter().filter(|c| c.structure == 1.0).count();
+    assert_eq!(lt_count, 242);
+    assert_eq!(eq_count, 14);
+    for t in 0..2 {
+        for k in 8..128 {
+            let cell = &score128.cells[t * 128 + k];
+            assert_eq!(cell.variance[0].to_bits(), SELF_DIST_VAR_BITS);
+            assert_eq!(cell.structure_base.to_bits(), SELF_DIST_STRUCTURE_BASE_BITS);
+            assert_eq!(cell.structure.to_bits(), SELF_DIST_STRUCTURE_BITS);
+        }
+    }
 
     // Also lock the exact cell (1, 127) operand chain measured under WindowMean prefix-sum
     // rounding on pinned Google C++ bca3c9cd SSE2 and torchzimtohrli==0.9.3 CPU & CUDA L4.
