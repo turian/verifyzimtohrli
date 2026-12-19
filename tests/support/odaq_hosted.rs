@@ -63,6 +63,7 @@ fn staging(root: &Path, child: &Path) {
     symlink(executable("true"), root.join("bin/curl")).unwrap();
     symlink(executable("python3"), root.join("bin/python3")).unwrap();
     symlink(env!("CARGO_BIN_EXE_wav-guard"), root.join("bin/wav-guard")).unwrap();
+    symlink(env!("CARGO_BIN_EXE_check_stage"), root.join("bin/check_stage")).unwrap();
     // The importer resolves the decoder path before calling it.
     fs::copy(child, root.join("bin/ffmpeg")).unwrap();
     fs::write(root.join("ODAQ.zip"), b"private-archive").unwrap();
