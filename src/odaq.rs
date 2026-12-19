@@ -186,12 +186,27 @@ mod tests {
 
     const STUDY_GATE: &str = "(inputs.full_odaq || inputs.google_variation)";
 
+    fn reads_unvalidated_source(value: &serde_json::Value) -> bool {
+        use serde_json::Value;
+        match value {
+            Value::String(text) => {
+                let compact = text.to_ascii_lowercase().replace(char::is_whitespace, "");
+                compact.contains("inputs.odaq_source")
+                    || compact.contains("inputs['odaq_source']")
+                    || compact.contains("inputs[\"odaq_source\"]")
+            }
+            Value::Array(items) => items.iter().any(reads_unvalidated_source),
+            Value::Object(map) => map.values().any(reads_unvalidated_source),
+            _ => false,
+        }
+    }
+
     fn verify_reference_workflow_source_policy(workflow_yaml: &str) -> Result<(), String> {
         let mut doc: serde_yaml_ng::Value =
             serde_yaml_ng::from_str(workflow_yaml).map_err(|e| format!("invalid yaml: {e}"))?;
         doc.apply_merge()
             .map_err(|e| format!("invalid yaml merge: {e}"))?;
-        let root = serde_json::to_value(doc).map_err(|e| format!("invalid yaml value: {e}"))?;
+        let mut root = serde_json::to_value(doc).map_err(|e| format!("invalid yaml value: {e}"))?;
 
         let input = root
             .pointer("/on/workflow_dispatch/inputs/odaq_source")
@@ -254,24 +269,11 @@ mod tests {
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or_default();
 
-            if cond.contains("inputs.odaq_source") {
-                return Err(
-                    "workflow step condition must not compare inputs.odaq_source case-insensitively"
-                        .to_owned(),
-                );
-            }
-            if run.contains("inputs.odaq_source") {
-                return Err(
-                    "workflow step run body must not interpolate inputs.odaq_source inline"
-                        .to_owned(),
-                );
-            }
-
             if id == "odaq_source" {
                 if source_validate_index.is_some() {
                     return Err("duplicate odaq_source validation step".to_owned());
                 }
-                if !cond.is_empty() {
+                if step.get("if").is_some() {
                     return Err("odaq_source validation step must run unconditionally".to_owned());
                 }
                 let shell = step
@@ -302,16 +304,6 @@ mod tests {
                     return Err("odaq_source validation step has invalid script or env".to_owned());
                 }
                 source_validate_index = Some(index);
-            } else if let Some(env) = step.get("env").and_then(serde_json::Value::as_object) {
-                if env.values().any(|v| {
-                    v.as_str()
-                        .is_some_and(|s| s.contains("inputs.odaq_source"))
-                }) {
-                    return Err(
-                        "only the odaq_source validation step may read inputs.odaq_source"
-                            .to_owned(),
-                    );
-                }
             }
             if run.contains("benchmarks/odaq_collection.py") {
                 if !cond.contains(STUDY_GATE)
@@ -385,6 +377,13 @@ mod tests {
 
         let source_validate_index = source_validate_index
             .ok_or_else(|| "missing unconditional case-sensitive odaq_source guard".to_owned())?;
+        // Exempt the one exact binding checked above. All other workflow values,
+        // including job conditions and action inputs, must use validated outputs.
+        root["jobs"]["smoke"]["steps"][source_validate_index]["env"]["ODAQ_SOURCE"] =
+            serde_json::Value::Null;
+        if reads_unvalidated_source(&root) {
+            return Err("unvalidated ODAQ source outside the validation binding".to_owned());
+        }
         let hub_fetch_index =
             hub_fetch_index.ok_or_else(|| "missing Hub reader fetch step".to_owned())?;
         let hub_stage_index =
@@ -461,6 +460,42 @@ mod tests {
                 "unexpectedly accepted Hub revision {bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn raw_source_has_exactly_one_binding_in_the_workflow() {
+        let mut workflow: serde_yaml_ng::Value =
+            serde_yaml_ng::from_str(include_str!("../.github/workflows/reference.yml")).unwrap();
+        workflow.apply_merge().unwrap();
+        let original = serde_json::to_value(workflow).unwrap();
+        verify_reference_workflow_source_policy(&original.to_string()).unwrap();
+        for pointer in [
+            "/jobs/smoke/env/OTHER",
+            "/jobs/smoke/if",
+            "/jobs/smoke/timeout-minutes",
+            "/jobs/smoke/steps/0/env/OTHER",
+            "/jobs/smoke/steps/1/if",
+            "/jobs/smoke/steps/1/run",
+            "/jobs/smoke/steps/1/with/ref",
+        ] {
+            let mut changed = original.clone();
+            let (parent, key) = pointer.rsplit_once('/').unwrap();
+            changed.pointer_mut(parent).unwrap()[key] =
+                serde_json::Value::from("${{ inputs.odaq_source }}");
+            assert_eq!(
+                verify_reference_workflow_source_policy(&changed.to_string()).unwrap_err(),
+                "unvalidated ODAQ source outside the validation binding",
+                "{pointer}"
+            );
+        }
+
+        let mut duplicate = original;
+        let steps = duplicate["jobs"]["smoke"]["steps"].as_array_mut().unwrap();
+        steps.insert(1, steps[0].clone());
+        assert_eq!(
+            verify_reference_workflow_source_policy(&duplicate.to_string()).unwrap_err(),
+            "duplicate odaq_source validation step"
+        );
     }
 
     #[test]
