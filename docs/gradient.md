@@ -323,3 +323,22 @@ rejected. Live replay of `autograd-edges-claims` against an installed
 wheel uses the same `inputs | observer | check` contract once a
 companion unpackaged observer is added in `torchzimtohrli` (including
 `zimtohrli_to_mos` once released on PyPI).
+
+### What changes on the metric-state candidate?
+
+We build a second wheel from [the metric fix](https://github.com/turian/torchzimtohrli/commit/4e4e7d5d34adea8c18e7682c47eb273ef3b3858d)
+and run [a separate observer](https://github.com/turian/torchzimtohrli/blob/5ab9af9f84181925a324f1ce063a38c4cfae92db/tools/observe_metric_state_v2.py).
+Both wheels identify themselves as 0.9.3. We pin their distinct SHA-256
+digests in [the workflow](../.github/workflows/pinned-claims.yml) and check
+that the release digest fails on the candidate. We use candidate mode for
+this v2 observation. The CLI still refuses a v2 release verdict until a
+published wheel supplies independent evidence.
+
+We test the cache after 62 self-merges and before attempting the 63rd.
+We also start each empty-state operation with a fresh instance and record
+the state before calling `compute()`, which can cache NaN. We compare
+standalone and collected metrics on mono and stereo batches. With
+`compute_groups=False`, the mono metric counts six and stereo counts
+four. With grouping enabled, TorchMetrics groups the matching mono states
+and the stereo count becomes six. This is a discrimination control for
+the pinned versions. We make no claim that automatic grouping is safe.

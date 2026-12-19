@@ -62,7 +62,7 @@ fn autograd_edges_and_metric_state_controls_pass_fast() {
     assert!(out_ms.stderr.is_empty());
     let ms_stdout = String::from_utf8_lossy(&out_ms.stdout);
     assert!(
-        ms_stdout.contains("6 positive controls, 34 planted negative controls"),
+        ms_stdout.contains("6 positive controls, 47 planted negative controls"),
         "unexpected stdout: {ms_stdout}"
     );
 }
@@ -107,7 +107,15 @@ fn inputs_subcommands_emit_canonical_unique_key_recipes() {
             .len(),
         14
     );
-    assert!(ms_v2_recipe["checked_accumulation"].is_object());
+    let acc = &ms_v2_recipe["checked_accumulation"];
+    let doubling = &acc["self_merge_63x_doubling_overflow"];
+    assert_eq!(doubling["seed_state"]["update_count"], 1);
+    assert_eq!(doubling["populate_compute_cache_before_last_merge"], true);
+    assert_eq!(
+        acc["inconsistent_positive_sum_zero_total"]["compute_order"],
+        "fresh_instance_per_operation_snapshot_before_compute"
+    );
+    assert_eq!(ms_v2_recipe["metric_collection_grouping"]["grouped_control"], true);
     assert!(ms_v2_recipe["strict_load_atomicity"].is_object());
     assert_eq!(
         ms_v2_recipe["metric_collection_grouping"]["compute_groups"],

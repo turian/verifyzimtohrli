@@ -17,7 +17,7 @@
 //!   2. Checked `int64`/`float64` accumulation and `(sum_distance > 0, total == 0)`
 //!      invariant (paired with Lean theorem `VerifyZimtohrli.metric_state_checked_addition_contract`).
 //!   3. Direct `load_state_dict(..., strict=True)` atomicity on unexpected/missing keys.
-//!   4. `MetricCollection` mono-then-stereo grouping safety (`compute_groups=False`).
+//!   4. `MetricCollection` mono-then-stereo isolation and grouped interference.
 //!
 //! Note: cross-rank stacked state reduction overflow is tracked separately in
 //! <https://github.com/turian/torchzimtohrli/issues/361>.
@@ -255,8 +255,10 @@ fn canonical_contract_v2_recipe_json() -> String {
             "self_merge_63x_doubling_overflow": {
                 "seed_state": {
                     "sum_distance": {"dtype": "float64", "value": V2_SELF_MERGE_SEED_SUM_F64},
-                    "total": {"dtype": "int64", "value": V2_SELF_MERGE_SEED_TOTAL}
+                    "total": {"dtype": "int64", "value": V2_SELF_MERGE_SEED_TOTAL},
+                    "update_count": 1
                 },
+                "populate_compute_cache_before_last_merge": true,
                 "doublings": 63
             },
             "float64_sum_overflow": {
@@ -274,6 +276,7 @@ fn canonical_contract_v2_recipe_json() -> String {
                     "total": {"dtype": "int64", "value": 0},
                     "update_count": 0
                 },
+                "compute_order": "fresh_instance_per_operation_snapshot_before_compute",
                 "invalid_state": {
                     "sum_distance": {"dtype": "float64", "value": 1.0},
                     "total": {"dtype": "int64", "value": 0}
@@ -298,6 +301,7 @@ fn canonical_contract_v2_recipe_json() -> String {
         },
         "metric_collection_grouping": {
             "compute_groups": false,
+            "grouped_control": true,
             "members": {
                 "mono": {"channel_dim": null, "channel_reduction": "mean"},
                 "stereo_rms": {"channel_dim": -2, "channel_reduction": "rms"}
@@ -1323,7 +1327,8 @@ fn run_controls() -> Result<(usize, usize), String> {
             break;
         }
     }
-    if succeeded != V2_SELF_MERGE_EXPECTED_DOUBLINGS
+    if succeeded != 62 || V2_SELF_MERGE_EXPECTED_DOUBLINGS != 62
+        || doubled_total != (1_i64 << 62) || doubled_sum.to_bits() != 0x43b0_0000_0000_0000
         || doubled_total != V2_SELF_MERGE_PRE_OVERFLOW_TOTAL
         || doubled_sum.to_bits() != V2_SELF_MERGE_PRE_OVERFLOW_SUM_F64.to_bits()
         || doubled_total.checked_add(doubled_total).is_some()
@@ -1635,7 +1640,104 @@ fn run_controls() -> Result<(usize, usize), String> {
         "duplicate JSON key",
     )?;
 
-    // Positive 6: Restoring valid synthetic v2 observation passes again.
+    let acc = &v2_baseline["checked_accumulation"];
+    let empty = &acc["inconsistent_positive_sum_zero_total"];
+    for (pointer, value, reason) in [
+        (
+            "/checked_accumulation/int64_max_update_overflow/after/update_count",
+            json!(2),
+            "rejected int64 overflow mutated",
+        ),
+        (
+            "/checked_accumulation/int64_max_forward_overflow/operation/rejected",
+            json!(false),
+            "expected rejection",
+        ),
+        (
+            "/checked_accumulation/int64_max_forward_overflow/after/update_count",
+            json!(2),
+            "rejected int64 overflow mutated",
+        ),
+        (
+            "/checked_accumulation/self_merge_63x_doubling_overflow/after_63rd/update_count",
+            json!(2),
+            "rejected 63rd self-merge mutated",
+        ),
+        (
+            "/checked_accumulation/self_merge_63x_doubling_overflow/successful_doublings",
+            json!(61),
+            "successful_doublings",
+        ),
+        (
+            "/checked_accumulation/float64_sum_overflow/after/update_count",
+            json!(2),
+            "rejected float64 overflow mutated",
+        ),
+        (
+            "/checked_accumulation/inconsistent_positive_sum_zero_total/empty_compute",
+            acc["int64_max_update_overflow"]["before"]["cached_compute"].clone(),
+            "expected NaN sentinel",
+        ),
+        (
+            "/checked_accumulation/inconsistent_positive_sum_zero_total/merge_inconsistent/rejected",
+            json!(false),
+            "expected rejection",
+        ),
+        (
+            "/checked_accumulation/inconsistent_positive_sum_zero_total/before/cached_compute",
+            empty["empty_compute"].clone(),
+            "expected clean empty state",
+        ),
+        (
+            "/metric_collection_grouping/compute_groups",
+            json!(true),
+            "expected compute_groups=false",
+        ),
+        (
+            "/grouped_collection/compute_groups",
+            json!(false),
+            "expected one shared compute group",
+        ),
+        (
+            "/grouped_collection/collection/stereo_rms",
+            v2_baseline["metric_collection_grouping"]["standalone"]["stereo_rms"].clone(),
+            "grouped_collection.stereo_rms.total: expected 6",
+        ),
+    ] {
+        let mut bad = v2_baseline.clone();
+        *bad.pointer_mut(pointer)
+            .ok_or_else(|| format!("missing mutation target {pointer}"))? = value;
+        expect_v2_err(
+            pointer,
+            &bad.to_string(),
+            &ProvenanceInput::default(),
+            PinPolicy::CandidateFormat,
+            reason,
+        )?;
+    }
+
+    // A nonzero gap of 2^-14 defeats a weakened inequality-only check.
+    let mut close = v2_baseline.clone();
+    let stereo = &mut close["metric_collection_grouping"]["standalone"]["stereo_rms"];
+    stereo["sum_distance"] = json!({
+        "dtype":"torch.float64", "shape":[], "is_integer":false, "is_finite":true,
+        "value":1.000244140625, "decimal":"1.000244140625", "hex":"0x1.0010000000000p+0",
+        "f64_bits_hex":"3ff0010000000000"
+    });
+    stereo["compute"]["value"] = json!(0.25006103515625);
+    stereo["compute"]["f64_bits_hex"] = json!("3fd0010000000000");
+    expect_v2_err(
+        "insufficient member gap",
+        &close.to_string(),
+        &ProvenanceInput::default(),
+        PinPolicy::CandidateFormat,
+        "must differ by >",
+    )?;
+
+    // Restoring a fresh, unmodified baseline must reproduce the original bytes.
+    if synthetic_valid_contract_v2_observation().to_string() != v2_baseline_str {
+        return Err("metric-state v2 baseline changed during controls".into());
+    }
     verify_metric_state_contract_v2_observation(
         &v2_baseline_str,
         &ProvenanceInput::default(),
@@ -1854,10 +1956,11 @@ fn verify_v2_merge_state_validation(root: &Value) -> Result<(), String> {
 fn verify_v2_checked_accumulation(root: &Value) -> Result<(), String> {
     let acc = field(root, "checked_accumulation", "observation")?;
 
-    // 2a. total = i64::MAX + update overflow.
-    {
-        let ctx = "checked_accumulation.int64_max_update_overflow";
-        let sub = field(acc, "int64_max_update_overflow", "checked_accumulation")?;
+    // Both direct update and forward must reject adding one waveform.
+    for key in ["int64_max_update_overflow", "int64_max_forward_overflow"] {
+        let ctx = format!("checked_accumulation.{key}");
+        let ctx = ctx.as_str();
+        let sub = field(acc, key, "checked_accumulation")?;
         if V2_OVERFLOW_INT64_PRIOR_TOTAL.checked_add(1).is_some() {
             return Err(format!("{ctx}: internal i64::MAX overflow invariant failed"));
         }
@@ -1900,7 +2003,8 @@ fn verify_v2_checked_accumulation(root: &Value) -> Result<(), String> {
         }
         let before_val = field(sub, "before_63rd", ctx)?;
         let before = check_full_state_snapshot(before_val, &format!("{ctx}.before_63rd"))?;
-        if before.total_val != V2_SELF_MERGE_PRE_OVERFLOW_TOTAL
+        if before.update_count != 1
+            || before.total_val != V2_SELF_MERGE_PRE_OVERFLOW_TOTAL
             || before.sum_val.to_bits() != V2_SELF_MERGE_PRE_OVERFLOW_SUM_F64.to_bits()
             || before.sum_bits != V2_SELF_MERGE_PRE_OVERFLOW_SUM_BITS_HEX
             || before.cached_compute
@@ -1939,6 +2043,7 @@ fn verify_v2_checked_accumulation(root: &Value) -> Result<(), String> {
             || before.sum_bits != V2_OVERFLOW_F64_PRIOR_SUM_BITS_HEX
             || before.total_val != V2_OVERFLOW_F64_PRIOR_TOTAL
             || before.update_count != V2_OVERFLOW_F64_PRIOR_UPDATE_COUNT
+            || before.cached_compute != ComputeObs::Absent
         {
             return Err(format!("{ctx}.before: unexpected prior state ({before:?})"));
         }
@@ -1963,7 +2068,9 @@ fn verify_v2_checked_accumulation(root: &Value) -> Result<(), String> {
         let sub = field(acc, "inconsistent_positive_sum_zero_total", "checked_accumulation")?;
         let before_val = field(sub, "before", ctx)?;
         let before = check_full_state_snapshot(before_val, &format!("{ctx}.before"))?;
-        if before.sum_val != 0.0 || before.total_val != 0 || before.update_count != 0 {
+        if before.sum_val.to_bits() != 0 || before.total_val != 0 || before.update_count != 0
+            || before.cached_compute != ComputeObs::Absent
+        {
             return Err(format!("{ctx}.before: expected clean empty state (0.0, 0)"));
         }
         let empty_compute = check_compute_obs(
@@ -2192,10 +2299,31 @@ fn verify_v2_metric_collection_grouping(root: &Value) -> Result<(), String> {
             "{ctx}.collection.stereo_rms disagrees with standalone stereo_rms reference"
         ));
     }
-    if col_stereo_total == col_mono_total || col_stereo_bits == col_mono_bits {
-        return Err(format!(
-            "{ctx}.collection: stereo_rms was cross-contaminated by mono"
-        ));
+    // The same mono inputs make the states indistinguishable to TorchMetrics.
+    // With grouping enabled its first member then owns the stereo update too.
+    let grouped = field(root, "grouped_collection", "observation")?;
+    let ctx = "grouped_collection";
+    if !req_bool(grouped, "compute_groups", ctx)?
+        || req_i64(grouped, "compute_group_count", ctx)? != 1
+    {
+        return Err(format!("{ctx}: expected one shared compute group"));
+    }
+    for key in ["mono_batch_shape", "stereo_batch_shape", "standalone"] {
+        if field(grouped, key, ctx)? != field(col, key, "metric_collection_grouping")? {
+            return Err(format!(
+                "{ctx}.{key}: grouping control changed its inputs or reference"
+            ));
+        }
+    }
+    let members = field(grouped, "collection", ctx)?;
+    for name in ["mono", "stereo_rms"] {
+        let member = field(members, name, ctx)?;
+        check_collection_member_state(member, expected_mono_total, &format!("{ctx}.{name}"))?;
+        if member != field(standalone, "mono", "standalone")? {
+            return Err(format!(
+                "{ctx}.{name}: expected grouped result to match standalone mono"
+            ));
+        }
     }
     Ok(())
 }
@@ -2424,6 +2552,11 @@ fn synthetic_valid_contract_v2_observation() -> Value {
                 "operation": rejected("OverflowError", "Accumulated 'total' overflows int64 during update"),
                 "after": int64_prior
             },
+            "int64_max_forward_overflow": {
+                "before": int64_prior.clone(),
+                "operation": rejected("OverflowError", "total overflows int64 during forward"),
+                "after": int64_prior
+            },
             "self_merge_63x_doubling_overflow": {
                 "successful_doublings": V2_SELF_MERGE_EXPECTED_DOUBLINGS,
                 "before_63rd": doubling_prior.clone(),
@@ -2457,6 +2590,14 @@ fn synthetic_valid_contract_v2_observation() -> Value {
                 "load": rejected("RuntimeError", "Error(s) in loading state_dict for Zimtohrli: Missing key(s) in state_dict: \"total\"."),
                 "after": strict_prior
             }
+        },
+        "grouped_collection": {
+            "compute_groups": true,
+            "compute_group_count": 1,
+            "mono_batch_shape": [2, 1, 96],
+            "stereo_batch_shape": [2, 2, 96],
+            "standalone": {"mono": mono_member.clone(), "stereo_rms": stereo_member.clone()},
+            "collection": {"mono": mono_member.clone(), "stereo_rms": mono_member.clone()}
         },
         "metric_collection_grouping": {
             "compute_groups": false,
@@ -2586,7 +2727,7 @@ mod tests {
     fn metric_state_controls_pass_cleanly() {
         let (pos, neg) = run_controls().expect("metric-state controls must pass");
         assert_eq!(pos, 6);
-        assert_eq!(neg, 34);
+        assert_eq!(neg, 47);
     }
 
     #[test]
@@ -2620,7 +2761,9 @@ mod tests {
             json!(false)
         );
         let digest = canonical_contract_v2_recipe_sha256();
-        assert!(is_lower_hex_64(&digest));
-        assert_eq!(digest, canonical_contract_v2_recipe_sha256());
+        assert_eq!(
+            digest,
+            "fcefc575c05e2f461f40832e6e866985346a8f2866adbffae0b0423bf7ec6f9b"
+        );
     }
 }
