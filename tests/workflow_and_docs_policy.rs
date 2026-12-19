@@ -56,6 +56,8 @@ fn verify_odaq_public_docs(
     odaq_md: &str,
     reference_bugs_md: &str,
     scientific_findings_md: &str,
+    report_md: &str,
+    report_html: &str,
 ) -> Result<(), String> {
     if !odaq_md.contains("exclude the recordings, ratings and individual observations") {
         return Err("docs/odaq.md missing aggregate-only disclosure policy".into());
@@ -63,6 +65,8 @@ fn verify_odaq_public_docs(
     for (name, doc) in [
         ("docs/reference-bugs.md", reference_bugs_md),
         ("docs/scientific-findings.md", scientific_findings_md),
+        ("docs/report/report.md", report_md),
+        ("docs/report/index.html", report_html),
     ] {
         for forbidden in FORBIDDEN_ODAQ_DISCLOSURES {
             if doc.contains(forbidden) {
@@ -175,8 +179,17 @@ fn public_docs_enforce_odaq_aggregate_disclosure_with_negative_controls() {
     let odaq_md = include_str!("../docs/odaq.md");
     let reference_bugs_md = include_str!("../docs/reference-bugs.md");
     let scientific_findings_md = include_str!("../docs/scientific-findings.md");
+    let report_md = include_str!("../docs/report/report.md");
+    let report_html = include_str!("../docs/report/index.html");
 
-    verify_odaq_public_docs(odaq_md, reference_bugs_md, scientific_findings_md).unwrap();
+    verify_odaq_public_docs(
+        odaq_md,
+        reference_bugs_md,
+        scientific_findings_md,
+        report_md,
+        report_html,
+    )
+    .unwrap();
 
     // Planted-mistake negative controls: exposing an individual ODAQ trial identifier must fail.
     for leaked in [
@@ -186,9 +199,25 @@ fn public_docs_enforce_odaq_aggregate_disclosure_with_negative_controls() {
         "pair_idx=110",
     ] {
         let bad_bugs = format!("{reference_bugs_md}\n{leaked}\n");
-        assert!(verify_odaq_public_docs(odaq_md, &bad_bugs, scientific_findings_md).is_err());
+        assert!(
+            verify_odaq_public_docs(odaq_md, &bad_bugs, scientific_findings_md, report_md, report_html)
+                .is_err()
+        );
         let bad_findings = format!("{scientific_findings_md}\n{leaked}\n");
-        assert!(verify_odaq_public_docs(odaq_md, reference_bugs_md, &bad_findings).is_err());
+        assert!(
+            verify_odaq_public_docs(odaq_md, reference_bugs_md, &bad_findings, report_md, report_html)
+                .is_err()
+        );
+        let bad_report_md = format!("{report_md}\n{leaked}\n");
+        assert!(
+            verify_odaq_public_docs(odaq_md, reference_bugs_md, scientific_findings_md, &bad_report_md, report_html)
+                .is_err()
+        );
+        let bad_report_html = format!("{report_html}\n{leaked}\n");
+        assert!(
+            verify_odaq_public_docs(odaq_md, reference_bugs_md, scientific_findings_md, report_md, &bad_report_html)
+                .is_err()
+        );
     }
 }
 

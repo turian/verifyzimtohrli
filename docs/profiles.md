@@ -2,9 +2,11 @@
 
 We propose the pinned Google Python **raw distance** as the development
 target. We keep the challenge wheel as a separate comparison. The [profile ledger](https://github.com/turian/verifyzimtohrli/issues/15)
-records our frozen source predictions alongside the native observations we have
-since collected. The two builds can differ before alignment, even on a 48 kHz
-pair with exactly the same duration.
+remains open while we record our frozen source predictions alongside the
+operational native observations collected so far (and track the remaining
+unmeasured provenance, journal MathML and unseen-source items below). The two
+builds can differ before alignment, even on a 48 kHz pair with exactly the same
+duration.
 
 We checked the [frozen clauses](publication/specification.md) and
 [predictions](publication/predictions.md) against [their hashes](publication/SHA256SUMS)
