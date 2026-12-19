@@ -697,6 +697,7 @@ fn run_rust_tests(scratch: &Path) -> Result<(), StepFailure> {
             .env("CARGO_NET_OFFLINE", "true")
             .args(["test", "--workspace", "--locked", "--offline"]),
     )?;
+    run_status(Command::new("target/debug/wav-guard").arg("--controls"))?;
     let fixtures = scratch.join("fixtures");
     run_status(
         Command::new("cargo")

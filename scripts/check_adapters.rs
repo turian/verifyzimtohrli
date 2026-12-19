@@ -2,6 +2,9 @@
 #[path = "../adapters/odaq/crosscheck.rs"]
 mod crosscheck;
 mod odaq_calls;
+#[allow(dead_code)]
+#[path = "../verification/wav.rs"]
+mod wav;
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -134,6 +137,8 @@ fn inputs(root: &Path, pin: &str) -> Result<String> {
                 if format!("{:x}", Sha256::digest(&pcm)) != *hash {
                     return Err("wrong ODAQ PCM digest".into());
                 }
+                wav::validate_f32le_pcm_bytes(&pcm, 2, pair.samples_per_channel)
+                    .map_err(|_| "invalid ODAQ PCM payload")?;
                 private(&dir.join(name))?.write_all(&pcm)?;
             }
         }
@@ -611,6 +616,67 @@ mod tests {
                 silent(Command::new("sh").args(["-c", script]), &dir.0).is_ok(),
                 ok
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn inputs_rejects_non_finite_out_of_range_and_truncated_f32le() -> Result {
+        let cases: [Vec<u8>; 6] = [
+            [0.0_f32, f32::NAN]
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect(),
+            [0.0_f32, f32::INFINITY]
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect(),
+            [0.0_f32, f32::NEG_INFINITY]
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect(),
+            [0.0_f32, 1.0001_f32]
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect(),
+            [0.0_f32, -1.0001_f32]
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect(),
+            vec![0_u8; 4],
+        ];
+        for bad_pcm in cases {
+            let dir = support::Scratch::new();
+            let root = &dir.0;
+            let stage = root.join("odaq");
+            fs::create_dir(&stage)?;
+            let hash = format!("{:x}", Sha256::digest(&bad_pcm));
+            fs::write(stage.join(format!("{hash}.f32le")), &bad_pcm)?;
+            let pairs: Vec<_> = (0..210)
+                .map(|i| {
+                    json!({
+                        "id": format!("private{}/file{i}.wav", i % 30),
+                        "reference_sha256": hash,
+                        "estimate_sha256": hash,
+                        "channels": 2,
+                        "samples_per_channel": 1,
+                        "mos": 50.0,
+                        "ratings": 42
+                    })
+                })
+                .collect();
+            let manifest = stage.join("manifest.json");
+            fs::write(
+                &manifest,
+                serde_json::to_vec(&json!({
+                    "version": "odaq-v1-bsu",
+                    "sample_rate": 48000,
+                    "pairs": pairs
+                }))?,
+            )?;
+            let pin = digest(&manifest)?;
+            let err = inputs(root, &pin).unwrap_err();
+            assert_eq!(err.to_string(), "invalid ODAQ PCM payload");
         }
         Ok(())
     }

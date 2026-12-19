@@ -40,7 +40,11 @@ fn main() {
             return;
         }
         "ffmpeg" => {
-            assert_eq!(args[4], "-y");
+            assert!(args.iter().any(|a| a == "-xerror"));
+            assert!(args.windows(2).any(|w| {
+                w[0] == "-err_detect" && w[1] == "+crccheck+bitstream+buffer+explode"
+            }));
+            assert!(args.iter().any(|a| a == "-y"));
             assert!(args.last().unwrap().ends_with("/audio.flac"));
         }
         "python3" => assert!(args.iter().any(|arg| arg == "--odaq")),

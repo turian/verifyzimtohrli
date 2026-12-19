@@ -147,7 +147,9 @@ jobs:
       - name: Check the Hub stage against both frozen pins
         if: *hub
         working-directory: ${{ runner.temp }}
-        run: python3 -I "$GITHUB_WORKSPACE/adapters/odaq/stage.py" --verify-receipt odaq --decoder-sha256 "$(cat decoder.sha256)" --manifest-sha256 "$(cat manifest.sha256)" 2>>stage.stderr
+        run: |
+          python3 -I "$GITHUB_WORKSPACE/adapters/odaq/stage.py" --verify-receipt odaq --decoder-sha256 "$(cat decoder.sha256)" --manifest-sha256 "$(cat manifest.sha256)" 2>>stage.stderr
+          "$GITHUB_WORKSPACE/target/debug/check_stage" odaq >>stage.stdout 2>>stage.stderr
       - name: Stage both original archives on this worker only (explicit opt-in fallback)
         if: (inputs.full_odaq || inputs.google_variation) && inputs.odaq_source == 'zenodo'
         run: |
@@ -161,6 +163,7 @@ jobs:
           python3 -I "$importer" --decoder-pin > decoder.sha256
           python3 -I "$importer" ODAQ.zip BSU.zip odaq --decoder-sha256 "$(cat decoder.sha256)" > manifest.sha256
           python3 -I "$importer" --verify-receipt odaq --decoder-sha256 "$(cat decoder.sha256)" --manifest-sha256 "$(cat manifest.sha256)"
+          "$GITHUB_WORKSPACE/target/debug/check_stage" odaq
       - name: Validate and bind the full Google study before preparing the candidate
         id: native_study
         if: inputs.full_odaq || inputs.google_variation
