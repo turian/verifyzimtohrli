@@ -5,6 +5,9 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use verifyzimtohrli::{alignment::valid_path, gradient::conditioning};
 
+#[path = "frontend_operands.rs"]
+mod frontend_operands;
+
 const RECEIPT: &[u8] = include_bytes!("waveform-boundaries.json");
 const SAMPLES: &[u8] = include_bytes!("../fixtures/filter/waveform-boundaries.f32le");
 const FIR_CASES: [(&str, usize); 5] = [
@@ -162,6 +165,12 @@ fn sign_reversal_closes_the_downmix_but_preserves_both_channel_scores() {
     let neg: Vec<_> = s.iter().map(|x| -x).collect();
     let quiet: Vec<_> = neg.iter().map(|x| x / 2.0).collect();
     let silence: Vec<_> = s.iter().map(|x| 0.0 * x).collect();
+    let downmix: Vec<_> = s.iter().zip(&neg).map(|(x, y)| (x + y) * 0.5).collect();
+    assert_eq!(silence, downmix);
+    let negative_zeros = |x: &[f32]| x.iter().filter(|v| v.to_bits() == 0x8000_0000).count();
+    let signs = [negative_zeros(&silence), negative_zeros(&downmix)];
+    assert_eq!(signs, [565, 0]);
+    assert_eq!(frontend_operands::receipt().stereo, [signs; 2]);
     assert!(cancels(&s, &neg));
     assert!(!cancels(&s, &quiet));
     for (index, [score, downmix_peak, mono_score]) in record.stereo.into_iter().enumerate() {
@@ -226,6 +235,7 @@ fn perturbations_outside_the_baseline_walk_separate_scale_from_route() {
     aligned[first_unread..].copy_from_slice(end);
     let [base, scale, zero, control, before, after, ..] = &record.pairs;
     check_pair(base, "base", noise, lead);
+    frontend_operands::check_last_read(base, noise, lead, first_unread);
     check_pair(scale, "scale", noise, &loud);
     check_pair(zero, "zero", noise, &silent);
     check_pair(control, "read", noise, &read);

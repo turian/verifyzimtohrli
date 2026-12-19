@@ -182,6 +182,14 @@ fn conditioning_and_bounded_descent_have_separate_controls() {
     let mut update = descent(&X, &G, analytic).unwrap();
     assert!(update.decreased());
     assert_eq!(update.peak_step, 1.0 / 512.0);
+    // A blind binary32 maximum would hide the middle entry.
+    let bad = [0.0, f32::NAN, 1.0];
+    assert_eq!(bad.into_iter().fold(0.0, f32::max), 1.0);
+    assert_eq!(descent(&bad, &G, analytic).unwrap_err(), Error::InvalidInput(1));
+    assert_eq!(descent(&X, &bad, analytic).unwrap_err(), Error::NonfiniteGradient(1));
+    let mut corrupted = descent(&X, &G, analytic).unwrap();
+    corrupted.estimate[1] = f32::NAN;
+    assert!(!corrupted.decreased());
     let a = (&update.original, G.as_slice());
     let delta = residual(a, (&update.updated, &[1.0, 1.0, 1.0]))
         .unwrap()

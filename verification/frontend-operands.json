@@ -1,0 +1,214 @@
+{
+  "torch": "2.16.0+cu132",
+  "wheel": "0.9.3",
+  "numpy": "2.5.5",
+  "cuda": "13.2",
+  "arch": [
+    8,
+    9
+  ],
+  "device": "NVIDIA L4",
+  "source": {
+    "torchzimtohrli._api": "7eca098723a7c0f5687b07e438ec309412c17787690b111f860cde00afee8741",
+    "torchzimtohrli._cuda_fused": "54e332d90bd560826152e94671f0f8a413cf774a755fc7f40ab20bfbe79ee6f2",
+    "torchzimtohrli._filterbank": "5341a6d08be9041dfbaac3195238746e00b4a471429b2e9d97ebc59641fc4a92",
+    "torchzimtohrli._resonator": "ad56c3718e2bf56516301e00a86ca4ab6869cca9794442234a2651fcbe4153d4"
+  },
+  "google": "bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94",
+  "highway": "7fff3c667fb62475cdfb2b6c441452c8223c1a67",
+  "instrumented": "cff00db58fa8a1b345df22c07b08a2b7c330bbc8c374bd3431950d6eb408129d",
+  "apps": [
+    "ap-VotjpD7FEWJREFBRziiU4G",
+    "ap-UcC0zQZRDul0bGmp7ZVWpG",
+    "ap-LBX9UdCbEqhqHwZmyebzKu"
+  ],
+  "cases": [
+    {
+      "name": "t2_L25",
+      "input": "115031d82ba29412d0c4ecf21ee64dabf06abecc702cb0f21ff17aa6db995544",
+      "direct": [
+        "cfc62c624cbf1a4fc2676aabb5ae4907d9b41803071115ddc2c204e3839e63b5",
+        "89533ae927b8d8155c106e83a93164a7a69b1541d0cb0b8f873c927f1636664f",
+        "89533ae927b8d8155c106e83a93164a7a69b1541d0cb0b8f873c927f1636664f",
+        "89533ae927b8d8155c106e83a93164a7a69b1541d0cb0b8f873c927f1636664f"
+      ],
+      "score": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "cpu": [
+        "175c235bef1dd33ffc85097fd0a563c03385833ce936a16dd42be8af683d9b72",
+        "82c593b03b3f5d626df82ee7ba9ae3e2704e4117a00e35c7ca4df6c2a37acb78",
+        "aa2b31be5166cee5c690b70c0a89b10984465d01336065070e7dab972150e5b6",
+        "aa2b31be5166cee5c690b70c0a89b10984465d01336065070e7dab972150e5b6",
+        "46c18040b3ffc5589ef023a0fcadba9f936f9944caea19a93348a403d238be21"
+      ],
+      "cuda": [
+        "175c235bef1dd33ffc85097fd0a563c03385833ce936a16dd42be8af683d9b72",
+        "82c593b03b3f5d626df82ee7ba9ae3e2704e4117a00e35c7ca4df6c2a37acb78",
+        "aa2b31be5166cee5c690b70c0a89b10984465d01336065070e7dab972150e5b6",
+        "aa2b31be5166cee5c690b70c0a89b10984465d01336065070e7dab972150e5b6",
+        "46c18040b3ffc5589ef023a0fcadba9f936f9944caea19a93348a403d238be21"
+      ]
+    },
+    {
+      "name": "coord_fused_N1128",
+      "input": "edac0a4ec68a9f4d995b4495002de8cc2ff91782b5bac993349c7b39b405d4c0",
+      "direct": [
+        "835f649600793fbf6958bbd7a32c56ac15314d0835843cdae8c3966f95dcb8ac",
+        "a82efb2d868851f86b875392ce410f7c740364808c6f6ff4c13d3bd7bc5cb18d",
+        "a82efb2d868851f86b875392ce410f7c740364808c6f6ff4c13d3bd7bc5cb18d",
+        "a82efb2d868851f86b875392ce410f7c740364808c6f6ff4c13d3bd7bc5cb18d"
+      ],
+      "score": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "cpu": [
+        "7dd31fea44d2a8c321da3106c816525abc145900006b411175d96b5eb381b384",
+        "87fbc0d4a6591c530b79113abdc86491288b7a0e305fad27270b2a82a3bd287e",
+        "38812efee6cead083012b22959b018f67665956802715bdd1498e185fdcf464c",
+        "38812efee6cead083012b22959b018f67665956802715bdd1498e185fdcf464c",
+        "ae3185206b501153c72581e8746f3a23775f6c8729bb23219ee82bf2b901ffd9"
+      ],
+      "cuda": [
+        "7dd31fea44d2a8c321da3106c816525abc145900006b411175d96b5eb381b384",
+        "87fbc0d4a6591c530b79113abdc86491288b7a0e305fad27270b2a82a3bd287e",
+        "38812efee6cead083012b22959b018f67665956802715bdd1498e185fdcf464c",
+        "38812efee6cead083012b22959b018f67665956802715bdd1498e185fdcf464c",
+        "ae3185206b501153c72581e8746f3a23775f6c8729bb23219ee82bf2b901ffd9"
+      ]
+    },
+    {
+      "name": "coord_torch_N1128",
+      "input": "89debbb1e3dd205d07cfb825db34dab240a4836bbba656d240880b339199aac1",
+      "direct": [
+        "835f649600793fbf6958bbd7a32c56ac15314d0835843cdae8c3966f95dcb8ac",
+        "a82efb2d868851f86b875392ce410f7c740364808c6f6ff4c13d3bd7bc5cb18d",
+        "a82efb2d868851f86b875392ce410f7c740364808c6f6ff4c13d3bd7bc5cb18d",
+        "a82efb2d868851f86b875392ce410f7c740364808c6f6ff4c13d3bd7bc5cb18d"
+      ],
+      "score": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "cpu": [
+        "7dd31fea44d2a8c321da3106c816525abc145900006b411175d96b5eb381b384",
+        "87fbc0d4a6591c530b79113abdc86491288b7a0e305fad27270b2a82a3bd287e",
+        "38812efee6cead083012b22959b018f67665956802715bdd1498e185fdcf464c",
+        "38812efee6cead083012b22959b018f67665956802715bdd1498e185fdcf464c",
+        "ae3185206b501153c72581e8746f3a23775f6c8729bb23219ee82bf2b901ffd9"
+      ],
+      "cuda": [
+        "7dd31fea44d2a8c321da3106c816525abc145900006b411175d96b5eb381b384",
+        "87fbc0d4a6591c530b79113abdc86491288b7a0e305fad27270b2a82a3bd287e",
+        "38812efee6cead083012b22959b018f67665956802715bdd1498e185fdcf464c",
+        "38812efee6cead083012b22959b018f67665956802715bdd1498e185fdcf464c",
+        "ae3185206b501153c72581e8746f3a23775f6c8729bb23219ee82bf2b901ffd9"
+      ]
+    }
+  ],
+  "fir": [
+    {
+      "name": "two_term_cross_group",
+      "lanes": [
+        "383a1e5f710bd6671f172787eba1a3d7830764f1011b72d7ac2bd64be655b0ff",
+        "b1e0f5b88b124707a07d5cc4c65502d5d5520b99e3027a91a9f1b5d691ea6b3f"
+      ]
+    },
+    {
+      "name": "dense_broadband",
+      "lanes": [
+        "61a7cfde5087063c77a27ac6ef8a97b8c0ebf93dd631687a26278aae0ee83175",
+        "4abcf78e5c0c8e07092b576a753419d6e99be05654394c15c55701e950bb1f2f"
+      ]
+    },
+    {
+      "name": "alternating_sign_cancelling",
+      "lanes": [
+        "36f8f372662dd0f77223c902d50560e6ebe7bea762c127e1a715f0a65f1dce00",
+        "1e404dc8a00d76bf9d2ee0ac051d766657f72e6de3896eb7a9529af7f9698912"
+      ]
+    },
+    {
+      "name": "near_cancelling_final_reduction",
+      "lanes": [
+        "609a5043ca97a45b7225573e087cf5a4f4b10891e12e51e8e0cf1a665a3fade6",
+        "bc58c7fd3fe15d6c7247608368df55fa27485b30e4c6286332c16c201ed89e9c"
+      ]
+    },
+    {
+      "name": "chunk_crossing",
+      "lanes": [
+        "99d562349209cf75cbdb36129a1b36aa4c6bbdbc5b9536a8d9dd6ad511472c6d",
+        "4d6617806ead2c8e099e9b7349ff1a400385d3338cc3154e6bf8a37a94ede9a2"
+      ]
+    }
+  ],
+  "stereo": [
+    [
+      565,
+      0
+    ],
+    [
+      565,
+      0
+    ]
+  ],
+  "tail": [
+    {
+      "index": 3413,
+      "input": "81d0735a7ffdb5b48ae3acf24732a9321da41e240845fe87400ef551157bd7ad",
+      "prefix6": [
+        "e85194d7a32320260e8721991d494fce67eee3acee52521b68a65c2567b0c320",
+        "66acd70226c9e4756f94882a54415329b9ace8b28c03af808fb13b23faf38186",
+        "66acd70226c9e4756f94882a54415329b9ace8b28c03af808fb13b23faf38186"
+      ],
+      "score": [
+        0.0013418197631835938,
+        0.0013418197631835938,
+        0.0013418197631835938
+      ],
+      "drive": [
+        [
+          1036278369,
+          3212412531
+        ],
+        [
+          1036278369,
+          3212412531
+        ]
+      ]
+    },
+    {
+      "index": 3414,
+      "input": "5a0b0225bc5090d0e3c48a42f624332579774b7095360f79becf923ad0fb64d2",
+      "prefix6": [
+        "e85194d7a32320260e8721991d494fce67eee3acee52521b68a65c2567b0c320",
+        "66acd70226c9e4756f94882a54415329b9ace8b28c03af808fb13b23faf38186",
+        "66acd70226c9e4756f94882a54415329b9ace8b28c03af808fb13b23faf38186"
+      ],
+      "score": [
+        0.0013418197631835938,
+        0.0013418197631835938,
+        0.0013418197631835938
+      ],
+      "drive": [
+        [
+          3178249190,
+          3214460154
+        ],
+        [
+          3178249190,
+          3214460154
+        ]
+      ]
+    }
+  ]
+}
