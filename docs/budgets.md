@@ -224,3 +224,93 @@ Because eliminating these frontend differences would either abandon AVX/CUDA
 hardcode glibc 2.36 `1 ULP` trig errors, we keep `torchzimtohrli`'s frontend
 unchanged and record this `1` to `4` ULP (`5.96e-8` to `2.38e-7`)
 `cpu/torch` and `cuda/torch` floor here.
+
+### First differing operands on three self-comparisons
+
+We [replayed the exact 48 kHz mono inputs](https://github.com/turian/verifyzimtohrli/issues/430)
+on pinned Google SSE2 and torchzimtohrli 0.9.3 with CPU `torch`, CUDA `torch`
+and CUDA `cuda_fused`. **MEASURED** on 1,128 samples, two frames and 128
+bands, all twelve self-distances were positive zero on the diagonal path.
+The three Torch runs agreed bit for bit on every stage below, including
+the fused FIR. The first disagreement with SSE2 was the **linear FIR at
+sample zero**. The resonator FIR first differed at sample 2 for `t2_L25`
+and sample 1 for both coordinate searches.
+
+| Witness | Linear FIR, SSE2 / Torch | Drive, SSE2 / Torch | Structure below one, SSE2 / CPU / CUDA / fused |
+| --- | --- | --- | --- |
+| `t2_L25` | `becabe18` / `becabe14` | `bec68b7f` / `bec68b7b` | 47 / 55 / 55 / 55 |
+| `coord_fused_N1128` | `be4b0a8a` / `be4b0a8c` | `be465057` / `be465059` | 33 / 47 / 47 / 47 |
+| `coord_torch_N1128` | `be4b0a8a` / `be4b0a8c` | `be465057` / `be465059` | 33 / 47 / 47 / 47 |
+
+We counted differing binary32 words, using zero-based frame-major indices.
+Each entry gives the count and the first index in parentheses. The two
+coordinate searches have different input hashes and the same statistics.
+
+| Stage | `t2_L25` | Each coordinate search |
+| --- | ---: | ---: |
+| Drive | 882 (0) | 942 (0) |
+| Frame energy | 232 (0) | 237 (0) |
+| `LoudnessDb` | 80 (0) | 75 (5) |
+| `WindowMean` | 41 (0) | 33 (8) |
+| Structure | 18 (0) | 16 (20) |
+
+**All cell differences disappear when we match the three choices above.**
+We made cumulative changes in the eager filterbank on CPU and CUDA,
+starting with the observed SSE2 drive. The columns count cells below one
+out of 256. The only observed structure words were `3f7fffff` and `3f800000`.
+
+| Input | SSE2 drive | Also separate multiply and add | Also match all three trig entries |
+| --- | ---: | ---: | ---: |
+| `t2_L25` | 44 | 47 | 47 |
+| Each coordinate search | 41 | 35 | 33 |
+
+The middle column still has **two** misplaced cells in every case, even
+when the count is already 47. The last column matches every SSE2 energy,
+window mean, variance, structure base and structure word. Feeding SSE2
+energy or its spectrogram directly gave the same cell results. We changed
+only the eager bank for these interventions. The direct fused runs matched
+the eager runs at every recorded stage on these inputs. Attribution for the
+larger discovery sweep remains unmeasured on the fused backend.
+
+#### A loudness difference that survives matching the energy
+
+On `t2_L25` we found one remaining difference, at frame 1, band 108.
+In [the pinned caller](https://modal.com/apps/turian/main/ap-LBX9UdCbEqhqHwZmyebzKu)
+energy `4c01b606` plus noise `493659dd` gave power `4c048f6d`.
+The binary32 log gave `418ae8d4`. A binary64 log narrowed to binary32 gave
+`418ae8d5`. Multiplication by gain `3fad042e` gave `41bbc338` on SSE2 versus
+`41bbc339` on Torch CPU and CUDA given that same energy. This fourth
+rounding difference did not change a window mean or a structure cell.
+We retain the measured native log word only at this power. The
+[Rust check](../verification/frontend_operands.rs) rejects substituting the
+rounded binary64 result in the native observation. We draw no general
+bound on log accuracy or listening scores from this sample.
+
+#### How we replay the operands
+
+We instrumented [Google](https://modal.com/apps/turian/main/ap-VotjpD7FEWJREFBRziiU4G)
+at `Analyze`, `LoudnessDb` entry and the vector NSIM loop. We used the
+[pinned source and Highway](reference-bugs.md#pinned-reference-identity)
+with GCC 14.2.0, `-O3 -march=x86-64 -ffp-contract=off -DHWY_COMPILE_ONLY_STATIC`.
+We checked the spectrogram, route and score against an uninstrumented build.
+In the [Torch run](https://modal.com/apps/turian/main/ap-UcC0zQZRDul0bGmp7ZVWpG)
+we used PyTorch 2.16.0+cu132, one CPU thread and an NVIDIA L4. We captured
+drive, energy and spectrogram from `_score` diagnostics, copied the fused
+FIR buffer after launch, and replayed the eager FIR with `trace_drive`.
+We replayed `_nsim.nsim` with tracing on the observed diagonal and checked
+its returned score against the caller. These are finite observations.
+We rely on the capture and on the measured filterbank energies.
+
+The [binary32 file](../fixtures/filter/frontend-operands.f32le) stores three
+records in table order, each with 1,128 waveform samples and four 256-word
+energy matrices (SSE2, Torch, SSE2 drive, then separate multiply and add).
+The [receipt](../verification/frontend-operands.json) binds each run via
+SHA-256 over little-endian words in stage order. `direct` follows SSE2,
+CPU, CUDA, fused. We concatenate the resonator FIR, linear FIR, drive,
+energy, loudness, mean, variance, structure base and structure. Both
+`cpu` and `cuda` list the three cumulative interventions followed by
+injected native energy and injected native spectrogram. Their digests
+start at energy, or at loudness for the final injection. We reconstruct
+all cells from the stored inputs and compare each full stream with its
+digest. We check the [dense FIR and read controls](scientific-findings.md#8-waveform-boundaries-and-fir-reduction)
+against their own independent observations in the same receipt.

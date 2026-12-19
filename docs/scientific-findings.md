@@ -477,9 +477,15 @@ frame counts and routes for each length.
 
 We used the [two shifted fixtures](https://github.com/turian/torchzimtohrli/blob/48a4e14c4a4e316028f788af061aa69871c6b938/tests/test_gradient_direction.py)
 of length 4,096. The baseline paths ended at frame pair `(7,5)`. Estimate
-frame 5 ends at step 3,383. Its last contributing drive sample is 3,382,
-so the 32-tap FIR reads through 3,413. Subsequent samples can still affect
-global scaling and route selection. All three implementations gave these results.
+frame 5 ends at step 3,383. From the source we derive its last contributing
+drive index as 3,382 and the final FIR input index as 3,413. In a
+[single-sample control](../verification/frontend-operands.json), zeroing
+3,413 first changed the eager CPU and CUDA drive at 3,382. Zeroing 3,414
+first changed it at 3,383. Both changes preserved the first six unscaled
+frames and distance on SSE2 and both Torch runs. Thus the individual read
+is visible in the drive even though we see no score change. Subsequent
+samples can still affect global scaling and route selection. All three
+implementations gave these results.
 
 * For shifted noise, replacing samples from 3,414 onward with zeros preserved
   the route and distance (0.00134182). Zeroing the preceding 564 samples
@@ -542,14 +548,27 @@ We [replayed the exact inputs on Google](https://modal.com/apps/turian/main/ap-o
 recording FIR operands, pending overlap before the swap and the walk inside
 `Distance`. We checked the reported path against a fresh DTW call on the
 rescaled features, and compared the scores, routes and unscaled estimate
-frames with an uninstrumented build. Fused CUDA FIR operands remain `UNMEASURED`.
+frames with an uninstrumented build.
+
+In the [fused CUDA run](https://modal.com/apps/turian/main/ap-UcC0zQZRDul0bGmp7ZVWpG)
+we paired each signal with its reversal. We copied the output buffer of
+the actual FIR launch in `_cuda_fused.frontend` before the next kernel,
+then collected its returned drive. Both lanes matched the eight-lane
+model at **0 ULP** on every sample. The four-lane model failed on all ten
+lanes. Each [fused digest](../verification/frontend-operands.json) covers
+interleaved resonator FIR, linear FIR and drive words, with separate digests
+for the forward and reversed inputs. We did not observe fused feedback
+states or test streaming schedules on the fused frontend. We also
+[compared three self-comparisons through NSIM](budgets.md#first-differing-operands-on-three-self-comparisons).
 
 The [input file](../fixtures/filter/waveform-boundaries.f32le) concatenates
 the five FIR inputs in table order, followed by the shifted-noise reference
 and estimate (4,096 each), burst replacement (118), shifted-tone reference
 and estimate (4,096 each), and aligned replacement (682). Each sample is
 little-endian binary32. We regenerate the polarity and padding inputs in Rust.
-The mono silence control uses $0 \times x_i$ including signed zeros. Pair digests
+The mono silence control uses $0 \times x_i$. We observed 565 negative zeros
+in that product and none in the actual stereo mean on both CPU and CUDA.
+The two vectors agree numerically but differ in their bytes. Pair digests
 hash the reference then the estimate. Scores, overlap, fixed-route scores,
 peak indices and values, and unscaled prefix digests follow the order
 native, CPU, CUDA. We store one common path after comparing all three.

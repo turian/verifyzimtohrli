@@ -141,6 +141,15 @@ peak step, all three scores and fingerprints. We require a bit-identical
 no-update score, unchanged branches, a nonzero step and a decrease greater
 than 8ε. We must verify this floor exceeds observed noise before release.
 
+We check finiteness **before** both binary32 maximum reductions in
+[`descent`](../src/gradient.rs). `valid_input` requires every sample in
+[−1, 1], and `owned_vjp` rejects any nonfinite gradient. A nonzero gradient
+peak then bounds every normalized entry in [−1, 1]. The projected estimate
+is finite and bounded, so each absolute step is at most two and finite.
+`Update::decreased` checks the recorded estimate before recomputing its peak.
+Our [negative control](../tests/gradient.rs) shows that a bare maximum
+returns one for `[0, NaN, 1]` while both input guards reject it.
+
 For offline replay we pass the protocol identifier, the original estimate,
 its gradient and three `RecordedScore` rows to `replay_descent`. We require
 `Original`, `NoUpdate` and `Updated` in that order. We hash each mono
