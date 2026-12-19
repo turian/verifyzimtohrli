@@ -88,7 +88,8 @@ omit arbitrary environment strings from the public report.
 
 ## Did the batched scorer use the intended order?
 
-A scalar replay could return the same ordered scores. We run
+Scores alone cannot answer this, because a scalar replay could return the same
+ordered scores. We run
 `target/debug/run_controls batch-order` and require a separate `torch-cpu-batch-order-v1` receipt
 from the third Torch container. The host decodes the two JSON files from
 consecutive 8-byte little-endian length-prefixed frames (`encode_frame` and

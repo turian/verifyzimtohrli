@@ -109,37 +109,52 @@ In the Rust archive reader we check the distribution name and both pins before r
 members. We reject duplicate or unsafe paths, links and unlisted files.
 We accept empty directory entries only for parents of reviewed files.
 For a wheel we enable `zip` 9.9.0 duplicate-name detection (`has_duplicate_names()`)
-and local-to-central header validation (`validate_header_consistency()`), and we
-also read the stored central and local ZIP headers directly from the archive bytes
-as defense in depth before staging any member. We reject non-UTF-8 raw names, non-ASCII names without the UTF-8 flag (`0x0800`),
-raw-versus-decoded name mismatches, NUL bytes, nonzero per-entry comments,
-nonzero disk numbers, extra fields outside the allowlist (`0x0001`, `0x5455`,
-`0x7875`, rejecting `0x7075`, `0x6375` and unknown IDs), duplicate extra fields
-per header, `0x5455` (Extended Timestamp) or `0x7875` (Info-ZIP New Unix) extra
-fields outside their defined formats, non-spec ZIP64 (`0x0001`) extra fields
-(rejected whenever no 32-bit or 16-bit sentinel requires them, or when their
-length does not match the sentinel fields), asymmetric local-versus-central ZIP64
-sentinel sizes, mismatches between the stored central relative offset and the
-reader's local header offset, local-to-central mismatches in name, flags,
-compression method (allowing only Stored and Deflated), CRC-32, compressed size
-or uncompressed size, and non-directory entries carrying the DOS directory
-attribute (`0x10`) (`BLOCKED invalid ZIP member`, or `BLOCKED invalid ZIP
-directory` for a directory name mismatch). We also require zero archive offset,
-an empty archive comment, no encryption or data-descriptor flags (`0x0001`,
-`0x0008`, `0x0040`, `0x2000`), contiguous local entry spans covering
-`[0, central_directory_start)` without gaps or prefix bytes, and central
-directory headers terminating directly at the end-of-central-directory record
-(with exact disk numbers, entry counts, central-directory size and offset, and no
-`0xFFFF`/`0xFFFFFFFF` sentinels without ZIP64) or at a standard 44-byte ZIP64 end
-record, 20-byte locator (matching the ZIP64 end-record offset and single-disk
-counts) and 22-byte EOCD32 (with exact or sentinel fields) with no trailing bytes
-(`BLOCKED invalid ZIP archive`).
-For an sdist we require a single gzip member with zero header flags (rejecting
-`FTEXT`, `FHCRC`, `FEXTRA`, `FNAME`, `FCOMMENT` and reserved flag bits with
-`BLOCKED invalid gzip header`), zero unused tar header regions (`157..257` and
-`500..512`, `BLOCKED invalid tar member`), zero 512-byte entry padding bytes,
-zero trailing tar bytes after the last parsed entry and no trailing bytes or
-concatenated gzip members after the gzip stream (`BLOCKED trailing tar data`).
+and local-to-central header validation (`validate_header_consistency()`). As
+defense in depth we also read the stored central and local ZIP headers directly
+from the archive bytes before staging any member. We reject the following member
+defects with `BLOCKED invalid ZIP member`, or `BLOCKED invalid ZIP directory`
+for a directory name mismatch.
+
+- Non-UTF-8 raw names, non-ASCII names without the UTF-8 flag (`0x0800`),
+  raw-versus-decoded name mismatches and NUL bytes.
+- Nonzero per-entry comments and nonzero disk numbers.
+- Extra fields outside the allowlist (`0x0001`, `0x5455`, `0x7875`, rejecting
+  `0x7075`, `0x6375` and unknown IDs), and duplicate extra fields per header.
+- `0x5455` (Extended Timestamp) or `0x7875` (Info-ZIP New Unix) extra fields
+  outside their defined formats.
+- Non-spec ZIP64 (`0x0001`) extra fields, rejected whenever no 32-bit or 16-bit
+  sentinel requires them, or when their length does not match the sentinel fields.
+- Asymmetric local-versus-central ZIP64 sentinel sizes.
+- Mismatches between the stored central relative offset and the reader's local
+  header offset.
+- Local-to-central mismatches in name, flags, compression method (allowing only
+  Stored and Deflated), CRC-32, compressed size or uncompressed size.
+- Non-directory entries carrying the DOS directory attribute (`0x10`).
+
+We also require the following of the whole archive and report a violation as
+`BLOCKED invalid ZIP archive`.
+
+- Zero archive offset and an empty archive comment.
+- No encryption or data-descriptor flags (`0x0001`, `0x0008`, `0x0040`, `0x2000`).
+- Contiguous local entry spans covering `[0, central_directory_start)` without
+  gaps or prefix bytes.
+- Central directory headers terminating directly at the end-of-central-directory
+  record (with exact disk numbers, entry counts, central-directory size and offset,
+  and no `0xFFFF`/`0xFFFFFFFF` sentinels without ZIP64) or at a standard 44-byte
+  ZIP64 end record, 20-byte locator (matching the ZIP64 end-record offset and
+  single-disk counts) and 22-byte EOCD32 (with exact or sentinel fields), with no
+  trailing bytes.
+
+For an sdist we require the following.
+
+- A single gzip member with zero header flags. We reject `FTEXT`, `FHCRC`,
+  `FEXTRA`, `FNAME`, `FCOMMENT` and reserved flag bits with
+  `BLOCKED invalid gzip header`.
+- Zero unused tar header regions (`157..257` and `500..512`,
+  `BLOCKED invalid tar member`) and zero 512-byte entry padding bytes.
+- Zero trailing tar bytes after the last parsed entry and no trailing bytes or
+  concatenated gzip members after the gzip stream (`BLOCKED trailing tar data`).
+
 We copy only listed regular files into a fresh private directory.
 
 The [Rust `bundle` check](../src/holdout.rs) then verifies the inventory

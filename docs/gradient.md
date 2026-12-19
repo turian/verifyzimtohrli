@@ -56,12 +56,12 @@ For *h* = 2⁻⁸, 2⁻⁹, 2⁻¹⁰ and 2⁻¹¹ in full-scale sample units, w
 the following scalars in binary64, using the actual rounded chord.
 
 - The centered slope is *s* = (D(*x+*) − D(*x−*)) / (2*h*).
-- The predicted slope is *p* = ∑ᵢ (*gᵢ* *x+ᵢ* − *gᵢ* *x−ᵢ*) / (2*h*),
-  accumulated in exact dyadic fixed-point arithmetic over the exact binary32
-  products so binary64 cancellation cannot hide a wrong gradient; we test
-  |*s* − *p*| ≤ *b* against the exact accumulator, round *p* once to
-  binary64 for reporting, and mark the sweep `Unresolved` if arithmetic
-  cannot be certified.
+- The predicted slope is *p* = ∑ᵢ (*gᵢ* *x+ᵢ* − *gᵢ* *x−ᵢ*) / (2*h*).
+  We accumulate it in exact dyadic fixed-point arithmetic over the exact binary32
+  products so binary64 cancellation cannot hide a wrong gradient. We test
+  |*s* − *p*| ≤ *b* against the exact accumulator and round *p* once to
+  binary64 for reporting. If we cannot certify the arithmetic, we mark the
+  sweep `Unresolved`.
 - We use *b* = 2ε / *h* + 0.005 |*s*|, with ε = 2⁻²³. The first term
   allows for rounding of bounded scores. It does not quantify internal
   accumulation error. The relative allowance is provisional.
@@ -236,6 +236,9 @@ cargo run --locked --offline --bin gradient -- \
   reference.f32le estimate.f32le direction.f32le gradient.f32le sweep.json
 ```
 
+Exit 0 means `AGREEMENT`, 1 means `MISMATCH`, and 2 means `BRANCH_UNSTABLE`,
+`UNRESOLVED` or `BLOCKED` for incomplete or invalid evidence.
+
 We encode [`RecordedSweep`](../src/gradient.rs) as a JSON object with
 `protocol`, `reference_sha256`, `direction_sha256`, `gradient_sha256` and
 `rows`. Each of the nine rows contains `offset_bits`, `estimate_sha256`
@@ -254,9 +257,7 @@ We report the input digests, the hash of the exact JSON bytes and the
 four recomputed comparisons. Each step lists whether the margins are
 positive and the branches match in minus, plus order. We assume a
 preselected, nonstationary direction. Hashes bind supplied bytes without
-verifying the execution identity. Exit 0 means `AGREEMENT`, 1 means
-`MISMATCH`, and 2 means `BRANCH_UNSTABLE`, `UNRESOLVED` or `BLOCKED`
-for incomplete or invalid evidence. The [command test](../tests/gradient.rs)
+verifying the execution identity. The [command test](../tests/gradient.rs)
 reverses the two observed scores at every step while retaining all input
 hashes. We expect the recomputed sign to disagree and the restored case
 to agree again. The Torch summary alone omits the samplewise gradient
@@ -324,11 +325,11 @@ pinned unpackaged observers from `torchzimtohrli`. The workflow verifies
 both claim binaries' planted negative controls, replays the
 [metric-state verifier](../verification/metric_state.rs) live through
 `tools/verification/verify_wheel.py` and `tools/observe_metric_state.py`,
-and proves that a tampered installation helper or mutated wheel digest is
+and checks that a tampered installation helper or mutated wheel digest is
 rejected. Live replay of `autograd-edges-claims` against an installed
-wheel uses the same `inputs | observer | check` contract once a
-companion unpackaged observer is added in `torchzimtohrli` (including
-`zimtohrli_to_mos` once released on PyPI).
+wheel waits for a companion unpackaged observer in `torchzimtohrli`.
+It will use the same `inputs | observer | check` contract and will cover
+`zimtohrli_to_mos` once that is released on PyPI.
 
 ### What changes on the metric-state candidate?
 

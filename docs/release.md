@@ -62,18 +62,20 @@ devbox run -provider hetzner -workload lean-release-verify -fresh -expect os=deb
 ```
 
 After the devbox run finishes, we obtain `$RECEIPT_SHA256` from the
-**independent published record** (the operator or judge's devbox run
-receipt/log or the GitHub issue comment that posted the result — never from the
-`release-verify.sha256` sidecar shipped next to `release-verify.json`, which
-only checks transfer integrity and would be circular). Authoritative
-verification requires `--devbox-receipt-sha256` (omitting it fails closed with
-exit `2`); whenever the receipt records an external (non-`box:`) run identity,
-authoritative verification also requires `--devbox-run-id` to match it. When
-installed `devbox` does not export `DEVBOX_RUN_ID` or `DEVBOX_TRACE_ID`,
-`make release-verify` derives `box:<hostname>:<started_utc>:<pid>` (which
+**independent published record**, such as the operator or judge's devbox run
+receipt or log, or the GitHub issue comment that posted the result. We never
+take it from the `release-verify.sha256` sidecar shipped next to
+`release-verify.json`. That sidecar only checks transfer integrity, so using it
+here would be circular.
+
+Authoritative verification requires `--devbox-receipt-sha256`, and omitting it
+fails closed with exit `2`. Whenever the receipt records an external (non-`box:`)
+run identity, authoritative verification also requires `--devbox-run-id` to match
+it. When installed `devbox` does not export `DEVBOX_RUN_ID` or `DEVBOX_TRACE_ID`,
+`make release-verify` derives `box:<hostname>:<started_utc>:<pid>`. That identity
 accepts `--devbox-receipt-sha256` alone until
 [verifyzimtohrli#298](https://github.com/turian/verifyzimtohrli/issues/298)
-binds the receipt to `devbox`'s own run receipt):
+binds the receipt to `devbox`'s own run receipt. We then verify the receipt.
 
 ```sh
 cargo run --locked --bin release -- \
@@ -85,9 +87,9 @@ cargo run --locked --bin release -- \
 ```
 
 To inspect receipt formatting, pins, step ordering and timing consistency
-without an independent execution digest (non-authoritative check only, which
-prints `receipt-structure STRUCTURE_ONLY` and never returns authoritative
-`PASS`), we use `--check-receipt-structure`:
+without an independent execution digest, we use `--check-receipt-structure`.
+This check is non-authoritative. It prints `receipt-structure STRUCTURE_ONLY`
+and never returns authoritative `PASS`.
 
 ```sh
 cargo run --locked --bin release -- \
@@ -98,25 +100,30 @@ cargo run --locked --bin release -- \
 
 `make release-verify` fails closed on macOS (`Darwin`, exit `2` `BLOCKED`) so
 heavy Rust, Lean, extraction and native builds never run on a laptop. On a
-Linux devbox or approved Linux worker, `make release-verify` requires a clean
-checkout, runs an explicit setup phase (verifying active `rustc`/`cargo`
-against `rust-toolchain.toml`, building binaries offline, probing Bubblewrap
-and hashing its binary before any Lean check, staging the pinned Lean/Lake
-toolchain, staging the pinned CFF 1.2.0 schema and `jsonschema-cli 0.61.2`, and
-staging the pinned Charon, Aeneas and Mathlib extraction backend while writing
-and checking `backend.sha256` for `lake-manifest.json`), runs five
-timed verification phases in exact order (`rust_tests`, `lean_build`,
-`lean_checks`, `extraction` and `native_smoke`), rechecks that `HEAD` and the
-working tree stayed clean, and writes canonical JSON `release-verify.json`
-(schema `devbox-release-verify-v1`) plus `release-verify.sha256` into `OUT_DIR`,
-`DEVBOX_OUT_DIR`, `DEVBOX_DATA_OUT` or `target/release-verify` (in that order).
+Linux devbox or approved Linux worker, `make release-verify` takes these steps.
+
+1. It requires a clean checkout.
+2. It runs an explicit setup phase. Setup verifies active `rustc`/`cargo`
+   against `rust-toolchain.toml`, builds binaries offline, probes Bubblewrap
+   and hashes its binary before any Lean check, and stages the pinned Lean/Lake
+   toolchain. It also stages the pinned CFF 1.2.0 schema and `jsonschema-cli 0.61.2`,
+   and the pinned Charon, Aeneas and Mathlib extraction backend while writing
+   and checking `backend.sha256` for `lake-manifest.json`.
+3. It runs five timed verification phases in exact order (`rust_tests`, `lean_build`,
+   `lean_checks`, `extraction` and `native_smoke`).
+4. It rechecks that `HEAD` and the working tree stayed clean.
+5. It writes canonical JSON `release-verify.json`
+   (schema `devbox-release-verify-v1`) plus `release-verify.sha256` into `OUT_DIR`,
+   `DEVBOX_OUT_DIR`, `DEVBOX_DATA_OUT` or `target/release-verify` (in that order).
+
 During `native_smoke`, `make release-verify` invokes
 `native_repeat --allow-non-hosted-baseline` so exact fresh-process
 repeatability runs on a genuine Linux `x86_64` devbox without spoofing
-`GITHUB_ACTIONS=true`: fresh-process repeatability must pass bit-for-bit,
-while `repeat.json` records `baseline_applicability: "NOT_APPLICABLE"` and
-`cross_run.status: "NOT_APPLICABLE"` outside pinned GitHub-hosted Linux X64
-runners (and still enforces the historical baseline when run on GitHub Actions).
+`GITHUB_ACTIONS=true`. Fresh-process repeatability must pass bit-for-bit.
+Outside pinned GitHub-hosted Linux X64 runners, `repeat.json` records
+`baseline_applicability: "NOT_APPLICABLE"` and `cross_run.status: "NOT_APPLICABLE"`.
+On GitHub Actions the check still enforces the historical baseline.
+
 We bind the staged inputs to this commit and to the SHA-256 of
 `.devbox/pinned-archives.json`. The controller stages the toolchain archives,
 native sources and Git packs. We check the split files and their joined bytes,
@@ -236,19 +243,20 @@ We track the custom-CUDA verification matrix (architecture coverage across
 provenance checks in
 [torchzimtohrli#246](https://github.com/turian/torchzimtohrli/issues/246) and
 [verifyzimtohrli#274](https://github.com/turian/verifyzimtohrli/issues/274).
-For `torchzimtohrli==0.9.3`, we verify the pin-keyed two-GPU `L4:2`
-non-current-device (`cuda:1` and bidirectional `cuda:0`), zero-launch
-mixed-device rejection, `Zimtohrli.merge_state`, and `CUDAGraph` capture
-receipt offline in [`tests/multigpu_receipt.rs`](../tests/multigpu_receipt.rs)
+For `torchzimtohrli==0.9.3`, we verify two receipts offline.
+[`tests/multigpu_receipt.rs`](../tests/multigpu_receipt.rs) checks the pin-keyed
+two-GPU `L4:2` receipt for non-current-device use (`cuda:1` and bidirectional
+`cuda:0`), zero-launch mixed-device rejection, `Zimtohrli.merge_state`, and
+`CUDAGraph` capture
 ([`verification/multigpu-receipt-0.9.3.json`](../verification/multigpu-receipt-0.9.3.json),
-[verifyzimtohrli#394](https://github.com/turian/verifyzimtohrli/issues/394)),
-and the full 19-table `0 ULP` CPU-vs-CUDA (`torch` and `cuda_fused`, covering
-8 direct frontend GPU buffers plus 11 shared Python pipeline tables copied onto
-`cuda:0` under the fused pipeline configuration) SHA-256 and analytical
-`K_FREQ` ERB audit in
-[`tests/constant_tables.rs`](../tests/constant_tables.rs)
+[verifyzimtohrli#394](https://github.com/turian/verifyzimtohrli/issues/394)).
+[`tests/constant_tables.rs`](../tests/constant_tables.rs) checks the full
+19-table `0 ULP` CPU-vs-CUDA SHA-256 audit and the analytical `K_FREQ` ERB audit
 ([`verification/constant-tables-receipt-0.9.3.json`](../verification/constant-tables-receipt-0.9.3.json),
 [verifyzimtohrli#395](https://github.com/turian/verifyzimtohrli/issues/395)).
+The 19 tables cover `torch` and `cuda_fused`, with 8 direct frontend GPU buffers
+plus 11 shared Python pipeline tables copied onto `cuda:0` under the fused
+pipeline configuration.
 
 ## Decide
 
@@ -266,39 +274,49 @@ cargo run --locked --bin release -- \
   --devbox-run-id "$DEVBOX_RUN_ID"
 ```
 
+A failed, signal-terminated or timed-out step or `FAIL` verdict gives FAIL 1.
+A missing external `--devbox-receipt-sha256`, unpinned external `run_id`,
+non-main commit, out-of-order steps, contradictory timings, or a missing,
+skipped, blocked, cancelled, duplicate, unknown, tampered, wrong-commit,
+wrong-pin, wrong-run-id, duplicate-key, non-canonical or non-finite-timing
+receipt gives BLOCKED 2.
+
 When `--devbox-receipt` is supplied for authoritative verification,
-`scripts/release.rs` runs offline without `gh` or `bakery` and requires an
-externally supplied `--devbox-receipt-sha256` (plus `--devbox-run-id` whenever
-the receipt records a non-`box:` external run identity). It checks locally via
-Git that `$REF` is reachable on `main`, loads `rust-toolchain.toml`,
-`lean-toolchain`, `extraction.toml` and `adapters/reference/pins.json` at
-`$REF`, verifies the `release-verify.sha256` sidecar (transfer integrity)
-together with `--devbox-receipt-sha256` and `--devbox-run-id`, parses
-`release-verify.json` with duplicate-key rejection, enforces canonical JSON,
-and verifies `schema == "devbox-release-verify-v1"`, `repository`, exact
-`commit == $REF`, non-empty `run_id`, `environment.os == "linux"`, probed
-Bubblewrap sandbox metadata (`binary`, `mode == "bubblewrap-userns-net"`,
-`sha256`), exact pinned `rustc`/`cargo`/`lean`/`lake` versions, exact
-`extraction_pins` and `inputs` digests, valid ordered UTC timestamps, finite
-non-negative `setup_duration_s`, `run_duration_s`, `total_duration_s` and
-per-step timings, timing consistency (`total_duration_s` within `0.01s` of
-`setup_duration_s + run_duration_s`, sum of step durations consistent with
-`run_duration_s` within `0.05s` underflow and `2.0s` overhead, monotonic
-`total_duration_s` consistent with wall-clock `finished_utc - started_utc`
-within `2.0s` shortfall and `10.0s` overhead, and `0.0s` duration for skipped
-steps), and all five required steps in exact order (`rust_tests`, `lean_build`,
-`lean_checks`, `extraction` and `native_smoke`) exactly once with consistent
-`exit_code` and `signal` fields. A failed, signal-terminated or timed-out step
-or `FAIL` verdict gives FAIL 1; a missing external `--devbox-receipt-sha256`,
-unpinned external `run_id`, non-main commit, out-of-order steps, contradictory
-timings, or missing, skipped, blocked, cancelled, duplicate, unknown, tampered,
-wrong-commit, wrong-pin, wrong-run-id, duplicate-key, non-canonical or
-non-finite-timing receipt gives BLOCKED 2. Structural inspection without an
-independent execution digest uses `--check-receipt-structure`, which is
-mutually exclusive with release qualification flags (`--suite-only`, `--tag`,
-`--v20`, `--cpu-replay`) and reports `receipt-structure STRUCTURE_ONLY` rather
-than authoritative `PASS`. With `--v20`, `review.json` binds the verified
-`devbox_receipt_sha256` in place of hosted workflow URLs.
+`scripts/release.rs` runs offline without `gh` or `bakery`. It requires an
+externally supplied `--devbox-receipt-sha256`, plus `--devbox-run-id` whenever
+the receipt records a non-`box:` external run identity. It then performs these checks.
+
+- It checks locally via Git that `$REF` is reachable on `main`.
+- It loads `rust-toolchain.toml`, `lean-toolchain`, `extraction.toml` and
+  `adapters/reference/pins.json` at `$REF`.
+- It verifies the `release-verify.sha256` sidecar (transfer integrity)
+  together with `--devbox-receipt-sha256` and `--devbox-run-id`.
+- It parses `release-verify.json` with duplicate-key rejection and enforces
+  canonical JSON.
+- It verifies `schema == "devbox-release-verify-v1"`, `repository`, exact
+  `commit == $REF`, non-empty `run_id` and `environment.os == "linux"`.
+- It verifies probed Bubblewrap sandbox metadata (`binary`,
+  `mode == "bubblewrap-userns-net"`, `sha256`), exact pinned
+  `rustc`/`cargo`/`lean`/`lake` versions, and exact `extraction_pins` and
+  `inputs` digests.
+- It requires valid ordered UTC timestamps and finite non-negative
+  `setup_duration_s`, `run_duration_s`, `total_duration_s` and per-step timings.
+- It checks timing consistency. `total_duration_s` must lie within `0.01s` of
+  `setup_duration_s + run_duration_s`. The sum of step durations must agree with
+  `run_duration_s` within `0.05s` underflow and `2.0s` overhead. Monotonic
+  `total_duration_s` must agree with wall-clock `finished_utc - started_utc`
+  within `2.0s` shortfall and `10.0s` overhead. Skipped steps must have `0.0s`
+  duration.
+- It requires all five required steps in exact order (`rust_tests`, `lean_build`,
+  `lean_checks`, `extraction` and `native_smoke`) exactly once with consistent
+  `exit_code` and `signal` fields.
+
+Structural inspection without an independent execution digest uses
+`--check-receipt-structure`. That mode is mutually exclusive with release
+qualification flags (`--suite-only`, `--tag`, `--v20`, `--cpu-replay`) and
+reports `receipt-structure STRUCTURE_ONLY`, never an authoritative `PASS`.
+With `--v20`, `review.json` binds the verified `devbox_receipt_sha256` in place
+of hosted workflow URLs.
 
 Without `--devbox-receipt`, `scripts/release.rs` reads exact-main GitHub
 Actions receipts:

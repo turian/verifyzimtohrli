@@ -71,9 +71,8 @@ We do not take these four levels from the worker. We recount them from the
 staged WAV bytes and require both native blocks to match bit for bit. For the
 0.9.2 and 0.9.3 Torch blocks, all four levels are required and checked bit for
 bit against our recount. For the 0.9.1 Torch block, all four levels may be
-reported or all
-four omitted; the 0.9.1 adapter reports none and still marks an out-of-range
-pair ineligible, so such a pair blocks a 0.9.1 recount. We refuse any other
+reported or all four omitted. The 0.9.1 adapter reports none and still marks an
+out-of-range pair ineligible, so such a pair blocks a 0.9.1 recount. We refuse any other
 output name. The summary counts the scored pairs that had a side out of range
 as `clipped_pairs`.
 

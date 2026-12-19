@@ -265,7 +265,7 @@ names that differ from each other, and a nonempty `theorem_names` array of
 nonempty trimmed strings (`expected distinct modules and nonempty theorem list`),
 checked by unit tests alongside the policy mutations. For the axiom policy
 we try removing, adding and repeating a name, substituting an object for
-the list and repeating the policy key in each configuration, require
+the list and repeating the policy key in each configuration. We require
 rejection of every edit and recheck each original. We also log how Lean
 prints `Audit.propext` inside its namespace with full names disabled. Only
 the fully qualified report counts for the audit, which must reject that
@@ -327,9 +327,9 @@ metaprogramming forms: `partial`, `unsafe`, `implemented_by`, `extern`,
 `builtin_initialize`, `init`, `builtin_init` and `#eval` (including
 `#eval!` and optional whitespace between `#` and `eval`). Before matching
 word boundaries, the escape scan unwraps every guillemet-quoted identifier
-such as `«autoImplicit»` without re-lexing punctuation inside it as
-comments or strings, whereas `code_only` (used by the theorem inventory
-and the extraction check) exposes single-word guillemet identifiers and
+such as `«autoImplicit»`. It does not re-lex punctuation inside the identifier
+as comments or strings. `code_only`, which the theorem inventory and the
+extraction check use, instead exposes single-word guillemet identifiers and
 masks multi-word ones to preserve line and column positions. Both paths
 scan `{...}` expressions inside double-quoted strings as live code and
 fail closed (`ambiguous Lean string`) whenever plain and brace-aware
@@ -344,8 +344,9 @@ For each we exhibit values that satisfy all hypotheses, and for each
 hypothesis we refute the statement without it, with one exception. Each
 refutation family uses a parameterized statement whose all-enabled instance
 is checked definitionally equal (`rfl`) to the theorem's type, so changing
-a theorem statement makes its refutation fail to build. The fuel bound of
-`walk_exists` is redundant. The existing `zero_fuel_rejected` refutes
+a theorem statement makes its refutation fail to build. The exception is the
+fuel bound of `walk_exists`, which is redundant because the fuel does not occur
+in the conclusion, so `walk_exists_any` drops it. The existing `zero_fuel_rejected` refutes
 `runWalk_route` without its fuel bound, and `(a, b, i, j) = (1, 1, 0, 0)`
 (as used in `fuel_required`) satisfies all hypotheses of both
 `interior_step` and `zero_fuel_rejected` at once. We have not treated the
@@ -358,8 +359,6 @@ necessary. A truncated difference shows that zero distance in one direction
 is not enough. An addition with a one-sided zero breaks the substitution on
 the other side. For `ranking_cycle_obstruction` a cyclic triad on three
 points satisfies every hypothesis, and each of the six is necessary.
-The fuel bound in `walk_exists` is redundant because the fuel does not occur
-in the conclusion, so `walk_exists_any` drops it.
 
 From a start in the rectangle, the walk reads only cells of
 $[0,a] \times [0,b]$ other than the origin. `runWalk_local` proves that two

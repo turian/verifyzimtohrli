@@ -6,6 +6,15 @@ generates the same `zim-bench-v1` controls in each process. These inputs
 contribute zero licensed benchmark pairs. We use separate inputs for
 [regression checks](controls.md) and [whole ODAQ listening trials](odaq.md).
 
+On one logical CPU, the portable C++ build scored 71.9 seconds of audio per wall
+second on a two-second input, within 3% of the approximate 70× in Google’s README.
+On the matched batch of 14 eight-second stereo pairs, Google’s host-tuned build
+took 3.645 s with one worker and 1.098 s with four. The earlier eager Torch
+implementation took 85.279 s on one NVIDIA L4, and the
+[torchzimtohrli README](https://github.com/turian/torchzimtohrli#how-fast-is-scoring)
+reports later fused timings. Each number describes one run on the hardware we
+name below.
+
 ## What Google reported
 
 [Google’s README](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/README.md#L87)

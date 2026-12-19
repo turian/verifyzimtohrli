@@ -113,9 +113,9 @@ The [count checks](../tests/holdout.rs) use published totals only.
   has 182 distinct pairs including 14 identities. Its 14 references and
   168 changes leave shortfalls of 18 references and 24 changed pairs.
 
-Neither study supplies a sealed confirmation subset (leaving full
+Neither study supplies a sealed confirmation subset, so each leaves the full
 shortfalls of 2 held groups, 8 held sources, 48 held changed pairs, 2 held
-conditions and 2 held materials). Meeting all seven numerical minima would
+conditions and 2 held materials. Meeting all seven numerical minima would
 still leave the file, permission and coverage checks. For example, a
 holdout of speech and effects meets the material count but lacks music.
 

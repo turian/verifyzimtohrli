@@ -1,12 +1,12 @@
 # Which profile should a port reproduce?
 
 We propose the pinned Google Python **raw distance** as the development
-target. We keep the challenge wheel as a separate comparison. The [profile ledger](https://github.com/turian/verifyzimtohrli/issues/15)
-remains open while we record our frozen source predictions alongside the
-operational native observations collected so far (and track the remaining
-unmeasured provenance, journal MathML and unseen-source items below). The two
+target. We keep the challenge wheel as a separate comparison. The two
 builds can differ before alignment, even on a 48 kHz pair with exactly the same
-duration.
+duration. The [profile ledger](https://github.com/turian/verifyzimtohrli/issues/15)
+remains open. It records our frozen source predictions alongside the
+operational native observations collected so far, and we track the remaining
+unmeasured provenance, journal MathML and unseen-source items below.
 
 We checked the [frozen clauses](publication/specification.md) and
 [predictions](publication/predictions.md) against [their hashes](publication/SHA256SUMS)
@@ -20,24 +20,29 @@ precise build history of the wheel remain unknown.
 ## Where to look first
 
 The implementation columns below preserve our pre-measurement source predictions
-for **G** (`bca3c9cd`) and **C** (`zimtohrli==0.2.1.post1`). Direct native
-measurements are now **`MEASURED`** across the linked operational reports—FIR
-taps, resonator drive and split-vs-batch frames ([`docs/filter.md`](filter.md)),
-fresh-process repeatability on 154 Google channels and 88 challenge-wheel
-channels ([`docs/repeatability.md`](repeatability.md)), whole-signal vs
-streaming frame-count divergences at `16,777,309` and `25,233,924` samples
-([`docs/reference-bugs.md`](reference-bugs.md#whole-signal-and-streaming-analysis-disagree-on-frame-count-and-distance)),
-level-adjustment peak reversal, forward greedy DTW and NSIM window behavior
-([`docs/alignment.md`](alignment.md), [`docs/reference-bugs.md`](reference-bugs.md)),
-full ODAQ and cross-corpus studies ([`docs/odaq.md`](odaq.md),
-[`docs/scientific-findings.md`](scientific-findings.md)), and `19/19` `0 ULP`
-constant tables for `torchzimtohrli==0.9.3`
-([`tests/constant_tables.rs`](../tests/constant_tables.rs)). What remains
-**`UNMEASURED`** is the original compiler and build provenance of the prebuilt
-`zimtohrli==0.2.1.post1` wheel ([`docs/source-audit.md`](source-audit.md)),
-the *JASA Express Letters* (Oct 2026) Version-of-Record nonlinear resonator
-MathML (Eqs. 3–4, [`docs/scientific-findings.md`](scientific-findings.md#1-jasa-express-letters-oct-2026-blind-audit))
-and post-release unseen-source confirmation ([`docs/holdout.md`](holdout.md)).
+for **G** (`bca3c9cd`) and **C** (`zimtohrli==0.2.1.post1`). These direct native
+measurements are now **`MEASURED`** in the linked operational reports.
+
+- FIR taps, resonator drive and split-vs-batch frames ([`docs/filter.md`](filter.md)).
+- Fresh-process repeatability on 154 Google channels and 88 challenge-wheel
+  channels ([`docs/repeatability.md`](repeatability.md)).
+- Whole-signal vs streaming frame-count divergences at `16,777,309` and `25,233,924` samples
+  ([`docs/reference-bugs.md`](reference-bugs.md#whole-signal-and-streaming-analysis-disagree-on-frame-count-and-distance)).
+- Level-adjustment peak reversal, forward greedy DTW and NSIM window behavior
+  ([`docs/alignment.md`](alignment.md), [`docs/reference-bugs.md`](reference-bugs.md)).
+- Full ODAQ and cross-corpus studies ([`docs/odaq.md`](odaq.md),
+  [`docs/scientific-findings.md`](scientific-findings.md)).
+- `19/19` `0 ULP` constant tables for `torchzimtohrli==0.9.3`
+  ([`tests/constant_tables.rs`](../tests/constant_tables.rs)).
+
+These items remain **`UNMEASURED`**.
+
+- The original compiler and build provenance of the prebuilt
+  `zimtohrli==0.2.1.post1` wheel ([`docs/source-audit.md`](source-audit.md)).
+- The *JASA Express Letters* (Oct 2026) Version-of-Record nonlinear resonator
+  MathML (Eqs. 3–4, [`docs/scientific-findings.md`](scientific-findings.md#1-jasa-express-letters-oct-2026-blind-audit)).
+- Post-release unseen-source confirmation ([`docs/holdout.md`](holdout.md)).
+
 We still compare the listed operands before interpreting final distances.
 
 | Frozen claim or choice | G | C | First discriminating observation |
@@ -126,7 +131,7 @@ Our hosted [native runs](../adapters/reference/observe.py) now execute both
 builds on identical staged bytes with recorded hashes, selected CPU target and
 first differing operands ([`docs/filter.md`](filter.md),
 [`docs/repeatability.md`](repeatability.md)). We keep short challenge distances
-with fewer than eight guaranteed frames explicitly unsupported, and missing
+with fewer than eight guaranteed frames explicitly unsupported. Missing
 intermediates and opaque historical wheel internals remain `UNMEASURED`. We
 treat changes in stride, endpoint or branch as discrete differences and
 investigate floating-point spread separately under

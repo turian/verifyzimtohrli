@@ -62,17 +62,18 @@ changes, Spearman correlation deltas, and maximum absolute channel/RMS errors
   still share source recordings because the 30 trials cover 22 distinct
   references).
 
-Because every trial row enters 209 pooled pairs—and the 210 rows cover 194
-distinct decoded PCM pairs across 22 distinct references—the 21,945 pooled pairs
-are **non-independent pseudoreplicates**, not 21,945 independent listening
-comparisons. Within-trial and system-mean rank preservation, p99 score errors,
-margins to first rank flip, and score errors relative to listener 95% CIs are
-not yet computed by `src/bin/odaq.rs`; we track those **proposed analyses** as
-primary decision statistics in [issue #370](https://github.com/turian/verifyzimtohrli/issues/370),
-while keeping the existing pooled pair counts strictly as an exhaustive tie- and
+Every trial row enters 209 pooled pairs, and the 210 rows cover 194
+distinct decoded PCM pairs across 22 distinct references. The 21,945 pooled pairs
+are therefore **non-independent pseudoreplicates**, and we do not count them as
+independent listening comparisons. `src/bin/odaq.rs` does not yet compute
+within-trial and system-mean rank preservation, p99 score errors, margins to
+first rank flip, or score errors relative to listener 95% CIs. We track those
+**proposed analyses** as primary decision statistics in
+[issue #370](https://github.com/turian/verifyzimtohrli/issues/370). We keep the
+existing pooled pair counts strictly as an exhaustive tie- and
 reversal-checking diagnostic. Correlations alone cannot establish numerical
-parity, and because ODAQ was exposed to Google’s upstream tuning, ODAQ residual
-and path comparisons verify parity rather than unseen generalization.
+parity. ODAQ was exposed to Google’s upstream tuning, so ODAQ residual and path
+comparisons verify parity and say nothing about generalization to unseen audio.
 
 For each scorer, the exhaustive diagnostic asks whether equality of the two
 ordered PCM digests agrees with equality of the stereo RMS scores. Zero
