@@ -100,6 +100,21 @@ fn manifest(bytes: &[u8]) -> Check<Vec<Value>> {
     Ok(pins)
 }
 
+// The manifest can assign a local name different from the URL basename.
+pub(super) fn file_name(url: &str) -> Result<String, String> {
+    let pins = manifest(MANIFEST).map_err(|e| e.to_string())?;
+    let mut files = pins
+        .iter()
+        .filter(|p| p["kind"] == "file" && p["url"] == url);
+    let (Some(pin), None) = (files.next(), files.next()) else {
+        return Err(format!("expected one staged file for {url}"));
+    };
+    Ok(pin["name"]
+        .as_str()
+        .ok_or("missing archive name")?
+        .to_owned())
+}
+
 impl Entry {
     fn matches(&self, pin: &Value) -> bool {
         if pin["name"] != self.name

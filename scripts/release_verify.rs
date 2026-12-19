@@ -396,9 +396,8 @@ fn offline_already_requested() -> bool {
 
 fn stage_file(archives: Option<&Path>, url: &str, dest: &Path) -> Result<(), String> {
     if let Some(root) = archives {
-        // Only the four fixed extraction and citation URLs use their final component verbatim.
-        let name = url.rsplit('/').next().ok_or("missing staged archive name")?;
-        fs::copy(root.join(name), dest).map_err(|e| format!("stage {name}: {e}"))?;
+        let name = staged_archives::file_name(url)?;
+        fs::copy(root.join(&name), dest).map_err(|e| format!("stage {name}: {e}"))?;
         return Ok(());
     }
     run_status(
@@ -1676,13 +1675,14 @@ mod tests {
     fn staged_sources_require_exact_filenames_and_never_fall_back() {
         let root = support::Scratch::new();
         let dest = root.0.join("output");
-        let url = "https://invalid.example/release/archive";
         let staged = Some(root.0.as_path());
-        let err = stage_file(staged, url, &dest).unwrap_err();
-        assert!(err.contains("stage archive"), "{err}");
+        fs::write(root.0.join("schema.json"), b"wrong URL basename").unwrap();
+        let err = stage_file(staged, CFF_SCHEMA_URL, &dest).unwrap_err();
+        assert!(err.contains("stage citation-file-format-schema.json"), "{err}");
         assert!(!dest.exists());
-        fs::write(root.0.join("archive"), b"verified bytes").unwrap();
-        stage_file(staged, url, &dest).unwrap();
+        fs::write(root.0.join("citation-file-format-schema.json"), b"verified bytes").unwrap();
+        assert!(stage_file(staged, "https://invalid.example/schema.json", &dest).is_err());
+        stage_file(staged, CFF_SCHEMA_URL, &dest).unwrap();
         assert_eq!(fs::read(&dest).unwrap(), b"verified bytes");
     }
 
