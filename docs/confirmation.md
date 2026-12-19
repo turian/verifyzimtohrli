@@ -72,17 +72,18 @@ holdout stage "$STAGED_DIR" plan.json "$PLAN_SHA256" grants.json "$GRANTS_SHA256
 
 We count at least 192 distinct changed PCM pairs from 32 or more active
 references across the inventory. Within the independent confirmation
-(holdout) subset we enforce separate frozen floors: at least 1 held group,
-8 held active sources, 48 held changed pairs, 2 distinct published
-impairment conditions counted on changed pairs only, 2 distinct material
-categories, and both densities (`quiet`, `dense`) and both envelopes
-(`sustained`, `transient`). We reject repeated reference IDs, repeated
+(holdout) subset we require at least 2 [connected groups](holdout.md#which-groups-remain-clear),
+8 active sources, 48 changed pairs and 2 distinct published impairment
+conditions counted on changed pairs only. The active holdout references
+must include speech and music, mono and asymmetric stereo, both densities
+(`quiet`, `dense`) and both envelopes (`sustained`, `transient`).
+We check asymmetry on the staged reference samples. A stereo estimate
+cannot compensate for identical channels in the reference.
+We reject repeated reference IDs, repeated
 reference bytes, duplicate ordered pairs, inconsistent decoding and
 cross-split reuse. Exact PCM identities count separately, regardless of
 provider label. They cannot satisfy any minimum or supply missing
-diversity. Across the overall inventory we also require speech, music,
-both densities and envelopes, mono and asymmetric stereo, and multiple
-observed condition labels. We report gaps in domain and processing
+diversity. We report gaps in domain and processing
 coverage separately. Label diversity alone cannot establish that two
 processes differ. The [test inputs](../tests/holdout.rs) are mechanical
 controls and contribute zero benchmark pairs.

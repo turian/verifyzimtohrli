@@ -176,7 +176,7 @@ struct Plan {
 }
 
 /// Count the submitted rows before and after grouping by original and staged bytes.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct Multiplicity {
     pub rows: usize,
     pub originals: usize,
@@ -257,13 +257,13 @@ impl DevelopmentCounts {
 /// independent holdout confirmation subset.
 pub const MIN_SOURCES: usize = 32;
 pub const MIN_CHANGED_PAIRS: usize = 192;
-pub const MIN_HELD_GROUPS: usize = 1;
+pub const MIN_HELD_GROUPS: usize = 2;
 pub const MIN_HELD_SOURCES: usize = 8;
 pub const MIN_HELD_PAIRS: usize = 48;
 pub const MIN_HELD_CONDITIONS: usize = 2;
 pub const MIN_HELD_MATERIALS: usize = 2;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct Counts {
     pub sources: usize,
     pub active_groups: usize,
@@ -297,23 +297,15 @@ pub struct Shortfall {
     pub held_materials: usize,
 }
 
-pub fn shortfall(
-    sources: usize,
-    changed_pairs: usize,
-    held_groups: usize,
-    held_sources: usize,
-    held_pairs: usize,
-    held_conditions: usize,
-    held_materials: usize,
-) -> Shortfall {
+pub fn shortfall(counts: &Counts) -> Shortfall {
     Shortfall {
-        sources: MIN_SOURCES.saturating_sub(sources),
-        changed_pairs: MIN_CHANGED_PAIRS.saturating_sub(changed_pairs),
-        held_groups: MIN_HELD_GROUPS.saturating_sub(held_groups),
-        held_sources: MIN_HELD_SOURCES.saturating_sub(held_sources),
-        held_pairs: MIN_HELD_PAIRS.saturating_sub(held_pairs),
-        held_conditions: MIN_HELD_CONDITIONS.saturating_sub(held_conditions),
-        held_materials: MIN_HELD_MATERIALS.saturating_sub(held_materials),
+        sources: MIN_SOURCES.saturating_sub(counts.sources),
+        changed_pairs: MIN_CHANGED_PAIRS.saturating_sub(counts.pairs),
+        held_groups: MIN_HELD_GROUPS.saturating_sub(counts.held_groups),
+        held_sources: MIN_HELD_SOURCES.saturating_sub(counts.held_sources),
+        held_pairs: MIN_HELD_PAIRS.saturating_sub(counts.held_pairs),
+        held_conditions: MIN_HELD_CONDITIONS.saturating_sub(counts.held_conditions),
+        held_materials: MIN_HELD_MATERIALS.saturating_sub(counts.held_materials),
     }
 }
 
@@ -468,15 +460,13 @@ pub fn check_stage(root: &Path, plan: &[u8], grants: &[u8]) -> Result<Counts, St
     let mut held_pairs = 0;
     let mut held_conditions = HashSet::new();
     let mut held_materials = HashSet::new();
-    let mut held_coverage = HashSet::new();
+    let mut held_coverage = HashSet::<&str>::new();
     let mut clear_development_sources = 0;
     let mut clear_development_pairs = 0;
     let mut documented_archive = DevelopmentCounts::default();
     let mut known_tuning_overlap = DevelopmentCounts::default();
     let mut unknown_tuning_overlap = DevelopmentCounts::default();
-    let mut mono = false;
-    let mut stereo = false;
-    let mut coverage = HashSet::new();
+    let mut coverage = HashSet::<&str>::new();
     let mut conditions = HashSet::new();
     let mut identities = 0;
     let mut active_sources = 0;
@@ -590,16 +580,21 @@ pub fn check_stage(root: &Path, plan: &[u8], grants: &[u8]) -> Result<Counts, St
         if changed > 0 {
             active_sources += 1;
             let first_in_group = active_groups.insert(group);
-            coverage.extend([r.material.as_str(), r.density.as_str(), r.envelope.as_str()]);
-            mono |= g.channels == 1;
-            stereo |= asymmetric;
+            let strata = [
+                Some(r.material.as_str()),
+                Some(r.density.as_str()),
+                Some(r.envelope.as_str()),
+                (g.channels == 1).then_some("mono"),
+                asymmetric.then_some("asymmetric stereo"),
+            ];
+            coverage.extend(strata.into_iter().flatten());
             if r.split == "holdout" {
                 held.insert(group);
                 held_sources += 1;
                 held_pairs += changed;
                 held_conditions.extend(recording_conditions);
                 held_materials.insert(r.material.as_str());
-                held_coverage.extend([r.density.as_str(), r.envelope.as_str()]);
+                held_coverage.extend(strata.into_iter().flatten());
             } else if let Some(reasons) = exposure {
                 if reasons.archive {
                     documented_archive.record(first_in_group, changed);
@@ -636,22 +631,11 @@ pub fn check_stage(root: &Path, plan: &[u8], grants: &[u8]) -> Result<Counts, St
         ordered_pairs: plan.ordered_pairs(),
         changed_estimates: plan.changed_estimates(),
     };
-    let missing = shortfall(
-        counts.sources,
-        counts.pairs,
-        counts.held_groups,
-        counts.held_sources,
-        counts.held_pairs,
-        counts.held_conditions,
-        counts.held_materials,
-    );
+    let missing = shortfall(&counts);
     if missing != Shortfall::default() {
         return Err(format!(
             "insufficient inventory: {counts:?}, missing {missing:?}"
         ));
-    }
-    if !mono || !stereo {
-        return Err("need both mono and asymmetric stereo references".into());
     }
     if counts.conditions < 2 {
         return Err("need multiple published conditions".into());
@@ -663,12 +647,12 @@ pub fn check_stage(root: &Path, plan: &[u8], grants: &[u8]) -> Result<Counts, St
         "dense",
         "sustained",
         "transient",
+        "mono",
+        "asymmetric stereo",
     ] {
         if !coverage.contains(key) {
             return Err(format!("missing coverage: {key}"));
         }
-    }
-    for key in ["quiet", "dense", "sustained", "transient"] {
         if !held_coverage.contains(key) {
             return Err(format!("missing holdout coverage: {key}"));
         }

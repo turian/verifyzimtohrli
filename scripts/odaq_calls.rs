@@ -316,6 +316,47 @@ mod tests {
     }
 
     #[test]
+    fn blind_projection_emits_only_the_frozen_observer_fields() {
+        // Interleave seven passes over thirty trials, with private names in
+        // reverse order so sorting them cannot reproduce first-seen IDs.
+        let study = Manifest {
+            version: "odaq-v1-bsu".into(),
+            sample_rate: 48_000,
+            pairs: (0..210u64)
+                .map(|i| Pair {
+                    id: format!("private{:02}/file{i}.wav", 29 - i % 30),
+                    reference_sha256: format!("{:064x}", 1000 + i % 30),
+                    estimate_sha256: format!("{:064x}", 2000 + i),
+                    channels: 2,
+                    samples_per_channel: 1 + i % 30,
+                    mos: 97.125,
+                    ratings: 42,
+                })
+                .collect(),
+        };
+        let bytes = project_blind_manifest(&study).unwrap();
+        let mut actual = parse_unique_value(&bytes).unwrap();
+        assert_eq!(bytes, to_vec(&actual).unwrap());
+        let rows = actual["pairs"].take();
+        assert_eq!(
+            actual,
+            json!({"version": "odaq-v1-bsu", "sample_rate": 48000, "pairs": null})
+        );
+        let rows = rows.as_array().unwrap();
+        assert_eq!(rows.len(), 210);
+        for (i, row) in rows.iter().enumerate() {
+            let trial = i % 30;
+            let expected = json!({
+                "id": format!("trial{trial}/row{i}.wav"),
+                "reference_sha256": format!("{:064x}", 1000 + trial),
+                "estimate_sha256": format!("{:064x}", 2000 + i),
+                "channels": 2, "samples_per_channel": 1 + trial, "mos": 0, "ratings": 42
+            });
+            assert_eq!(row, &expected, "blind row {i}");
+        }
+    }
+
+    #[test]
     fn restore_requires_exact_canonical_blind_projection_from_authenticated_manifest() {
         use std::path::PathBuf;
         use std::sync::atomic::{AtomicUsize, Ordering};
