@@ -135,8 +135,9 @@ def stepCost (localCost : Grid) (diagWeight axialWeight : Nat)
     (src dst : Nat × Nat) : Nat :=
   if dst.1 = src.1 + 1 ∧ dst.2 = src.2 + 1 then
     diagWeight * localCost dst.1 dst.2
-  else
+  else if (dst.1 = src.1 + 1 ∧ dst.2 = src.2) ∨ (dst.2 = src.2 + 1 ∧ dst.1 = src.1) then
     axialWeight * localCost dst.1 dst.2
+  else 0
 
 def pathCost (localCost : Grid) (diagWeight axialWeight : Nat) :
     List (Nat × Nat) → Nat
@@ -1165,5 +1166,157 @@ theorem metric_state_checked_addition_contract (cur inc s1 t1 s2 t2 : Nat)
      (0 < t1 → 0 < t1 + t2)) :=
   ⟨checked_int64_add_precondition cur inc hcur hinc,
    metric_state_consistency_preserved s1 t1 s2 t2 h1 h2⟩
+
+
+-- An admissible path enters from the origin and never uses another border cell.
+def adjacentCell (x y i j : Nat) : Prop :=
+  (i = x + 1 ∧ j = y + 1) ∨ (i = x + 1 ∧ j = y) ∨ (i = x ∧ j = y + 1)
+
+inductive PrefixPath : Nat → Nat → List (Nat × Nat) → Prop where
+  | start : PrefixPath 0 0 [(0, 0)]
+  | step {x y i j : Nat} {ps : List (Nat × Nat)} :
+      PrefixPath x y ps → 0 < i → 0 < j → adjacentCell x y i j →
+      PrefixPath i j (ps ++ [(i, j)])
+
+def BackwardMinimum (g : Grid) (d w s : Nat) : Prop :=
+  ∀ i j fuel, i + j ≤ fuel → dtwCost g d w s i j < s →
+    let route := (runBacktrackRev g d w s fuel i j).reverse
+    PrefixPath i j route ∧ pathCost g d w route = dtwCost g d w s i j ∧
+    ∀ ps, PrefixPath i j ps → dtwCost g d w s i j ≤ pathCost g d w ps
+
+def flipMove : Move → Move
+  | .reference => .estimate
+  | .estimate => .reference
+  | .diagonal => .diagonal
+
+def flipGrid (g : Grid) : Grid := fun i j => g j i
+
+def onDecisions (g : Grid) (a b : Nat) (test : Nat → Nat → Nat → Prop) :
+    Nat → Nat → Nat → Prop
+  | 0, _, _ => True
+  | fuel + 1, i, j =>
+    if i = a ∨ j = b then True else
+      let d := g (i + 1) (j + 1)
+      let r := g (i + 1) j
+      let e := g i (j + 1)
+      let p := advance i j (choose d r e)
+      test d r e ∧ onDecisions g a b test fuel p.1 p.2
+
+def TransposeLaw (g : Grid) (a b : Nat) : Prop :=
+  (∀ d r e, flipMove (choose d r e) = choose d e r ↔ ¬ (r = e ∧ r < d)) ∧
+  ∀ fuel i j,
+    (runWalk g a b fuel i j).map Prod.swap = runWalk (flipGrid g) b a fuel j i ↔
+      onDecisions g a b (fun d r e => ¬ (r = e ∧ r < d)) fuel i j
+
+def separated (eps d r e : Nat) : Prop :=
+  (d + 2*eps < r ∧ d + 2*eps < e) ∨
+  (r + 2*eps < d ∧ r + 2*eps < e) ∨
+  (e + 2*eps < d ∧ e + 2*eps < r)
+
+def StableWalk (g other : Grid) (a b eps : Nat) : Prop :=
+  (∀ x y, x ≤ a → y ≤ b → g x y ≤ other x y + eps ∧ other x y ≤ g x y + eps) →
+  ∀ fuel i j, i ≤ a → j ≤ b → onDecisions g a b (separated eps) fuel i j →
+    runWalk g a b fuel i j = runWalk other a b fuel i j
+
+-- Store the two latest anti-diagonals indexed by row. At the update
+-- the outgoing, current and newly written diagonals are all live.
+def nextBand (g : Grid) (d w s n : Nat) (old now : Nat → Nat) (i : Nat) : Nat :=
+  if i = 0 ∨ n + 1 ≤ i then s else
+    let c := g i (n + 1 - i)
+    min (old (i - 1) + d * c) (min (now (i - 1) + w * c) (now i + w * c))
+
+def bandsAt (g : Grid) (d w s : Nat) : Nat → (Nat → Nat) × (Nat → Nat)
+  | 0 => (fun _ => s, fun _ => 0)
+  | n + 1 =>
+    let p := bandsAt g d w s n
+    (p.2, nextBand g d w s n p.1 p.2)
+
+def ringGrid (g : Grid) (d w s : Nat) : Grid :=
+  fun i j => (bandsAt g d w s (i + j)).2 i
+
+def RingRefinement (g : Grid) (d w s : Nat) : Prop :=
+  ringGrid g d w s = dtwCost g d w s ∧
+  ∀ a b fuel i j,
+    runWalk (ringGrid g d w s) a b fuel i j = runWalk (dtwCost g d w s) a b fuel i j
+
+-- The 3×3 prefix grid when the first two frames are 2,0 on each side.
+-- At (1,1) all costs vanish. The three remaining interior cells store
+-- the axial costs x and y, and the cheapest of the three ways into (2,2).
+def threePath (x y diag axial : Nat) : List (Nat × Nat) :=
+  runWalk (fun i j =>
+    if i = 0 ∨ j = 0 then (if i = j then 0 else 1)
+    else if j = 1 then (if i = 1 then 0 else x)
+    else if i = 1 then y else min diag (min (x + axial) (y + axial))) 2 2 4 0 0
+
+-- Exact one-band windows. Means are in thirds, residual moments in 27ths.
+-- The last samples are 0,0 on each axial route and 1,2 on the diagonal.
+def lastWindow {R : Type} (score : Nat → Nat → Nat → Nat → Nat → R)
+    (x y : Nat) : R :=
+  let residual : Nat → Int := fun t => 3*(t:Int) - (2+t)
+  let moment : Nat → Nat → Nat := fun u v =>
+    (4*4 + (-2)*(-2) + residual u * residual v).toNat
+  score (2+x) (2+y) (moment x x) (moment y y) (moment x y)
+
+def TriangleWitness {R : Type} [OfNat R 0] [OfNat R 1] [Add R] [LT R]
+    (score : Nat → Nat → Nat → Nat → Nat → R) (finish : R → R) : Prop :=
+  (∀ m p, score m m p p p = 1) →
+  (∀ m n p q v, 4*m*n < (m+n)^2 → v^2 ≤ p*q → score m n p q v < 1) →
+  finish 1 = 0 → (∀ z, z < 1 → 0 < finish z) → (0:R) + 0 = 0 →
+  ∀ d w bigD bigW, 0 < d → d < w → 0 < bigD → w < bigW →
+    threePath w 0 d w = [(0,0),(1,1),(1,2)] ∧
+    threePath 0 bigW bigD bigW = [(0,0),(1,1),(2,1)] ∧
+    threePath w bigW d w = [(0,0),(1,1),(2,2)] ∧
+    finish (lastWindow score 0 0) + finish (lastWindow score 0 0) <
+      finish (lastWindow score 1 2)
+
+-- Decimal coefficients of _resonator._resonate before conversion to binary32.
+-- The state after n inputs has common denominator scale^n.
+def scale : Int := 100000000000000000
+def coeffA : Int := 97018703367139569
+def coeffB : Int := -2209312182872265
+
+def driven (u : Nat → Int) : Nat → Int × Int
+  | 0 => (0,0)
+  | n+1 =>
+    let p := driven u n
+    let x := coeffA*p.1 + coeffB*p.2 + scale^(n+1)*u n
+    (x, scale*p.2 + x)
+
+def energy (x y : Int) : Int :=
+  2*coeffA*x*x + 2*(scale+coeffB-coeffA)*x*y - 2*coeffB*y*y
+
+def ResonanceLaw (u v : Nat → Int) (n : Nat) : Prop :=
+  (∀ a b : Int, driven (fun i => a*u i+b*v i) n =
+    (a*(driven u n).1+b*(driven v n).1,a*(driven u n).2+b*(driven v n).2)) ∧
+  driven (fun i => -u i) n = (-(driven u n).1,-(driven u n).2) ∧
+  ∀ U : Int, (∀ i, i < n → u i * u i ≤ U * U) →
+    let p := driven u n
+    10^15*(p.1*p.1+p.2*p.2) ≤ energy p.1 p.2 ∧
+    energy p.1 p.2 ≤ 10^22*(scale^n*scale^n)*(U*U)
+
+-- A score factors through the FIR input cone and a separate global scale.
+-- Zero difference quotients over a punctured neighborhood give zero derivative.
+def SuffixLaw {R P : Type} [OfNat R 0] [Sub R] [Div R]
+    (start : Nat) (evaluate : (Fin (start + 32) → R) → P → R) (peak : (Nat → R) → P)
+    (x : R → Nat → R) (near : R → Prop) : Prop :=
+  (∀ t, near t → ∀ k, k < start + 32 → x t k = x 0 k) →
+  (∀ t, near t → peak (x t) = peak (x 0)) →
+  (∀ a : R, a - a = 0) → (∀ t : R, t ≠ 0 → (0:R)/t = 0) →
+  let y := fun t => evaluate (fun j => x t j.val) (peak (x t))
+  ∀ t, near t → t ≠ 0 → (y t - y 0) / t = 0
+
+-- Units of 2^-298 for products, 2^-24 for descent samples.
+def ScalarBudget (m k n l count : Nat) : Prop :=
+  m < 2^24 → n < 2^24 → k ≤ 253 → l ≤ 253 → count ≤ 2^148 →
+    k + l + 48 ≤ 554 ∧ count * ((m*n)*2^(k+l)) < 2^(11*64-1) ∧
+    ∀ ideal actual : Nat, ideal ≤ 2^(24-9) → actual ≤ ideal + 1 →
+      actual ≤ 2^(24-9) + 2
+
+-- Bound finite nonnegative operands in a common exact fixed-point scale.
+-- A saturating border is kept out of arithmetic on interior costs.
+def FiniteStep (p r e x d w cap : Nat) : Prop :=
+  w*x ≤ cap → d ≤ w → max p (max r e) ≤ cap - w*x →
+    d*x ≤ cap ∧ p+d*x ≤ cap ∧ r+w*x ≤ cap ∧ e+w*x ≤ cap ∧
+    min (p+d*x) (min (r+w*x) (e+w*x)) ≤ cap
 
 end VerifyZimtohrli
