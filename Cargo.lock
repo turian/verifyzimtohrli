@@ -458,6 +458,7 @@ name = "verifyzimtohrli"
 version = "0.9.3"
 dependencies = [
  "flate2",
+ "nix",
  "serde",
  "serde_json",
  "serde_yaml_ng",

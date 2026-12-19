@@ -1,12 +1,15 @@
 //! Permanent Google C++ reference characterization claims, pin-keyed summary
 //! gate, runtime FMA-contraction canary, and subprocess safety guards.
 
+#[path = "../verification/guarded_child.rs"]
+mod guarded_child;
+
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::Path;
-use std::process::{Command, ExitStatus, Output, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -481,7 +484,7 @@ pub fn run_guarded_with_output_limit(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    let mut child = cmd.spawn().map_err(|_| "failed to spawn guarded subprocess")?;
+    let mut child = guarded_child::spawn(&mut cmd).map_err(|_| "failed to spawn guarded subprocess")?;
     let child_stdout = child
         .stdout
         .take()
@@ -509,96 +512,47 @@ pub fn run_guarded_with_output_limit(
     });
 
     let deadline = Instant::now() + timeout;
-    let mut exit_status: Option<ExitStatus> = None;
-
     loop {
+        // Leave the leader unreaped while a descendant could hold a pipe.
+        // Read completion first so a concurrent overflow cannot be missed.
+        let done = stdout_done.load(Ordering::Acquire) && stderr_done.load(Ordering::Acquire);
         let out_over = stdout_exceeded.load(Ordering::Acquire);
         let err_over = stderr_exceeded.load(Ordering::Acquire);
-        if out_over || err_over {
-            if exit_status.is_none() {
-                let _ = child.kill();
-                let _ = child.wait();
+        let now = Instant::now();
+        if out_over || err_over || now >= deadline {
+            guarded_child::stop(&mut child).map_err(|_| "failed to stop guarded subprocess")?;
+            wait_for_readers_briefly(&stdout_done, &stderr_done, Duration::from_secs(1));
+            if !(stdout_done.load(Ordering::Acquire) && stderr_done.load(Ordering::Acquire)) {
+                return Err("guarded subprocess pipes remained open after cleanup");
             }
-            wait_for_readers_briefly(&stdout_done, &stderr_done, Duration::from_millis(100));
-            let stdout = if stdout_done.load(Ordering::Acquire) {
-                stdout_handle
-                    .join()
-                    .ok()
-                    .and_then(|res| res.ok())
-                    .map_or_else(Vec::new, |(b, _)| b)
-            } else {
-                Vec::new()
-            };
-            let stderr = if stderr_done.load(Ordering::Acquire) {
-                stderr_handle
-                    .join()
-                    .ok()
-                    .and_then(|res| res.ok())
-                    .map_or_else(Vec::new, |(b, _)| b)
-            } else {
-                Vec::new()
-            };
-            let stream = if out_over { "stdout" } else { "stderr" };
-            return Ok(GuardedOutcome::OutputLimitExceeded {
-                stream,
-                stdout,
-                stderr,
-                limit_bytes: max_output_bytes,
-            });
-        }
-
-        if exit_status.is_none() {
-            match child.try_wait() {
-                Ok(Some(status)) => exit_status = Some(status),
-                Ok(None) => {}
-                Err(_) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err("failed while polling guarded subprocess");
-                }
-            }
-        }
-
-        if let Some(status) = exit_status
-            && stdout_done.load(Ordering::Acquire)
-            && stderr_done.load(Ordering::Acquire)
-        {
-            let (stdout, out_exceeded) = stdout_handle
-                .join()
-                .map_err(|_| "guarded stdout reader thread panicked")??;
-            let (stderr, err_exceeded) = stderr_handle
-                .join()
-                .map_err(|_| "guarded stderr reader thread panicked")??;
-            if out_exceeded || err_exceeded {
-                let stream = if out_exceeded { "stdout" } else { "stderr" };
+            let stdout = stdout_handle.join().map_err(|_| "guarded stdout reader thread panicked")??;
+            let stderr = stderr_handle.join().map_err(|_| "guarded stderr reader thread panicked")??;
+            if out_over || err_over {
                 return Ok(GuardedOutcome::OutputLimitExceeded {
-                    stream,
-                    stdout,
-                    stderr,
+                    stream: if out_over { "stdout" } else { "stderr" },
+                    stdout: stdout.0,
+                    stderr: stderr.0,
                     limit_bytes: max_output_bytes,
                 });
             }
+            return Ok(GuardedOutcome::TimedOut);
+        }
+
+        if done && let Some(status) = child.try_wait().map_err(|_| {
+            let _ = guarded_child::stop(&mut child);
+            "failed while polling guarded subprocess"
+        })? {
+            let (stdout, _) = stdout_handle
+                .join()
+                .map_err(|_| "guarded stdout reader thread panicked")??;
+            let (stderr, _) = stderr_handle
+                .join()
+                .map_err(|_| "guarded stderr reader thread panicked")??;
             return Ok(GuardedOutcome::Exited(Output {
                 status,
                 stdout,
                 stderr,
             }));
-        }
-
-        let now = Instant::now();
-        if now >= deadline {
-            if exit_status.is_none() {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-            wait_for_readers_briefly(&stdout_done, &stderr_done, Duration::from_millis(50));
-            if stdout_done.load(Ordering::Acquire) {
-                let _ = stdout_handle.join();
-            }
-            if stderr_done.load(Ordering::Acquire) {
-                let _ = stderr_handle.join();
-            }
-            return Ok(GuardedOutcome::TimedOut);
         }
 
         let remaining = deadline.saturating_duration_since(now);
