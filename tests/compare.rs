@@ -3,7 +3,7 @@ mod support;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::process::Command;
-use verifyzimtohrli::compare::{compare, Report, Verdict};
+use verifyzimtohrli::compare::{Budget, compare, Report, Verdict};
 use verifyzimtohrli::schema::{Authority, Bundle};
 
 const EXPECTED: &[u8] = include_bytes!("../fixtures/comparison/expected.json");
@@ -168,6 +168,27 @@ fn zero_tolerance_matches_exact_mode_on_signed_zero() {
     assert_eq!(
         judge(POLICY, "0000000000000000", "8000000000000000").verdict,
         Verdict::Pass
+    );
+
+    // Unified helper semantics: omitted budget enforces exact 0.0 tolerance.
+    assert_eq!(Budget::effective_tolerance(None, 0.0), Ok(0.0));
+    assert_eq!(Budget::effective_tolerance(None, 1.0), Ok(0.0));
+    let explicit = Budget {
+        field: "distance".into(),
+        units: "dimensionless".into(),
+        absolute: 0.125,
+        relative: 0.5,
+    };
+    assert_eq!(Budget::effective_tolerance(Some(&explicit), -2.0), Ok(1.125));
+    let overflowing = Budget {
+        field: "distance".into(),
+        units: "dimensionless".into(),
+        absolute: 0.0,
+        relative: 2.0,
+    };
+    assert_eq!(
+        Budget::effective_tolerance(Some(&overflowing), f64::MAX),
+        Err("budget overflow")
     );
 }
 

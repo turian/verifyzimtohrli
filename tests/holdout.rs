@@ -79,8 +79,8 @@ fn controls(root: &Path) -> (Value, Value) {
         }));
         recordings.push(json!({
             "original_sha256": a["original_sha256"], "reference_sha256": reference,
-            "split": if i == 0 { "holdout" } else { "development" },
-            "material": match i { 0 => "speech", 1 => "music", 2 => "effects", _ => "mixed" },
+            "split": if i == 0 || i >= 25 { "holdout" } else { "development" },
+            "material": match i { 0 => "speech", 1 => "music", 2 => "effects", 25 => "environment", _ => "mixed" },
             "density": if i == 0 { "quiet" } else { "dense" },
             "envelope": if i == 0 { "sustained" } else { "transient" },
             "pairs": pairs
@@ -110,14 +110,16 @@ fn check_counts_grants_and_leakage() {
             sources: 32,
             active_groups: 32,
             pairs: 192,
-            clear_development_sources: 31,
-            clear_development_pairs: 187,
+            clear_development_sources: 24,
+            clear_development_pairs: 144,
             documented_archive: DevelopmentCounts::default(),
             known_tuning_overlap: DevelopmentCounts::default(),
             unknown_tuning_overlap: DevelopmentCounts::default(),
-            held_groups: 1,
-            held_sources: 1,
-            held_pairs: 5,
+            held_groups: 8,
+            held_sources: 8,
+            held_pairs: 48,
+            held_conditions: 3,
+            held_materials: 3,
             identities: 32,
             conditions: 3,
             references: Multiplicity {
@@ -196,7 +198,9 @@ fn check_counts_grants_and_leakage() {
             .contains("missing coverage: music")
     );
     gap = plan.clone();
-    gap["recordings"][0]["split"] = json!("development");
+    for rec in gap["recordings"].as_array_mut().unwrap() {
+        rec["split"] = json!("development");
+    }
     assert!(
         check(&dir.0, &gap, &grants)
             .unwrap_err()
@@ -206,9 +210,166 @@ fn check_counts_grants_and_leakage() {
     let error = check(&dir.0, &plan, &grants).unwrap_err();
     assert!(error.contains("insufficient inventory"), "{error}");
     assert!(
-        error.contains("missing Shortfall { sources: 0, changed_pairs: 1, held_groups: 0 }"),
+        error.contains(
+            "missing Shortfall { sources: 0, changed_pairs: 1, held_groups: 0, held_sources: 0, held_pairs: 1, held_conditions: 0, held_materials: 0 }"
+        ),
         "{error}"
     );
+}
+
+#[test]
+fn confirmation_subset_rejects_trivial_1_1_5_and_insufficient_diversity() {
+    let dir = Scratch::new();
+    let (plan, grants) = controls(&dir.0);
+    let baseline = check(&dir.0, &plan, &grants).unwrap();
+
+    // Planted mistake 1: trivial 1/1/5 confirmation subset while overall 32/192 inventory passes.
+    let mut trivial = plan.clone();
+    for i in 25..32 {
+        trivial["recordings"][i]["split"] = json!("development");
+    }
+    let error = check(&dir.0, &trivial, &grants).unwrap_err();
+    assert!(error.contains("insufficient inventory"), "{error}");
+    assert!(
+        error.contains("held_groups: 1, held_sources: 1, held_pairs: 5"),
+        "{error}"
+    );
+    assert!(
+        error.contains(
+            "missing Shortfall { sources: 0, changed_pairs: 0, held_groups: 0, held_sources: 7, held_pairs: 43, held_conditions: 0, held_materials: 1 }"
+        ),
+        "{error}"
+    );
+
+    // Planted mistake 2: 7 held sources even after inflating held_pairs to 48 on source 0.
+    let mut few_sources_plan = plan.clone();
+    let mut few_sources_grants = grants.clone();
+    few_sources_plan["recordings"][31]["split"] = json!("development");
+    for extra in 0..7 {
+        let id = format!("0-extra-{extra}");
+        let sample = (extra + 1) as f32 / 1024.0;
+        let hash = stage(&dir.0, &[0.5, sample]);
+        let asset = supplied(&dir.0, &format!("b-{id}"), &hash);
+        let condition = ["studio", "variant α", "reverb B"][extra % 3];
+        few_sources_plan["recordings"][0]["pairs"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id": id,
+                "estimate_sha256": hash,
+                "condition": condition,
+                "original_sha256": asset["original_sha256"],
+            }));
+        few_sources_grants[0]["variants"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id": id,
+                "condition": condition,
+                "evidence": format!("row {id}"),
+                "estimate": asset,
+            }));
+    }
+    let error = check(&dir.0, &few_sources_plan, &few_sources_grants).unwrap_err();
+    assert!(
+        error.contains(
+            "missing Shortfall { sources: 0, changed_pairs: 0, held_groups: 0, held_sources: 1, held_pairs: 0, held_conditions: 0, held_materials: 0 }"
+        ),
+        "{error}"
+    );
+
+    // Planted mistake 3: 47 held pairs with 8 held sources and 192 total changed pairs.
+    let mut few_pairs_plan = plan.clone();
+    let mut few_pairs_grants = grants.clone();
+    few_pairs_plan["recordings"][0]["pairs"]
+        .as_array_mut()
+        .unwrap()
+        .pop();
+    let extra_id = "1-extra-0";
+    let extra_hash = stage(&dir.0, &[0.5, 0.75]);
+    let extra_asset = supplied(&dir.0, "b-1-extra-0", &extra_hash);
+    few_pairs_plan["recordings"][1]["pairs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": extra_id,
+            "estimate_sha256": extra_hash,
+            "condition": "studio",
+            "original_sha256": extra_asset["original_sha256"],
+        }));
+    few_pairs_grants[1]["variants"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": extra_id,
+            "condition": "studio",
+            "evidence": "row 1-extra-0",
+            "estimate": extra_asset,
+        }));
+    let error = check(&dir.0, &few_pairs_plan, &few_pairs_grants).unwrap_err();
+    assert!(
+        error.contains(
+            "missing Shortfall { sources: 0, changed_pairs: 0, held_groups: 0, held_sources: 0, held_pairs: 1, held_conditions: 0, held_materials: 0 }"
+        ),
+        "{error}"
+    );
+
+    // Planted mistake 4: single impairment condition across all changed holdout pairs
+    // (identity pairs carry a second decoy label that must not count toward diversity).
+    let mut one_cond_plan = plan.clone();
+    let mut one_cond_grants = grants.clone();
+    for i in (0..1).chain(25..32) {
+        for (j, pair) in one_cond_plan["recordings"][i]["pairs"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .enumerate()
+        {
+            let cond = if j == 0 { "variant α" } else { "studio" };
+            pair["condition"] = json!(cond);
+            one_cond_grants[i]["variants"][j]["condition"] = json!(cond);
+        }
+    }
+    let error = check(&dir.0, &one_cond_plan, &one_cond_grants).unwrap_err();
+    assert!(
+        error.contains(
+            "missing Shortfall { sources: 0, changed_pairs: 0, held_groups: 0, held_sources: 0, held_pairs: 0, held_conditions: 1, held_materials: 0 }"
+        ),
+        "{error}"
+    );
+
+    // Planted mistake 5: single material category across all holdout sources.
+    let mut one_material = plan.clone();
+    for i in (0..1).chain(25..32) {
+        one_material["recordings"][i]["material"] = json!("speech");
+    }
+    let error = check(&dir.0, &one_material, &grants).unwrap_err();
+    assert!(
+        error.contains(
+            "missing Shortfall { sources: 0, changed_pairs: 0, held_groups: 0, held_sources: 0, held_pairs: 0, held_conditions: 0, held_materials: 1 }"
+        ),
+        "{error}"
+    );
+
+    // Planted mistake 6: missing density or envelope coverage in holdout while overall passes.
+    let mut no_quiet_holdout = plan.clone();
+    no_quiet_holdout["recordings"][0]["density"] = json!("dense");
+    no_quiet_holdout["recordings"][4]["density"] = json!("quiet");
+    assert_eq!(
+        check(&dir.0, &no_quiet_holdout, &grants).unwrap_err(),
+        "missing holdout coverage: quiet"
+    );
+
+    let mut no_sustained_holdout = plan.clone();
+    no_sustained_holdout["recordings"][0]["envelope"] = json!("transient");
+    no_sustained_holdout["recordings"][4]["envelope"] = json!("sustained");
+    assert_eq!(
+        check(&dir.0, &no_sustained_holdout, &grants).unwrap_err(),
+        "missing holdout coverage: sustained"
+    );
+
+    // Restored baseline passes cleanly.
+    assert_eq!(check(&dir.0, &plan, &grants).unwrap(), baseline);
 }
 
 #[test]
@@ -370,9 +531,9 @@ fn an_unselected_grant_can_link_exposure_and_splits() {
                 counts.clear_development_sources,
                 counts.clear_development_pairs
             ),
-            (29, 173)
+            (22, 130)
         );
-        assert_eq!((counts.held_sources, counts.held_pairs), (1, 5));
+        assert_eq!((counts.held_sources, counts.held_pairs), (8, 48));
         let (present, absent) = if exposure == "known" {
             (counts.known_tuning_overlap, counts.unknown_tuning_overlap)
         } else {
@@ -407,7 +568,7 @@ fn an_unselected_grant_can_link_exposure_and_splits() {
     assert_eq!(counts.documented_archive, affected);
     assert_eq!(counts.known_tuning_overlap, affected);
     assert_eq!(counts.unknown_tuning_overlap, affected);
-    assert_eq!((counts.pairs, counts.clear_development_pairs), (192, 173));
+    assert_eq!((counts.pairs, counts.clear_development_pairs), (192, 130));
     grants.as_array_mut().unwrap().reverse();
     assert_eq!(check(&dir.0, &plan, &grants).unwrap(), counts);
     grants = saved;
@@ -422,24 +583,45 @@ fn published_study_totals_cannot_supply_independent_confirmation() {
     // ordered PCM pairs as changed leaves only 22 references and no seal.
     // https://github.com/turian/verifyzimtohrli/issues/6#issuecomment-7728879522
     assert_eq!(
-        shortfall(22, 194, 0),
+        shortfall(22, 194, 0, 0, 0, 0, 0),
         Shortfall {
             sources: 10,
             changed_pairs: 0,
-            held_groups: 1
+            held_groups: 1,
+            held_sources: 8,
+            held_pairs: 48,
+            held_conditions: 2,
+            held_materials: 2,
         }
     );
     // SASSEC had 14 identities among 182 distinct ordered pairs.
     // https://github.com/turian/verifyzimtohrli/issues/6#issuecomment-7725892925
     assert_eq!(
-        shortfall(14, 182 - 14, 0),
+        shortfall(14, 182 - 14, 0, 0, 0, 0, 0),
         Shortfall {
             sources: 18,
             changed_pairs: 24,
-            held_groups: 1
+            held_groups: 1,
+            held_sources: 8,
+            held_pairs: 48,
+            held_conditions: 2,
+            held_materials: 2,
         }
     );
-    assert_eq!(shortfall(32, 192, 1), Shortfall::default());
+    // Trivial 1/1/5 confirmation subset must report explicit shortfalls.
+    assert_eq!(
+        shortfall(32, 192, 1, 1, 5, 3, 1),
+        Shortfall {
+            sources: 0,
+            changed_pairs: 0,
+            held_groups: 0,
+            held_sources: 7,
+            held_pairs: 43,
+            held_conditions: 0,
+            held_materials: 1,
+        }
+    );
+    assert_eq!(shortfall(32, 192, 1, 8, 48, 2, 2), Shortfall::default());
 }
 
 #[test]
@@ -476,9 +658,9 @@ fn development_archive_pins_override_a_clear_label_on_either_side() {
             counts.clear_development_sources,
             counts.clear_development_pairs
         ),
-        (30, 180)
+        (23, 137)
     );
-    assert_eq!((counts.held_groups, counts.held_pairs), (1, 5));
+    assert_eq!((counts.held_groups, counts.held_pairs), (8, 48));
     assert_eq!(
         counts.documented_archive,
         DevelopmentCounts {
@@ -552,7 +734,7 @@ fn synthetic_overlap_requires_both_waveforms_in_either_order() {
         } else {
             let accepted = result.unwrap();
             assert_eq!((accepted.sources, accepted.pairs), (33, 193));
-            assert_eq!(accepted.clear_development_pairs, 188);
+            assert_eq!(accepted.clear_development_pairs, 145);
             assert_eq!(accepted.held_pairs, baseline.held_pairs);
         }
         grants.as_array_mut().unwrap().pop();

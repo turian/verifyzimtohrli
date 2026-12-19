@@ -58,6 +58,35 @@ struct Row {
     distances: [f64; 2],
 }
 
+/// Independently project a validated ODAQ manifest to its canonical blind bytes:
+/// opaque first-seen trial IDs, sequential row IDs, zero MOS placeholders,
+/// constant 42 ratings, and canonical compact JSON with no extra fields.
+pub fn project_blind_manifest(study: &Manifest) -> Result<Vec<u8>, &'static str> {
+    validate_manifest(study).map_err(|_| "invalid ODAQ manifest")?;
+    let mut trials = HashMap::new();
+    let mut rows = Vec::with_capacity(study.pairs.len());
+    for (i, pair) in study.pairs.iter().enumerate() {
+        let (trial, _) = pair.id.split_once('/').ok_or("invalid ODAQ manifest")?;
+        let next = trials.len();
+        let group = *trials.entry(trial).or_insert(next);
+        rows.push(json!({
+            "id": format!("trial{group}/row{i}.wav"),
+            "reference_sha256": pair.reference_sha256,
+            "estimate_sha256": pair.estimate_sha256,
+            "channels": pair.channels,
+            "samples_per_channel": pair.samples_per_channel,
+            "ratings": 42,
+            "mos": 0
+        }));
+    }
+    serde_json::to_vec(&json!({
+        "version": study.version,
+        "sample_rate": study.sample_rate,
+        "pairs": rows
+    }))
+    .map_err(|_| "invalid ODAQ manifest")
+}
+
 // Use the same join when staging the predictions and when checking them.
 // The installed observer attests only to the blind bytes.
 pub fn restore(
@@ -73,6 +102,12 @@ pub fn restore(
     let blind = read("blind-input/manifest.json")?;
     if sha(&manifest) != pin || sha(&blind) != blind_pin {
         return Err("changed ODAQ manifest".into());
+    }
+    let study: Manifest =
+        serde_json::from_slice(&manifest).map_err(|_| "invalid ODAQ manifest")?;
+    let expected_blind = project_blind_manifest(&study)?;
+    if blind != expected_blind {
+        return Err("non-canonical blind ODAQ manifest".into());
     }
     let calls = read("torch.pending.calls.json")?;
     let raw = read("torch.pending")?;
@@ -94,7 +129,6 @@ pub fn restore(
     }
 
     // Restore only identity fields, then recheck every channel bit and call.
-    let study: Manifest = serde_json::from_slice(&manifest)?;
     scores["manifest_sha256"] = json!(pin);
     let rows = scores["rows"].as_array_mut().ok_or("missing rows")?;
     for (row, pair) in rows.iter_mut().zip(&study.pairs) {
@@ -279,5 +313,195 @@ mod tests {
             Err("wrong ODAQ output ID, order or channel value")
         );
         assert_eq!(run(&scores, &calls), Ok(()));
+    }
+
+    #[test]
+    fn restore_requires_exact_canonical_blind_projection_from_authenticated_manifest() {
+        use std::path::PathBuf;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct TempRoot(PathBuf);
+        impl TempRoot {
+            fn new() -> Self {
+                static NEXT: AtomicUsize = AtomicUsize::new(0);
+                loop {
+                    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+                    let dir = std::env::temp_dir()
+                        .join(format!("verifyzimtohrli-odaq-calls-{}-{n}", std::process::id()));
+                    match fs::create_dir(&dir) {
+                        Ok(()) => return Self(dir),
+                        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                        Err(e) => panic!("cannot create temp dir: {e}"),
+                    }
+                }
+            }
+        }
+        impl Drop for TempRoot {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let dir = TempRoot::new();
+        let root = &dir.0;
+        fs::create_dir(root.join("odaq")).unwrap();
+        fs::create_dir(root.join("blind-input")).unwrap();
+
+        let pairs: Vec<_> = (0..210)
+            .map(|i| {
+                json!({
+                    "id": format!("private{}/file{i}.wav", i % 30),
+                    "reference_sha256": format!("{:064x}", 1000 + i % 30),
+                    "estimate_sha256": format!("{:064x}", 2000 + i),
+                    "channels": 2,
+                    "samples_per_channel": 1,
+                    "mos": 97.125,
+                    "ratings": 42,
+                    "extra": "private"
+                })
+            })
+            .collect();
+        let raw_manifest = to_vec(&json!({
+            "version": VERSION,
+            "sample_rate": 48000,
+            "pairs": pairs,
+            "answers": "private"
+        }))
+        .unwrap();
+        let pin = format!("{:x}", Sha256::digest(&raw_manifest));
+        fs::write(root.join("odaq/manifest.json"), &raw_manifest).unwrap();
+
+        let study: Manifest = serde_json::from_slice(&raw_manifest).unwrap();
+        let canonical_blind = project_blind_manifest(&study).unwrap();
+        let wheel = "a".repeat(64);
+
+        // Stage consistently bound blind artifacts for any candidate blind-input/manifest.json
+        // so that only the independent blind-manifest projection check can reject tampering.
+        let run_restore = |blind_bytes: &[u8]| {
+            let blind_pin = format!("{:x}", Sha256::digest(blind_bytes));
+            fs::write(root.join("blind-input/manifest.json"), blind_bytes).unwrap();
+            let parsed: Value = serde_json::from_slice(blind_bytes).unwrap();
+            let blind_pairs = parsed["pairs"].as_array().unwrap();
+            let rows: Vec<_> = blind_pairs
+                .iter()
+                .enumerate()
+                .map(|(i, p)| json!({"id": p["id"], "distances": [i as f64 / 256.0, 0.5]}))
+                .collect();
+            let pending = to_vec(&json!({
+                "version": VERSION,
+                "manifest_sha256": blind_pin,
+                "profile": "torch",
+                "device": "cpu",
+                "rows": rows
+            }))
+            .unwrap();
+            let calls: Vec<_> = blind_pairs
+                .chunks(14)
+                .zip(rows.chunks(14))
+                .map(|(batch, scores)| {
+                    json!({
+                        "fs": 48000,
+                        "dtype": "torch.float32",
+                        "preds": batch.iter().map(|p| &p["estimate_sha256"]).collect::<Vec<_>>(),
+                        "target": batch.iter().map(|p| &p["reference_sha256"]).collect::<Vec<_>>(),
+                        "distances": scores.iter().map(|r| &r["distances"]).collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            let installed = to_vec(&json!({
+                "schema": "installed-odaq-v1",
+                "qualification": "UNMEASURED",
+                "manifest_sha256": blind_pin,
+                "wheel_sha256": wheel,
+                "device": "cpu",
+                "channels": 420,
+                "predictions_sha256": format!("{:x}", Sha256::digest(&pending))
+            }))
+            .unwrap();
+            fs::write(root.join("torch.pending"), &pending).unwrap();
+            fs::write(root.join("torch.pending.calls.json"), to_vec(&calls).unwrap()).unwrap();
+            fs::write(root.join("torch.pending.installed.json"), &installed).unwrap();
+            restore(root, &pin, &blind_pin, &wheel, "cpu")
+        };
+
+        // Positive control: canonical blind manifest passes and restores all original IDs.
+        let (joined, _) = run_restore(&canonical_blind).unwrap();
+        let joined_val: Value = serde_json::from_slice(&joined).unwrap();
+        assert_eq!(joined_val["manifest_sha256"], pin);
+        assert_eq!(joined_val["rows"][0]["id"], "private0/file0.wav");
+
+        let canonical_val: Value = serde_json::from_slice(&canonical_blind).unwrap();
+
+        // Planted mistake 1: extra top-level JSON field.
+        let mut extra_top = canonical_val.clone();
+        extra_top["leak"] = json!("private");
+        assert_eq!(
+            run_restore(&to_vec(&extra_top).unwrap()).unwrap_err().to_string(),
+            "non-canonical blind ODAQ manifest"
+        );
+
+        // Planted mistake 2: extra per-pair JSON field.
+        let mut extra_pair = canonical_val.clone();
+        extra_pair["pairs"][0]["extra"] = json!("private");
+        assert_eq!(
+            run_restore(&to_vec(&extra_pair).unwrap()).unwrap_err().to_string(),
+            "non-canonical blind ODAQ manifest"
+        );
+
+        // Planted mistake 3: leaked original trial identifier across a whole valid trial.
+        let mut leaked_trial = canonical_val.clone();
+        for i in (0..210).step_by(30) {
+            leaked_trial["pairs"][i]["id"] = json!(format!("private0/row{i}.wav"));
+        }
+        assert_eq!(
+            run_restore(&to_vec(&leaked_trial).unwrap()).unwrap_err().to_string(),
+            "non-canonical blind ODAQ manifest"
+        );
+
+        // Planted mistake 4: reordered trial groups (swap trial0 and trial1 labels).
+        let mut reordered_trials = canonical_val.clone();
+        for i in (0..210).step_by(30) {
+            reordered_trials["pairs"][i]["id"] = json!(format!("trial1/row{i}.wav"));
+            reordered_trials["pairs"][i + 1]["id"] = json!(format!("trial0/row{}.wav", i + 1));
+        }
+        assert_eq!(
+            run_restore(&to_vec(&reordered_trials).unwrap()).unwrap_err().to_string(),
+            "non-canonical blind ODAQ manifest"
+        );
+
+        // Planted mistake 5: reordered pair rows within a trial.
+        let mut reordered_rows = canonical_val.clone();
+        reordered_rows["pairs"].as_array_mut().unwrap().swap(0, 30);
+        assert_eq!(
+            run_restore(&to_vec(&reordered_rows).unwrap()).unwrap_err().to_string(),
+            "non-canonical blind ODAQ manifest"
+        );
+
+        // Planted mistake 6: non-placeholder MOS ratings (real MOS and non-canonical 0.0).
+        for bad_mos in [json!(97.125), json!(50), json!(0.0)] {
+            let mut leaked_mos = canonical_val.clone();
+            leaked_mos["pairs"][0]["mos"] = bad_mos;
+            assert_eq!(
+                run_restore(&to_vec(&leaked_mos).unwrap()).unwrap_err().to_string(),
+                "non-canonical blind ODAQ manifest"
+            );
+        }
+
+        // Planted mistake 7: unblinded authenticated manifest passed directly as blind input.
+        assert_eq!(
+            run_restore(&raw_manifest).unwrap_err().to_string(),
+            "non-canonical blind ODAQ manifest"
+        );
+
+        // Planted mistake 8: non-canonical trailing whitespace.
+        let mut padded = canonical_blind.clone();
+        padded.push(b'\n');
+        assert_eq!(
+            run_restore(&padded).unwrap_err().to_string(),
+            "non-canonical blind ODAQ manifest"
+        );
+
+        // Restoring canonical blind bytes succeeds cleanly.
+        assert!(run_restore(&canonical_blind).is_ok());
     }
 }

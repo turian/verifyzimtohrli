@@ -253,12 +253,13 @@ fn private_comparison_aligns_channels_and_rejects_incomplete_or_misbound_inputs(
         original.0,
         json!({
             "pairs": 210, "channels": 420, "different_channels": 0, "different_rms": 0,
-            "max_abs_channel": 0.0, "max_abs_rms": 0.0, "ranks": expected_ranks,
+            "max_abs_channel": 0.0, "max_abs_rms": 0.0, "rms_checked": false,
+            "ranks": expected_ranks,
         })
     );
     assert_eq!(
         original.1,
-        json!({"manifest_sha256": pin, "channel": null, "rms": null})
+        json!({"manifest_sha256": pin, "channel": null, "rms": null, "rms_checked": false})
     );
 
     // A channel exchange changes both raw values while preserving RMS.
@@ -299,14 +300,14 @@ fn private_comparison_aligns_channels_and_rejects_incomplete_or_misbound_inputs(
         report,
         json!({
             "pairs": 210, "channels": 420, "different_channels": 4, "different_rms": 1,
-            "max_abs_channel": 1.0, "max_abs_rms": 0.5,
+            "max_abs_channel": 1.0, "max_abs_rms": 0.5, "rms_checked": false,
         })
     );
     assert_eq!(
         private,
         json!({
             "manifest_sha256": pin, "channel": {"id": "private0/file0.wav", "index": 0},
-            "rms": {"id": "private0/file1.wav"},
+            "rms": {"id": "private0/file1.wav"}, "rms_checked": false,
         })
     );
 
@@ -426,6 +427,91 @@ fn requires_the_registered_manifest_policies_and_observed_device() {
     assert_eq!(report["device"], "cpu");
     assert_eq!(report["registration_sha256"], digest);
     assert_eq!(report["policy_sha256"], policy);
+    assert_eq!(report["rms_checked"], true);
+    assert_eq!(report["rms_budget"], "policy");
+}
+
+#[test]
+fn omitted_rms_budget_enforces_exact_zero_tolerance_and_reports_gating_status() {
+    let scratch = Scratch::new();
+    let root = &scratch.0;
+    let (pin, google, mut torch) = study(root);
+    fs::copy(root.join("manifest"), root.join("manifest.json")).unwrap();
+    let write = |name: &str, bytes: &[u8]| {
+        fs::write(root.join(name), bytes).unwrap();
+        hash(bytes)
+    };
+    let decision = |device: &str| {
+        // Deliberately omit the `distance` rule while allowing generous per-channel error.
+        let policy = json!({
+            "version": 1,
+            "id": format!("{device}-channel-only"),
+            "budgets": [
+                {"field": "channel_distance", "units": "dimensionless", "absolute": 1.0, "relative": 0.0}
+            ]
+        });
+        json!({
+            "status": "approved",
+            "environment": "private-worker",
+            "justification": "omitted rms control",
+            "policy_sha256": write(&format!("{device}.json"), policy.to_string().as_bytes()),
+        })
+    };
+    let registration = json!({
+        "schema": "forward-budgets-v1",
+        "profile": "google_latest",
+        "pins_sha256": hash(include_bytes!("../adapters/reference/pins.json")),
+        "manifest_sha256": pin,
+        "grants_sha256": write("grants.json", b"{}"),
+        "variability_sha256": write("variability", b"receipt"),
+        "cpu_vs_google": decision("cpu"),
+        "cuda_vs_google": decision("cuda"),
+    });
+    let digest = write("registration.json", registration.to_string().as_bytes());
+    let locator = root.join("locator");
+    torch["device"] = json!("cpu");
+
+    // Positive control 1: swapping channels [0, 1] -> [1, 0] passes the channel budget
+    // and preserves bit-exact stereo RMS under omitted `distance` (rms_budget == "exact").
+    let mut exact_rms = torch.clone();
+    exact_rms["rows"][209]["distances"] = json!([1.0, 0.0]);
+    let ok_report = public_report(compare(root, &google, &exact_rms, &pin, &[".", &digest, "cpu"]));
+    assert_eq!(ok_report["different_channels"], 2);
+    assert_eq!(ok_report["different_rms"], 0);
+    assert_eq!(ok_report["rms_checked"], true);
+    assert_eq!(ok_report["rms_budget"], "exact");
+    let ok_locator: Value = serde_json::from_slice(&fs::read(&locator).unwrap()).unwrap();
+    assert_eq!(ok_locator["rms_checked"], true);
+    assert_eq!(ok_locator["rms_budget"], "exact");
+    assert!(ok_locator["first_channel_over_budget"].is_null());
+    assert!(ok_locator["first_rms_over_budget"].is_null());
+    fs::remove_file(&locator).unwrap();
+
+    // Planted-mistake negative control: per-channel distances stay well within the
+    // channel_distance budget (0.125 <= 1.0), while stereo RMS drifts. Omitted `distance`
+    // must enforce exact 0.0 tolerance rather than silently skipping RMS gating.
+    let mut rms_drift = torch.clone();
+    rms_drift["rows"][208]["distances"] = json!([0.375, 0.25]);
+    let failed = compare(root, &google, &rms_drift, &pin, &[".", &digest, "cpu"]);
+    assert_eq!(failed.status.code(), Some(1));
+    assert!(failed.stdout.is_empty());
+    assert_eq!(
+        failed.stderr,
+        b"ODAQ comparison failed: channels over budget: 0, RMS over budget: 1\n"
+    );
+    let witness: Value = serde_json::from_slice(&fs::read(&locator).unwrap()).unwrap();
+    assert_eq!(witness["rms_checked"], true);
+    assert_eq!(witness["rms_budget"], "exact");
+    assert!(witness["first_channel_over_budget"].is_null());
+    assert_eq!(witness["first_rms_over_budget"]["id"], "private0/file1.wav");
+    assert_eq!(witness["first_rms_over_budget"]["google"], 0.25);
+    assert_eq!(witness["first_rms_over_budget"]["limit"], 0.0);
+    fs::remove_file(&locator).unwrap();
+
+    // Restoring exact RMS recovers cleanly.
+    let restored = public_report(compare(root, &google, &torch, &pin, &[".", &digest, "cpu"]));
+    assert_eq!(restored["rms_checked"], true);
+    assert_eq!(restored["rms_budget"], "exact");
 }
 
 #[test]
@@ -660,6 +746,92 @@ fn blind_replay_rejects_repeated_keys_in_join_and_installed_receipt() {
     let restored = run();
     assert!(restored.status.success() && restored.stderr.is_empty());
     assert_eq!(restored.stdout, clean.stdout);
+    fs::remove_file(root.join("locator")).unwrap();
+
+    // Even if every blind receipt and join pin is consistently recomputed for a
+    // non-canonical blind-input/manifest.json (extra field, leaked original ID,
+    // reordered rows, or non-placeholder MOS), `odaq compare --blind` must reject it.
+    let mut extra_field = blind.clone();
+    extra_field["pairs"][0]["leak"] = json!("private");
+    let mut leaked_id = blind.clone();
+    for i in 0..7 {
+        leaked_id["pairs"][i]["id"] = json!(format!("private0/row{i}.wav"));
+    }
+    let mut reordered = blind.clone();
+    reordered["pairs"].as_array_mut().unwrap().swap(0, 1);
+    let mut leaked_mos = blind.clone();
+    leaked_mos["pairs"][0]["mos"] = json!(50);
+
+    for tampered in [extra_field, leaked_id, reordered, leaked_mos] {
+        let bad_blind_bytes = serde_json::to_vec(&tampered).unwrap();
+        let bad_blind_pin = hash(&bad_blind_bytes);
+        fs::write(root.join("blind-input/manifest.json"), &bad_blind_bytes).unwrap();
+        let bad_pairs = tampered["pairs"].as_array().unwrap();
+        let mut bad_pending = torch.clone();
+        bad_pending["manifest_sha256"] = json!(bad_blind_pin);
+        for (i, pair) in bad_pairs.iter().enumerate() {
+            bad_pending["rows"][i]["id"] = pair["id"].clone();
+        }
+        let bad_pending_bytes = serde_json::to_vec(&bad_pending).unwrap();
+        fs::write(root.join("torch.pending"), &bad_pending_bytes).unwrap();
+        let bad_rows = bad_pending["rows"].as_array().unwrap();
+        let bad_calls = Value::Array(
+            bad_pairs
+                .chunks(14)
+                .zip(bad_rows.chunks(14))
+                .map(|(batch, scores)| {
+                    json!({
+                        "fs": 48000,
+                        "dtype": "torch.float32",
+                        "preds": batch.iter().map(|p| &p["estimate_sha256"]).collect::<Vec<_>>(),
+                        "target": batch.iter().map(|p| &p["reference_sha256"]).collect::<Vec<_>>(),
+                        "distances": scores.iter().map(|r| &r["distances"]).collect::<Vec<_>>(),
+                    })
+                })
+                .collect(),
+        );
+        let bad_calls_bytes = serde_json::to_vec(&bad_calls).unwrap();
+        fs::write(root.join("torch.pending.calls.json"), &bad_calls_bytes).unwrap();
+        let bad_installed = json!({
+            "schema": "installed-odaq-v1",
+            "qualification": "UNMEASURED",
+            "manifest_sha256": bad_blind_pin,
+            "wheel_sha256": wheel,
+            "device": "cpu",
+            "channels": 420,
+            "predictions_sha256": hash(&bad_pending_bytes),
+        })
+        .to_string();
+        fs::write(root.join("torch.pending.installed.json"), &bad_installed).unwrap();
+        let bad_join = json!({
+            "schema": "blind-odaq-join-v1",
+            "manifest_sha256": pin,
+            "blind_manifest_sha256": bad_blind_pin,
+            "installed_sha256": hash(bad_installed.as_bytes()),
+            "calls_sha256": hash(&bad_calls_bytes),
+            "joined_sha256": hash(&torch_bytes),
+        })
+        .to_string();
+        fs::write(root.join("torch-join.json"), &bad_join).unwrap();
+
+        let rejected = run();
+        assert_eq!(rejected.status.code(), Some(1));
+        assert!(rejected.stdout.is_empty() && !root.join("locator").exists());
+        assert_eq!(
+            rejected.stderr,
+            b"ODAQ comparison failed: cannot verify blind replay\n"
+        );
+    }
+
+    // Restore canonical blind artifacts and confirm `--blind` succeeds again.
+    fs::write(root.join("blind-input/manifest.json"), &blind_bytes).unwrap();
+    fs::write(root.join("torch.pending"), &pending_bytes).unwrap();
+    fs::write(root.join("torch.pending.calls.json"), &calls_bytes).unwrap();
+    fs::write(root.join("torch.pending.installed.json"), &installed_text).unwrap();
+    fs::write(root.join("torch-join.json"), &join_text).unwrap();
+    let final_restored = run();
+    assert!(final_restored.status.success() && final_restored.stderr.is_empty());
+    assert_eq!(final_restored.stdout, clean.stdout);
 }
 
 #[test]

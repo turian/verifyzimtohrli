@@ -71,15 +71,20 @@ holdout stage "$STAGED_DIR" plan.json "$PLAN_SHA256" grants.json "$GRANTS_SHA256
 ```
 
 We count at least 192 distinct changed PCM pairs from 32 or more active
-references across the inventory. At least one group with changed pairs
-must be held out. We reject repeated reference IDs, repeated reference
-bytes, duplicate ordered pairs, inconsistent decoding and cross-split
-reuse. Exact PCM identities count separately, regardless of provider label.
-They cannot satisfy any minimum or supply missing diversity. We require
-speech, music, both densities and envelopes, mono and asymmetric stereo,
-and multiple observed condition labels. We report gaps in domain and
-processing coverage separately. Label diversity alone cannot establish that
-two processes differ. The [test inputs](../tests/holdout.rs) are mechanical
+references across the inventory. Within the independent confirmation
+(holdout) subset we enforce separate frozen floors: at least 1 held group,
+8 held active sources, 48 held changed pairs, 2 distinct published
+impairment conditions counted on changed pairs only, 2 distinct material
+categories, and both densities (`quiet`, `dense`) and both envelopes
+(`sustained`, `transient`). We reject repeated reference IDs, repeated
+reference bytes, duplicate ordered pairs, inconsistent decoding and
+cross-split reuse. Exact PCM identities count separately, regardless of
+provider label. They cannot satisfy any minimum or supply missing
+diversity. Across the overall inventory we also require speech, music,
+both densities and envelopes, mono and asymmetric stereo, and multiple
+observed condition labels. We report gaps in domain and processing
+coverage separately. Label diversity alone cannot establish that two
+processes differ. The [test inputs](../tests/holdout.rs) are mechanical
 controls and contribute zero benchmark pairs.
 
 ## Which duplicates affect the count?
@@ -118,7 +123,7 @@ second mapping and keep the related references in one group.
 | `changed_estimates.decoded` | 191 | Distinct B waveforms among changed pairs |
 | `sources` | 32 | Active reference recordings |
 | `active_groups` | 31 | Declared source groups with changed observations |
-| `held_groups` | 1 | Active groups reserved for confirmation |
+| `held_groups` | 8 | Active groups reserved for confirmation |
 
 We count groups from the reviewed relationships between recordings.
 These counts describe coverage. They cannot establish statistical independence.

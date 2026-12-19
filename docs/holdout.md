@@ -17,11 +17,16 @@ that shared payload, we conservatively exclude both from confirmation.
 ## Freeze before candidate inspection
 
 We require at least 192 distinct licensed PCM pairs with a changed estimate
-from at least 32 reference recordings, with a sealed group for confirmation. We take both waveforms and the
-condition labels from the provider. We never generate an impaired signal
-or count a clean recording alone. We use the [version 2 inventory](confirmation.md)
-to check the provider mapping, both original files, both PCM files and
-the corresponding permission records.
+from at least 32 reference recordings overall. Frozen before candidate
+inspection, the sealed confirmation (holdout) subset must independently
+supply at least 1 held group, 8 held active sources, 48 held changed pairs,
+2 distinct published impairment conditions counted on changed pairs only
+(identities excluded), 2 distinct material categories, and both densities
+(`quiet`, `dense`) and both envelopes (`sustained`, `transient`). We take
+both waveforms and the condition labels from the provider. We never
+generate an impaired signal or count a clean recording alone. We use the
+[version 2 inventory](confirmation.md) to check the provider mapping, both
+original files, both PCM files and the corresponding permission records.
 
 We also compare each verified PCM pair against the hash-pinned
 [synthetic inventory](synthetic.md). A match in either order fails
@@ -62,9 +67,12 @@ We apply the 192-pair and 32-recording minima across the full inventory.
 We count changed pairs once in reference-first order and report identities
 separately. We report the clear development subset in
 `clear_development_sources` and `clear_development_pairs`. Only
-`held_sources` and `held_pairs` describe the sealed subset. We require
-at least one held group with a changed pair. A development group can be
-clear of known upstream overlap and still be used for tuning.
+`held_groups`, `held_sources`, `held_pairs`, `held_conditions` and
+`held_materials` describe the sealed subset, which must meet the frozen
+confirmation-subset floors (at least 1 held group, 8 held sources, 48 held
+changed pairs, 2 impairment conditions counted on changed pairs only, 2
+material categories, and both densities and envelopes). A development group
+can be clear of known upstream overlap and still be used for tuning.
 
 ### Why is a development group outside the clear subset?
 
@@ -89,7 +97,9 @@ outside the clear subset, we subtract `held_pairs` and
 
 ## How far short are the published studies?
 
-We report missing sources, changed pairs and held groups separately.
+We report all seven numerical shortfalls separately: overall `sources` and
+`changed_pairs`, plus confirmation-subset `held_groups`, `held_sources`,
+`held_pairs`, `held_conditions` and `held_materials`.
 The [count checks](../tests/holdout.rs) use published totals only.
 
 * [ODAQ v1 with BSU](https://github.com/turian/verifyzimtohrli/issues/6#issuecomment-7728879522)
@@ -99,8 +109,11 @@ The [count checks](../tests/holdout.rs) use published totals only.
   has 182 distinct pairs including 14 identities. Its 14 references and
   168 changes leave shortfalls of 18 references and 24 changed pairs.
 
-Neither study supplies a sealed group. Meeting all three numerical
-minima would still leave the file, permission and coverage checks.
+Neither study supplies a sealed confirmation subset (leaving full
+shortfalls of 1 held group, 8 held sources, 48 held changed pairs, 2 held
+conditions and 2 held materials). Meeting all seven numerical minima would
+still leave the file, permission and coverage checks (including both
+densities and both envelopes in the holdout).
 
 ## What remains unmeasured?
 
