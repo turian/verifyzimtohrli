@@ -282,6 +282,20 @@ We require rejection for the message location even though the text
 matches the report format. A compiler error fails either control.
 We then recheck the unchanged reports.
 
+### How we bound the cost of mutation checks
+
+We compare the **full** independent modules with all kernels at the
+start and after restoration. For each negative control we stage one
+fresh sandbox. To avoid rechecking unrelated proofs for each mutation,
+we select the original theorem family or the individual new theorem,
+its definitions and the core from `Move` through `pathCost`. We select
+the Lean challenge and implementation from their respective files.
+We check the selected target inventory and the three-axiom policy,
+require `lake check` to accept the weaker proposition, then require
+Comparator to reject the exact theorem by name. For the selector
+mutation we retain the original source prefix and require the specific
+definition mismatch. A compiler failure cannot count as a rejection.
+
 ## What the statements require
 
 Lean 4.36.0 [binds an unknown name in a statement](https://github.com/leanprover/lean4/blob/v4.36.0/src/Lean/Elab/AutoBound.lean#L17-L25)

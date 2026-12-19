@@ -311,7 +311,7 @@ const WEAKENINGS: &[(&str, &str, &str)] = &[
     (
         "resonator_bounds",
         "\ntheorem resonator_bounds (u v : Nat → Int) (n : Nat)",
-        " (_no_input : n = 0)",
+        " (_same_input : u = v)",
     ),
     (
         "causal_suffix",
@@ -348,11 +348,42 @@ fn changed_selector(source: &str) -> Result<String> {
     Ok(changed)
 }
 
-// Replacing choose makes the new universal optimality and transposition
-// statements false. Keep the existing selector control focused on the
-// independently provable prefix up to axial_priority. All unaltered and
-// weaker-statement runs always use the full config.
-fn selector_config(config: &str, changed: &str) -> Result<String> {
+// Keep one provable mutation per clean sandbox. The original and restored
+// runs check the full modules. For each negative control we trim both files
+// independently to avoid compiling unrelated proofs 17 times. The new
+// statements use only Move through pathCost and their own definitions.
+fn control_module(source: &str, name: &str) -> Result<String> {
+    let (original, additions) = source
+        .split_once("\ndef adjacentCell ")
+        .ok_or("missing alignment extensions")?;
+    let anchor = format!("\ntheorem {name} ");
+    if original.contains(&anchor) {
+        return Ok(format!("{original}\nend VerifyZimtohrli\n"));
+    }
+    let start = source.find("\ninductive Move ").ok_or("missing Move")?;
+    let stop = source
+        .find("\n-- Endpoint incompleteness")
+        .ok_or("missing path boundary")?;
+    let (definitions, _) = additions
+        .split_once("\ntheorem backward_minimum ")
+        .ok_or("missing first extended theorem")?;
+    let (_, rest) = additions
+        .split_once(&anchor)
+        .ok_or("missing mutation target")?;
+    let end = ["\ntheorem ", "\nset_option ", "\n#print ", "\nend VerifyZimtohrli"]
+        .iter()
+        .filter_map(|needle| rest.find(needle))
+        .min()
+        .ok_or("unterminated mutation target")?;
+    let core = source.get(start..stop).ok_or("reversed core delimiters")?;
+    let proof = &rest[..end];
+    Ok(format!(
+        "import Std\nnamespace VerifyZimtohrli\n{core}\ndef adjacentCell {definitions}\n\
+         set_option exponentiation.threshold 1024 in{anchor}{proof}\nend VerifyZimtohrli\n"
+    ))
+}
+
+fn control_config(config: &str, changed: &str) -> Result<String> {
     let (head, fields) = config
         .split_once("\"theorem_names\": [")
         .ok_or("missing theorem inventory")?;
@@ -376,6 +407,26 @@ fn selector_config(config: &str, changed: &str) -> Result<String> {
         "{head}\"theorem_names\": [{}]{tail}",
         targets.join(", ")
     ))
+}
+
+fn write_control(
+    sandbox: &Path,
+    check_axioms: &Path,
+    name: &str,
+    altered: &str,
+) -> Result {
+    let challenge = sandbox.join("Challenge.lean");
+    let independent = control_module(&fs::read_to_string(&challenge)?, name)?;
+    let config = sandbox.join("comparator.json");
+    let selected = control_config(&fs::read_to_string(&config)?, altered)?;
+    if !selected.contains(&format!("\"VerifyZimtohrli.{name}\"")) {
+        return Err(format!("missing control for {name}").into());
+    }
+    fs::write(challenge, independent)?;
+    fs::write(&config, selected)?;
+    run(Command::new(check_axioms).arg("--check-config").arg(config))?;
+    fs::write(sandbox.join(SOURCE), altered)?;
+    Ok(())
 }
 
 fn extra_axiom(source: &str) -> Result<String> {
@@ -539,7 +590,8 @@ fn check(work: &Path) -> Result {
                 hypothesis,
             } => {
                 let (sandbox, tmp) = stage_sandbox(&root, work, slug)?;
-                fs::write(sandbox.join(SOURCE), weaker(&source, anchor, hypothesis)?)?;
+                let changed = weaker(&control_module(&source, name)?, anchor, hypothesis)?;
+                write_control(&sandbox, &check_axioms, name, &changed)?;
                 run_lake_ok(&sandbox, &tmp, &["check"], "check.log", &io_lock)?;
                 reject(
                     &sandbox,
@@ -555,11 +607,7 @@ fn check(work: &Path) -> Result {
             Task::ChangedSelector => {
                 let (sandbox, tmp) = stage_sandbox(&root, work, sandbox_name)?;
                 let changed = changed_selector(&source)?;
-                let config = sandbox.join("comparator.json");
-                let selected = selector_config(&fs::read_to_string(&config)?, &changed)?;
-                fs::write(&config, selected)?;
-                run(Command::new(&check_axioms).arg("--check-config").arg(config))?;
-                fs::write(sandbox.join(SOURCE), changed)?;
+                write_control(&sandbox, &check_axioms, "diagonal_priority", &changed)?;
                 run_lake_ok(&sandbox, &tmp, &["check"], "check.log", &io_lock)?;
                 reject(
                     &sandbox,
@@ -618,10 +666,19 @@ fn check(work: &Path) -> Result {
 fn independent_mutations() {
     let original = include_str!("../VerifyZimtohrli.lean");
     let changed = changed_selector(original).unwrap();
-    let selector = selector_config(include_str!("../comparator.json"), &changed).unwrap();
+    let config = include_str!("../comparator.json");
+    let selector = control_config(config, &changed).unwrap();
     for &(name, anchor, hypothesis) in WEAKENINGS {
-        let weak = weaker(original, anchor, hypothesis).unwrap();
-        assert_eq!(weak.replace(hypothesis, ""), original);
+        let module = control_module(original, name).unwrap();
+        let challenge = control_module(include_str!("../Challenge.lean"), name).unwrap();
+        let weak = weaker(&module, anchor, hypothesis).unwrap();
+        assert!(challenge.contains(anchor));
+        assert!(!challenge.contains(hypothesis));
+        assert_eq!(
+            control_config(config, &challenge).unwrap(),
+            control_config(config, &weak).unwrap()
+        );
+        assert_eq!(weak.replace(hypothesis, ""), module);
         assert!(weaker(&original.repeat(2), anchor, hypothesis).is_err());
         assert!(original.contains(&format!("theorem {name} ")));
         assert_eq!(
