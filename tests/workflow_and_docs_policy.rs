@@ -90,23 +90,32 @@ fn verify_doc_consistency(
     profiles_md: &str,
     readme_md: &str,
 ) -> Result<(), String> {
-    if !check_statement_rs.contains("const WEAKENINGS: [(&str, &str, &str); 7]")
+    if !check_statement_rs.contains("const WEAKENINGS: &[(&str, &str, &str)]")
         || !check_statement_rs.contains("const TOTAL_PHASES: u64 = WEAKENINGS.len() as u64 + 4;")
     {
         return Err("unexpected statement-checker phase constants; update doc assertions".into());
     }
-    if release_md.contains("seven phases") || release_md.contains("three weaker") {
-        return Err("docs/release.md has stale Lean phase or weakening counts".into());
+    let config: Value = serde_json::from_str(include_str!("../comparator.json")).unwrap();
+    let weak = check_statement_rs
+        .split_once("const WEAKENINGS:")
+        .and_then(|(_, tail)| tail.split_once("];"))
+        .ok_or("missing statement weakening table")?.0;
+    for target in config["theorem_names"].as_array().unwrap() {
+        let name = target.as_str().unwrap().strip_prefix("VerifyZimtohrli.")
+            .ok_or("unexpected Comparator namespace")?;
+        if weak.matches(&format!("\"{name}\"")).count() != 1 {
+            return Err(format!("missing or duplicate weakening for {name}"));
+        }
     }
-    if !release_md.contains("eleven phases") || !release_md.contains("seven weaker theorems") {
-        return Err("docs/release.md must document eleven phases and seven weaker theorems".into());
+    if release_md.contains("seven phases") || release_md.contains("three weaker")
+        || !release_md.contains("`N + 4` phases") || !release_md.contains("one weakening per target")
+    {
+        return Err("release guide must describe the four fixed phases and each weakening".into());
     }
     if omnibus_md.contains("five separate copies") || omnibus_md.contains("Three weaken one statement")
+        || !omnibus_md.contains("`N + 2` mutated copies") || !omnibus_md.contains("one weakening per target")
     {
-        return Err("docs/omnibus.md has stale Lean mutation counts".into());
-    }
-    if !omnibus_md.contains("nine mutated copies") || !omnibus_md.contains("Seven weaken") {
-        return Err("docs/omnibus.md must document nine mutated copies and seven weakenings".into());
+        return Err("research guide must count two extra mutations beyond the weakenings".into());
     }
 
     if !run_controls_rs.contains("fn encode_frame") || !run_controls_rs.contains("fn decode_frame") {
@@ -223,7 +232,7 @@ fn docs_match_live_code_and_evidence_matrix_with_negative_controls() {
     .unwrap();
 
     // Planted-mistake negative controls: reintroducing stale doc text or dropping the matrix must fail.
-    let stale_release = release_md.replacen("eleven phases", "seven phases", 1);
+    let stale_release = release_md.replacen("`N + 4` phases", "`N + 3` phases", 1);
     assert!(verify_doc_consistency(
         check_statement_rs,
         run_controls_rs,
@@ -235,7 +244,7 @@ fn docs_match_live_code_and_evidence_matrix_with_negative_controls() {
     )
     .is_err());
 
-    let stale_omnibus = omnibus_md.replacen("nine mutated copies", "five separate copies", 1);
+    let stale_omnibus = omnibus_md.replacen("`N + 2` mutated copies", "`N + 1` mutated copies", 1);
     assert!(verify_doc_consistency(
         check_statement_rs,
         run_controls_rs,

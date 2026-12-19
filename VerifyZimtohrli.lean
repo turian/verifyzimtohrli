@@ -2,6 +2,16 @@ import Std
 
 namespace VerifyZimtohrli
 
+-- Assume unit intensity and structures 1 - 2^-24 or 1. Cross-multiply
+-- the exact mean against the midpoint 1 - 2^-25. At equality ties-to-even
+-- selects 1. The Rust controls check the actual cast for 256 cells.
+theorem nsim_rounding_threshold (low same : Nat) (_nonempty : 0 < low + same) :
+    (2 * (16777215 * low + 16777216 * same) < 33554431 * (low + same)) ↔
+      low + same < 2 * low := by
+  omega
+
+#print axioms nsim_rounding_threshold
+
 -- We need only the sign homogeneity of each linear analyzer component.
 -- Reals satisfy the three scalar identities. Floating point requires replay.
 theorem polarity_energy {X R : Type} [Neg X] [Neg R] [Add R] [Mul R]

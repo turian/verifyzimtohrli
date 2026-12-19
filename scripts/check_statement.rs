@@ -254,7 +254,8 @@ const STAGE_FILES: [&str; 7] = [
 ];
 
 // Each extra hypothesis narrows the claim while leaving the proof valid.
-const WEAKENINGS: [(&str, &str, &str); 7] = [
+const WEAKENINGS: &[(&str, &str, &str)] = &[
+    ("nsim_rounding_threshold", "(_nonempty : 0 < low + same)", " (_no_tie : low ≠ same)"),
     ("polarity_energy", "(signal : X)", " (_mono : re signal = im signal)"),
     ("diagonal_priority", THEOREM, " (_same : r = e)"),
     (
@@ -421,7 +422,7 @@ fn check(work: &Path) -> Result {
     let mut tasks = Vec::with_capacity(WEAKENINGS.len() + 3);
     tasks.push(Task::ExtraAxiomThenRestore);
     tasks.push(Task::Original);
-    for (name, anchor, hypothesis) in WEAKENINGS {
+    for &(name, anchor, hypothesis) in WEAKENINGS {
         tasks.push(Task::Weaker {
             slug: format!("weaker-{name}"),
             name,
@@ -527,7 +528,8 @@ fn check(work: &Path) -> Result {
     }
     progress(&io_lock, start, TOTAL_PHASES, "verified");
     println!(
-        "Rejected seven weaker claims, changed selector and fourth axiom, then rechecked the original."
+        "Rejected {} weaker claims, changed selector and fourth axiom, then rechecked the original.",
+        WEAKENINGS.len()
     );
     Ok(())
 }
@@ -536,7 +538,7 @@ fn check(work: &Path) -> Result {
 fn independent_mutations() {
     let original = include_str!("../VerifyZimtohrli.lean");
     let changed = changed_selector(original).unwrap();
-    for (name, anchor, hypothesis) in WEAKENINGS {
+    for &(name, anchor, hypothesis) in WEAKENINGS {
         let weak = weaker(original, anchor, hypothesis).unwrap();
         assert_eq!(weak.replace(hypothesis, ""), original);
         assert!(weaker(&original.repeat(2), anchor, hypothesis).is_err());
