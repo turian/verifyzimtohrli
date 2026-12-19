@@ -140,12 +140,13 @@ runs the diagnostic comparison without a budget (`rms_checked: false`).
 
 We use a fresh path in a private directory for each comparison. Both the public
 summary and private locator record `rms_checked` (`true` in budgeted mode,
-`false` in diagnostic mode), and budgeted runs additionally record `rms_budget`
-(`"policy"` or `"exact"`), the registration and policy digests, and the first
-violation for each rule in manifest order, including the values, limit and
-channel index when applicable. The public failure reports counts. The RMS here
-is specific to ODAQ. We check the [application arithmetic mean](application.md)
-separately.
+`false` in diagnostic mode), and budgeted runs additionally record `device`,
+`rms_budget` (`"policy"` or `"exact"`), `registration_sha256` and
+`policy_sha256` in both outputs. The private locator alone records the first
+violation for each rule in manifest order (`first_channel_over_budget` and
+`first_rms_over_budget`, including the values, limit and channel index when
+applicable). The public failure reports counts. The RMS here is specific to
+ODAQ. We check the [application arithmetic mean](application.md) separately.
 
 ## Reference noise floor, stock cross-ISA dispersion and prefix-sum parity
 
