@@ -3,10 +3,29 @@
 #[allow(dead_code)]
 mod profile_cpu;
 
+use std::ffi::OsString;
 use std::io;
 use std::path::Path;
 use std::process::{self, Command};
 use std::{env, fs};
+
+const NATIVE_RLIMIT_AS_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const PROFILE_TIMEOUT_SECS: u64 = 120;
+const FRAMING_TIMEOUT_SECS: u64 = 60;
+
+fn guarded_native_args(program: &str, extra_args: &[&str], timeout_secs: u64) -> Vec<OsString> {
+    let mut args = vec![
+        OsString::from("timeout"),
+        OsString::from("--kill-after=5s"),
+        OsString::from(format!("{timeout_secs}s")),
+        OsString::from("prlimit"),
+        OsString::from(format!("--as={NATIVE_RLIMIT_AS_BYTES}")),
+        OsString::from("--"),
+        OsString::from(program),
+    ];
+    args.extend(extra_args.iter().map(OsString::from));
+    args
+}
 
 fn checked(cmd: &mut Command) -> io::Result<()> {
     let status = cmd.status()?;
@@ -52,12 +71,15 @@ fn inside() -> io::Result<()> {
             .args(["-o", "/tmp/score"]),
     )?;
     checked(Command::new("sha256sum").args(["/profile.cc", "/tmp/score"]))?;
-    let code = profile_cpu::run(&["/tmp/score".into()]);
+    let score_args = guarded_native_args("/tmp/score", &[], PROFILE_TIMEOUT_SECS);
+    let code = profile_cpu::run(&score_args);
     if code != 0 {
         process::exit(code);
     }
     if env::var("GITHUB_EVENT_NAME").as_deref() == Ok("workflow_dispatch") {
-        checked(Command::new("/stage/native").arg("--framing"))?;
+        let framing_args =
+            guarded_native_args("/stage/native", &["--framing"], FRAMING_TIMEOUT_SECS);
+        checked(Command::new(&framing_args[0]).args(&framing_args[1..]))?;
     }
     Ok(())
 }
@@ -141,5 +163,37 @@ mod tests {
         assert_eq!(&files[..3], &["build/0.o", "build/1.o", "build/10.o"]);
         assert!(objects(&files[1..].join("\n")).is_err());
         assert!(objects(&(list + "extra.o\n")).is_err());
+    }
+
+    #[test]
+    fn native_profiling_commands_enforce_timeout_and_rlimit_as() {
+        let score = guarded_native_args("/tmp/score", &[], PROFILE_TIMEOUT_SECS);
+        assert_eq!(
+            score,
+            vec![
+                OsString::from("timeout"),
+                OsString::from("--kill-after=5s"),
+                OsString::from(format!("{PROFILE_TIMEOUT_SECS}s")),
+                OsString::from("prlimit"),
+                OsString::from(format!("--as={NATIVE_RLIMIT_AS_BYTES}")),
+                OsString::from("--"),
+                OsString::from("/tmp/score"),
+            ]
+        );
+
+        let framing = guarded_native_args("/stage/native", &["--framing"], FRAMING_TIMEOUT_SECS);
+        assert_eq!(
+            framing,
+            vec![
+                OsString::from("timeout"),
+                OsString::from("--kill-after=5s"),
+                OsString::from(format!("{FRAMING_TIMEOUT_SECS}s")),
+                OsString::from("prlimit"),
+                OsString::from(format!("--as={NATIVE_RLIMIT_AS_BYTES}")),
+                OsString::from("--"),
+                OsString::from("/stage/native"),
+                OsString::from("--framing"),
+            ]
+        );
     }
 }

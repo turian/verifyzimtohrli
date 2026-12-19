@@ -4,16 +4,22 @@
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
 use verifyzimtohrli::reference_claims::{
     FMA_CANARY_CONTRACTED_BITS, FMA_CANARY_UNCONTRACTED_BITS, GuardedOutcome, check_pin_summary,
-    evaluate_fma_canary, run_guarded, validate_reference_pair, validate_reference_waveform,
+    evaluate_fma_canary, run_guarded, run_guarded_with_output_limit, validate_reference_pair,
+    validate_reference_waveform,
 };
 
 const PINS_BYTES: &[u8] = include_bytes!("../adapters/reference/pins.json");
 const SUMMARY_BYTES: &[u8] = include_bytes!("../adapters/reference/characterization-summary.json");
 const BUILD_RS: &str = include_str!("../adapters/reference/build.rs");
+const OBSERVE_PY: &str = include_str!("../adapters/reference/observe.py");
+const SSSE3_PY: &str = include_str!("../adapters/reference/ssse3.py");
+const TRIANGLE_RS: &str = include_str!("triangle.rs");
+const PROFILE_REFERENCE_RS: &str = include_str!("../scripts/profile_reference.rs");
 
 #[test]
 fn pin_keyed_summary_matches_pins_json_and_rejects_stale_bumps() {
@@ -325,6 +331,209 @@ fn planted_allocate_until_fail_child() {
 }
 
 #[test]
+#[ignore]
+fn planted_pipe_burst_child() {
+    let stdout_len: usize = match std::env::var("VERIFYZIMTOHRLI_PIPE_STDOUT_BYTES") {
+        Ok(val) => val.parse().expect("valid stdout byte count"),
+        Err(_) => return,
+    };
+    let stderr_len: usize = std::env::var("VERIFYZIMTOHRLI_PIPE_STDERR_BYTES")
+        .ok()
+        .map_or(0, |val| val.parse().expect("valid stderr byte count"));
+
+    std::thread::scope(|scope| {
+        let out_writer = scope.spawn(move || {
+            let mut out = std::io::stdout().lock();
+            let block = [b'O'; 4096];
+            let mut remaining = stdout_len;
+            while remaining > 0 {
+                let n = remaining.min(block.len());
+                if out.write_all(&block[..n]).is_err() {
+                    return;
+                }
+                remaining -= n;
+            }
+            let _ = out.flush();
+        });
+        let err_writer = scope.spawn(move || {
+            let mut err = std::io::stderr().lock();
+            let block = [b'E'; 4096];
+            let mut remaining = stderr_len;
+            while remaining > 0 {
+                let n = remaining.min(block.len());
+                if err.write_all(&block[..n]).is_err() {
+                    return;
+                }
+                remaining -= n;
+            }
+            let _ = err.flush();
+        });
+        let _ = out_writer.join();
+        let _ = err_writer.join();
+    });
+    std::process::exit(0);
+}
+
+#[test]
+fn guarded_subprocess_drains_large_stdout_stderr_and_simultaneous_output() {
+    let exe = std::env::current_exe().unwrap();
+    let burst_bytes: usize = 256 * 1024; // > 128 KiB, exceeds typical 64 KiB OS pipe buffer.
+    let burst_str = burst_bytes.to_string();
+
+    for (label, out_bytes, err_bytes) in [
+        ("large_stdout", burst_bytes, 0_usize),
+        ("large_stderr", 0_usize, burst_bytes),
+        ("simultaneous_stdout_and_stderr", burst_bytes, burst_bytes),
+    ] {
+        let out_str = if out_bytes == burst_bytes {
+            burst_str.as_str()
+        } else {
+            "0"
+        };
+        let err_str = if err_bytes == burst_bytes {
+            burst_str.as_str()
+        } else {
+            "0"
+        };
+        let outcome = run_guarded(
+            &exe,
+            &["--exact", "planted_pipe_burst_child", "--ignored", "--nocapture"],
+            &[
+                ("VERIFYZIMTOHRLI_PIPE_STDOUT_BYTES", out_str),
+                ("VERIFYZIMTOHRLI_PIPE_STDERR_BYTES", err_str),
+            ],
+            512 * 1024 * 1024,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+
+        match outcome {
+            GuardedOutcome::Exited(output) => {
+                assert!(
+                    output.status.success(),
+                    "{label}: child failed with {:?}",
+                    output.status
+                );
+                let expected_out_tail = vec![b'O'; out_bytes];
+                assert!(
+                    output.stdout.ends_with(&expected_out_tail),
+                    "{label}: stdout missing expected {out_bytes}-byte payload (len={})",
+                    output.stdout.len()
+                );
+                assert_eq!(
+                    output.stderr.len(),
+                    err_bytes,
+                    "{label}: stderr length mismatch"
+                );
+                assert!(
+                    output.stderr.iter().all(|&b| b == b'E'),
+                    "{label}: unexpected stderr payload byte"
+                );
+            }
+            other => panic!("{label}: expected Exited without pipe deadlock, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn guarded_subprocess_enforces_exact_and_over_cap_output_limits() {
+    let exe = std::env::current_exe().unwrap();
+    assert_eq!(
+        run_guarded_with_output_limit(&exe, &[], &[], 1024, Duration::from_secs(1), 0).unwrap_err(),
+        "guard limits must be positive"
+    );
+
+    // Exact stdout cap passes; single-byte overage fails closed with OutputLimitExceeded.
+    let exact_stdout = run_guarded_with_output_limit(
+        Path::new("head"),
+        &["-c", "1024", "/dev/zero"],
+        &[],
+        256 * 1024 * 1024,
+        Duration::from_secs(5),
+        1024,
+    )
+    .unwrap();
+    match exact_stdout {
+        GuardedOutcome::Exited(output) => {
+            assert!(output.status.success());
+            assert_eq!(output.stdout.len(), 1024);
+            assert!(output.stderr.is_empty());
+        }
+        other => panic!("exact stdout cap unexpectedly failed: {other:?}"),
+    }
+
+    let over_stdout = run_guarded_with_output_limit(
+        Path::new("head"),
+        &["-c", "1025", "/dev/zero"],
+        &[],
+        256 * 1024 * 1024,
+        Duration::from_secs(5),
+        1024,
+    )
+    .unwrap();
+    match over_stdout {
+        GuardedOutcome::OutputLimitExceeded {
+            stream,
+            stdout,
+            limit_bytes,
+            ..
+        } => {
+            assert_eq!(stream, "stdout");
+            assert_eq!(limit_bytes, 1024);
+            assert!(stdout.len() <= 1024);
+        }
+        other => panic!("over-cap stdout expected OutputLimitExceeded, got {other:?}"),
+    }
+
+    // Exact stderr cap passes; single-byte overage fails closed with OutputLimitExceeded.
+    let exact_stderr = run_guarded_with_output_limit(
+        &exe,
+        &["--exact", "planted_pipe_burst_child", "--ignored", "--nocapture"],
+        &[
+            ("VERIFYZIMTOHRLI_PIPE_STDOUT_BYTES", "0"),
+            ("VERIFYZIMTOHRLI_PIPE_STDERR_BYTES", "1024"),
+        ],
+        512 * 1024 * 1024,
+        Duration::from_secs(5),
+        1024,
+    )
+    .unwrap();
+    match exact_stderr {
+        GuardedOutcome::Exited(output) => {
+            assert!(output.status.success());
+            assert_eq!(output.stderr.len(), 1024);
+        }
+        other => panic!("exact stderr cap unexpectedly failed: {other:?}"),
+    }
+
+    let over_stderr = run_guarded_with_output_limit(
+        &exe,
+        &["--exact", "planted_pipe_burst_child", "--ignored", "--nocapture"],
+        &[
+            ("VERIFYZIMTOHRLI_PIPE_STDOUT_BYTES", "0"),
+            ("VERIFYZIMTOHRLI_PIPE_STDERR_BYTES", "1025"),
+        ],
+        512 * 1024 * 1024,
+        Duration::from_secs(5),
+        1024,
+    )
+    .unwrap();
+    match over_stderr {
+        GuardedOutcome::OutputLimitExceeded {
+            stream,
+            stderr,
+            limit_bytes,
+            ..
+        } => {
+            assert_eq!(stream, "stderr");
+            assert_eq!(limit_bytes, 1024);
+            assert!(stderr.len() <= 1024);
+        }
+        other => panic!("over-cap stderr expected OutputLimitExceeded, got {other:?}"),
+    }
+}
+
+#[test]
 fn guarded_subprocess_enforces_timeout_and_rlimit_as_canary() {
     // Reject invalid zero limits immediately.
     let exe = std::env::current_exe().unwrap();
@@ -352,8 +561,11 @@ fn guarded_subprocess_enforces_timeout_and_rlimit_as_canary() {
     );
 
     // Planted-mistake negative control 2 (Linux): RLIMIT_AS via prlimit terminates
-    // an allocate-until-fail child cleanly well before reaching 1 GiB.
-    if cfg!(target_os = "linux") {
+    // an allocate-until-fail child cleanly with exit 42 or SIGKILL/SIGABRT.
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::ExitStatusExt;
+
         let outcome = run_guarded(
             &exe,
             &["--exact", "planted_allocate_until_fail_child", "--ignored", "--nocapture"],
@@ -364,14 +576,44 @@ fn guarded_subprocess_enforces_timeout_and_rlimit_as_canary() {
         .unwrap();
         match outcome {
             GuardedOutcome::Exited(output) => {
+                let expected = matches!(output.status.code(), Some(42))
+                    || matches!(output.status.signal(), Some(9 | 6));
                 assert!(
-                    !output.status.success(),
-                    "RLIMIT_AS canary unexpectedly allocated 1 GiB under 256 MiB cap"
+                    expected,
+                    "RLIMIT_AS canary returned unexpected status {:?} (expected exit 42, SIGKILL, or SIGABRT)",
+                    output.status
                 );
             }
             GuardedOutcome::TimedOut => {
                 panic!("RLIMIT_AS allocate-until-fail canary timed out instead of failing fast");
             }
+            GuardedOutcome::OutputLimitExceeded { .. } => {
+                panic!("RLIMIT_AS allocate-until-fail canary exceeded output limit");
+            }
         }
     }
+}
+
+#[test]
+fn native_scoring_entry_points_enforce_rlimit_as_and_timeouts() {
+    // Inventory invariant: every native scoring/profiling entry point wires RLIMIT_AS and a timeout.
+    assert!(OBSERVE_PY.contains("--odaq-worker"));
+    assert!(OBSERVE_PY.contains("ODAQ_TIMEOUT_SECS"));
+    assert!(OBSERVE_PY.contains("apply_rlimit_as(WORKER_RLIMIT_AS_BYTES)"));
+
+    assert!(SSSE3_PY.contains("--score-worker"));
+    assert!(SSSE3_PY.contains("observe.ODAQ_TIMEOUT_SECS"));
+    assert!(SSSE3_PY.contains("observe.rlimit_as_preexec(observe.WORKER_RLIMIT_AS_BYTES)"));
+
+    assert!(BUILD_RS.contains("alloc_canary_outcome_ok"));
+    assert!(BUILD_RS.contains("guarded_adapter_command"));
+    assert!(BUILD_RS.contains("/filter/trace.py"));
+
+    assert!(TRIANGLE_RS.contains("prlimit"));
+    assert!(TRIANGLE_RS.contains("WORKER_RLIMIT_AS_BYTES"));
+    assert!(TRIANGLE_RS.contains("WORKER_TIMEOUT_SECS"));
+
+    assert!(PROFILE_REFERENCE_RS.contains("prlimit"));
+    assert!(PROFILE_REFERENCE_RS.contains("NATIVE_RLIMIT_AS_BYTES"));
+    assert!(PROFILE_REFERENCE_RS.contains("PROFILE_TIMEOUT_SECS"));
 }
