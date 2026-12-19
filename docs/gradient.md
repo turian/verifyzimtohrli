@@ -56,7 +56,12 @@ For *h* = 2⁻⁸, 2⁻⁹, 2⁻¹⁰ and 2⁻¹¹ in full-scale sample units, w
 the following scalars in binary64, using the actual rounded chord.
 
 - The centered slope is *s* = (D(*x+*) − D(*x−*)) / (2*h*).
-- The predicted slope is *p* = ∑ᵢ *gᵢ* (*x+ᵢ* − *x−ᵢ*) / (2*h*).
+- The predicted slope is *p* = ∑ᵢ (*gᵢ* *x+ᵢ* − *gᵢ* *x−ᵢ*) / (2*h*),
+  accumulated in exact dyadic fixed-point arithmetic over the exact binary32
+  products so binary64 cancellation cannot hide a wrong gradient; we test
+  |*s* − *p*| ≤ *b* against the exact accumulator, round *p* once to
+  binary64 for reporting, and mark the sweep `Unresolved` if arithmetic
+  cannot be certified.
 - We use *b* = 2ε / *h* + 0.005 |*s*|, with ε = 2⁻²³. The first term
   allows for rounding of bounded scores. It does not quantify internal
   accumulation error. The relative allowance is provisional.
@@ -107,8 +112,9 @@ We report `changed_entries` and the `first_change` field, zero-based index
 margin alone gives zero changes and a null first change.
 
 We report `distance_delta` = D(*x±*) − D(*x*) and its magnitude
-`absolute_delta`. We calculate `projected_delta` = ∑ᵢ *gᵢ* (*x±ᵢ* − *xᵢ*)
-in binary64 from each rounded displacement. We subtract this prediction
+`absolute_delta`. We calculate `projected_delta` = ∑ᵢ (*gᵢ* *x±ᵢ* − *gᵢ* *xᵢ*)
+in exact dyadic fixed-point arithmetic from each rounded displacement and
+round once to binary64. We subtract this prediction
 from the observed change to obtain `residual`. We retain these diagnostics
 even when the branch changes. Only stable sweeps can establish agreement.
 
@@ -141,7 +147,9 @@ its gradient and three `RecordedScore` rows to `replay_descent`. We require
 estimate as contiguous little-endian binary32 samples with SHA-256.
 The first two digests must match the starting bytes. We reconstruct the
 third input from the gradient and compare its digest. We then call
-`Update::decreased` on the returned observations. A successful parse
+`Update::decreased` on the returned observations, which revalidates the
+protocol, step bound, peak amplitudes, estimate bounds and digests, and
+all three observation branches, margins and finite distance bounds. A successful parse
 alone establishes no decrease. Replay checks consistency of the recorded
 observations. We still need an independently witnessed execution to
 establish their origin and that the unchanged input ran twice.

@@ -4,11 +4,308 @@
 use crate::alignment::valid_path;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::cmp::Ordering;
 use std::ops::Range;
 
 pub const PROTOCOL_ID: &str = "directional-f32-v3";
 pub const STEPS: [f32; 4] = [1.0 / 256.0, 1.0 / 512.0, 1.0 / 1024.0, 1.0 / 2048.0];
 const EPS: f64 = f32::EPSILON as f64;
+const ACC_LIMBS: usize = 11;
+const ACC_MIN_EXP: i32 = -298;
+const MAX_DESCENT_STEP: f32 = 1.0 / 512.0 + f32::EPSILON;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ExactSum {
+    /// Two's-complement integer representing exact value * 2^(-ACC_MIN_EXP).
+    limbs: [u64; ACC_LIMBS],
+    overflow: bool,
+}
+
+impl ExactSum {
+    const ZERO: Self = Self {
+        limbs: [0; ACC_LIMBS],
+        overflow: false,
+    };
+
+    fn add_shifted(&mut self, mag: u64, bit_offset: usize, negative: bool) {
+        if mag == 0 || self.overflow {
+            return;
+        }
+        let mag_bits = 64 - mag.leading_zeros() as usize;
+        if bit_offset.saturating_add(mag_bits) >= ACC_LIMBS * 64 {
+            self.overflow = true;
+            return;
+        }
+        let word = bit_offset / 64;
+        let shift = bit_offset % 64;
+        let lo = mag << shift;
+        let hi = if shift == 0 { 0 } else { mag >> (64 - shift) };
+        let before_neg = (self.limbs[ACC_LIMBS - 1] >> 63) != 0;
+        if !negative {
+            let (sum, mut carry) = self.limbs[word].overflowing_add(lo);
+            self.limbs[word] = sum;
+            let mut i = word + 1;
+            if hi != 0 {
+                let (s1, c1) = self.limbs[i].overflowing_add(hi);
+                let (s2, c2) = s1.overflowing_add(u64::from(carry));
+                self.limbs[i] = s2;
+                carry = c1 || c2;
+                i += 1;
+            }
+            while carry && i < ACC_LIMBS {
+                let (s, c) = self.limbs[i].overflowing_add(1);
+                self.limbs[i] = s;
+                carry = c;
+                i += 1;
+            }
+        } else {
+            let (diff, mut borrow) = self.limbs[word].overflowing_sub(lo);
+            self.limbs[word] = diff;
+            let mut i = word + 1;
+            if hi != 0 {
+                let (d1, b1) = self.limbs[i].overflowing_sub(hi);
+                let (d2, b2) = d1.overflowing_sub(u64::from(borrow));
+                self.limbs[i] = d2;
+                borrow = b1 || b2;
+                i += 1;
+            }
+            while borrow && i < ACC_LIMBS {
+                let (d, b) = self.limbs[i].overflowing_sub(1);
+                self.limbs[i] = d;
+                borrow = b;
+                i += 1;
+            }
+        }
+        let after_neg = (self.limbs[ACC_LIMBS - 1] >> 63) != 0;
+        if before_neg == negative && after_neg != before_neg {
+            self.overflow = true;
+        }
+    }
+
+    fn add_f32_product(&mut self, a: f32, b: f32, negate: bool) {
+        if self.overflow || !a.is_finite() || !b.is_finite() {
+            self.overflow = true;
+            return;
+        }
+        if a == 0.0 || b == 0.0 {
+            return;
+        }
+        let (neg_a, sig_a, exp_a) = decode_f32(a);
+        let (neg_b, sig_b, exp_b) = decode_f32(b);
+        let prod = sig_a * sig_b;
+        let prod_exp = exp_a + exp_b;
+        if prod_exp < ACC_MIN_EXP {
+            self.overflow = true;
+            return;
+        }
+        let bit_offset = (prod_exp - ACC_MIN_EXP) as usize;
+        self.add_shifted(prod, bit_offset, neg_a ^ neg_b ^ negate);
+    }
+
+    fn add_f64(&mut self, v: f64) -> bool {
+        if self.overflow || !v.is_finite() {
+            self.overflow = true;
+            return false;
+        }
+        if v == 0.0 {
+            return true;
+        }
+        let bits = v.to_bits();
+        let neg = (bits >> 63) != 0;
+        let raw_exp = ((bits >> 52) & 0x7ff) as i32;
+        let frac = bits & ((1u64 << 52) - 1);
+        let (mut sig, mut exp) = if raw_exp == 0 {
+            (frac, -1074)
+        } else {
+            ((1u64 << 52) | frac, raw_exp - 1075)
+        };
+        let tz = sig.trailing_zeros();
+        sig >>= tz;
+        exp += tz as i32;
+        if exp < ACC_MIN_EXP {
+            self.overflow = true;
+            return false;
+        }
+        let bit_offset = (exp - ACC_MIN_EXP) as usize;
+        self.add_shifted(sig, bit_offset, neg);
+        !self.overflow
+    }
+
+    fn magnitude(&self) -> (bool, [u64; ACC_LIMBS]) {
+        let neg = (self.limbs[ACC_LIMBS - 1] >> 63) != 0;
+        if !neg {
+            return (false, self.limbs);
+        }
+        let mut out = [0u64; ACC_LIMBS];
+        let mut carry = true;
+        for i in 0..ACC_LIMBS {
+            let (v, c) = (!self.limbs[i]).overflowing_add(u64::from(carry));
+            out[i] = v;
+            carry = c;
+        }
+        (true, out)
+    }
+
+    /// Round exact value * 2^exp_shift to binary64 (round-to-nearest-ties-to-even).
+    /// Returns None on overflow or if the scaled result leaves normal binary64 range.
+    fn to_f64_scaled(&self, exp_shift: i32) -> Option<f64> {
+        if self.overflow {
+            return None;
+        }
+        let (neg, mag) = self.magnitude();
+        let Some(top_word) = (0..ACC_LIMBS).rev().find(|&i| mag[i] != 0) else {
+            return Some(0.0);
+        };
+        let top_bit = top_word * 64 + (63 - mag[top_word].leading_zeros() as usize);
+        let mut exp = (top_bit as i32)
+            .checked_add(ACC_MIN_EXP)?
+            .checked_add(exp_shift)?;
+        let sig = if top_bit <= 52 {
+            mag[0] << (52 - top_bit)
+        } else {
+            let drop = top_bit - 52;
+            let mut s = extract_53_bits(&mag, drop);
+            let round_bit = get_bit(&mag, drop - 1);
+            let sticky = any_bit_below(&mag, drop - 1);
+            if round_bit && (sticky || (s & 1) == 1) {
+                s += 1;
+                if s == (1u64 << 53) {
+                    s >>= 1;
+                    exp = exp.checked_add(1)?;
+                }
+            }
+            s
+        };
+        if !(-1022..=1023).contains(&exp) {
+            return None;
+        }
+        let biased_exp = (exp + 1023) as u64;
+        let sign = if neg { 1u64 << 63 } else { 0 };
+        let frac = sig & ((1u64 << 52) - 1);
+        Some(f64::from_bits(sign | (biased_exp << 52) | frac))
+    }
+}
+
+fn decode_f32(v: f32) -> (bool, u64, i32) {
+    let bits = v.to_bits();
+    let neg = (bits >> 31) != 0;
+    let raw_exp = ((bits >> 23) & 0xff) as i32;
+    let frac = u64::from(bits & 0x7f_ffff);
+    if raw_exp == 0 {
+        (neg, frac, -149)
+    } else {
+        (neg, (1u64 << 23) | frac, raw_exp - 150)
+    }
+}
+
+fn get_bit(limbs: &[u64; ACC_LIMBS], bit: usize) -> bool {
+    (limbs[bit / 64] >> (bit % 64)) & 1 != 0
+}
+
+fn any_bit_below(limbs: &[u64; ACC_LIMBS], count: usize) -> bool {
+    let full_words = count / 64;
+    let rem_bits = count % 64;
+    if limbs[..full_words].iter().any(|&w| w != 0) {
+        return true;
+    }
+    rem_bits > 0 && (limbs[full_words] & ((1u64 << rem_bits) - 1)) != 0
+}
+
+fn extract_53_bits(limbs: &[u64; ACC_LIMBS], start: usize) -> u64 {
+    let word = start / 64;
+    let shift = start % 64;
+    let mut val = limbs[word] >> shift;
+    if shift > 11 {
+        val |= limbs[word + 1] << (64 - shift);
+    }
+    val & ((1u64 << 53) - 1)
+}
+
+fn cmp_unsigned(a: &[u64; ACC_LIMBS], b: &[u64; ACC_LIMBS]) -> Ordering {
+    for i in (0..ACC_LIMBS).rev() {
+        match a[i].cmp(&b[i]) {
+            Ordering::Equal => continue,
+            ord => return ord,
+        }
+    }
+    Ordering::Equal
+}
+
+fn power_of_two_exp(v: f64) -> Option<i32> {
+    if !v.is_finite() || v <= 0.0 {
+        return None;
+    }
+    let bits = v.to_bits();
+    let frac = bits & ((1u64 << 52) - 1);
+    let raw_exp = ((bits >> 52) & 0x7ff) as i32;
+    if frac != 0 || raw_exp == 0 {
+        return None;
+    }
+    Some(raw_exp - 1023)
+}
+
+fn exact_dot_diff(g: &[f32], right: &[f32], left: &[f32]) -> ExactSum {
+    let mut acc = ExactSum::ZERO;
+    for (&v, (&r, &l)) in g.iter().zip(right.iter().zip(left)) {
+        if v == 0.0 || r == l {
+            continue;
+        }
+        acc.add_f32_product(v, r, false);
+        acc.add_f32_product(v, l, true);
+    }
+    acc
+}
+
+fn within_budget(projection_num: ExactSum, span: f64, slope: f64, budget: f64) -> Option<bool> {
+    if projection_num.overflow
+        || power_of_two_exp(span).is_none()
+        || !slope.is_finite()
+        || !budget.is_finite()
+        || budget < 0.0
+    {
+        return None;
+    }
+    let mut diff = projection_num;
+    if !diff.add_f64(-(slope * span)) {
+        return None;
+    }
+    let mut limit = ExactSum::ZERO;
+    if !limit.add_f64(budget * span) {
+        return None;
+    }
+    Some(cmp_unsigned(&diff.magnitude().1, &limit.magnitude().1) != Ordering::Greater)
+}
+
+fn classify_verdict(
+    original: &Observation,
+    differences: &[Difference],
+    fine: &[Difference],
+    fine_agreements: &[Option<bool>],
+    gap: f64,
+    gap_budget: f64,
+    require_signal: bool,
+) -> Verdict {
+    if differences
+        .iter()
+        .any(|d| !original.stable_with(&d.minus) || !original.stable_with(&d.plus))
+    {
+        Verdict::BranchUnstable
+    } else if !((fine[0].slope - fine[1].slope).abs() <= fine[0].budget + fine[1].budget)
+        || !(gap.abs() <= gap_budget)
+        || (require_signal && fine.iter().any(|d| !(d.slope.abs() > 4.0 * d.budget)))
+        || fine_agreements.iter().any(Option::is_none)
+    {
+        Verdict::Unresolved
+    } else if fine_agreements.iter().any(|&ok| ok == Some(false)) {
+        Verdict::Mismatch
+    } else {
+        Verdict::Agreement
+    }
+}
+
+fn is_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -210,6 +507,7 @@ pub fn probe(
     }
     let original = evaluate(x)?.checked()?;
     let mut differences = Vec::with_capacity(STEPS.len());
+    let mut step_agreements = Vec::with_capacity(STEPS.len());
     for h in STEPS {
         let offset = |step: f32| -> Vec<f32> {
             x.iter()
@@ -229,21 +527,22 @@ pub fn probe(
         let one_sided_gap = ((f64::from(plus.distance) - center)
             - (center - f64::from(minus.distance)))
             / f64::from(h);
-        // Project onto the chord actually representable in binary32.
-        let projection = g
-            .iter()
-            .zip(a.iter().zip(&b))
-            .map(|(&v, (&l, &r))| f64::from(v) * (f64::from(r) - f64::from(l)))
-            .sum::<f64>()
-            / span;
+        let budget = 2.0 * EPS / f64::from(h) + 0.005 * slope.abs();
+        // Project onto the chord actually representable in binary32 using exact
+        // dyadic accumulation over the exact binary32 products g_i * r_i - g_i * l_i.
+        let projection_num = exact_dot_diff(g, &b, &a);
+        let projection_opt =
+            power_of_two_exp(span).and_then(|span_exp| projection_num.to_f64_scaled(-span_exp));
         // Rounding at x can give unequal displacements on the two sides.
-        let projected_changes = [&a, &b].map(|shifted| {
-            g.iter()
-                .zip(x)
-                .zip(shifted)
-                .map(|((&v, &base), &y)| f64::from(v) * (f64::from(y) - f64::from(base)))
-                .sum()
-        });
+        let projected_change_opts =
+            [&a, &b].map(|shifted| exact_dot_diff(g, shifted, x).to_f64_scaled(0));
+        let certified_agreement = match (projection_opt, projected_change_opts) {
+            (Some(_), [Some(_), Some(_)]) => within_budget(projection_num, span, slope, budget),
+            _ => None,
+        };
+        let projection = projection_opt.unwrap_or(f64::NAN);
+        let projected_changes = projected_change_opts.map(|v| v.unwrap_or(f64::NAN));
+        step_agreements.push(certified_agreement);
         differences.push(Difference {
             h,
             minus,
@@ -252,32 +551,24 @@ pub fn probe(
             one_sided_gap,
             projection,
             projected_changes,
-            budget: 2.0 * EPS / f64::from(h) + 0.005 * slope.abs(),
+            budget,
         });
     }
     let fine = &differences[STEPS.len() - 2..];
+    let fine_agreements = &step_agreements[STEPS.len() - 2..];
     // A kink can cancel in every centered difference. Extrapolate the
     // one-sided gap to cancel the term proportional to h from curvature.
     let gap = 2.0 * fine[1].one_sided_gap - fine[0].one_sided_gap;
     let gap_budget = 2.0 * (2.0 * fine[1].budget + fine[0].budget);
-    let verdict = if differences
-        .iter()
-        .any(|d| !original.stable_with(&d.minus) || !original.stable_with(&d.plus))
-    {
-        Verdict::BranchUnstable
-    } else if !((fine[0].slope - fine[1].slope).abs() <= fine[0].budget + fine[1].budget)
-        || !(gap.abs() <= gap_budget)
-        || (require_signal && fine.iter().any(|d| !(d.slope.abs() > 4.0 * d.budget)))
-    {
-        Verdict::Unresolved
-    } else if fine
-        .iter()
-        .any(|d| !((d.projection - d.slope).abs() <= d.budget))
-    {
-        Verdict::Mismatch
-    } else {
-        Verdict::Agreement
-    };
+    let verdict = classify_verdict(
+        &original,
+        &differences,
+        fine,
+        fine_agreements,
+        gap,
+        gap_budget,
+        require_signal,
+    );
     Ok(Probe {
         protocol: PROTOCOL_ID,
         original,
@@ -369,7 +660,22 @@ pub struct Update {
 impl Update {
     pub fn decreased(&self) -> bool {
         self.protocol == PROTOCOL_ID
+            && self.peak_step.is_finite()
             && self.peak_step > 0.0
+            && self.peak_step <= MAX_DESCENT_STEP
+            && (0.0..=1.0).contains(&self.start_peak)
+            && !self.start_peak.is_sign_negative()
+            && (0.0..=1.0).contains(&self.end_peak)
+            && !self.end_peak.is_sign_negative()
+            && !self.estimate.is_empty()
+            && valid_input(&self.estimate).is_ok()
+            && self.end_peak.to_bits() == peak_amplitude(&self.estimate).to_bits()
+            && is_sha256_hex(&self.start_sha256)
+            && self.updated_sha256 == sample_digest(&self.estimate)
+            && self.start_sha256 != self.updated_sha256
+            && self.original.validate().is_ok()
+            && self.control.validate().is_ok()
+            && self.updated.validate().is_ok()
             && self.original.stable_with(&self.control)
             && self.original.stable_with(&self.updated)
             && self.original.distance.to_bits() == self.control.distance.to_bits()
@@ -541,4 +847,137 @@ pub fn residual(
         peak,
         first_worst,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_sum_handles_subnormal_products_and_ties_to_even() {
+        let mut sub = ExactSum::ZERO;
+        let tiny = f32::from_bits(1);
+        sub.add_f32_product(tiny, tiny, false);
+        assert_eq!(sub.to_f64_scaled(0), Some(2.0_f64.powi(-298)));
+        sub.add_f32_product(tiny, tiny, true);
+        assert_eq!(sub.to_f64_scaled(0), Some(0.0));
+
+        // 2^53 + 1 ties halfway to even (2^53); 2^53 + 3 ties halfway to even (2^53 + 4).
+        let mut even_tie = ExactSum::ZERO;
+        even_tie.add_f64(2.0_f64.powi(53));
+        even_tie.add_f64(1.0);
+        assert_eq!(even_tie.to_f64_scaled(0), Some(2.0_f64.powi(53)));
+
+        let mut odd_tie = ExactSum::ZERO;
+        odd_tie.add_f64(2.0_f64.powi(53) + 2.0);
+        odd_tie.add_f64(1.0);
+        assert_eq!(odd_tie.to_f64_scaled(0), Some(2.0_f64.powi(53) + 4.0));
+
+        // 2^54 - 1 rounds up and carries into the next binary64 exponent (2^54).
+        let mut carry = ExactSum::ZERO;
+        carry.add_f64(2.0_f64.powi(54));
+        carry.add_f64(-1.0);
+        assert_eq!(carry.to_f64_scaled(0), Some(2.0_f64.powi(54)));
+
+        // Negative tie-to-even mirrors positive rounding.
+        let mut neg_odd_tie = ExactSum::ZERO;
+        neg_odd_tie.add_f64(-(2.0_f64.powi(53) + 2.0));
+        neg_odd_tie.add_f64(-1.0);
+        assert_eq!(neg_odd_tie.to_f64_scaled(0), Some(-(2.0_f64.powi(53) + 4.0)));
+    }
+
+    #[test]
+    fn exact_budget_check_rejects_sub_ulp_excess_and_uncertified_returns_unresolved() {
+        let span = 2.0_f64.powi(-10);
+        let slope = 1.0_f64;
+        let budget = 2.0_f64.powi(-14);
+
+        // Exact projection = 1 + 2^-14 + 2^-90 exceeds slope + budget by 2^-90,
+        // even though binary64 rounds projection down to 1 + 2^-14.
+        let mut over = ExactSum::ZERO;
+        assert!(over.add_f64((slope + budget) * span));
+        assert!(over.add_f64(2.0_f64.powi(-100)));
+        let rounded = over.to_f64_scaled(10).unwrap();
+        assert_eq!(rounded, slope + budget);
+        assert!((rounded - slope).abs() <= budget);
+        assert_eq!(within_budget(over, span, slope, budget), Some(false));
+
+        let mut exact_edge = ExactSum::ZERO;
+        assert!(exact_edge.add_f64((slope + budget) * span));
+        assert_eq!(within_budget(exact_edge, span, slope, budget), Some(true));
+
+        // Overflow or sub-grid terms cannot certify a verdict and map to Unresolved.
+        let mut overflowed = ExactSum::ZERO;
+        assert!(!overflowed.add_f64(f64::MAX));
+        assert_eq!(overflowed.to_f64_scaled(0), None);
+        assert_eq!(within_budget(overflowed, span, slope, budget), None);
+
+        let mut sub_grid = ExactSum::ZERO;
+        assert!(!sub_grid.add_f64(2.0_f64.powi(-299)));
+        assert_eq!(within_budget(sub_grid, span, slope, budget), None);
+
+        let obs = Observation {
+            distance: 0.5,
+            branch: Branch {
+                frames: [2, 2],
+                bands: 1,
+                maxima: [0, 0],
+                scale: Scale::Unscaled,
+                path: vec![(0, 0), (1, 1)],
+                nonlinear: vec![1],
+            },
+            margin: 0.25,
+        };
+        let step = Difference {
+            h: STEPS[3],
+            minus: obs.clone(),
+            plus: obs.clone(),
+            slope: 1.0,
+            one_sided_gap: 0.0,
+            projection: f64::NAN,
+            projected_changes: [0.0, 0.0],
+            budget,
+        };
+        let fine = [
+            Difference {
+                h: STEPS[2],
+                minus: obs.clone(),
+                plus: obs.clone(),
+                slope: 1.0,
+                one_sided_gap: 0.0,
+                projection: 1.0,
+                projected_changes: [0.0, 0.0],
+                budget,
+            },
+            step,
+        ];
+        assert_eq!(
+            classify_verdict(&obs, &fine, &fine, &[Some(true), None], 0.0, budget, true),
+            Verdict::Unresolved
+        );
+        assert_eq!(
+            classify_verdict(
+                &obs,
+                &fine,
+                &fine,
+                &[Some(true), Some(false)],
+                0.0,
+                budget,
+                true
+            ),
+            Verdict::Mismatch
+        );
+        assert_eq!(
+            classify_verdict(
+                &obs,
+                &fine,
+                &fine,
+                &[Some(true), Some(true)],
+                0.0,
+                budget,
+                true
+            ),
+            Verdict::Agreement
+        );
+    }
 }
