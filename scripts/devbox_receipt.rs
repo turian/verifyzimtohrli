@@ -38,6 +38,16 @@ pub const REFERENCE_DOWNLOAD_KEYS: [&str; 7] = [
 ];
 const MAX_RECEIPT_BYTES: u64 = 1_048_576;
 const MAX_SIDECAR_BYTES: u64 = 4_096;
+/// Tolerance for `total_duration_s == setup_duration_s + run_duration_s` floating-point rounding.
+pub const TOTAL_DURATION_TOLERANCE_S: f64 = 0.01;
+/// Tolerance allowing millisecond truncation across `REQUIRED_STEPS` when summing step durations.
+pub const STEP_SUM_UNDERFLOW_TOLERANCE_S: f64 = 0.05;
+/// Maximum allowed overhead between `run_duration_s` and the sum of individual step durations.
+pub const STEP_SUM_OVERHEAD_TOLERANCE_S: f64 = 2.0;
+/// Maximum allowed shortfall of whole-second UTC wall-clock window below monotonic `total_duration_s`.
+pub const WALL_CLOCK_UNDERFLOW_TOLERANCE_S: f64 = 2.0;
+/// Maximum allowed wall-clock overhead beyond monotonic `total_duration_s` (setup/teardown + rounding).
+pub const WALL_CLOCK_OVERHEAD_TOLERANCE_S: f64 = 10.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -70,10 +80,58 @@ impl Verification {
         }
     }
 
-    fn pass(sha256: String, run_id: &str) -> Self {
-        let detail = format!("sha256={sha256} run_id={run_id}");
+    fn pass(sha256: String, run_id: &str, run_id_pinned: bool) -> Self {
+        let auth = if run_id_pinned {
+            "pinned"
+        } else {
+            "derived-box"
+        };
+        let detail = format!("sha256={sha256} run_id={run_id} run_id_auth={auth}");
         Self {
             verdict: Verdict::Pass,
+            sha256: Some(sha256),
+            detail,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StructureVerdict {
+    Valid,
+    Fail,
+    Blocked,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StructureCheck {
+    pub verdict: StructureVerdict,
+    pub sha256: Option<String>,
+    pub detail: String,
+}
+
+impl StructureCheck {
+    fn blocked(detail: impl Into<String>) -> Self {
+        Self {
+            verdict: StructureVerdict::Blocked,
+            sha256: None,
+            detail: detail.into(),
+        }
+    }
+
+    fn fail(detail: impl Into<String>, sha256: String) -> Self {
+        Self {
+            verdict: StructureVerdict::Fail,
+            sha256: Some(sha256),
+            detail: detail.into(),
+        }
+    }
+
+    fn valid(sha256: String, run_id: &str) -> Self {
+        let detail = format!(
+            "sha256={sha256} run_id={run_id} non_authoritative=structure_only"
+        );
+        Self {
+            verdict: StructureVerdict::Valid,
             sha256: Some(sha256),
             detail,
         }
@@ -311,6 +369,10 @@ pub fn valid_run_id(s: &str) -> bool {
         && !s.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
+pub fn is_derived_box_run_id(s: &str) -> bool {
+    s.starts_with("box:")
+}
+
 pub fn valid_duration(seconds: f64) -> bool {
     seconds.is_finite() && seconds >= 0.0 && !seconds.is_sign_negative()
 }
@@ -346,7 +408,7 @@ pub fn format_utc(unix_secs: u64) -> String {
     format!("{y:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}Z")
 }
 
-pub fn valid_utc_timestamp(s: &str) -> bool {
+pub fn parse_utc_timestamp(s: &str) -> Option<u64> {
     let bytes = s.as_bytes();
     if bytes.len() != 20
         || bytes[4] != b'-'
@@ -356,7 +418,7 @@ pub fn valid_utc_timestamp(s: &str) -> bool {
         || bytes[16] != b':'
         || bytes[19] != b'Z'
     {
-        return false;
+        return None;
     }
     let digits = |range: std::ops::Range<usize>| -> Option<u32> {
         let slice = s.get(range)?;
@@ -365,16 +427,14 @@ pub fn valid_utc_timestamp(s: &str) -> bool {
         }
         slice.parse::<u32>().ok()
     };
-    let (Some(year), Some(month), Some(day), Some(hour), Some(minute), Some(second)) = (
-        digits(0..4),
-        digits(5..7),
-        digits(8..10),
-        digits(11..13),
-        digits(14..16),
-        digits(17..19),
-    ) else {
-        return false;
-    };
+    let (year, month, day, hour, minute, second) = (
+        digits(0..4)?,
+        digits(5..7)?,
+        digits(8..10)?,
+        digits(11..13)?,
+        digits(14..16)?,
+        digits(17..19)?,
+    );
     let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
     let last_day = match month {
         2 if leap => 29,
@@ -383,7 +443,70 @@ pub fn valid_utc_timestamp(s: &str) -> bool {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         _ => 0,
     };
-    year > 0 && (1..=last_day).contains(&day) && hour <= 23 && minute <= 59 && second <= 59
+    if year < 1970 || !(1..=last_day).contains(&day) || hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    // Howard Hinnant's days_from_civil (days since 1970-01-01).
+    let y = i64::from(year) - i64::from(month <= 2);
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let m = u64::from(month);
+    let d = u64::from(day);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + (doe as i64) - 719_468;
+    let days = u64::try_from(days).ok()?;
+    days.checked_mul(86_400)?
+        .checked_add(u64::from(hour) * 3_600)?
+        .checked_add(u64::from(minute) * 60)?
+        .checked_add(u64::from(second))
+}
+
+pub fn valid_utc_timestamp(s: &str) -> bool {
+    parse_utc_timestamp(s).is_some()
+}
+
+pub fn validate_timing_consistency(
+    started_secs: u64,
+    finished_secs: u64,
+    setup_duration_s: f64,
+    run_duration_s: f64,
+    total_duration_s: f64,
+    step_sum_s: f64,
+) -> std::result::Result<(), String> {
+    if finished_secs < started_secs {
+        return Err("devbox receipt finished_utc precedes started_utc".into());
+    }
+    let expected_total = setup_duration_s + run_duration_s;
+    if !expected_total.is_finite()
+        || (total_duration_s - expected_total).abs() > TOTAL_DURATION_TOLERANCE_S
+    {
+        return Err(format!(
+            "devbox receipt total_duration_s ({total_duration_s:.3}s) contradicts setup_duration_s ({setup_duration_s:.3}s) + run_duration_s ({run_duration_s:.3}s)"
+        ));
+    }
+    if !step_sum_s.is_finite() || step_sum_s > run_duration_s + STEP_SUM_UNDERFLOW_TOLERANCE_S {
+        return Err(format!(
+            "devbox receipt step durations sum ({step_sum_s:.3}s) exceeds run_duration_s ({run_duration_s:.3}s)"
+        ));
+    }
+    if run_duration_s > step_sum_s + STEP_SUM_OVERHEAD_TOLERANCE_S {
+        return Err(format!(
+            "devbox receipt run_duration_s ({run_duration_s:.3}s) exceeds step durations sum ({step_sum_s:.3}s) beyond {STEP_SUM_OVERHEAD_TOLERANCE_S:.3}s overhead budget"
+        ));
+    }
+    let wall_clock_s = (finished_secs - started_secs) as f64;
+    if wall_clock_s + WALL_CLOCK_UNDERFLOW_TOLERANCE_S < total_duration_s {
+        return Err(format!(
+            "devbox receipt wall-clock window ({wall_clock_s:.3}s) is shorter than total_duration_s ({total_duration_s:.3}s)"
+        ));
+    }
+    if wall_clock_s > total_duration_s + WALL_CLOCK_OVERHEAD_TOLERANCE_S {
+        return Err(format!(
+            "devbox receipt wall-clock window ({wall_clock_s:.3}s) exceeds total_duration_s ({total_duration_s:.3}s) beyond {WALL_CLOCK_OVERHEAD_TOLERANCE_S:.3}s overhead budget"
+        ));
+    }
+    Ok(())
 }
 
 pub fn build_receipt_value(input: &ReceiptInput) -> std::result::Result<Value, String> {
@@ -399,10 +522,13 @@ pub fn build_receipt_value(input: &ReceiptInput) -> std::result::Result<Value, S
     {
         return Err("sandbox metadata must record an absolute binary path, mode and SHA-256".into());
     }
-    if !valid_utc_timestamp(&input.started_utc)
-        || !valid_utc_timestamp(&input.finished_utc)
-        || input.finished_utc < input.started_utc
-    {
+    let (Some(started_secs), Some(finished_secs)) = (
+        parse_utc_timestamp(&input.started_utc),
+        parse_utc_timestamp(&input.finished_utc),
+    ) else {
+        return Err("invalid UTC timestamps".into());
+    };
+    if finished_secs < started_secs {
         return Err("invalid UTC timestamps".into());
     }
     for (label, value) in [
@@ -414,7 +540,14 @@ pub fn build_receipt_value(input: &ReceiptInput) -> std::result::Result<Value, S
             return Err(format!("{label} must be finite and non-negative"));
         }
     }
+    let step_names: Vec<&str> = input.steps.iter().map(|s| s.name).collect();
+    if step_names.as_slice() != REQUIRED_STEPS {
+        return Err(format!(
+            "steps must match REQUIRED_STEPS in exact order: expected {REQUIRED_STEPS:?}, got {step_names:?}"
+        ));
+    }
     let mut steps = Vec::with_capacity(input.steps.len());
+    let mut step_sum_s = 0.0_f64;
     for step in &input.steps {
         if !valid_duration(step.duration_s) {
             return Err(format!(
@@ -422,6 +555,7 @@ pub fn build_receipt_value(input: &ReceiptInput) -> std::result::Result<Value, S
                 step.name
             ));
         }
+        step_sum_s += step.duration_s;
         steps.push(json!({
             "duration_s": step.duration_s,
             "exit_code": step.exit_code,
@@ -430,6 +564,14 @@ pub fn build_receipt_value(input: &ReceiptInput) -> std::result::Result<Value, S
             "status": step.status,
         }));
     }
+    validate_timing_consistency(
+        started_secs,
+        finished_secs,
+        input.setup_duration_s,
+        input.run_duration_s,
+        input.total_duration_s,
+        step_sum_s,
+    )?;
     Ok(json!({
         "commit": input.commit,
         "environment": {
@@ -537,62 +679,90 @@ fn has_exact_keys(obj: &Map<String, Value>, expected: &[&str]) -> bool {
     obj.len() == expected.len() && expected.iter().all(|k| obj.contains_key(*k))
 }
 
-pub fn verify_receipt(
+enum InspectionOutcome {
+    Passed {
+        sha256: String,
+        run_id: String,
+        run_id_pinned: bool,
+    },
+    Failed {
+        sha256: String,
+        detail: String,
+    },
+    Blocked(String),
+}
+
+fn inspect_receipt_core(
     input: &Path,
     expected_commit: &str,
     pins: &RepoPins,
     expected_sha256: Option<&str>,
     expected_run_id: Option<&str>,
-) -> Verification {
+    require_external_auth: bool,
+) -> InspectionOutcome {
     if !is_sha1(expected_commit) {
-        return Verification::blocked("expected commit must be a 40-character lowercase SHA-1");
+        return InspectionOutcome::Blocked(
+            "expected commit must be a 40-character lowercase SHA-1".into(),
+        );
+    }
+    if require_external_auth && expected_sha256.is_none() {
+        return InspectionOutcome::Blocked(
+            "authoritative devbox verification requires an externally supplied --devbox-receipt-sha256"
+                .into(),
+        );
     }
     if let Some(pin) = expected_sha256
         && !is_sha256(pin)
     {
-        return Verification::blocked("expected SHA-256 pin must be 64 lowercase hex characters");
+        return InspectionOutcome::Blocked(
+            "expected SHA-256 pin must be 64 lowercase hex characters".into(),
+        );
     }
     if let Some(run_id) = expected_run_id
         && !valid_run_id(run_id)
     {
-        return Verification::blocked("expected --devbox-run-id must be non-empty without whitespace");
+        return InspectionOutcome::Blocked(
+            "expected --devbox-run-id must be non-empty without whitespace".into(),
+        );
     }
     let (json_path, sha_path, file_name) = match resolve_paths(input) {
         Ok(paths) => paths,
-        Err(reason) => return Verification::blocked(reason),
+        Err(reason) => return InspectionOutcome::Blocked(reason),
     };
     let Ok(raw_json) = fs::read(&json_path) else {
-        return Verification::blocked("cannot read devbox receipt JSON");
+        return InspectionOutcome::Blocked("cannot read devbox receipt JSON".into());
     };
     let Ok(raw_sha) = fs::read_to_string(&sha_path) else {
-        return Verification::blocked("cannot read devbox receipt SHA-256 sidecar");
+        return InspectionOutcome::Blocked("cannot read devbox receipt SHA-256 sidecar".into());
     };
     let Some(sidecar_digest) = parse_sidecar(&raw_sha, &file_name) else {
-        return Verification::blocked("malformed devbox receipt SHA-256 sidecar");
+        return InspectionOutcome::Blocked("malformed devbox receipt SHA-256 sidecar".into());
     };
     let actual_sha256 = format!("{:x}", Sha256::digest(&raw_json));
     if actual_sha256 != sidecar_digest {
-        return Verification::blocked("devbox receipt SHA-256 mismatch against sidecar");
+        return InspectionOutcome::Blocked(
+            "devbox receipt SHA-256 mismatch against sidecar".into(),
+        );
     }
     if let Some(pin) = expected_sha256
         && actual_sha256 != pin
     {
-        return Verification::blocked(
-            "devbox receipt SHA-256 mismatch against --devbox-receipt-sha256",
+        return InspectionOutcome::Blocked(
+            "devbox receipt SHA-256 mismatch against --devbox-receipt-sha256".into(),
         );
     }
     let value = match parse_unique_value(&raw_json) {
         Ok(value) => value,
         Err(err) => {
-            return Verification::blocked(format!("invalid devbox receipt JSON: {err}"));
+            return InspectionOutcome::Blocked(format!("invalid devbox receipt JSON: {err}"));
         }
     };
     let stripped = raw_json.strip_suffix(b"\n").unwrap_or(&raw_json);
     if stripped != value.to_string().as_bytes() {
-        return Verification::blocked("devbox receipt JSON is not canonical");
+        return InspectionOutcome::Blocked("devbox receipt JSON is not canonical".into());
     }
     let Some(root) = value.as_object() else {
-        return Verification::blocked("devbox receipt root must be a JSON object");
+        return InspectionOutcome::Blocked("devbox receipt root must be a JSON object".into());
     };
     if !has_exact_keys(
         root,
@@ -615,60 +785,66 @@ pub fn verify_receipt(
             "verdict",
         ],
     ) {
-        return Verification::blocked("devbox receipt has missing or unexpected top-level keys");
+        return InspectionOutcome::Blocked(
+            "devbox receipt has missing or unexpected top-level keys".into(),
+        );
     }
     if root["schema"].as_str() != Some(SCHEMA) {
-        return Verification::blocked("unexpected devbox receipt schema");
+        return InspectionOutcome::Blocked("unexpected devbox receipt schema".into());
     }
     if root["repository"].as_str() != Some(REPOSITORY) {
-        return Verification::blocked("unexpected devbox receipt repository");
+        return InspectionOutcome::Blocked("unexpected devbox receipt repository".into());
     }
     let Some(commit) = root["commit"].as_str().filter(|s| is_sha1(s)) else {
-        return Verification::blocked("invalid commit SHA in devbox receipt");
+        return InspectionOutcome::Blocked("invalid commit SHA in devbox receipt".into());
     };
     if commit != expected_commit {
-        return Verification::blocked(format!(
+        return InspectionOutcome::Blocked(format!(
             "devbox receipt commit {commit} does not match --ref {expected_commit}"
         ));
     }
     let Some(run_id) = root["run_id"].as_str().filter(|s| valid_run_id(s)) else {
-        return Verification::blocked("missing or invalid run_id in devbox receipt");
+        return InspectionOutcome::Blocked("missing or invalid run_id in devbox receipt".into());
     };
-    if let Some(want_run_id) = expected_run_id
-        && run_id != want_run_id
-    {
-        return Verification::blocked(format!(
-            "devbox receipt run_id {run_id} does not match --devbox-run-id {want_run_id}"
+    if let Some(want_run_id) = expected_run_id {
+        if run_id != want_run_id {
+            return InspectionOutcome::Blocked(format!(
+                "devbox receipt run_id {run_id} does not match --devbox-run-id {want_run_id}"
+            ));
+        }
+    } else if require_external_auth && !is_derived_box_run_id(run_id) {
+        return InspectionOutcome::Blocked(format!(
+            "devbox receipt records external run_id {run_id}; supply --devbox-run-id to pin authenticated run identity"
         ));
     }
     let Some(env) = root["environment"].as_object() else {
-        return Verification::blocked("invalid environment object in devbox receipt");
+        return InspectionOutcome::Blocked("invalid environment object in devbox receipt".into());
     };
     if !has_exact_keys(env, &["arch", "os"])
         || env["os"].as_str() != Some("linux")
         || non_empty_text(&env["arch"]).is_none()
     {
-        return Verification::blocked(
-            "devbox receipt requires a Linux environment with non-empty arch",
+        return InspectionOutcome::Blocked(
+            "devbox receipt requires a Linux environment with non-empty arch".into(),
         );
     }
     let Some(sandbox) = root["sandbox"].as_object() else {
-        return Verification::blocked("invalid sandbox object in devbox receipt");
+        return InspectionOutcome::Blocked("invalid sandbox object in devbox receipt".into());
     };
     if !has_exact_keys(sandbox, &["binary", "mode", "sha256"])
         || !non_empty_text(&sandbox["binary"]).is_some_and(|p| p.starts_with('/'))
         || sandbox["mode"].as_str() != Some(SANDBOX_MODE)
         || !sandbox["sha256"].as_str().is_some_and(is_sha256)
     {
-        return Verification::blocked(
-            "devbox receipt requires a probed bubblewrap sandbox path, mode and SHA-256",
+        return InspectionOutcome::Blocked(
+            "devbox receipt requires a probed bubblewrap sandbox path, mode and SHA-256".into(),
         );
     }
     let Some(toolchains) = root["toolchains"].as_object() else {
-        return Verification::blocked("invalid toolchains object in devbox receipt");
+        return InspectionOutcome::Blocked("invalid toolchains object in devbox receipt".into());
     };
     if !has_exact_keys(toolchains, &["cargo", "lake", "lean", "rustc"]) {
-        return Verification::blocked("devbox receipt missing toolchain keys");
+        return InspectionOutcome::Blocked("devbox receipt missing toolchain keys".into());
     }
     let (Some(rustc), Some(cargo), Some(lean), Some(lake)) = (
         non_empty_text(&toolchains["rustc"]),
@@ -676,85 +852,108 @@ pub fn verify_receipt(
         non_empty_text(&toolchains["lean"]),
         non_empty_text(&toolchains["lake"]),
     ) else {
-        return Verification::blocked("devbox receipt has empty or invalid toolchain strings");
+        return InspectionOutcome::Blocked(
+            "devbox receipt has empty or invalid toolchain strings".into(),
+        );
     };
     if !matches_rustc_version(rustc, &pins.rust_channel)
         || !matches_cargo_version(cargo, &pins.rust_channel)
         || !matches_lean_version(lean, &pins.lean_version)
         || !matches_lake_version(lake, &pins.lean_version)
     {
-        return Verification::blocked(format!(
+        return InspectionOutcome::Blocked(format!(
             "devbox receipt toolchains do not match pinned Rust {} and Lean {}",
             pins.rust_channel, pins.lean_version
         ));
     }
     if root["extraction_pins"] != pins.extraction_pins_value() {
-        return Verification::blocked("devbox receipt extraction_pins do not match extraction.toml");
+        return InspectionOutcome::Blocked(
+            "devbox receipt extraction_pins do not match extraction.toml".into(),
+        );
     }
     if root["inputs"] != pins.inputs_value() {
-        return Verification::blocked("devbox receipt inputs do not match repository pins");
+        return InspectionOutcome::Blocked(
+            "devbox receipt inputs do not match repository pins".into(),
+        );
     }
-    let (Some(started), Some(finished)) = (
+    let (Some(started_secs), Some(finished_secs)) = (
         root["started_utc"]
             .as_str()
-            .filter(|s| valid_utc_timestamp(s)),
+            .and_then(parse_utc_timestamp),
         root["finished_utc"]
             .as_str()
-            .filter(|s| valid_utc_timestamp(s)),
+            .and_then(parse_utc_timestamp),
     ) else {
-        return Verification::blocked("invalid UTC timestamps in devbox receipt");
+        return InspectionOutcome::Blocked("invalid UTC timestamps in devbox receipt".into());
     };
-    if finished < started {
-        return Verification::blocked("devbox receipt finished_utc precedes started_utc");
+    if finished_secs < started_secs {
+        return InspectionOutcome::Blocked(
+            "devbox receipt finished_utc precedes started_utc".into(),
+        );
     }
-    for key in ["setup_duration_s", "run_duration_s", "total_duration_s"] {
-        if valid_duration_value(&root[key]).is_none() {
-            return Verification::blocked(format!(
-                "non-finite or negative {key} in devbox receipt"
-            ));
-        }
-    }
+    let Some(setup_duration_s) = valid_duration_value(&root["setup_duration_s"]) else {
+        return InspectionOutcome::Blocked(
+            "non-finite or negative setup_duration_s in devbox receipt".into(),
+        );
+    };
+    let Some(run_duration_s) = valid_duration_value(&root["run_duration_s"]) else {
+        return InspectionOutcome::Blocked(
+            "non-finite or negative run_duration_s in devbox receipt".into(),
+        );
+    };
+    let Some(total_duration_s) = valid_duration_value(&root["total_duration_s"]) else {
+        return InspectionOutcome::Blocked(
+            "non-finite or negative total_duration_s in devbox receipt".into(),
+        );
+    };
     let Some(steps) = root["steps"].as_array() else {
-        return Verification::blocked("devbox receipt steps must be an array");
+        return InspectionOutcome::Blocked("devbox receipt steps must be an array".into());
     };
 
-    let mut seen: BTreeMap<&str, (&str, Option<i64>, Option<i64>)> = BTreeMap::new();
+    let mut seen_names: Vec<&str> = Vec::with_capacity(steps.len());
+    let mut ordered_steps: Vec<(&str, &str, f64, Option<i64>, Option<i64>)> =
+        Vec::with_capacity(steps.len());
+    let mut step_sum_s = 0.0_f64;
     for step in steps {
         let Some(obj) = step.as_object() else {
-            return Verification::blocked("devbox receipt step entry must be an object");
+            return InspectionOutcome::Blocked(
+                "devbox receipt step entry must be an object".into(),
+            );
         };
         if !has_exact_keys(obj, &["duration_s", "exit_code", "name", "signal", "status"]) {
-            return Verification::blocked("devbox receipt step has missing or unexpected keys");
+            return InspectionOutcome::Blocked(
+                "devbox receipt step has missing or unexpected keys".into(),
+            );
         }
         let Some(name) = obj["name"].as_str() else {
-            return Verification::blocked("devbox receipt step missing name");
+            return InspectionOutcome::Blocked("devbox receipt step missing name".into());
         };
         if !REQUIRED_STEPS.contains(&name) {
-            return Verification::blocked(format!("unexpected devbox receipt step '{name}'"));
+            return InspectionOutcome::Blocked(format!("unexpected devbox receipt step '{name}'"));
         }
-        if seen.contains_key(name) {
-            return Verification::blocked(format!("duplicate devbox receipt step '{name}'"));
+        if seen_names.contains(&name) {
+            return InspectionOutcome::Blocked(format!("duplicate devbox receipt step '{name}'"));
         }
-        if valid_duration_value(&obj["duration_s"]).is_none() {
-            return Verification::blocked(format!(
+        let Some(step_duration_s) = valid_duration_value(&obj["duration_s"]) else {
+            return InspectionOutcome::Blocked(format!(
                 "non-finite or negative duration_s for step '{name}'"
             ));
-        }
+        };
         let Some(status) = obj["status"].as_str() else {
-            return Verification::blocked(format!("invalid status for step '{name}'"));
+            return InspectionOutcome::Blocked(format!("invalid status for step '{name}'"));
         };
         let exit_code = match &obj["exit_code"] {
             Value::Null => None,
             Value::Number(n) => match n.as_i64() {
                 Some(code) => Some(code),
                 None => {
-                    return Verification::blocked(format!(
+                    return InspectionOutcome::Blocked(format!(
                         "non-integer exit_code for step '{name}'"
                     ));
                 }
             },
             _ => {
-                return Verification::blocked(format!("invalid exit_code for step '{name}'"));
+                return InspectionOutcome::Blocked(format!("invalid exit_code for step '{name}'"));
             }
         };
         let signal = match &obj["signal"] {
@@ -762,18 +961,18 @@ pub fn verify_receipt(
             Value::Number(n) => match n.as_i64().filter(|&s| s > 0) {
                 Some(sig) => Some(sig),
                 None => {
-                    return Verification::blocked(format!(
+                    return InspectionOutcome::Blocked(format!(
                         "invalid signal for step '{name}' (must be positive integer or null)"
                     ));
                 }
             },
             _ => {
-                return Verification::blocked(format!("invalid signal for step '{name}'"));
+                return InspectionOutcome::Blocked(format!("invalid signal for step '{name}'"));
             }
         };
         match status {
             "passed" if exit_code != Some(0) || signal.is_some() => {
-                return Verification::blocked(format!(
+                return InspectionOutcome::Blocked(format!(
                     "passed step '{name}' must record exit_code 0 and signal null"
                 ));
             }
@@ -781,52 +980,142 @@ pub fn verify_receipt(
                 let normal_fail = exit_code.is_some_and(|code| code != 0) && signal.is_none();
                 let signal_fail = exit_code.is_none() && signal.is_some();
                 if !normal_fail && !signal_fail {
-                    return Verification::blocked(format!(
+                    return InspectionOutcome::Blocked(format!(
                         "failed step '{name}' must record a non-zero exit_code or a signal"
                     ));
                 }
             }
             "timed_out" if exit_code == Some(0) => {
-                return Verification::blocked(format!(
+                return InspectionOutcome::Blocked(format!(
                     "timed_out step '{name}' cannot record exit_code 0"
                 ));
             }
-            _ => {}
+            "skipped" if exit_code.is_some() || signal.is_some() || step_duration_s != 0.0 => {
+                return InspectionOutcome::Blocked(format!(
+                    "skipped step '{name}' must record duration_s 0.0, exit_code null and signal null"
+                ));
+            }
+            "passed" | "timed_out" | "skipped" | "blocked" | "cancelled" => {}
+            _ => {
+                return InspectionOutcome::Blocked(format!(
+                    "unrecognized status '{status}' for step '{name}'"
+                ));
+            }
         }
-        seen.insert(name, (status, exit_code, signal));
+        step_sum_s += step_duration_s;
+        seen_names.push(name);
+        ordered_steps.push((name, status, step_duration_s, exit_code, signal));
+    }
+
+    for required in REQUIRED_STEPS {
+        if !seen_names.contains(&required) {
+            return InspectionOutcome::Blocked(format!(
+                "missing required step '{required}' in devbox receipt"
+            ));
+        }
+    }
+    if seen_names.as_slice() != REQUIRED_STEPS {
+        return InspectionOutcome::Blocked(format!(
+            "devbox receipt steps are out of order: expected {REQUIRED_STEPS:?}, got {seen_names:?}"
+        ));
+    }
+
+    if let Err(reason) = validate_timing_consistency(
+        started_secs,
+        finished_secs,
+        setup_duration_s,
+        run_duration_s,
+        total_duration_s,
+        step_sum_s,
+    ) {
+        return InspectionOutcome::Blocked(reason);
     }
 
     // Report actual failures as FAIL (1) even if subsequent phases were skipped.
-    for required in REQUIRED_STEPS {
-        if let Some(&(status @ ("failed" | "timed_out"), exit_code, signal)) = seen.get(required) {
+    for &(name, status, _, exit_code, signal) in &ordered_steps {
+        if matches!(status, "failed" | "timed_out") {
             let suffix = match (exit_code, signal) {
                 (_, Some(sig)) => format!(" (signal {sig})"),
                 (Some(code), None) => format!(" (exit {code})"),
                 (None, None) => String::new(),
             };
-            return Verification::fail(format!("step '{required}' {status}{suffix}"), actual_sha256);
+            return InspectionOutcome::Failed {
+                sha256: actual_sha256,
+                detail: format!("step '{name}' {status}{suffix}"),
+            };
         }
     }
 
-    for required in REQUIRED_STEPS {
-        match seen.get(required) {
-            None => {
-                return Verification::blocked(format!(
-                    "missing required step '{required}' in devbox receipt"
-                ));
-            }
-            Some(&("passed", Some(0), None)) => {}
-            Some(&(status, _, _)) => {
-                return Verification::blocked(format!(
-                    "required step '{required}' concluded '{status}'"
-                ));
-            }
+    for &(name, status, _, exit_code, signal) in &ordered_steps {
+        if status != "passed" || exit_code != Some(0) || signal.is_some() {
+            return InspectionOutcome::Blocked(format!(
+                "required step '{name}' concluded '{status}'"
+            ));
         }
     }
 
     match root["verdict"].as_str() {
-        Some("PASS") => Verification::pass(actual_sha256, run_id),
-        Some("FAIL") => Verification::fail("devbox receipt recorded verdict FAIL", actual_sha256),
-        _ => Verification::blocked("devbox receipt verdict is not PASS"),
+        Some("PASS") => InspectionOutcome::Passed {
+            sha256: actual_sha256,
+            run_id: run_id.to_owned(),
+            run_id_pinned: expected_run_id.is_some(),
+        },
+        Some("FAIL") => InspectionOutcome::Failed {
+            sha256: actual_sha256,
+            detail: "devbox receipt recorded verdict FAIL".into(),
+        },
+        _ => InspectionOutcome::Blocked("devbox receipt verdict is not PASS".into()),
+    }
+}
+
+/// Authoritative verification of a devbox receipt.
+/// Requires an externally supplied SHA-256 pin (and `--devbox-run-id` whenever the receipt
+/// records a non-derived external run identity) so a receipt can never authenticate itself.
+pub fn verify_receipt(
+    input: &Path,
+    expected_commit: &str,
+    pins: &RepoPins,
+    expected_sha256: &str,
+    expected_run_id: Option<&str>,
+) -> Verification {
+    match inspect_receipt_core(
+        input,
+        expected_commit,
+        pins,
+        Some(expected_sha256),
+        expected_run_id,
+        true,
+    ) {
+        InspectionOutcome::Passed {
+            sha256,
+            run_id,
+            run_id_pinned,
+        } => Verification::pass(sha256, &run_id, run_id_pinned),
+        InspectionOutcome::Failed { sha256, detail } => Verification::fail(detail, sha256),
+        InspectionOutcome::Blocked(detail) => Verification::blocked(detail),
+    }
+}
+
+/// Non-authoritative structural validation of a devbox receipt.
+/// Checks transfer sidecar, canonical JSON, pins, exact step ordering, timing consistency,
+/// and step verdicts without claiming authenticated execution provenance.
+pub fn check_receipt_structure(
+    input: &Path,
+    expected_commit: &str,
+    pins: &RepoPins,
+    expected_sha256: Option<&str>,
+    expected_run_id: Option<&str>,
+) -> StructureCheck {
+    match inspect_receipt_core(
+        input,
+        expected_commit,
+        pins,
+        expected_sha256,
+        expected_run_id,
+        false,
+    ) {
+        InspectionOutcome::Passed { sha256, run_id, .. } => StructureCheck::valid(sha256, &run_id),
+        InspectionOutcome::Failed { sha256, detail } => StructureCheck::fail(detail, sha256),
+        InspectionOutcome::Blocked(detail) => StructureCheck::blocked(detail),
     }
 }

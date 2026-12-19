@@ -491,6 +491,7 @@ struct Args<'a> {
     devbox_receipt: Option<&'a str>,
     devbox_receipt_sha256: Option<&'a str>,
     devbox_run_id: Option<&'a str>,
+    check_receipt_structure: bool,
     tag: Option<&'a str>,
     suite_only: bool,
     reviewed: Option<[&'a str; 3]>,
@@ -542,11 +543,17 @@ fn check(args: &Args, run: &mut Runner, stage: &mut &'static str) -> Result<Stat
             return Ok(Blocked);
         }
         let pins = load_revision_pins(run, revision)?;
+        let Some(expected_sha256) = args.devbox_receipt_sha256 else {
+            println!(
+                "devbox-receipt BLOCKED missing external --devbox-receipt-sha256 ref={revision}"
+            );
+            return Ok(Blocked);
+        };
         let verified = devbox_receipt::verify_receipt(
             Path::new(receipt_path),
             revision,
             &pins,
-            args.devbox_receipt_sha256,
+            expected_sha256,
             args.devbox_run_id,
         );
         let status = match verified.verdict {
@@ -625,17 +632,54 @@ fn check(args: &Args, run: &mut Runner, stage: &mut &'static str) -> Result<Stat
     Ok(Blocked)
 }
 
-const USAGE: &str = "usage: release --ref REF [--run RUN | --devbox-receipt PATH [--devbox-receipt-sha256 SHA256] [--devbox-run-id RUN_ID]] [--tag TAG] [--cpu-replay DIR WHEEL_SHA256 REPLAY_SHA256 | --v20 DIR WHEEL_SHA256 REVIEW_SHA256 | --suite-only]";
-const HELP: &str = "Read the suite's exact-main CI receipts or a hash-pinned devbox receipt and identify the next release handoff.
+fn check_structure(
+    args: &Args,
+    run: &mut Runner,
+    stage: &mut &'static str,
+) -> Result<(u8, &'static str)> {
+    let revision = args.revision;
+    let receipt_path = args.devbox_receipt.expect("--devbox-receipt required");
+    *stage = "devbox-receipt-structure";
+    let pins = load_revision_pins(run, revision)?;
+    let checked = devbox_receipt::check_receipt_structure(
+        Path::new(receipt_path),
+        revision,
+        &pins,
+        args.devbox_receipt_sha256,
+        args.devbox_run_id,
+    );
+    let (code, label) = match checked.verdict {
+        devbox_receipt::StructureVerdict::Valid => {
+            *stage = "structure-only";
+            (0, "STRUCTURE_ONLY")
+        }
+        devbox_receipt::StructureVerdict::Fail => (1, "FAIL"),
+        devbox_receipt::StructureVerdict::Blocked => (2, "BLOCKED"),
+    };
+    println!(
+        "devbox-receipt-structure {label} {} ref={revision}",
+        checked.detail
+    );
+    Ok((code, label))
+}
+
+const USAGE: &str = "usage: release --ref REF [--run RUN | --devbox-receipt PATH --devbox-receipt-sha256 SHA256 [--devbox-run-id RUN_ID] | --devbox-receipt PATH --check-receipt-structure [--devbox-receipt-sha256 SHA256] [--devbox-run-id RUN_ID]] [--tag TAG] [--cpu-replay DIR WHEEL_SHA256 REPLAY_SHA256 | --v20 DIR WHEEL_SHA256 REVIEW_SHA256 | --suite-only]";
+const HELP: &str = "Read the suite's exact-main CI receipts or an externally pinned devbox receipt and identify the next release handoff.
 
   --ref REF          full merged verifier commit on main
   --run RUN          pin the main ci.yml push run ID
   --devbox-receipt PATH
-                     verify a hash-pinned devbox release-verify receipt instead of GitHub Actions
+                     verify a devbox release-verify receipt instead of GitHub Actions
+                     (requires --devbox-receipt-sha256 for authoritative verification)
   --devbox-receipt-sha256 SHA256
-                     pin the expected SHA-256 of release-verify.json from an independent record (requires --devbox-receipt)
+                     pin the expected SHA-256 of release-verify.json from an independent record
+                     (required with --devbox-receipt unless --check-receipt-structure is set)
   --devbox-run-id RUN_ID
-                     pin the expected devbox run_id from the independent run record (requires --devbox-receipt)
+                     pin the expected devbox run_id from the independent run record
+                     (required for authoritative verification when receipt records an external run_id)
+  --check-receipt-structure
+                     non-authoritative structural validation of --devbox-receipt only
+                     (never returns authoritative PASS; mutually exclusive with release flags)
   --tag TAG          also replay the clean local suite tag and its applicable extraction
   --cpu-replay DIR WHEEL_SHA256 REPLAY_SHA256
                      recount independently pinned installed CPU controls only
@@ -665,6 +709,7 @@ fn parse<'a>(argv: &[&'a str]) -> std::result::Result<Option<Args<'a>>, &'static
                 args.devbox_receipt_sha256 = Some(inline.map_or_else(&mut next, Ok)?)
             }
             "--devbox-run-id" => args.devbox_run_id = Some(inline.map_or_else(&mut next, Ok)?),
+            "--check-receipt-structure" if inline.is_none() => args.check_receipt_structure = true,
             "--run" => {
                 args.run = Some(
                     inline
@@ -682,11 +727,30 @@ fn parse<'a>(argv: &[&'a str]) -> std::result::Result<Option<Args<'a>>, &'static
     if args.devbox_receipt.is_some() && args.run.is_some() {
         return Err("--devbox-receipt and --run are mutually exclusive");
     }
+    if args.check_receipt_structure && args.devbox_receipt.is_none() {
+        return Err("--check-receipt-structure requires --devbox-receipt");
+    }
+    if args.check_receipt_structure
+        && (args.suite_only
+            || args.tag.is_some()
+            || args.reviewed.is_some()
+            || args.cpu.is_some())
+    {
+        return Err("--check-receipt-structure cannot be combined with release qualification flags");
+    }
     if args.devbox_receipt_sha256.is_some() && args.devbox_receipt.is_none() {
         return Err("--devbox-receipt-sha256 requires --devbox-receipt");
     }
     if args.devbox_run_id.is_some() && args.devbox_receipt.is_none() {
         return Err("--devbox-run-id requires --devbox-receipt");
+    }
+    if args.devbox_receipt.is_some()
+        && !args.check_receipt_structure
+        && args.devbox_receipt_sha256.is_none()
+    {
+        return Err(
+            "--devbox-receipt requires --devbox-receipt-sha256 from an independent record (use --check-receipt-structure for non-authoritative validation)",
+        );
     }
     if args
         .devbox_receipt_sha256
@@ -721,6 +785,23 @@ fn cli(argv: &[&str], run: &mut Runner) -> (u8, String) {
             return (2, String::new());
         }
     };
+    if args.check_receipt_structure {
+        let mut stage = "devbox-receipt-structure";
+        let (code, label) = check_structure(&args, run, &mut stage).unwrap_or_else(|error| {
+            match error {
+                Tag(reason) => eprintln!("Tag replay blocked. {reason}"),
+                Read(kind) => eprintln!("Cannot read {stage} evidence ({kind})."),
+            }
+            (2, "BLOCKED")
+        });
+        return (
+            code,
+            format!(
+                "receipt-structure {label} {code} ref={} stage={stage} wheel=UNMEASURED",
+                args.revision
+            ),
+        );
+    }
     let mut stage = "tag";
     let status = check(&args, run, &mut stage).unwrap_or_else(|error| {
         match error {
@@ -1539,7 +1620,7 @@ mod tests {
             "commit": commit,
             "environment": {"arch": "x86_64", "os": "linux"},
             "extraction_pins": pins.extraction_pins_value(),
-            "finished_utc": "2026-12-17T06:05:00Z",
+            "finished_utc": "2026-12-17T06:00:30Z",
             "inputs": pins.inputs_value(),
             "repository": REPO,
             "run_duration_s": 18.75,
@@ -1590,12 +1671,21 @@ mod tests {
         let file_path = dir.join(devbox_receipt::RECEIPT_FILE);
         let file_str = file_path.to_str().unwrap();
 
+        // Authoritative verification requires an externally supplied --devbox-receipt-sha256
+        // (and --devbox-run-id when the receipt records an external run_id).
         for extra in [
-            vec!["--devbox-receipt", dir_str, "--suite-only"],
-            vec!["--devbox-receipt", file_str, "--suite-only"],
             vec![
                 "--devbox-receipt",
                 dir_str,
+                "--devbox-receipt-sha256",
+                digest.as_str(),
+                "--devbox-run-id",
+                RUN_ID,
+                "--suite-only",
+            ],
+            vec![
+                "--devbox-receipt",
+                file_str,
                 "--devbox-receipt-sha256",
                 digest.as_str(),
                 "--devbox-run-id",
@@ -1613,9 +1703,108 @@ mod tests {
             );
         }
 
+        // Planted negative control: self-authentication without --devbox-receipt-sha256 fails closed.
+        for self_auth in [
+            vec!["--devbox-receipt", dir_str, "--suite-only"],
+            vec!["--devbox-receipt", file_str, "--suite-only"],
+            vec!["--devbox-receipt", dir_str],
+            vec!["--devbox-receipt", dir_str, "--devbox-run-id", RUN_ID, "--suite-only"],
+        ] {
+            let result = invoke(&self_auth, vec![], &mut |_, _| {
+                panic!("must reject missing --devbox-receipt-sha256 before running commands")
+            });
+            assert_eq!(result, (2, String::new()), "accepted {self_auth:?}");
+        }
+
+        // Planted negative control: external run_id without --devbox-run-id fails closed even with valid SHA-256.
+        let missing_run_id = invoke(
+            &[
+                "--devbox-receipt",
+                dir_str,
+                "--devbox-receipt-sha256",
+                digest.as_str(),
+                "--suite-only",
+            ],
+            vec![],
+            &mut |p, a| run_devbox_git(true, p, a),
+        );
+        assert_eq!(
+            missing_run_id,
+            (
+                2,
+                format!("suite-devbox BLOCKED 2 ref={REF} stage=devbox-receipt wheel=UNMEASURED")
+            )
+        );
+        let checked_missing_run =
+            devbox_receipt::verify_receipt(dir, REF, &pins, &digest, None);
+        assert_eq!(checked_missing_run.verdict, devbox_receipt::Verdict::Blocked);
+        assert!(
+            checked_missing_run.detail.contains("--devbox-run-id"),
+            "{}",
+            checked_missing_run.detail
+        );
+
+        // Derived local `box:...` run_id passes authoritative verification with external --devbox-receipt-sha256 alone,
+        // yet still refuses omitting --devbox-receipt-sha256.
+        let box_tmp = support::Scratch::new();
+        let mut box_receipt = valid_devbox_receipt(REF, &pins);
+        box_receipt["run_id"] = json!("box:devbox-linux:2026-12-17T06:00:00Z:42");
+        let box_digest = write_devbox_value(&box_tmp.0, &box_receipt);
+        let box_dir_str = box_tmp.0.to_str().unwrap();
+        assert_eq!(
+            invoke(
+                &[
+                    "--devbox-receipt",
+                    box_dir_str,
+                    "--devbox-receipt-sha256",
+                    box_digest.as_str(),
+                    "--suite-only",
+                ],
+                vec![],
+                &mut |p, a| run_devbox_git(true, p, a),
+            ),
+            (
+                0,
+                format!("suite-devbox PASS 0 ref={REF} stage=complete wheel=UNMEASURED")
+            )
+        );
+        assert_eq!(
+            invoke(
+                &["--devbox-receipt", box_dir_str, "--suite-only"],
+                vec![],
+                &mut |_, _| panic!("must reject missing --devbox-receipt-sha256"),
+            ),
+            (2, String::new())
+        );
+
+        // Non-authoritative structural validation succeeds explicitly as STRUCTURE_ONLY (never PASS).
+        let structural = invoke(
+            &["--devbox-receipt", dir_str, "--check-receipt-structure"],
+            vec![],
+            &mut |p, a| run_devbox_git(true, p, a),
+        );
+        assert_eq!(
+            structural,
+            (
+                0,
+                format!(
+                    "receipt-structure STRUCTURE_ONLY 0 ref={REF} stage=structure-only wheel=UNMEASURED"
+                )
+            )
+        );
+        assert!(!structural.1.contains("PASS"), "{}", structural.1);
+
         // A commit not reachable on main fails closed with BLOCKED 2.
         let not_on_main = invoke(
-            &["--devbox-receipt", dir_str, "--suite-only"],
+            &[
+                "--devbox-receipt",
+                dir_str,
+                "--devbox-receipt-sha256",
+                digest.as_str(),
+                "--devbox-run-id",
+                RUN_ID,
+                "--suite-only",
+            ],
             vec![],
             &mut |p, a| run_devbox_git(false, p, a),
         );
@@ -1629,7 +1818,15 @@ mod tests {
 
         // Missing main ref fails closed with BLOCKED 2.
         let no_main = invoke(
-            &["--devbox-receipt", dir_str, "--suite-only"],
+            &[
+                "--devbox-receipt",
+                dir_str,
+                "--devbox-receipt-sha256",
+                digest.as_str(),
+                "--devbox-run-id",
+                RUN_ID,
+                "--suite-only",
+            ],
             vec![],
             &mut |p, _| {
                 assert_eq!(p, "git");
@@ -1646,7 +1843,14 @@ mod tests {
 
         // Without --suite-only, a valid devbox receipt still stops at exact-wheel qualification (wheel UNMEASURED).
         let handoff = invoke(
-            &["--devbox-receipt", dir_str],
+            &[
+                "--devbox-receipt",
+                dir_str,
+                "--devbox-receipt-sha256",
+                digest.as_str(),
+                "--devbox-run-id",
+                RUN_ID,
+            ],
             vec![],
             &mut |p, a| run_devbox_git(true, p, a),
         );
@@ -1664,7 +1868,17 @@ mod tests {
         let manifest = format!("[package]\n{package}");
         let lock = format!("[[package]]\n{package}");
         let tagged = invoke(
-            &["--devbox-receipt", dir_str, "--tag", "v0.9.1", "--suite-only"],
+            &[
+                "--devbox-receipt",
+                dir_str,
+                "--devbox-receipt-sha256",
+                digest.as_str(),
+                "--devbox-run-id",
+                RUN_ID,
+                "--tag",
+                "v0.9.1",
+                "--suite-only",
+            ],
             vec![],
             &mut |program, argv| {
                 assert_eq!(program, "git");
@@ -1709,14 +1923,23 @@ mod tests {
         let dir = &tmp.0;
         let dir_str = dir.to_str().unwrap();
 
-        // Wrong commit SHA fails closed even with a matching sidecar SHA-256.
-        write_devbox_value(dir, &valid_devbox_receipt(SOURCE, &pins));
-        let checked = devbox_receipt::verify_receipt(dir, REF, &pins, None, None);
+        // Wrong commit SHA fails closed even with a matching sidecar and external SHA-256.
+        let wrong_commit_digest = write_devbox_value(dir, &valid_devbox_receipt(SOURCE, &pins));
+        let checked =
+            devbox_receipt::verify_receipt(dir, REF, &pins, &wrong_commit_digest, Some(RUN_ID));
         assert_eq!(checked.verdict, devbox_receipt::Verdict::Blocked);
         assert!(checked.detail.contains("does not match --ref"), "{}", checked.detail);
         assert_eq!(
             invoke(
-                &["--devbox-receipt", dir_str, "--suite-only"],
+                &[
+                    "--devbox-receipt",
+                    dir_str,
+                    "--devbox-receipt-sha256",
+                    wrong_commit_digest.as_str(),
+                    "--devbox-run-id",
+                    RUN_ID,
+                    "--suite-only",
+                ],
                 vec![],
                 &mut |p, a| run_devbox_git(true, p, a),
             ),
@@ -1731,7 +1954,7 @@ mod tests {
         let digest = write_devbox_value(dir, &valid);
         let tampered_json = format!("{valid}\n ").into_bytes();
         fs::write(dir.join(devbox_receipt::RECEIPT_FILE), tampered_json).unwrap();
-        let checked = devbox_receipt::verify_receipt(dir, REF, &pins, None, None);
+        let checked = devbox_receipt::verify_receipt(dir, REF, &pins, &digest, Some(RUN_ID));
         assert_eq!(checked.verdict, devbox_receipt::Verdict::Blocked);
         assert!(checked.detail.contains("SHA-256 mismatch"), "{}", checked.detail);
 
@@ -1739,7 +1962,7 @@ mod tests {
         write_devbox_value(dir, &valid);
         let wrong_pin = "f".repeat(64);
         assert_ne!(wrong_pin, digest);
-        let checked = devbox_receipt::verify_receipt(dir, REF, &pins, Some(&wrong_pin), None);
+        let checked = devbox_receipt::verify_receipt(dir, REF, &pins, &wrong_pin, Some(RUN_ID));
         assert_eq!(checked.verdict, devbox_receipt::Verdict::Blocked);
         assert!(
             checked.detail.contains("--devbox-receipt-sha256"),
@@ -1753,6 +1976,8 @@ mod tests {
                     dir_str,
                     "--devbox-receipt-sha256",
                     wrong_pin.as_str(),
+                    "--devbox-run-id",
+                    RUN_ID,
                     "--suite-only",
                 ],
                 vec![],
@@ -1761,7 +1986,8 @@ mod tests {
             .0,
             2
         );
-        let wrong_run = devbox_receipt::verify_receipt(dir, REF, &pins, Some(&digest), Some("other-run"));
+        let wrong_run =
+            devbox_receipt::verify_receipt(dir, REF, &pins, &digest, Some("other-run"));
         assert_eq!(wrong_run.verdict, devbox_receipt::Verdict::Blocked);
         assert!(
             wrong_run.detail.contains("--devbox-run-id"),
@@ -1773,6 +1999,8 @@ mod tests {
                 &[
                     "--devbox-receipt",
                     dir_str,
+                    "--devbox-receipt-sha256",
+                    digest.as_str(),
                     "--devbox-run-id",
                     "other-run",
                     "--suite-only",
@@ -1788,9 +2016,9 @@ mod tests {
         for bad_run_id in ["", "run with space"] {
             let mut changed = valid.clone();
             changed["run_id"] = json!(bad_run_id);
-            write_devbox_value(dir, &changed);
+            let bad_digest = write_devbox_value(dir, &changed);
             assert_eq!(
-                devbox_receipt::verify_receipt(dir, REF, &pins, None, None).verdict,
+                devbox_receipt::verify_receipt(dir, REF, &pins, &bad_digest, None).verdict,
                 devbox_receipt::Verdict::Blocked
             );
         }
@@ -1806,25 +2034,26 @@ mod tests {
         ] {
             fs::write(dir.join(devbox_receipt::SIDECAR_FILE), bad_sidecar).unwrap();
             assert_eq!(
-                devbox_receipt::verify_receipt(dir, REF, &pins, None, None).verdict,
+                devbox_receipt::verify_receipt(dir, REF, &pins, &digest, Some(RUN_ID)).verdict,
                 devbox_receipt::Verdict::Blocked
             );
         }
         fs::remove_file(dir.join(devbox_receipt::SIDECAR_FILE)).unwrap();
         assert_eq!(
-            devbox_receipt::verify_receipt(dir, REF, &pins, None, None).verdict,
+            devbox_receipt::verify_receipt(dir, REF, &pins, &digest, Some(RUN_ID)).verdict,
             devbox_receipt::Verdict::Blocked
         );
 
         // Missing path and symlinked receipt path fail closed.
         assert_eq!(
-            devbox_receipt::verify_receipt(&dir.join("missing"), REF, &pins, None, None).verdict,
+            devbox_receipt::verify_receipt(&dir.join("missing"), REF, &pins, &digest, Some(RUN_ID))
+                .verdict,
             devbox_receipt::Verdict::Blocked
         );
         write_devbox_value(dir, &valid);
         let link = dir.join("link.json");
         std::os::unix::fs::symlink(dir.join(devbox_receipt::RECEIPT_FILE), &link).unwrap();
-        let checked = devbox_receipt::verify_receipt(&link, REF, &pins, None, None);
+        let checked = devbox_receipt::verify_receipt(&link, REF, &pins, &digest, Some(RUN_ID));
         assert_eq!(checked.verdict, devbox_receipt::Verdict::Blocked);
         assert!(checked.detail.contains("symlink"), "{}", checked.detail);
     }
@@ -1858,8 +2087,8 @@ mod tests {
         ] {
             let mut changed = valid_devbox_receipt(REF, &pins);
             *changed.pointer_mut(path).unwrap() = value;
-            write_devbox_value(dir, &changed);
-            let checked = devbox_receipt::verify_receipt(dir, REF, &pins, None, None);
+            let digest = write_devbox_value(dir, &changed);
+            let checked = devbox_receipt::verify_receipt(dir, REF, &pins, &digest, Some(RUN_ID));
             assert_eq!(
                 checked.verdict,
                 devbox_receipt::Verdict::Blocked,
@@ -1889,10 +2118,21 @@ mod tests {
                     receipt["steps"][idx]["signal"] = Value::Null;
                     receipt["steps"][idx]["duration_s"] = json!(0.0);
                 }
+                receipt["run_duration_s"] = json!(7.5);
+                receipt["total_duration_s"] = json!(18.0);
+                receipt["finished_utc"] = json!("2026-12-17T06:00:18Z");
             }
-            write_devbox_value(dir, &receipt);
+            let digest = write_devbox_value(dir, &receipt);
             let result = invoke(
-                &["--devbox-receipt", dir_str, "--suite-only"],
+                &[
+                    "--devbox-receipt",
+                    dir_str,
+                    "--devbox-receipt-sha256",
+                    digest.as_str(),
+                    "--devbox-run-id",
+                    RUN_ID,
+                    "--suite-only",
+                ],
                 vec![],
                 &mut |p, a| run_devbox_git(true, p, a),
             );
@@ -1911,8 +2151,8 @@ mod tests {
         signaled["steps"][1]["status"] = json!("failed");
         signaled["steps"][1]["exit_code"] = Value::Null;
         signaled["steps"][1]["signal"] = json!(9);
-        write_devbox_value(dir, &signaled);
-        let sig_res = devbox_receipt::verify_receipt(dir, REF, &pins, None, None);
+        let sig_digest = write_devbox_value(dir, &signaled);
+        let sig_res = devbox_receipt::verify_receipt(dir, REF, &pins, &sig_digest, Some(RUN_ID));
         assert_eq!(sig_res.verdict, devbox_receipt::Verdict::Fail);
         assert!(sig_res.detail.contains("signal 9"), "{}", sig_res.detail);
 
@@ -1921,9 +2161,9 @@ mod tests {
         timed_out["verdict"] = json!("FAIL");
         timed_out["steps"][3]["status"] = json!("timed_out");
         timed_out["steps"][3]["exit_code"] = Value::Null;
-        write_devbox_value(dir, &timed_out);
+        let to_digest = write_devbox_value(dir, &timed_out);
         assert_eq!(
-            devbox_receipt::verify_receipt(dir, REF, &pins, None, None).verdict,
+            devbox_receipt::verify_receipt(dir, REF, &pins, &to_digest, Some(RUN_ID)).verdict,
             devbox_receipt::Verdict::Fail
         );
 
@@ -1943,9 +2183,9 @@ mod tests {
             changed["steps"][3]["status"] = json!(status);
             changed["steps"][3]["exit_code"] = exit_code;
             changed["steps"][3]["signal"] = signal;
-            write_devbox_value(dir, &changed);
+            let digest = write_devbox_value(dir, &changed);
             assert_eq!(
-                devbox_receipt::verify_receipt(dir, REF, &pins, None, None).verdict,
+                devbox_receipt::verify_receipt(dir, REF, &pins, &digest, Some(RUN_ID)).verdict,
                 devbox_receipt::Verdict::Blocked,
                 "status={status}"
             );
@@ -1955,8 +2195,8 @@ mod tests {
         for idx in 0..devbox_receipt::REQUIRED_STEPS.len() {
             let mut missing = valid_devbox_receipt(REF, &pins);
             missing["steps"].as_array_mut().unwrap().remove(idx);
-            write_devbox_value(dir, &missing);
-            let checked = devbox_receipt::verify_receipt(dir, REF, &pins, None, None);
+            let digest = write_devbox_value(dir, &missing);
+            let checked = devbox_receipt::verify_receipt(dir, REF, &pins, &digest, Some(RUN_ID));
             assert_eq!(checked.verdict, devbox_receipt::Verdict::Blocked);
             assert!(
                 checked.detail.contains("missing required step"),
@@ -1969,8 +2209,8 @@ mod tests {
         let mut duplicate = valid_devbox_receipt(REF, &pins);
         let first = duplicate["steps"][0].clone();
         duplicate["steps"].as_array_mut().unwrap().push(first);
-        write_devbox_value(dir, &duplicate);
-        let checked = devbox_receipt::verify_receipt(dir, REF, &pins, None, None);
+        let dup_digest = write_devbox_value(dir, &duplicate);
+        let checked = devbox_receipt::verify_receipt(dir, REF, &pins, &dup_digest, Some(RUN_ID));
         assert_eq!(checked.verdict, devbox_receipt::Verdict::Blocked);
         assert!(
             checked.detail.contains("duplicate devbox receipt step"),
@@ -1987,8 +2227,8 @@ mod tests {
             "signal": Value::Null,
             "status": "passed",
         }));
-        write_devbox_value(dir, &unknown);
-        let checked = devbox_receipt::verify_receipt(dir, REF, &pins, None, None);
+        let unk_digest = write_devbox_value(dir, &unknown);
+        let checked = devbox_receipt::verify_receipt(dir, REF, &pins, &unk_digest, Some(RUN_ID));
         assert_eq!(checked.verdict, devbox_receipt::Verdict::Blocked);
         assert!(
             checked.detail.contains("unexpected devbox receipt step"),
@@ -1999,17 +2239,196 @@ mod tests {
         // Top-level verdict FAIL yields FAIL even if all steps passed; BLOCKED yields BLOCKED.
         let mut fail_verdict = valid_devbox_receipt(REF, &pins);
         fail_verdict["verdict"] = json!("FAIL");
-        write_devbox_value(dir, &fail_verdict);
+        let fail_digest = write_devbox_value(dir, &fail_verdict);
         assert_eq!(
-            devbox_receipt::verify_receipt(dir, REF, &pins, None, None).verdict,
+            devbox_receipt::verify_receipt(dir, REF, &pins, &fail_digest, Some(RUN_ID)).verdict,
             devbox_receipt::Verdict::Fail
         );
         let mut blocked_verdict = valid_devbox_receipt(REF, &pins);
         blocked_verdict["verdict"] = json!("BLOCKED");
-        write_devbox_value(dir, &blocked_verdict);
+        let blk_digest = write_devbox_value(dir, &blocked_verdict);
         assert_eq!(
-            devbox_receipt::verify_receipt(dir, REF, &pins, None, None).verdict,
+            devbox_receipt::verify_receipt(dir, REF, &pins, &blk_digest, Some(RUN_ID)).verdict,
             devbox_receipt::Verdict::Blocked
+        );
+    }
+
+    #[test]
+    fn devbox_receipt_step_order_and_timing_consistency_controls() {
+        let pins = devbox_pins();
+        let tmp = support::Scratch::new();
+        let dir = &tmp.0;
+        let dir_str = dir.to_str().unwrap();
+
+        // 1. Planted negative controls: swapping any two required steps must fail closed (both authoritative and structural).
+        for (a, b) in [(0, 1), (1, 2), (2, 3), (3, 4), (0, 4)] {
+            let mut reordered = valid_devbox_receipt(REF, &pins);
+            reordered["steps"].as_array_mut().unwrap().swap(a, b);
+            let digest = write_devbox_value(dir, &reordered);
+            let checked = devbox_receipt::verify_receipt(dir, REF, &pins, &digest, Some(RUN_ID));
+            assert_eq!(
+                checked.verdict,
+                devbox_receipt::Verdict::Blocked,
+                "accepted swapped steps ({a}, {b})"
+            );
+            assert!(
+                checked.detail.contains("out of order"),
+                "{}",
+                checked.detail
+            );
+            let structural = devbox_receipt::check_receipt_structure(dir, REF, &pins, None, None);
+            assert_eq!(structural.verdict, devbox_receipt::StructureVerdict::Blocked);
+            assert!(
+                structural.detail.contains("out of order"),
+                "{}",
+                structural.detail
+            );
+        }
+
+        // build_receipt_value itself rejects out-of-order steps.
+        let mut reversed_steps: Vec<_> = devbox_receipt::REQUIRED_STEPS
+            .iter()
+            .rev()
+            .map(|&name| devbox_receipt::StepRecord {
+                name,
+                status: "passed",
+                duration_s: 3.75,
+                exit_code: Some(0),
+                signal: None,
+            })
+            .collect();
+        let bad_input = devbox_receipt::ReceiptInput {
+            commit: REF.into(),
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            run_id: RUN_ID.into(),
+            sandbox: devbox_receipt::SandboxInfo {
+                binary: "/opt/lean-check/bin/bwrap".into(),
+                mode: devbox_receipt::SANDBOX_MODE.into(),
+                sha256: "1".repeat(64),
+            },
+            toolchains: devbox_receipt::Toolchains {
+                rustc: format!("rustc {} (fixture)", pins.rust_channel),
+                cargo: format!("cargo {} (fixture)", pins.rust_channel),
+                lean: format!("Lean (version {}, x86_64-unknown-linux-gnu)", pins.lean_version),
+                lake: format!("Lake version 5.0.0 (Lean version {})", pins.lean_version),
+            },
+            pins: pins.clone(),
+            started_utc: "2026-12-17T06:00:00Z".into(),
+            finished_utc: "2026-12-17T06:00:30Z".into(),
+            setup_duration_s: 10.5,
+            run_duration_s: 18.75,
+            total_duration_s: 29.25,
+            verdict: "PASS",
+            steps: std::mem::take(&mut reversed_steps),
+        };
+        assert!(devbox_receipt::build_receipt_value(&bad_input).is_err());
+
+        // 2. Planted negative controls: contradictory durations fail closed.
+        // 2a. total_duration_s != setup_duration_s + run_duration_s
+        for bad_total in [29.75, 28.5] {
+            let mut receipt = valid_devbox_receipt(REF, &pins);
+            receipt["total_duration_s"] = json!(bad_total);
+            let digest = write_devbox_value(dir, &receipt);
+            let checked = devbox_receipt::verify_receipt(dir, REF, &pins, &digest, Some(RUN_ID));
+            assert_eq!(checked.verdict, devbox_receipt::Verdict::Blocked);
+            assert!(
+                checked.detail.contains("contradicts setup_duration_s"),
+                "{}",
+                checked.detail
+            );
+        }
+
+        // 2b. sum of step durations exceeds run_duration_s
+        let mut under_run = valid_devbox_receipt(REF, &pins);
+        under_run["run_duration_s"] = json!(18.0);
+        under_run["total_duration_s"] = json!(28.5);
+        under_run["finished_utc"] = json!("2026-12-17T06:00:29Z");
+        let under_digest = write_devbox_value(dir, &under_run);
+        let checked = devbox_receipt::verify_receipt(dir, REF, &pins, &under_digest, Some(RUN_ID));
+        assert_eq!(checked.verdict, devbox_receipt::Verdict::Blocked);
+        assert!(
+            checked.detail.contains("exceeds run_duration_s"),
+            "{}",
+            checked.detail
+        );
+
+        // 2c. run_duration_s exceeds step sum beyond overhead budget
+        let mut over_run = valid_devbox_receipt(REF, &pins);
+        over_run["run_duration_s"] = json!(23.75);
+        over_run["total_duration_s"] = json!(34.25);
+        over_run["finished_utc"] = json!("2026-12-17T06:00:35Z");
+        let over_digest = write_devbox_value(dir, &over_run);
+        let checked = devbox_receipt::verify_receipt(dir, REF, &pins, &over_digest, Some(RUN_ID));
+        assert_eq!(checked.verdict, devbox_receipt::Verdict::Blocked);
+        assert!(
+            checked.detail.contains("overhead budget"),
+            "{}",
+            checked.detail
+        );
+
+        // 2d. Wall-clock window much longer than total_duration_s (the original 5-minute vs 29.25s bug)
+        let mut long_wall = valid_devbox_receipt(REF, &pins);
+        long_wall["finished_utc"] = json!("2026-12-17T06:05:00Z");
+        let long_digest = write_devbox_value(dir, &long_wall);
+        let checked = devbox_receipt::verify_receipt(dir, REF, &pins, &long_digest, Some(RUN_ID));
+        assert_eq!(checked.verdict, devbox_receipt::Verdict::Blocked);
+        assert!(
+            checked.detail.contains("wall-clock window"),
+            "{}",
+            checked.detail
+        );
+
+        // 2e. Wall-clock window shorter than total_duration_s
+        let mut short_wall = valid_devbox_receipt(REF, &pins);
+        short_wall["finished_utc"] = json!("2026-12-17T06:00:05Z");
+        let short_digest = write_devbox_value(dir, &short_wall);
+        let checked = devbox_receipt::verify_receipt(dir, REF, &pins, &short_digest, Some(RUN_ID));
+        assert_eq!(checked.verdict, devbox_receipt::Verdict::Blocked);
+        assert!(
+            checked.detail.contains("wall-clock window"),
+            "{}",
+            checked.detail
+        );
+
+        // 2f. Skipped step with non-zero duration_s fails closed (even after a failed step).
+        let mut bad_skip = valid_devbox_receipt(REF, &pins);
+        bad_skip["verdict"] = json!("FAIL");
+        bad_skip["steps"][2]["status"] = json!("failed");
+        bad_skip["steps"][2]["exit_code"] = json!(1);
+        bad_skip["steps"][3]["status"] = json!("skipped");
+        bad_skip["steps"][3]["exit_code"] = Value::Null;
+        bad_skip["steps"][3]["duration_s"] = json!(5.0);
+        let skip_digest = write_devbox_value(dir, &bad_skip);
+        let checked = devbox_receipt::verify_receipt(dir, REF, &pins, &skip_digest, Some(RUN_ID));
+        assert_eq!(checked.verdict, devbox_receipt::Verdict::Blocked);
+        assert!(
+            checked.detail.contains("skipped step"),
+            "{}",
+            checked.detail
+        );
+
+        // 3. Direct verify_receipt with empty/non-hex external digest fails closed.
+        let valid = valid_devbox_receipt(REF, &pins);
+        write_devbox_value(dir, &valid);
+        assert_eq!(
+            devbox_receipt::verify_receipt(dir, REF, &pins, "", Some(RUN_ID)).verdict,
+            devbox_receipt::Verdict::Blocked
+        );
+        // CLI structural validation fails closed on bad timings too.
+        write_devbox_value(dir, &long_wall);
+        assert_eq!(
+            invoke(
+                &["--devbox-receipt", dir_str, "--check-receipt-structure"],
+                vec![],
+                &mut |p, a| run_devbox_git(true, p, a),
+            ),
+            (
+                2,
+                format!(
+                    "receipt-structure BLOCKED 2 ref={REF} stage=devbox-receipt-structure wheel=UNMEASURED"
+                )
+            )
         );
     }
 
@@ -2045,8 +2464,8 @@ mod tests {
         ] {
             let dup = base.replacen(from, to, 1);
             assert_ne!(dup, base);
-            write_devbox_raw(dir, dup.as_bytes());
-            let checked = devbox_receipt::verify_receipt(dir, REF, &pins, None, None);
+            let digest = write_devbox_raw(dir, dup.as_bytes());
+            let checked = devbox_receipt::verify_receipt(dir, REF, &pins, &digest, Some(RUN_ID));
             assert_eq!(checked.verdict, devbox_receipt::Verdict::Blocked);
             assert!(
                 checked.detail.contains("duplicate JSON key"),
@@ -2055,29 +2474,31 @@ mod tests {
             );
         }
 
-        // Pretty-printed non-canonical JSON fails closed even with a matching sidecar SHA-256.
+        // Pretty-printed non-canonical JSON fails closed even with a matching sidecar and external SHA-256.
         let pretty = format!(
             "{}\n",
             serde_json::to_string_pretty(&valid_devbox_receipt(REF, &pins)).unwrap()
         );
-        write_devbox_raw(dir, pretty.as_bytes());
-        let checked = devbox_receipt::verify_receipt(dir, REF, &pins, None, None);
+        let pretty_digest = write_devbox_raw(dir, pretty.as_bytes());
+        let checked = devbox_receipt::verify_receipt(dir, REF, &pins, &pretty_digest, Some(RUN_ID));
         assert_eq!(checked.verdict, devbox_receipt::Verdict::Blocked);
         assert!(checked.detail.contains("not canonical"), "{}", checked.detail);
 
         // Unknown top-level and step fields fail closed.
         let mut extra_top = valid_devbox_receipt(REF, &pins);
         extra_top["extra"] = json!(true);
-        write_devbox_value(dir, &extra_top);
+        let extra_top_digest = write_devbox_value(dir, &extra_top);
         assert_eq!(
-            devbox_receipt::verify_receipt(dir, REF, &pins, None, None).verdict,
+            devbox_receipt::verify_receipt(dir, REF, &pins, &extra_top_digest, Some(RUN_ID))
+                .verdict,
             devbox_receipt::Verdict::Blocked
         );
         let mut extra_step = valid_devbox_receipt(REF, &pins);
         extra_step["steps"][0]["extra"] = json!(true);
-        write_devbox_value(dir, &extra_step);
+        let extra_step_digest = write_devbox_value(dir, &extra_step);
         assert_eq!(
-            devbox_receipt::verify_receipt(dir, REF, &pins, None, None).verdict,
+            devbox_receipt::verify_receipt(dir, REF, &pins, &extra_step_digest, Some(RUN_ID))
+                .verdict,
             devbox_receipt::Verdict::Blocked
         );
     }
@@ -2119,9 +2540,9 @@ mod tests {
             ),
         ] {
             assert_ne!(bad_raw, base);
-            write_devbox_raw(dir, bad_raw.as_bytes());
+            let digest = write_devbox_raw(dir, bad_raw.as_bytes());
             assert_eq!(
-                devbox_receipt::verify_receipt(dir, REF, &pins, None, None).verdict,
+                devbox_receipt::verify_receipt(dir, REF, &pins, &digest, Some(RUN_ID)).verdict,
                 devbox_receipt::Verdict::Blocked,
                 "accepted non-finite/negative timing: {bad_raw}"
             );
@@ -2138,9 +2559,9 @@ mod tests {
         ] {
             let mut changed = valid_devbox_receipt(REF, &pins);
             *changed.pointer_mut(path).unwrap() = value;
-            write_devbox_value(dir, &changed);
+            let digest = write_devbox_value(dir, &changed);
             assert_eq!(
-                devbox_receipt::verify_receipt(dir, REF, &pins, None, None).verdict,
+                devbox_receipt::verify_receipt(dir, REF, &pins, &digest, Some(RUN_ID)).verdict,
                 devbox_receipt::Verdict::Blocked,
                 "{path}"
             );
@@ -2152,14 +2573,36 @@ mod tests {
         let pin = "a".repeat(64);
         let upper = "A".repeat(64);
         for args in [
+            vec!["--ref", REF, "--devbox-receipt", "dir"],
+            vec!["--ref", REF, "--devbox-receipt", "dir", "--suite-only"],
             vec!["--ref", REF, "--devbox-receipt", "dir", "--run", "11"],
             vec!["--ref", REF, "--devbox-receipt-sha256", pin.as_str()],
             vec!["--ref", REF, "--devbox-run-id", RUN_ID],
+            vec!["--ref", REF, "--check-receipt-structure"],
             vec![
                 "--ref",
                 REF,
                 "--devbox-receipt",
                 "dir",
+                "--check-receipt-structure",
+                "--suite-only",
+            ],
+            vec![
+                "--ref",
+                REF,
+                "--devbox-receipt",
+                "dir",
+                "--check-receipt-structure",
+                "--tag",
+                "v0.9.3",
+            ],
+            vec![
+                "--ref",
+                REF,
+                "--devbox-receipt",
+                "dir",
+                "--devbox-receipt-sha256",
+                pin.as_str(),
                 "--devbox-run-id",
                 "bad id",
             ],
