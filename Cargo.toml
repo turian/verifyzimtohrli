@@ -113,5 +113,13 @@ name = "wav-guard"
 path = "verification/wav_guard.rs"
 
 [[bin]]
+name = "autograd-edges-claims"
+path = "verification/autograd_edges.rs"
+
+[[bin]]
+name = "metric-state-claims"
+path = "verification/metric_state.rs"
+
+[[bin]]
 name = "check_stage"
 path = "adapters/odaq/check_stage.rs"

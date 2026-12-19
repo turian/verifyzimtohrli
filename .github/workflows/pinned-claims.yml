@@ -1,0 +1,118 @@
+name: Replay pinned autograd and metric-state claims
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: &inputs
+      - .github/workflows/pinned-claims.yml
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - verification/autograd_edges.rs
+      - verification/metric_state.rs
+      - tests/autograd_edges.rs
+      - tests/metric_state.rs
+  push:
+    branches: [main]
+    paths: *inputs
+permissions:
+  contents: read
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+jobs:
+  pinned-claims:
+    name: Replay pinned autograd and metric-state claims
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUSTUP_AUTO_INSTALL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: verifier
+          persist-credentials: false
+      - name: Get the separately pinned torchzimtohrli 0.9.3 observers and lockfile
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torchzimtohrli
+          ref: d8020826da8e4003428260d2aee64d869eaf7151
+          path: observers
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /README.md
+            /pyproject.toml
+            /uv.lock
+            /tools/observe_metric_state.py
+            /tools/verification/verify_wheel.py
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.10"
+          checksum: bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c
+          enable-cache: false
+      - name: Verify pinned observer and installation helper digests
+        run: >-
+          printf '%s\n'
+          '404b13d752766a28a11bc5b9bd4a663b4a31c7b03c9c4504c99abfab94e6eed7  observers/tools/observe_metric_state.py'
+          '37378fab58afa182f42a425715e311781dd1d1f54ebcf235986147abe05658bd  observers/tools/verification/verify_wheel.py' |
+          sha256sum --strict --check
+      - name: Install and verify the pinned Rust compiler
+        working-directory: verifier
+        run: >-
+          rust=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml) &&
+          [[ "$rust" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]] &&
+          rustup toolchain install "$rust" --profile minimal --no-self-update &&
+          rustc --version --verbose | grep -Fx "release: $rust"
+      - name: Build autograd-edges-claims and metric-state-claims
+        working-directory: verifier
+        run: cargo build --locked --bin autograd-edges-claims --bin metric-state-claims
+      - name: Run planted negative controls for both claim binaries
+        working-directory: verifier
+        run: >-
+          target/debug/autograd-edges-claims --controls &&
+          target/debug/metric-state-claims --controls
+      - name: Prepare the locked CPU runtime with torchmetrics
+        working-directory: observers
+        env:
+          UV_PROJECT_ENVIRONMENT: ${{ runner.temp }}/env
+        run: uv sync --locked --extra metrics --no-default-groups --no-install-project --python 3.13.18
+      - name: Fetch, verify and install the pinned torchzimtohrli 0.9.3 wheel
+        working-directory: ${{ runner.temp }}
+        env:
+          WHEEL_SHA: 534aa7d8aeaeac8fae4766728e0e51cc10c85c2c3c3a1f3fb25385c9690f5a7c
+        run: >-
+          curl --proto '=https' --proto-redir '=https' -fsS --retry 2 -o env/torchzimtohrli-0.9.3-py3-none-any.whl https://files.pythonhosted.org/packages/3e/76/9a9fc811ade5ab1ce540564b9ae01fb294cd3388953bf335506bb76b4e48/torchzimtohrli-0.9.3-py3-none-any.whl &&
+          echo "$WHEEL_SHA  env/torchzimtohrli-0.9.3-py3-none-any.whl" | sha256sum --strict --check &&
+          uv pip install --python env/bin/python --no-deps --no-index --reinstall "$RUNNER_TEMP/env/torchzimtohrli-0.9.3-py3-none-any.whl" &&
+          VIRTUAL_ENV="$RUNNER_TEMP/env" ZIMT_WHEEL_SHA256="$WHEEL_SHA" env/bin/python -IB "$GITHUB_WORKSPACE/observers/tools/verification/verify_wheel.py" --check-only
+      - name: Replay metric-state claims live against the pinned 0.9.3 wheel
+        working-directory: ${{ runner.temp }}
+        env:
+          VIRTUAL_ENV: ${{ runner.temp }}/env
+          ZIMT_WHEEL_SHA256: 534aa7d8aeaeac8fae4766728e0e51cc10c85c2c3c3a1f3fb25385c9690f5a7c
+        run: >-
+          set -o pipefail &&
+          "$GITHUB_WORKSPACE/verifier/target/debug/metric-state-claims" inputs |
+          env/bin/python -IB "$GITHUB_WORKSPACE/observers/tools/verification/verify_wheel.py" "$GITHUB_WORKSPACE/observers/tools/observe_metric_state.py" --recipe - |
+          tee metric-state-obs.json |
+          "$GITHUB_WORKSPACE/verifier/target/debug/metric-state-claims" check --wheel env/torchzimtohrli-0.9.3-py3-none-any.whl --observer "$GITHUB_WORKSPACE/observers/tools/observe_metric_state.py" --installation-helper "$GITHUB_WORKSPACE/observers/tools/verification/verify_wheel.py"
+      - name: Reject a tampered installation helper beside the genuine pinned observer
+        working-directory: ${{ runner.temp }}
+        env:
+          VIRTUAL_ENV: ${{ runner.temp }}/env
+          BAD_WHEEL_SHA: 0000000000000000000000000000000000000000000000000000000000000000
+        run: >-
+          mkdir -p tampered-helper &&
+          cp "$GITHUB_WORKSPACE/observers/tools/observe_metric_state.py" tampered-helper/ &&
+          printf '# tampered installation helper\n' > tampered-helper/installation.py &&
+          printf '# tampered verify_wheel helper\n' > tampered-helper/verify_wheel.py &&
+          (! "$GITHUB_WORKSPACE/verifier/target/debug/metric-state-claims" check --wheel env/torchzimtohrli-0.9.3-py3-none-any.whl --observer tampered-helper/observe_metric_state.py < metric-state-obs.json 2> metric-sibling-err.txt) &&
+          grep -F 'installation helper sha256 mismatch' metric-sibling-err.txt &&
+          (! "$GITHUB_WORKSPACE/verifier/target/debug/metric-state-claims" check --wheel env/torchzimtohrli-0.9.3-py3-none-any.whl --observer "$GITHUB_WORKSPACE/observers/tools/observe_metric_state.py" --installation-helper tampered-helper/verify_wheel.py < metric-state-obs.json 2> metric-explicit-err.txt) &&
+          grep -F 'installation helper sha256 mismatch' metric-explicit-err.txt &&
+          (! ZIMT_WHEEL_SHA256="$BAD_WHEEL_SHA" env/bin/python -IB "$GITHUB_WORKSPACE/observers/tools/verification/verify_wheel.py" --check-only 2> wheel-err.txt) &&
+          grep -F 'wrong wheel digest' wheel-err.txt
