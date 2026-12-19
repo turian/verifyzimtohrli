@@ -1700,13 +1700,9 @@ mod tests {
         assert!(err.contains("aeneas archive SHA-256 mismatch"), "{err}");
 
         // Bubblewrap probe refusal and non-fallthrough when COMPARATOR_BWRAP is explicitly set.
-        let fake_fail = tmp.0.join("fake-bwrap-fail");
-        fs::write(&fake_fail, "#!/bin/sh\nexit 1\n").unwrap();
-        fs::set_permissions(&fake_fail, fs::Permissions::from_mode(0o755)).unwrap();
-
-        let fake_pass = tmp.0.join("fake-bwrap-pass");
-        fs::write(&fake_pass, "#!/bin/sh\nexit 0\n").unwrap();
-        fs::set_permissions(&fake_pass, fs::Permissions::from_mode(0o755)).unwrap();
+        // Avoid racing another test's fork while writing a new executable.
+        let fake_fail = PathBuf::from("/usr/bin/false");
+        let fake_pass = PathBuf::from("/usr/bin/true");
 
         // Explicit failing COMPARATOR_BWRAP refuses outright and must NOT fall through to fake_pass.
         let configured_err =

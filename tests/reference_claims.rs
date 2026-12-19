@@ -534,6 +534,40 @@ fn guarded_subprocess_enforces_exact_and_over_cap_output_limits() {
 }
 
 #[test]
+#[cfg(unix)]
+fn guarded_subprocess_closes_inherited_pipes_after_leader_exit() {
+    // The leader exits first. Without group cleanup the reader of the
+    // inherited pipe cannot finish until the background sleep ends.
+    for overflow in [false, true] {
+        let command = if overflow {
+            "sleep 8 & printf 'too much'; exit 0"
+        } else {
+            "sleep 8 & exit 0"
+        };
+        let start = std::time::Instant::now();
+        let outcome = run_guarded_with_output_limit(
+            Path::new("/bin/sh"),
+            &["-c", command],
+            &[],
+            1024 * 1024 * 1024,
+            Duration::from_millis(500),
+            4,
+        )
+        .unwrap();
+        assert!(start.elapsed() < Duration::from_secs(4));
+        if overflow {
+            assert!(matches!(
+                outcome,
+                GuardedOutcome::OutputLimitExceeded { stream: "stdout", ref stdout, .. }
+                    if stdout == b"too "
+            ));
+        } else {
+            assert!(matches!(outcome, GuardedOutcome::TimedOut));
+        }
+    }
+}
+
+#[test]
 fn guarded_subprocess_enforces_timeout_and_rlimit_as_canary() {
     // Reject invalid zero limits immediately.
     let exe = std::env::current_exe().unwrap();
@@ -594,26 +628,113 @@ fn guarded_subprocess_enforces_timeout_and_rlimit_as_canary() {
     }
 }
 
+// Check complete adjacent statements within a named production function.
+// A timeout in another worker or a commented-out limit cannot satisfy this check.
+fn guarded_call(source: &str, function: &str, call: &str) -> bool {
+    let mut lines = source.lines().skip_while(|line| *line != function);
+    if lines.next().is_none() {
+        return false;
+    }
+    let body: Vec<_> = lines
+        .take_while(|line| line.is_empty() || line.starts_with(' '))
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let expected: Vec<_> = call.trim().lines().map(str::trim).collect();
+    body.windows(expected.len()).any(|window| window == expected)
+}
+
 #[test]
 fn native_scoring_entry_points_enforce_rlimit_as_and_timeouts() {
-    // Inventory invariant: every native scoring/profiling entry point wires RLIMIT_AS and a timeout.
-    assert!(OBSERVE_PY.contains("--odaq-worker"));
-    assert!(OBSERVE_PY.contains("ODAQ_TIMEOUT_SECS"));
-    assert!(OBSERVE_PY.contains("apply_rlimit_as(WORKER_RLIMIT_AS_BYTES)"));
+    const ODAQ: &str = r#"cmd = [sys.executable, "-I", "-B", __file__, "--odaq-worker", str(directory), expected]
+        child = subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE,
+            check=False,
+            timeout=ODAQ_TIMEOUT_SECS,
+            preexec_fn=rlimit_as_preexec(WORKER_RLIMIT_AS_BYTES),
+        )"#;
+    const SSSE3: &str = r#"child = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            __file__,
+            "--score-worker",
+            pin,
+            hashes["pyohrli.py"],
+            hashes[observe.EXT],
+        ],
+        stdout=subprocess.PIPE,
+        check=False,
+        timeout=observe.ODAQ_TIMEOUT_SECS,
+        preexec_fn=observe.rlimit_as_preexec(observe.WORKER_RLIMIT_AS_BYTES),
+    )"#;
+    let odaq = |source| guarded_call(source, "def measure_odaq(directory, expected):", ODAQ);
+    let ssse3 = |source| guarded_call(source, "def main(pin):", SSSE3);
+    assert!(odaq(OBSERVE_PY));
+    assert!(ssse3(SSSE3_PY));
+    assert!(guarded_call(
+        OBSERVE_PY, "def odaq_worker(directory, expected):",
+        "apply_rlimit_as(WORKER_RLIMIT_AS_BYTES)",
+    ));
+    assert!(guarded_call(
+        SSSE3_PY, "def score_worker(pin, pyohrli_sha, ext_sha):",
+        "observe.apply_rlimit_as(observe.WORKER_RLIMIT_AS_BYTES)",
+    ));
 
-    assert!(SSSE3_PY.contains("--score-worker"));
-    assert!(SSSE3_PY.contains("observe.ODAQ_TIMEOUT_SECS"));
-    assert!(SSSE3_PY.contains("observe.rlimit_as_preexec(observe.WORKER_RLIMIT_AS_BYTES)"));
+    // Retain every identifier, but disconnect one limit from each call.
+    let no_timeout = OBSERVE_PY.replace("timeout=ODAQ_TIMEOUT_SECS,", "# timeout=ODAQ_TIMEOUT_SECS,");
+    let no_limit = SSSE3_PY.replace("preexec_fn=observe.", "# preexec_fn=observe.");
+    assert!(!odaq(&no_timeout));
+    assert!(!ssse3(&no_limit));
 
-    assert!(BUILD_RS.contains("alloc_canary_outcome_ok"));
-    assert!(BUILD_RS.contains("guarded_adapter_command"));
-    assert!(BUILD_RS.contains("/filter/trace.py"));
+    // The C++ canary source contains unindented lines. Anchor these checks
+    // at the first statement after each embedded source block.
+    assert!(guarded_call(
+        BUILD_RS, "    let alloc_status = run_guarded_status(",
+        r#"&mut guarded_command("/tmp/alloc-canary", CANARY_RLIMIT_AS_BYTES),
+            Duration::from_secs(CANARY_TIMEOUT_SECS),
+        );
+        if !alloc_canary_outcome_ok(alloc_status) {"#,
+    ));
+    assert!(guarded_call(
+        BUILD_RS, "    let alloc_status = run_guarded_status(",
+        r#"run_guarded(
+            &mut guarded_adapter_command(
+                &["/filter/trace.py", "--check", "/stage/v07-v08.json"],
+                WORKER_RLIMIT_AS_BYTES,
+            ),
+            Duration::from_secs(WORKER_TIMEOUT_SECS),
+        );"#,
+    ));
 
-    assert!(TRIANGLE_RS.contains("prlimit"));
-    assert!(TRIANGLE_RS.contains("WORKER_RLIMIT_AS_BYTES"));
-    assert!(TRIANGLE_RS.contains("WORKER_TIMEOUT_SECS"));
-
-    assert!(PROFILE_REFERENCE_RS.contains("prlimit"));
-    assert!(PROFILE_REFERENCE_RS.contains("NATIVE_RLIMIT_AS_BYTES"));
-    assert!(PROFILE_REFERENCE_RS.contains("PROFILE_TIMEOUT_SECS"));
+    // Separate executable tests exercise each Rust command builder. Here
+    // we check the production caller, outside those test modules.
+    assert!(guarded_call(
+        TRIANGLE_RS, ") -> Vec<String> {",
+        r#""timeout".to_owned(),
+            "--kill-after=5s".to_owned(),
+            format!("{WORKER_TIMEOUT_SECS}s"),
+            "prlimit".to_owned(),
+            format!("--as={WORKER_RLIMIT_AS_BYTES}"),
+            "--".to_owned(),"#,
+    ));
+    assert!(guarded_call(
+        PROFILE_REFERENCE_RS, "fn inside() -> io::Result<()> {",
+        r#"let score_args = guarded_native_args("/tmp/score", &[], PROFILE_TIMEOUT_SECS);
+           let code = profile_cpu::run(&score_args);"#,
+    ));
+    assert!(guarded_call(
+        PROFILE_REFERENCE_RS, "fn inside() -> io::Result<()> {",
+        r#"let framing_args =
+               guarded_native_args("/stage/native", &["--framing"], FRAMING_TIMEOUT_SECS);
+           checked(Command::new(&framing_args[0]).args(&framing_args[1..]))?;"#,
+    ));
+    assert!(guarded_call(
+        PROFILE_REFERENCE_RS,
+        "fn guarded_native_args(program: &str, extra_args: &[&str], timeout_secs: u64) -> Vec<OsString> {",
+        r#"OsString::from("prlimit"),
+            OsString::from(format!("--as={NATIVE_RLIMIT_AS_BYTES}")),"#,
+    ));
 }

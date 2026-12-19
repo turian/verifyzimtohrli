@@ -307,6 +307,55 @@ fn check_end_records(
     }
 }
 
+// Our wheel profile accepts only fixed, comment-free ZIP32 and ZIP64
+// endings. Check the count before ZipArchive allocates its entry table,
+// and walk the encoded records without allocating or trusting that count.
+fn check_directory_count(raw: &[u8], limit: usize) -> Result<()> {
+    let invalid = "invalid ZIP archive";
+    let over = "archive exceeds member count limit";
+    let zip64 = raw.len() >= 98
+        && raw[raw.len() - 98..].starts_with(b"PK\x06\x06")
+        && raw[raw.len() - 42..].starts_with(b"PK\x06\x07");
+    let end = raw.len().checked_sub(if zip64 { 98 } else { 22 }).ok_or(invalid)?;
+    let tail = &raw[end..];
+    let (declared, size) = if zip64 {
+        (u64_le(tail, 32).ok_or(invalid)?, u64_le(tail, 40).ok_or(invalid)?)
+    } else {
+        (
+            u64::from(u16_le(tail, 10).ok_or(invalid)?),
+            u64::from(u32_le(tail, 12).ok_or(invalid)?),
+        )
+    };
+    if declared > limit as u64 {
+        return Err(over);
+    }
+    let start = end.checked_sub(usize::try_from(size).map_err(|_| invalid)?).ok_or(invalid)?;
+    if !check_end_records(tail, end as u64, start as u64, size, declared) {
+        return Err(invalid);
+    }
+    let mut directory = &raw[start..end];
+    let mut count = 0;
+    while !directory.is_empty() {
+        if count == limit {
+            return Err(over);
+        }
+        if !directory.starts_with(b"PK\x01\x02") {
+            return Err(invalid);
+        }
+        // Fixed central header followed by name, extra fields and comment.
+        let len = 46
+            + usize::from(u16_le(directory, 28).ok_or(invalid)?)
+            + usize::from(u16_le(directory, 30).ok_or(invalid)?)
+            + usize::from(u16_le(directory, 32).ok_or(invalid)?);
+        directory = directory.get(len..).ok_or(invalid)?;
+        count += 1;
+    }
+    if count as u64 != declared {
+        return Err(invalid);
+    }
+    Ok(())
+}
+
 impl Stage<'_> {
     fn member(
         &mut self,
@@ -385,6 +434,7 @@ impl Stage<'_> {
         if (raw.len() as u64) > self.limits.max_input_bytes {
             return Err("input exceeds size limit");
         }
+        check_directory_count(raw, self.limits.max_member_count)?;
         let mut archive = ZipArchive::new(Cursor::new(raw)).map_err(|_| UNREADABLE)?;
         if archive.len() > self.limits.max_member_count {
             return Err("archive exceeds member count limit");
@@ -971,6 +1021,33 @@ mod tests {
             read_bounded(Cursor::new(&payload), 127, "overflow").unwrap_err(),
             "overflow"
         );
+    }
+
+    #[test]
+    fn directory_count_precedes_zip_parsing_and_rejects_understated_totals() {
+        let mut wheel = build_test_wheel(&[("a", b"a"), ("b", b"b")]);
+        let end = wheel.len() - 22;
+        let over = Err("archive exceeds member count limit");
+        check_directory_count(&wheel, 2).unwrap();
+        assert_eq!(check_directory_count(&wheel, 1), over);
+
+        // The footer claims one member but both headers are still present.
+        wheel[end + 8..end + 12].copy_from_slice(&[1, 0, 1, 0]);
+        assert_eq!(check_directory_count(&wheel, 1), over);
+        assert_eq!(check_directory_count(&wheel, 2), Err("invalid ZIP archive"));
+
+        // An empty ZIP64 directory is valid. A large declaration must
+        // fail before looking for any ZIP member.
+        let mut zip64 = [0_u8; 98];
+        zip64[..4].copy_from_slice(b"PK\x06\x06");
+        zip64[4..12].copy_from_slice(&44_u64.to_le_bytes());
+        zip64[56..60].copy_from_slice(b"PK\x06\x07");
+        zip64[72..76].copy_from_slice(&1_u32.to_le_bytes());
+        zip64[76..80].copy_from_slice(b"PK\x05\x06");
+        check_directory_count(&zip64, 0).unwrap();
+        zip64[24..32].copy_from_slice(&u64::MAX.to_le_bytes());
+        zip64[32..40].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert_eq!(check_directory_count(&zip64, 4096), over);
     }
 
     #[test]
