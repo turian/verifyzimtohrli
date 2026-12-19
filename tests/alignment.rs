@@ -288,3 +288,19 @@ fn nsim_rejects_out_of_domain_unvisited_frames() {
         );
     }
 }
+
+#[test]
+fn identical_supplied_spectrogram_can_yield_nonzero_nsim_self_distance() {
+    // Companion witness for verifyzimtohrli#417 (full operand chain and planted-mistake
+    // controls live in tests/nsim_sqrt.rs): fl(sqrt(var) * sqrt(var)) = 0x4280154b exceeds
+    // var = 0x4280154a by +1 ULP, yielding distance = 2^-24 = 0x33800000 > 0 on identical
+    // supplied spectrograms.
+    let x = 11589.0_f32 / 512.0_f32;
+    let a = [vec![x], vec![x]];
+    let trace = align(&a, &a).unwrap();
+    assert_eq!(trace.path, [(0, 0), (1, 1)]);
+    let score = nsim(&a, &a, &trace.path).unwrap();
+    assert_eq!(score.similarity.to_bits(), 0x3f7f_ffff);
+    assert_eq!(score.distance.to_bits(), 0x3380_0000);
+    assert!(score.distance > 0.0);
+}

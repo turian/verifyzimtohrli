@@ -1,11 +1,14 @@
-//! Binary32 NSIM and stereo RMS square-root claim and planted-mistake controls.
+//! Binary32 NSIM and stereo RMS square-root claims and planted-mistake controls.
 //!
 //! Authority: pinned `google/zimtohrli` (`bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94`,
 //! `cpp/zimt/zimtohrli.h:483-489` and `cpp/zimt/zimtohrli.cc`), built in the
 //! pinned reference image (`adapters/reference/pins.json`: `gcc:14.2.0-bookworm`,
 //! glibc 2.36, `-O3 -march=x86-64 -ffp-contract=off -DHWY_COMPILE_ONLY_STATIC`).
 //!
-//! Companion claim for https://github.com/turian/torchzimtohrli/issues/304.
+//! Companion claims for https://github.com/turian/torchzimtohrli/issues/304 and
+//! https://github.com/turian/verifyzimtohrli/issues/417.
+
+use verifyzimtohrli::alignment::{align, nsim};
 
 const C1: f32 = 26.426389124321354_f32;
 const C3: f32 = 1.9522719384622791_f32;
@@ -49,6 +52,58 @@ const RMS_PAIR_BITS: [u32; 2] = [0x3e00_0002, 0x3e80_0000];
 const RMS_MEAN_SQUARE_BITS: u32 = 0x3d20_0001;
 const PINNED_RMS_BITS: u32 = 0x3e4a_62c2;
 const DRIFTED_RMS_BITS: u32 = 0x3e4a_62c3;
+
+// Witness 4: Nonzero binary32 NSIM self-distance on identical supplied spectrograms
+// (https://github.com/turian/verifyzimtohrli/issues/417).
+// For x = 11589/512 = 22.634765625 (0x41b51400), a = [[x], [x]], path = [(0, 0), (1, 1)]:
+// fl(sqrt(var) * sqrt(var)) = 0x4280154b exceeds var = 0x4280154a by +1 ULP, making
+// structure_base = 0x3f7ffffe (1 - 2^-23), structure = 0x3f7fffff (1 - 2^-24, sitting
+// 0.01616 ULP below the binary32 midpoint 1 - 2^-25), and distance = 0x33800000 = 2^-24 > 0.
+// Bidirectionally measured at 0 ULP across pinned Google C++ bca3c9cd SSE2
+// (Zimtohrli::Distance, DistanceWithoutDtw, NSIM), torchzimtohrli==0.9.3 (CPU & NVIDIA L4
+// CUDA), and verifyzimtohrli::alignment::nsim on both 2x1 and 2x128 tiled spectrograms.
+const SELF_DIST_X: f32 = 11589.0_f32 / 512.0_f32;
+const SELF_DIST_X_BITS: u32 = 0x41b5_1400;
+const SELF_DIST_MEAN0_BITS: u32 = 0x4135_1400;
+const SELF_DIST_MEAN1_BITS: u32 = 0x41b5_1400;
+const SELF_DIST_VAR_BITS: u32 = 0x4280_154a;
+const SELF_DIST_SQRT_BITS: u32 = 0x4100_0aa5;
+const SELF_DIST_SQRT_DRIFT_DOWN_BITS: u32 = 0x4100_0aa4;
+const SELF_DIST_SQRT_SQ_BITS: u32 = 0x4280_154b;
+const SELF_DIST_SQRT_DRIFT_SQ_BITS: u32 = 0x4280_1549;
+const SELF_DIST_COV_PLUS_C3_BITS: u32 = 0x4283_fcda;
+const SELF_DIST_DENOM_BITS: u32 = 0x4283_fcdb;
+const SELF_DIST_STRUCTURE_BASE_BITS: u32 = 0x3f7f_fffe;
+const SELF_DIST_STRUCTURE_BITS: u32 = 0x3f7f_ffff;
+const SELF_DIST_INTENSITY_BITS: u32 = 0x3f80_0000;
+const SELF_DIST_SIM_BITS: u32 = 0x3f7f_ffff;
+const SELF_DIST_DISTANCE_BITS: u32 = 0x3380_0000;
+
+// Measured cell (1, 127) on 2x128 tiled [[x]*128, [x]*128] under WindowMean float32
+// prefix-sum rounding (identical across pinned Google C++ bca3c9cd SSE2 and
+// torchzimtohrli==0.9.3 CPU & CUDA L4, where 222/256 cells hit structure = 0x3f7fffff,
+// 34/256 hit 0x3f800000, and 0/256 exceed 1.0, giving Distance(a, a) = 0x33800000).
+const SELF_DIST_2X128_PREFIX_LAST_VAR_BITS: u32 = 0x4280_1580;
+const SELF_DIST_2X128_PREFIX_LAST_SQRT_BITS: u32 = 0x4100_0ac0;
+const SELF_DIST_2X128_PREFIX_LAST_SQRT_SQ_BITS: u32 = 0x4280_1581;
+const SELF_DIST_2X128_PREFIX_LAST_COV_C3_BITS: u32 = 0x4283_fd10;
+const SELF_DIST_2X128_PREFIX_LAST_DENOM_BITS: u32 = 0x4283_fd11;
+
+// Pinned binary32 powf(..., STRUCTURE_POWER) neighborhood around 1.0, measured bit-identical
+// across pinned Google C++ bca3c9cd Highway SSE2 hn::Pow, glibc 2.36 std::powf, binary64
+// pow, and torchzimtohrli==0.9.3 CPU & NVIDIA L4 CUDA.
+const PINNED_STRUCTURE_POW_TABLE: [(u32, u32); 10] = [
+    (0x3f7f_fff0, 0x3f7f_fffc),
+    (0x3f7f_fff8, 0x3f7f_fffe),
+    (0x3f7f_fffc, 0x3f7f_ffff),
+    (0x3f7f_fffd, 0x3f7f_ffff),
+    (0x3f7f_fffe, 0x3f7f_ffff),
+    (0x3f7f_ffff, 0x3f80_0000),
+    (0x3f80_0000, 0x3f80_0000),
+    (0x3f80_0001, 0x3f80_0000),
+    (0x3f80_0002, 0x3f80_0001),
+    (0x3f80_0003, 0x3f80_0001),
+];
 
 fn sqrt_f64_to_f32(x: f32) -> f32 {
     f64::from(x).sqrt() as f32
@@ -221,5 +276,210 @@ fn binary64_rounded_sqrt_matches_ieee_nsim_and_rms_and_rejects_one_ulp_drift() {
     assert_eq!(
         verify_witness_words(sim_restored, sb_restored, st_restored, rms_restored),
         Ok(())
+    );
+}
+
+fn verify_self_distance_witness(
+    structure_base: f32,
+    structure: f32,
+    distance: f32,
+) -> Result<(), String> {
+    if structure_base.to_bits() != SELF_DIST_STRUCTURE_BASE_BITS {
+        return Err(format!(
+            "self-distance structure_base mismatch: expected 0x{SELF_DIST_STRUCTURE_BASE_BITS:08x}, observed 0x{:08x}",
+            structure_base.to_bits()
+        ));
+    }
+    if structure.to_bits() != SELF_DIST_STRUCTURE_BITS {
+        return Err(format!(
+            "self-distance structure mismatch: expected 0x{SELF_DIST_STRUCTURE_BITS:08x}, observed 0x{:08x}",
+            structure.to_bits()
+        ));
+    }
+    if distance.to_bits() != SELF_DIST_DISTANCE_BITS {
+        return Err(format!(
+            "self-distance mismatch: expected 0x{SELF_DIST_DISTANCE_BITS:08x}, observed 0x{:08x}",
+            distance.to_bits()
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn identical_supplied_spectrogram_produces_nonzero_binary32_nsim_self_distance() {
+    assert_eq!(SELF_DIST_X.to_bits(), SELF_DIST_X_BITS);
+
+    // 1. Minimal 2x1 supplied-feature witness through verifyzimtohrli::alignment::{align, nsim}.
+    let a = [vec![SELF_DIST_X], vec![SELF_DIST_X]];
+    let trace = align(&a, &a).unwrap();
+    assert_eq!(trace.path, [(0, 0), (1, 1)]);
+    let score = nsim(&a, &a, &trace.path).unwrap();
+    assert_eq!(score.shape, [2, 1]);
+    assert_eq!(score.window, [2, 1]);
+    assert_eq!(score.cells.len(), 2);
+
+    let expected_means = [SELF_DIST_MEAN0_BITS, SELF_DIST_MEAN1_BITS];
+    for (cell, expected_mean) in score.cells.iter().zip(expected_means) {
+        assert_eq!(cell.mean[0].to_bits(), expected_mean);
+        assert_eq!(cell.mean[1].to_bits(), expected_mean);
+        assert_eq!(cell.variance[0].to_bits(), SELF_DIST_VAR_BITS);
+        assert_eq!(cell.variance[1].to_bits(), SELF_DIST_VAR_BITS);
+        assert_eq!(cell.covariance.to_bits(), SELF_DIST_VAR_BITS);
+        let root = cell.variance[0].sqrt();
+        assert_eq!(root.to_bits(), SELF_DIST_SQRT_BITS);
+        assert_eq!(sqrt_f64_to_f32(cell.variance[0]).to_bits(), SELF_DIST_SQRT_BITS);
+        assert_eq!((root * root).to_bits(), SELF_DIST_SQRT_SQ_BITS);
+        assert_eq!((cell.covariance + C3).to_bits(), SELF_DIST_COV_PLUS_C3_BITS);
+        assert_eq!(cell.structure_denominator.to_bits(), SELF_DIST_DENOM_BITS);
+        assert_eq!(cell.structure_base.to_bits(), SELF_DIST_STRUCTURE_BASE_BITS);
+        assert_eq!(cell.structure.to_bits(), SELF_DIST_STRUCTURE_BITS);
+        assert_eq!(cell.intensity.to_bits(), SELF_DIST_INTENSITY_BITS);
+    }
+    assert_eq!(score.similarity.to_bits(), SELF_DIST_SIM_BITS);
+    assert_eq!(score.distance.to_bits(), SELF_DIST_DISTANCE_BITS);
+    assert_eq!(score.distance, 2.0_f32.powi(-24));
+    assert!(score.distance > 0.0);
+    assert_eq!(
+        verify_self_distance_witness(
+            score.cells[0].structure_base,
+            score.cells[0].structure,
+            score.distance,
+        ),
+        Ok(())
+    );
+
+    // 2. Tiled 2x128 supplied-feature witness matching Zimtohrli's exact 128-band width.
+    let a128 = [vec![SELF_DIST_X; 128], vec![SELF_DIST_X; 128]];
+    let trace128 = align(&a128, &a128).unwrap();
+    assert_eq!(trace128.path, [(0, 0), (1, 1)]);
+    let score128 = nsim(&a128, &a128, &trace128.path).unwrap();
+    assert_eq!(score128.shape, [2, 128]);
+    assert_eq!(score128.window, [2, 5]);
+    assert_eq!(score128.similarity.to_bits(), SELF_DIST_SIM_BITS);
+    assert_eq!(score128.distance.to_bits(), SELF_DIST_DISTANCE_BITS);
+    assert_eq!(score128.cells.iter().filter(|c| c.structure > 1.0).count(), 0);
+    // In direct active-window summation, all 248 interior cells (k >= 4) evaluate to
+    // variance 0x4280154a -> structure 0x3f7fffff (while prefix-sum WindowMean in pinned
+    // Google C++ bca3c9cd and torchzimtohrli==0.9.3 yields 222/256 cells < 1.0, 0 > 1.0,
+    // and identical Distance(a, a) = 0x33800000).
+    let lt_count = score128.cells.iter().filter(|c| c.structure < 1.0).count();
+    assert!(lt_count >= 248, "expected >= 248 interior cells < 1.0, got {lt_count}");
+    let last_direct = score128.cells.last().unwrap();
+    assert_eq!(last_direct.variance[0].to_bits(), SELF_DIST_VAR_BITS);
+    assert_eq!(last_direct.structure_base.to_bits(), SELF_DIST_STRUCTURE_BASE_BITS);
+    assert_eq!(last_direct.structure.to_bits(), SELF_DIST_STRUCTURE_BITS);
+
+    // Also lock the exact cell (1, 127) operand chain measured under WindowMean prefix-sum
+    // rounding on pinned Google C++ bca3c9cd SSE2 and torchzimtohrli==0.9.3 CPU & CUDA L4.
+    let prefix_var = f32::from_bits(SELF_DIST_2X128_PREFIX_LAST_VAR_BITS);
+    let prefix_root = prefix_var.sqrt();
+    assert_eq!(prefix_root.to_bits(), SELF_DIST_2X128_PREFIX_LAST_SQRT_BITS);
+    assert_eq!(
+        (prefix_root * prefix_root).to_bits(),
+        SELF_DIST_2X128_PREFIX_LAST_SQRT_SQ_BITS
+    );
+    assert_eq!(
+        (prefix_var + C3).to_bits(),
+        SELF_DIST_2X128_PREFIX_LAST_COV_C3_BITS
+    );
+    assert_eq!(
+        (prefix_root * prefix_root + C3).to_bits(),
+        SELF_DIST_2X128_PREFIX_LAST_DENOM_BITS
+    );
+    let (prefix_sb, prefix_st) = structure_identical_var(prefix_var, f32::sqrt);
+    assert_eq!(prefix_sb.to_bits(), SELF_DIST_STRUCTURE_BASE_BITS);
+    assert_eq!(prefix_st.to_bits(), SELF_DIST_STRUCTURE_BITS);
+
+    // 3. Planted-mistake negative controls isolating fl(sqrt(v) * sqrt(v)) > v as the mechanism.
+    let var = f32::from_bits(SELF_DIST_VAR_BITS);
+
+    // Control A: replacing sqrt(v) * sqrt(v) with sqrt(v * v) eliminates the +1 ULP excess
+    // and collapses self-distance to 0.0, which our claim verifier must reject.
+    let denom_sqrt_of_sq = (var * var).sqrt() + C3;
+    assert_eq!(denom_sqrt_of_sq.to_bits(), SELF_DIST_COV_PLUS_C3_BITS);
+    let sb_sqrt_of_sq = (var + C3) / denom_sqrt_of_sq;
+    let st_sqrt_of_sq = sb_sqrt_of_sq.max(STRUCTURE_FLOOR).powf(STRUCTURE_POWER);
+    let dist_sqrt_of_sq = 1.0_f32 - st_sqrt_of_sq;
+    assert_eq!(sb_sqrt_of_sq.to_bits(), 0x3f80_0000);
+    assert_eq!(st_sqrt_of_sq.to_bits(), 0x3f80_0000);
+    assert_eq!(dist_sqrt_of_sq.to_bits(), 0x0000_0000);
+    assert!(verify_self_distance_witness(sb_sqrt_of_sq, st_sqrt_of_sq, dist_sqrt_of_sq).is_err());
+
+    // Control B: clamping denom = cov + C3 (or evaluating exact variance in the denominator)
+    // collapses self-distance to 0.0 and must be rejected.
+    let sb_clamped = (var + C3) / (var + C3);
+    let st_clamped = sb_clamped.max(STRUCTURE_FLOOR).powf(STRUCTURE_POWER);
+    let dist_clamped = 1.0_f32 - st_clamped;
+    assert_eq!(dist_clamped.to_bits(), 0x0000_0000);
+    assert!(verify_self_distance_witness(sb_clamped, st_clamped, dist_clamped).is_err());
+
+    // Control C: perturbing sqrt(var) down by 1 ULP (0x41000aa5 -> 0x41000aa4) flips the
+    // rounding excess negative (sqrt * sqrt = 0x42801549 < var), pushing structure_base to
+    // 0x3f800001 and structure back to 1.0 (distance = 0.0), which must be rejected.
+    let drifted_root = f32::from_bits(SELF_DIST_SQRT_DRIFT_DOWN_BITS);
+    assert_eq!((drifted_root * drifted_root).to_bits(), SELF_DIST_SQRT_DRIFT_SQ_BITS);
+    let (sb_drifted, st_drifted) = structure_identical_var(var, |_| drifted_root);
+    let dist_drifted = 1.0_f32 - st_drifted.clamp(0.0_f32, 1.0_f32);
+    assert_eq!(sb_drifted.to_bits(), 0x3f80_0001);
+    assert_eq!(st_drifted.to_bits(), 0x3f80_0000);
+    assert_eq!(dist_drifted.to_bits(), 0x0000_0000);
+    assert!(verify_self_distance_witness(sb_drifted, st_drifted, dist_drifted).is_err());
+
+    // Restoring exact binary32 sqrt(v) * sqrt(v) + C3 recovers the pinned 0x33800000 witness.
+    let (sb_restored, st_restored) = structure_identical_var(var, f32::sqrt);
+    let dist_restored = 1.0_f32 - st_restored;
+    assert_eq!(
+        verify_self_distance_witness(sb_restored, st_restored, dist_restored),
+        Ok(())
+    );
+}
+
+#[test]
+fn self_distance_pow_rounding_neighborhood_matches_pinned_implementations() {
+    // Verify that Rust/libm f32::powf and binary64-rounded pow both agree bit-for-bit with
+    // the pinned 10-word table measured identically on Google C++ bca3c9cd Highway SSE2
+    // hn::Pow, glibc 2.36 std::powf, and torchzimtohrli==0.9.3 CPU & CUDA L4.
+    for &(input_bits, expected_bits) in &PINNED_STRUCTURE_POW_TABLE {
+        let base = f32::from_bits(input_bits);
+        let pow_f32 = base.powf(STRUCTURE_POWER);
+        let pow_f64 = f64::from(base).powf(f64::from(STRUCTURE_POWER)) as f32;
+        assert_eq!(
+            pow_f32.to_bits(),
+            expected_bits,
+            "f32::powf mismatch at 0x{input_bits:08x}: expected 0x{expected_bits:08x}, got 0x{:08x}",
+            pow_f32.to_bits()
+        );
+        assert_eq!(
+            pow_f64.to_bits(),
+            expected_bits,
+            "binary64 pow mismatch at 0x{input_bits:08x}: expected 0x{expected_bits:08x}, got 0x{:08x}",
+            pow_f64.to_bits()
+        );
+    }
+
+    // Confirm binary32 asymmetry around 1.0:
+    // (1 - 2^-23)^P1 rounds down to 1 - 2^-24 (0.01616 ULP below midpoint 1 - 2^-25),
+    // whereas (1 + 2^-23)^P1 rounds back to 1.0 because ulp(1.0) = 2^-23 = 2 * ulp(1.0 - eps).
+    let exact_below = f64::from(f32::from_bits(SELF_DIST_STRUCTURE_BASE_BITS))
+        .powf(f64::from(STRUCTURE_POWER));
+    let midpoint_below = 1.0_f64 - 2.0_f64.powi(-25);
+    assert!(exact_below < midpoint_below);
+    let ulp_margin = (midpoint_below - exact_below) / 2.0_f64.powi(-24);
+    assert!(
+        (ulp_margin - 0.01616).abs() < 0.0005,
+        "expected ~0.01616 ULP below midpoint, got {ulp_margin}"
+    );
+
+    // Planted-mistake negative control: a +1 ULP upward powf drift on 0x3f7ffffe -> 0x3f800000
+    // masks the self-distance counterexample and must be rejected.
+    let drifted_structure = f32::from_bits(0x3f80_0000);
+    let drifted_distance = 1.0_f32 - drifted_structure;
+    assert!(
+        verify_self_distance_witness(
+            f32::from_bits(SELF_DIST_STRUCTURE_BASE_BITS),
+            drifted_structure,
+            drifted_distance,
+        )
+        .is_err()
     );
 }
