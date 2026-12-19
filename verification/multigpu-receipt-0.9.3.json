@@ -1,0 +1,593 @@
+{
+  "schema": "zimtohrli-multigpu-cuda-receipt-v1",
+  "source_issues": {
+    "verifier_claim": "https://github.com/turian/verifyzimtohrli/issues/394",
+    "sib_reference": "https://github.com/turian/verify2fmodel/issues/285",
+    "cuda_matrix_tracking": "https://github.com/turian/verifyzimtohrli/issues/274"
+  },
+  "pins": {
+    "torchzimtohrli_version": "0.9.3",
+    "torchzimtohrli_commit": "3bfe4d3f4282052256942e57eb884c85b37d80ca",
+    "wheel_sha256": "534aa7d8aeaeac8fae4766728e0e51cc10c85c2c3c3a1f3fb25385c9690f5a7c",
+    "torch": "2.14.1+cu130",
+    "cuda": "13.0",
+    "cuda_driver": "620.70.10",
+    "cuda_bindings": "13.3.1",
+    "python": "3.12.3",
+    "torchmetrics": "1.9.0",
+    "container_image": "pytorch/pytorch@sha256:3c0b174a1339193a5bcc4b37d737c9f5ca3c4782a2293d3888e4271367eddf44",
+    "modal_app_id": "ap-JTOH1GqK32YjcPHvawWsOf",
+    "modal_sandbox_id": "sb-mcAwrwnCLrkHJwtAHSl2YK",
+    "gpu_spec": "L4:2"
+  },
+  "gpus": [
+    {
+      "index": 0,
+      "name": "NVIDIA L4",
+      "uuid": "GPU-d586ae03-d35b-d001-1b4d-f52f50819a60",
+      "compute_capability": "8.9",
+      "total_memory_bytes": 23712694272,
+      "multi_processor_count": 58
+    },
+    {
+      "index": 1,
+      "name": "NVIDIA L4",
+      "uuid": "GPU-422ef1ec-494a-6968-724d-f0dfd2609d71",
+      "compute_capability": "8.9",
+      "total_memory_bytes": 23712694272,
+      "multi_processor_count": 58
+    }
+  ],
+  "ambient_device_restoration": {
+    "cuda1_calls_ambient_before": 0,
+    "cuda1_calls_ambient_after": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "bidirectional_cuda0_calls_ambient_before": 1,
+    "bidirectional_cuda0_calls_ambient_after": [
+      1,
+      1,
+      1,
+      1,
+      1
+    ]
+  },
+  "fixture_witness": {
+    "forward_samples": 4513,
+    "forward_seed": 3940,
+    "grad_samples": 2256,
+    "grad_seed": 3941,
+    "lane_roles": [
+      "active_mild",
+      "identical_silence",
+      "active_severe"
+    ],
+    "torch_forward_scores": [
+      0.000287473201751709,
+      0.0,
+      0.03314042091369629
+    ],
+    "torch_forward_bits": [
+      "3996b800",
+      "00000000",
+      "3d07be40"
+    ],
+    "cuda_fused_forward_scores": [
+      0.000287473201751709,
+      0.0,
+      0.03314042091369629
+    ],
+    "cuda_fused_forward_bits": [
+      "3996b800",
+      "00000000",
+      "3d07be40"
+    ],
+    "grad_forward_scores": [
+      0.00015038251876831055,
+      0.0,
+      0.01829463243484497
+    ],
+    "grad_forward_bits": [
+      "391db000",
+      "00000000",
+      "3c95dea0"
+    ],
+    "torch_vs_cuda_fused_mismatches": 0,
+    "torch_vs_cuda_fused_max_ulp": 0,
+    "torch_vs_cuda_fused_max_abs_diff": 0.0,
+    "silent_lane_grad_preds_max_abs": 0.0,
+    "silent_lane_grad_target_max_abs": 0.0,
+    "active_lane0_grad_preds_max_abs": 0.0001569476444274187,
+    "active_lane2_grad_preds_max_abs": 0.003356103552505374,
+    "cuda_fused_grad_rejection_error": "cuda_fused cannot track gradients or forward-mode tangents"
+  },
+  "parity_checks": {
+    "cuda1_under_ambient0": [
+      {
+        "output": "torch.forward",
+        "dtype": "float32",
+        "shape": [
+          3
+        ],
+        "reference_sha256": "8c2fe25f98982e0a88f72eded840da8f33bbe5798035044f238c0c8c9ef55be3",
+        "observed_sha256": "8c2fe25f98982e0a88f72eded840da8f33bbe5798035044f238c0c8c9ef55be3",
+        "output_device": "cuda:1",
+        "expected_device": "cuda:1",
+        "mismatches": 0,
+        "max_ulp": 0,
+        "max_abs_diff": 0.0
+      },
+      {
+        "output": "cuda_fused.forward",
+        "dtype": "float32",
+        "shape": [
+          3
+        ],
+        "reference_sha256": "8c2fe25f98982e0a88f72eded840da8f33bbe5798035044f238c0c8c9ef55be3",
+        "observed_sha256": "8c2fe25f98982e0a88f72eded840da8f33bbe5798035044f238c0c8c9ef55be3",
+        "output_device": "cuda:1",
+        "expected_device": "cuda:1",
+        "mismatches": 0,
+        "max_ulp": 0,
+        "max_abs_diff": 0.0
+      },
+      {
+        "output": "auto.forward",
+        "dtype": "float32",
+        "shape": [
+          3
+        ],
+        "reference_sha256": "8c2fe25f98982e0a88f72eded840da8f33bbe5798035044f238c0c8c9ef55be3",
+        "observed_sha256": "8c2fe25f98982e0a88f72eded840da8f33bbe5798035044f238c0c8c9ef55be3",
+        "output_device": "cuda:1",
+        "expected_device": "cuda:1",
+        "mismatches": 0,
+        "max_ulp": 0,
+        "max_abs_diff": 0.0
+      },
+      {
+        "output": "torch.backward_preds",
+        "dtype": "float32",
+        "shape": [
+          3,
+          2256
+        ],
+        "reference_sha256": "de30d43baf2162975fba035860af75aa590b130b15ddf9657c0176a7d29f0319",
+        "observed_sha256": "de30d43baf2162975fba035860af75aa590b130b15ddf9657c0176a7d29f0319",
+        "output_device": "cuda:1",
+        "expected_device": "cuda:1",
+        "mismatches": 0,
+        "max_ulp": 0,
+        "max_abs_diff": 0.0
+      },
+      {
+        "output": "torch.backward_target",
+        "dtype": "float32",
+        "shape": [
+          3,
+          2256
+        ],
+        "reference_sha256": "32a5363e01de281d8c03b838b664a6b6a8785bb6ddb26902ef4dd4244fc9d30c",
+        "observed_sha256": "32a5363e01de281d8c03b838b664a6b6a8785bb6ddb26902ef4dd4244fc9d30c",
+        "output_device": "cuda:1",
+        "expected_device": "cuda:1",
+        "mismatches": 0,
+        "max_ulp": 0,
+        "max_abs_diff": 0.0
+      }
+    ],
+    "bidirectional_cuda0_under_ambient1": [
+      {
+        "output": "torch.forward",
+        "dtype": "float32",
+        "shape": [
+          3
+        ],
+        "reference_sha256": "8c2fe25f98982e0a88f72eded840da8f33bbe5798035044f238c0c8c9ef55be3",
+        "observed_sha256": "8c2fe25f98982e0a88f72eded840da8f33bbe5798035044f238c0c8c9ef55be3",
+        "output_device": "cuda:0",
+        "expected_device": "cuda:0",
+        "mismatches": 0,
+        "max_ulp": 0,
+        "max_abs_diff": 0.0
+      },
+      {
+        "output": "cuda_fused.forward",
+        "dtype": "float32",
+        "shape": [
+          3
+        ],
+        "reference_sha256": "8c2fe25f98982e0a88f72eded840da8f33bbe5798035044f238c0c8c9ef55be3",
+        "observed_sha256": "8c2fe25f98982e0a88f72eded840da8f33bbe5798035044f238c0c8c9ef55be3",
+        "output_device": "cuda:0",
+        "expected_device": "cuda:0",
+        "mismatches": 0,
+        "max_ulp": 0,
+        "max_abs_diff": 0.0
+      },
+      {
+        "output": "torch.backward_preds",
+        "dtype": "float32",
+        "shape": [
+          3,
+          2256
+        ],
+        "reference_sha256": "de30d43baf2162975fba035860af75aa590b130b15ddf9657c0176a7d29f0319",
+        "observed_sha256": "de30d43baf2162975fba035860af75aa590b130b15ddf9657c0176a7d29f0319",
+        "output_device": "cuda:0",
+        "expected_device": "cuda:0",
+        "mismatches": 0,
+        "max_ulp": 0,
+        "max_abs_diff": 0.0
+      },
+      {
+        "output": "torch.backward_target",
+        "dtype": "float32",
+        "shape": [
+          3,
+          2256
+        ],
+        "reference_sha256": "32a5363e01de281d8c03b838b664a6b6a8785bb6ddb26902ef4dd4244fc9d30c",
+        "observed_sha256": "32a5363e01de281d8c03b838b664a6b6a8785bb6ddb26902ef4dd4244fc9d30c",
+        "output_device": "cuda:0",
+        "expected_device": "cuda:0",
+        "mismatches": 0,
+        "max_ulp": 0,
+        "max_abs_diff": 0.0
+      },
+      {
+        "output": "metric.torch.merge_state_compute",
+        "dtype": "float32",
+        "shape": [],
+        "reference_sha256": "c821103ee67051c3996394ee72b9ad4c949394a60fa72a98b576c69956deb6db",
+        "observed_sha256": "c821103ee67051c3996394ee72b9ad4c949394a60fa72a98b576c69956deb6db",
+        "output_device": "cuda:0",
+        "expected_device": "cuda:0",
+        "mismatches": 0,
+        "max_ulp": 0,
+        "max_abs_diff": 0.0
+      },
+      {
+        "output": "metric.cuda_fused.merge_state_compute",
+        "dtype": "float32",
+        "shape": [],
+        "reference_sha256": "c821103ee67051c3996394ee72b9ad4c949394a60fa72a98b576c69956deb6db",
+        "observed_sha256": "c821103ee67051c3996394ee72b9ad4c949394a60fa72a98b576c69956deb6db",
+        "output_device": "cuda:0",
+        "expected_device": "cuda:0",
+        "mismatches": 0,
+        "max_ulp": 0,
+        "max_abs_diff": 0.0
+      }
+    ],
+    "zimtohrli_metric_cuda1_under_ambient0": [
+      {
+        "output": "torch.forward",
+        "dtype": "float32",
+        "shape": [],
+        "reference_sha256": "c821103ee67051c3996394ee72b9ad4c949394a60fa72a98b576c69956deb6db",
+        "observed_sha256": "c821103ee67051c3996394ee72b9ad4c949394a60fa72a98b576c69956deb6db",
+        "output_device": "cuda:1",
+        "expected_device": "cuda:1",
+        "mismatches": 0,
+        "max_ulp": 0,
+        "max_abs_diff": 0.0
+      },
+      {
+        "output": "torch.backward_preds",
+        "dtype": "float32",
+        "shape": [
+          3,
+          2256
+        ],
+        "reference_sha256": "f7aaa5b8e57c46d6c8dfca60e68773da0ed2a8300d562062c62a9a04fc8022be",
+        "observed_sha256": "f7aaa5b8e57c46d6c8dfca60e68773da0ed2a8300d562062c62a9a04fc8022be",
+        "output_device": "cuda:1",
+        "expected_device": "cuda:1",
+        "mismatches": 0,
+        "max_ulp": 0,
+        "max_abs_diff": 0.0
+      },
+      {
+        "output": "torch.backward_target",
+        "dtype": "float32",
+        "shape": [
+          3,
+          2256
+        ],
+        "reference_sha256": "ba07b56beb475565c40fd6590159479ce014c5e908a8f22228398051fb373dec",
+        "observed_sha256": "ba07b56beb475565c40fd6590159479ce014c5e908a8f22228398051fb373dec",
+        "output_device": "cuda:1",
+        "expected_device": "cuda:1",
+        "mismatches": 0,
+        "max_ulp": 0,
+        "max_abs_diff": 0.0
+      },
+      {
+        "output": "torch.compute",
+        "dtype": "float32",
+        "shape": [],
+        "reference_sha256": "c821103ee67051c3996394ee72b9ad4c949394a60fa72a98b576c69956deb6db",
+        "observed_sha256": "c821103ee67051c3996394ee72b9ad4c949394a60fa72a98b576c69956deb6db",
+        "output_device": "cuda:1",
+        "expected_device": "cuda:1",
+        "mismatches": 0,
+        "max_ulp": 0,
+        "max_abs_diff": 0.0
+      },
+      {
+        "output": "torch.merge_state_compute",
+        "dtype": "float32",
+        "shape": [],
+        "reference_sha256": "c821103ee67051c3996394ee72b9ad4c949394a60fa72a98b576c69956deb6db",
+        "observed_sha256": "c821103ee67051c3996394ee72b9ad4c949394a60fa72a98b576c69956deb6db",
+        "output_device": "cuda:1",
+        "expected_device": "cuda:1",
+        "mismatches": 0,
+        "max_ulp": 0,
+        "max_abs_diff": 0.0
+      },
+      {
+        "output": "cuda_fused.forward",
+        "dtype": "float32",
+        "shape": [],
+        "reference_sha256": "c821103ee67051c3996394ee72b9ad4c949394a60fa72a98b576c69956deb6db",
+        "observed_sha256": "c821103ee67051c3996394ee72b9ad4c949394a60fa72a98b576c69956deb6db",
+        "output_device": "cuda:1",
+        "expected_device": "cuda:1",
+        "mismatches": 0,
+        "max_ulp": 0,
+        "max_abs_diff": 0.0
+      },
+      {
+        "output": "cuda_fused.compute",
+        "dtype": "float32",
+        "shape": [],
+        "reference_sha256": "c821103ee67051c3996394ee72b9ad4c949394a60fa72a98b576c69956deb6db",
+        "observed_sha256": "c821103ee67051c3996394ee72b9ad4c949394a60fa72a98b576c69956deb6db",
+        "output_device": "cuda:1",
+        "expected_device": "cuda:1",
+        "mismatches": 0,
+        "max_ulp": 0,
+        "max_abs_diff": 0.0
+      },
+      {
+        "output": "cuda_fused.merge_state_compute",
+        "dtype": "float32",
+        "shape": [],
+        "reference_sha256": "c821103ee67051c3996394ee72b9ad4c949394a60fa72a98b576c69956deb6db",
+        "observed_sha256": "c821103ee67051c3996394ee72b9ad4c949394a60fa72a98b576c69956deb6db",
+        "output_device": "cuda:1",
+        "expected_device": "cuda:1",
+        "mismatches": 0,
+        "max_ulp": 0,
+        "max_abs_diff": 0.0
+      }
+    ]
+  },
+  "mixed_device_checks": [
+    {
+      "error_type": "ValueError",
+      "error": "reference and estimate must be on the same device (target = reference, preds = estimate)",
+      "cupti_cuda_kernels_launched": 0,
+      "cuda_dispatch_ops_launched": 0,
+      "kernel_names": [],
+      "dispatch_op_names": [],
+      "case": "zimtohrli_torch_cuda0_vs_cuda1",
+      "ambient_after": 0
+    },
+    {
+      "error_type": "ValueError",
+      "error": "reference and estimate must be on the same device (target = reference, preds = estimate)",
+      "cupti_cuda_kernels_launched": 0,
+      "cuda_dispatch_ops_launched": 0,
+      "kernel_names": [],
+      "dispatch_op_names": [],
+      "case": "zimtohrli_cuda_fused_cuda0_vs_cuda1",
+      "ambient_after": 0
+    },
+    {
+      "error_type": "ValueError",
+      "error": "reference and estimate must be on the same device (target = reference, preds = estimate)",
+      "cupti_cuda_kernels_launched": 0,
+      "cuda_dispatch_ops_launched": 0,
+      "kernel_names": [],
+      "dispatch_op_names": [],
+      "case": "zimtohrli_torch_cpu_vs_cuda0",
+      "ambient_after": 0
+    },
+    {
+      "error_type": "ValueError",
+      "error": "reference and estimate must be on the same device (target = reference, preds = estimate)",
+      "cupti_cuda_kernels_launched": 0,
+      "cuda_dispatch_ops_launched": 0,
+      "kernel_names": [],
+      "dispatch_op_names": [],
+      "case": "zimtohrli_cuda_fused_cuda0_vs_cpu",
+      "ambient_after": 0
+    },
+    {
+      "error_type": "RuntimeError",
+      "error": "Zimtohrli is on cuda:1, but preds (estimate) and target (reference) are on cuda:0. Use metric.to(preds.device)",
+      "cupti_cuda_kernels_launched": 0,
+      "cuda_dispatch_ops_launched": 0,
+      "kernel_names": [],
+      "dispatch_op_names": [],
+      "case": "metric_cuda1_with_cuda0_inputs",
+      "ambient_after": 0
+    },
+    {
+      "error_type": "ValueError",
+      "error": "alignment requires both inputs on the same device",
+      "cupti_cuda_kernels_launched": 0,
+      "cuda_dispatch_ops_launched": 0,
+      "kernel_names": [],
+      "dispatch_op_names": [],
+      "case": "alignment_cuda0_vs_cuda1",
+      "ambient_after": 0
+    },
+    {
+      "error_type": "ValueError",
+      "error": "nsim requires all inputs on the same device",
+      "cupti_cuda_kernels_launched": 0,
+      "cuda_dispatch_ops_launched": 0,
+      "kernel_names": [],
+      "dispatch_op_names": [],
+      "case": "nsim_paths0_lengths1",
+      "ambient_after": 0
+    }
+  ],
+  "public_graph_capture_rejections": [
+    {
+      "site": "zimtohrli.torch",
+      "rejected": true,
+      "error_type": "RuntimeError",
+      "error": "torchzimtohrli does not support CUDA graph capture; run eagerly outside graph capture",
+      "ambient_after": 0
+    },
+    {
+      "site": "zimtohrli.cuda_fused",
+      "rejected": true,
+      "error_type": "RuntimeError",
+      "error": "torchzimtohrli does not support CUDA graph capture; run eagerly outside graph capture",
+      "ambient_after": 0
+    },
+    {
+      "site": "Zimtohrli.torch",
+      "rejected": true,
+      "error_type": "RuntimeError",
+      "error": "torchzimtohrli does not support CUDA graph capture; run eagerly outside graph capture",
+      "ambient_after": 0
+    },
+    {
+      "site": "Zimtohrli.cuda_fused",
+      "rejected": true,
+      "error_type": "RuntimeError",
+      "error": "torchzimtohrli does not support CUDA graph capture; run eagerly outside graph capture",
+      "ambient_after": 0
+    },
+    {
+      "site": "_cuda_fused.frontend",
+      "rejected": true,
+      "error_type": "RuntimeError",
+      "error": "torchzimtohrli does not support CUDA graph capture; run eagerly outside graph capture",
+      "ambient_after": 0
+    },
+    {
+      "site": "_alignment._cuda_walk",
+      "rejected": true,
+      "error_type": "RuntimeError",
+      "error": "torchzimtohrli does not support CUDA graph capture; run eagerly outside graph capture",
+      "ambient_after": 0
+    }
+  ],
+  "warm_cuda_graph_capture": [
+    {
+      "site": "_perceptual.scale_pair",
+      "ok": true,
+      "error": null,
+      "output_device": "cuda:1",
+      "ambient_after": 0,
+      "eager_sha256": "c735a6815b3a58968967ad72848bd1ea2a40b400aa072a4536a97f623a9cb29d",
+      "replay_sha256": "c735a6815b3a58968967ad72848bd1ea2a40b400aa072a4536a97f623a9cb29d",
+      "mismatches": 0,
+      "max_ulp": 0,
+      "max_abs_diff": 0.0
+    },
+    {
+      "site": "_alignment.align_torch",
+      "ok": true,
+      "error": null,
+      "output_device": "cuda:1",
+      "ambient_after": 0,
+      "eager_sha256": "4c9f51230df2154b4268764617628311888938ed3066580d171572a7bcf30bb8",
+      "replay_sha256": "4c9f51230df2154b4268764617628311888938ed3066580d171572a7bcf30bb8",
+      "mismatches": 0,
+      "max_ulp": 0,
+      "max_abs_diff": 0.0
+    },
+    {
+      "site": "_nsim.nsim",
+      "ok": true,
+      "error": null,
+      "output_device": "cuda:1",
+      "ambient_after": 0,
+      "eager_sha256": "252020c3ba336e12c3ba7f325272cadcf09d36a5c6a7aead87487bb30fa93f6c",
+      "replay_sha256": "252020c3ba336e12c3ba7f325272cadcf09d36a5c6a7aead87487bb30fa93f6c",
+      "mismatches": 0,
+      "max_ulp": 0,
+      "max_abs_diff": 0.0
+    },
+    {
+      "site": "_nsim.reduce_channels_rms",
+      "ok": true,
+      "error": null,
+      "output_device": "cuda:1",
+      "ambient_after": 0,
+      "eager_sha256": "ef43c043bf52a70ff4094191bc0ea1ebad4b9a4c05e71b55b9ee5e89b454be82",
+      "replay_sha256": "ef43c043bf52a70ff4094191bc0ea1ebad4b9a4c05e71b55b9ee5e89b454be82",
+      "mismatches": 0,
+      "max_ulp": 0,
+      "max_abs_diff": 0.0
+    },
+    {
+      "site": "composed_scale_align_nsim",
+      "ok": true,
+      "error": null,
+      "output_device": "cuda:1",
+      "ambient_after": 0,
+      "eager_sha256": "8c2fe25f98982e0a88f72eded840da8f33bbe5798035044f238c0c8c9ef55be3",
+      "replay_sha256": "8c2fe25f98982e0a88f72eded840da8f33bbe5798035044f238c0c8c9ef55be3",
+      "mismatches": 0,
+      "max_ulp": 0,
+      "max_abs_diff": 0.0
+    },
+    {
+      "site": "_filterbank._coefficients",
+      "ok": false,
+      "error": "RuntimeError: Cannot copy between CPU and CUDA tensors during CUDA graph capture unless the CPU tensor is pinned. Please use tensor.pin_memory() or allocate the tensor with pin_memory=True.",
+      "output_device": "cuda:1",
+      "ambient_after": 0,
+      "eager_sha256": null,
+      "replay_sha256": null,
+      "mismatches": null,
+      "max_ulp": null,
+      "max_abs_diff": null
+    },
+    {
+      "site": "_perceptual.perceptual",
+      "ok": false,
+      "error": "RuntimeError: Cannot copy between CPU and CUDA tensors during CUDA graph capture unless the CPU tensor is pinned. Please use tensor.pin_memory() or allocate the tensor with pin_memory=True.",
+      "output_device": "cuda:1",
+      "ambient_after": 0,
+      "eager_sha256": null,
+      "replay_sha256": null,
+      "mismatches": null,
+      "max_ulp": null,
+      "max_abs_diff": null
+    },
+    {
+      "site": "_resonator.drive_short",
+      "ok": false,
+      "error": "RuntimeError: Cannot copy between CPU and CUDA tensors during CUDA graph capture unless the CPU tensor is pinned. Please use tensor.pin_memory() or allocate the tensor with pin_memory=True.",
+      "output_device": "cuda:1",
+      "ambient_after": 0,
+      "eager_sha256": null,
+      "replay_sha256": null,
+      "mismatches": null,
+      "max_ulp": null,
+      "max_abs_diff": null
+    }
+  ]
+}
