@@ -80,6 +80,49 @@ jobs:
         env:
           UV_PROJECT_ENVIRONMENT: ${{ runner.temp }}/env
         run: uv sync --locked --extra metrics --no-default-groups --no-install-project --python 3.13.18
+      - name: Get the metric-state candidate source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torchzimtohrli
+          ref: 4e4e7d5d34adea8c18e7682c47eb273ef3b3858d
+          path: metric-product
+          persist-credentials: false
+      - name: Get the separately pinned metric-state v2 observer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torchzimtohrli
+          ref: 5ab9af9f84181925a324f1ce063a38c4cfae92db
+          path: metric-observer
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tools/observe_metric_state_v2.py
+            /tools/verification/verify_wheel.py
+          persist-credentials: false
+      - name: Check the v2 observer and build the development wheel
+        run: >-
+          printf '%s\n'
+          '061f4ae20857ed2b9babcb03a3dbd04c27e0476a53c179e7fd3fb0f7d78c1f79  metric-observer/tools/observe_metric_state_v2.py'
+          '37378fab58afa182f42a425715e311781dd1d1f54ebcf235986147abe05658bd  metric-observer/tools/verification/verify_wheel.py' |
+          sha256sum --strict --check &&
+          cd metric-product &&
+          uv build --no-sources --wheel --out-dir "$RUNNER_TEMP/env" &&
+          sha256sum "$RUNNER_TEMP/env/torchzimtohrli-0.9.3-py3-none-any.whl"
+      - name: Replay metric-state v2 on the installed development wheel
+        working-directory: ${{ runner.temp }}
+        env:
+          VIRTUAL_ENV: ${{ runner.temp }}/env
+        run: >-
+          set -o pipefail &&
+          wheel="$RUNNER_TEMP/env/torchzimtohrli-0.9.3-py3-none-any.whl" &&
+          uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel" &&
+          observer="$GITHUB_WORKSPACE/metric-observer/tools/observe_metric_state_v2.py" &&
+          helper="$GITHUB_WORKSPACE/metric-observer/tools/verification/verify_wheel.py" &&
+          claims="$GITHUB_WORKSPACE/verifier/target/debug/metric-state-claims" &&
+          "$claims" inputs --contract v2 > metric-v2-recipe.json &&
+          sha256sum metric-v2-recipe.json &&
+          ZIMT_WHEEL_SHA256="$(sha256sum "$wheel" | cut -d " " -f1)" env/bin/python -IB "$helper" "$observer" < metric-v2-recipe.json |
+          "$claims" check --allow-candidate-pins --wheel "$wheel" --observer "$observer" --installation-helper "$helper" &&
+          rm "$wheel"
       - name: Fetch, verify and install the pinned torchzimtohrli 0.9.3 wheel
         working-directory: ${{ runner.temp }}
         env:

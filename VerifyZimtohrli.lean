@@ -1100,6 +1100,9 @@ def int64Max : Nat := 9223372036854775807
 def stateConsistent (sumScaled total : Nat) : Prop :=
   total = 0 → sumScaled = 0
 
+-- Each input bound is needed in one subtraction equivalence because
+-- natural subtraction saturates. For example, cur = 0, inc = int64Max + 1
+-- satisfies cur ≤ int64Max - inc while their sum overflows.
 theorem checked_int64_add_precondition (cur inc : Nat)
     (hcur : cur ≤ int64Max) (hinc : inc ≤ int64Max) :
     (cur + inc ≤ int64Max ↔ cur ≤ int64Max - inc) ∧
@@ -1107,8 +1110,8 @@ theorem checked_int64_add_precondition (cur inc : Nat)
     (int64Max - inc < cur → int64Max < cur + inc) ∧
     (cur = int64Max → 0 < inc → int64Max < cur + inc) ∧
     (cur = inc → int64Max / 2 < cur → int64Max < cur + inc) ∧
-    2 ^ 63 = int64Max + 1 := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, rfl⟩
+    2 ^ 62 ≤ int64Max ∧ 2 ^ 63 = int64Max + 1 := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, by decide, rfl⟩
   · constructor <;> intro h <;> omega
   · constructor <;> intro h <;> omega
   · intro h
@@ -1151,7 +1154,7 @@ theorem metric_state_checked_addition_contract (cur inc s1 t1 s2 t2 : Nat)
      (int64Max - inc < cur → int64Max < cur + inc) ∧
      (cur = int64Max → 0 < inc → int64Max < cur + inc) ∧
      (cur = inc → int64Max / 2 < cur → int64Max < cur + inc) ∧
-     2 ^ 63 = int64Max + 1) ∧
+     2 ^ 62 ≤ int64Max ∧ 2 ^ 63 = int64Max + 1) ∧
     (stateConsistent 0 0 ∧
      (0 < s1 → ¬ stateConsistent s1 0) ∧
      ((t1 = 0 ∧ s1 = 0) ∨ 0 < t1) ∧
