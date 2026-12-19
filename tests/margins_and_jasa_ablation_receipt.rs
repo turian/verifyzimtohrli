@@ -809,7 +809,7 @@ const JOINT_JASA_NEGATIVE_ROWS: [AblationContrastRow; 12] = [
     },
 ];
 
-const J_JASA_LP_SUM_F1_ROWS: [AblationContrastRow; 4] = [
+const JOINT_JASA_F1_NEGATIVE_ROWS: [AblationContrastRow; 12] = [
     AblationContrastRow {
         label: "J_jasa_lp_sum_F1 ODAQ_all",
         base_rho: 0.8368790790475391,
@@ -844,6 +844,78 @@ const J_JASA_LP_SUM_F1_ROWS: [AblationContrastRow; 4] = [
         recorded_delta: -0.015596432300270857,
         ci95_lo: -0.045037418148768486,
         ci95_hi: 0.011199234701502152,
+        expectation: CiExpectation::NegativeCrossingZero,
+    },
+    AblationContrastRow {
+        label: "J_jasa_lp_quasi_F1 ODAQ_all",
+        base_rho: 0.8368790790475391,
+        arm_rho: 0.8003233076909253,
+        recorded_delta: -0.03655577135661381,
+        ci95_lo: -0.06869649769145811,
+        ci95_hi: -0.009707651102723945,
+        expectation: CiExpectation::StrictlyNegative,
+    },
+    AblationContrastRow {
+        label: "J_jasa_lp_quasi_F1 EARS_EMO_OpenACE",
+        base_rho: 0.7436884405078811,
+        arm_rho: 0.6890604324254611,
+        recorded_delta: -0.054628008082419965,
+        ci95_lo: -0.08859784448240414,
+        ci95_hi: -0.02172161793503009,
+        expectation: CiExpectation::StrictlyNegative,
+    },
+    AblationContrastRow {
+        label: "J_jasa_lp_quasi_F1 NISQA_TEST_FOR",
+        base_rho: 0.6392075604045403,
+        arm_rho: 0.5732153375656666,
+        recorded_delta: -0.06599222283887374,
+        ci95_lo: -0.11432902898465941,
+        ci95_hi: -0.01964336405998625,
+        expectation: CiExpectation::StrictlyNegative,
+    },
+    AblationContrastRow {
+        label: "J_jasa_lp_quasi_F1 NISQA_TEST_P501",
+        base_rho: 0.7007234382757872,
+        arm_rho: 0.6791106811304911,
+        recorded_delta: -0.02161275714529609,
+        ci95_lo: -0.07293276155137669,
+        ci95_hi: 0.019685821891886987,
+        expectation: CiExpectation::NegativeCrossingZero,
+    },
+    AblationContrastRow {
+        label: "J_jasa_l2_p_F1 ODAQ_all",
+        base_rho: 0.8368790790475391,
+        arm_rho: 0.8156619463378205,
+        recorded_delta: -0.02121713270971859,
+        ci95_lo: -0.046456266819944414,
+        ci95_hi: -0.00902002038723278,
+        expectation: CiExpectation::StrictlyNegative,
+    },
+    AblationContrastRow {
+        label: "J_jasa_l2_p_F1 EARS_EMO_OpenACE",
+        base_rho: 0.7436884405078811,
+        arm_rho: 0.7334038664646284,
+        recorded_delta: -0.01028457404325267,
+        ci95_lo: -0.04074887100890217,
+        ci95_hi: 0.013151700922266123,
+        expectation: CiExpectation::NegativeCrossingZero,
+    },
+    AblationContrastRow {
+        label: "J_jasa_l2_p_F1 NISQA_TEST_FOR",
+        base_rho: 0.6392075604045403,
+        arm_rho: 0.5965867783677001,
+        recorded_delta: -0.042620782036840166,
+        ci95_lo: -0.08618293297449364,
+        ci95_hi: -0.002078765896157523,
+        expectation: CiExpectation::StrictlyNegative,
+    },
+    AblationContrastRow {
+        label: "J_jasa_l2_p_F1 NISQA_TEST_P501",
+        base_rho: 0.7007234382757872,
+        arm_rho: 0.6905456050404837,
+        recorded_delta: -0.010177833235303524,
+        ci95_lo: -0.06257349623420892,
+        ci95_hi: 0.04136412828958474,
         expectation: CiExpectation::NegativeCrossingZero,
     },
 ];
@@ -1161,15 +1233,15 @@ fn check_ablation_contrasts(rows: &[AblationContrastRow]) -> Result<(), String> 
 }
 
 fn check_joint_jasa_range(
-    dtw_joint_rows: &[AblationContrastRow],
+    plain_joint_rows: &[AblationContrastRow],
     f1_joint_rows: &[AblationContrastRow],
 ) -> Result<(), String> {
-    let mut dtw_crossing_zero = 0_usize;
+    let mut plain_crossing_zero = 0_usize;
     let mut f1_crossing_zero = 0_usize;
     let mut min_delta = f64::INFINITY;
     let mut max_delta = f64::NEG_INFINITY;
 
-    for row in dtw_joint_rows {
+    for row in plain_joint_rows {
         if !(row.recorded_delta < -0.010 && row.recorded_delta > -0.102) {
             return Err(format!(
                 "{}: joint JASA delta {} outside (-0.102, -0.010)",
@@ -1177,7 +1249,7 @@ fn check_joint_jasa_range(
             ));
         }
         if row.expectation == CiExpectation::NegativeCrossingZero {
-            dtw_crossing_zero += 1;
+            plain_crossing_zero += 1;
         }
         min_delta = min_delta.min(row.recorded_delta);
         max_delta = max_delta.max(row.recorded_delta);
@@ -1203,17 +1275,17 @@ fn check_joint_jasa_range(
     }
     if (max_delta - EXPECTED_JOINT_MAX_DELTA).abs() > ALGEBRAIC_TOL {
         return Err(format!(
-            "joint JASA maximum delta mismatch: got {max_delta}, expected {EXPECTED_JOINT_MAX_DELTA} (-0.0102 from J_jasa_l2_p NISQA_TEST_P501)"
+            "joint JASA maximum delta mismatch: got {max_delta}, expected {EXPECTED_JOINT_MAX_DELTA} (-0.0102 from J_jasa_l2_p/J_jasa_l2_p_F1 NISQA_TEST_P501)"
         ));
     }
-    if dtw_crossing_zero != 4 {
+    if plain_crossing_zero != 4 {
         return Err(format!(
-            "expected exactly 4 zero-crossing DTW-variant joint JASA CIs (3 P501 + EARS J_jasa_l2_p), got {dtw_crossing_zero}"
+            "expected exactly 4 zero-crossing plain joint JASA CIs (3 P501 + EARS J_jasa_l2_p), got {plain_crossing_zero}"
         ));
     }
-    if f1_crossing_zero != 1 {
+    if f1_crossing_zero != 4 {
         return Err(format!(
-            "expected exactly 1 zero-crossing J_jasa_lp_sum_F1 CI (NISQA_TEST_P501), got {f1_crossing_zero}"
+            "expected exactly 4 zero-crossing F1 joint JASA CIs (3 P501 + EARS J_jasa_l2_p_F1), got {f1_crossing_zero}"
         ));
     }
     Ok(())
@@ -1236,8 +1308,8 @@ fn margins_and_jasa_ablation_receipt_invariants() {
     check_ablation_contrasts(&F4B_LEVEL_CONTRACTION_POW_ROWS).unwrap();
     check_ablation_contrasts(&J_F2_F4_LIN_ROWS).unwrap();
     check_ablation_contrasts(&JOINT_JASA_NEGATIVE_ROWS).unwrap();
-    check_ablation_contrasts(&J_JASA_LP_SUM_F1_ROWS).unwrap();
-    check_joint_jasa_range(&JOINT_JASA_NEGATIVE_ROWS, &J_JASA_LP_SUM_F1_ROWS).unwrap();
+    check_ablation_contrasts(&JOINT_JASA_F1_NEGATIVE_ROWS).unwrap();
+    check_joint_jasa_range(&JOINT_JASA_NEGATIVE_ROWS, &JOINT_JASA_F1_NEGATIVE_ROWS).unwrap();
 }
 
 #[test]
@@ -1373,77 +1445,111 @@ fn planted_mistake_negative_controls_fail() {
     // Control 15: Joint JASA delta outside (-0.102, -0.010) must fail the range check.
     let mut bad_joint_too_small = JOINT_JASA_NEGATIVE_ROWS;
     bad_joint_too_small[11].recorded_delta = -0.005;
+    let err = check_joint_jasa_range(&bad_joint_too_small, &JOINT_JASA_F1_NEGATIVE_ROWS)
+        .expect_err("Joint JASA delta above -0.010 unexpectedly passed");
     assert!(
-        check_joint_jasa_range(&bad_joint_too_small, &J_JASA_LP_SUM_F1_ROWS).is_err(),
-        "Joint JASA delta above -0.010 unexpectedly passed"
+        err.contains("outside (-0.102, -0.010)"),
+        "unexpected error: {err}"
     );
     let mut bad_joint_too_large = JOINT_JASA_NEGATIVE_ROWS;
     bad_joint_too_large[2].recorded_delta = -0.110;
+    let err = check_joint_jasa_range(&bad_joint_too_large, &JOINT_JASA_F1_NEGATIVE_ROWS)
+        .expect_err("Joint JASA delta below -0.102 unexpectedly passed");
     assert!(
-        check_joint_jasa_range(&bad_joint_too_large, &J_JASA_LP_SUM_F1_ROWS).is_err(),
-        "Joint JASA delta below -0.102 unexpectedly passed"
+        err.contains("outside (-0.102, -0.010)"),
+        "unexpected error: {err}"
     );
 
     // Control 16: Planting a rank flip or drift excess in F1b_direct_win_f64 must fail.
     let mut bad_f1b_flip = F1B_RANKING_INERT_ROWS;
     bad_f1b_flip[2].global_flips = 1;
+    let err = check_f1_ranking_inert(&bad_f1b_flip)
+        .expect_err("planted F1b_direct_win_f64 global rank flip unexpectedly passed");
     assert!(
-        check_f1_ranking_inert(&bad_f1b_flip).is_err(),
-        "planted F1b_direct_win_f64 global rank flip unexpectedly passed"
+        err.contains("expected zero F1 rank flips and tie changes"),
+        "unexpected error: {err}"
     );
     let mut bad_f1b_drift = F1B_RANKING_INERT_ROWS;
     bad_f1b_drift[3].max_abs_delta = 1.0e-5;
+    let err = check_f1_ranking_inert(&bad_f1b_drift)
+        .expect_err("excessive F1b_direct_win_f64 drift unexpectedly passed");
     assert!(
-        check_f1_ranking_inert(&bad_f1b_drift).is_err(),
-        "excessive F1b_direct_win_f64 drift unexpectedly passed"
+        err.contains("F1 max_abs_delta"),
+        "unexpected error: {err}"
     );
 
     // Control 17: Removing the -0.1016 endpoint (J_jasa_lp_sum_F1 NISQA_TEST_FOR) or
-    // the -0.0102 endpoint (J_jasa_l2_p NISQA_TEST_P501) must fail check_joint_jasa_range.
+    // the -0.0102 endpoint (J_jasa_l2_p / J_jasa_l2_p_F1 NISQA_TEST_P501) must fail
+    // check_joint_jasa_range with the specific endpoint-mismatch error.
+    let err = check_joint_jasa_range(&JOINT_JASA_NEGATIVE_ROWS, &[])
+        .expect_err("omitting F1 joint arms (-0.1016 endpoint) unexpectedly passed");
     assert!(
-        check_joint_jasa_range(&JOINT_JASA_NEGATIVE_ROWS, &[]).is_err(),
-        "omitting J_jasa_lp_sum_F1 (-0.1016 endpoint) unexpectedly passed"
+        err.contains("joint JASA minimum delta mismatch"),
+        "unexpected error: {err}"
     );
-    let mut missing_min_endpoint = J_JASA_LP_SUM_F1_ROWS;
+    let mut missing_min_endpoint = JOINT_JASA_F1_NEGATIVE_ROWS;
     missing_min_endpoint[2].recorded_delta = -0.10150295822827282;
+    let err = check_joint_jasa_range(&JOINT_JASA_NEGATIVE_ROWS, &missing_min_endpoint)
+        .expect_err("raising J_jasa_lp_sum_F1 NISQA_TEST_FOR from -0.1016 to -0.1015 unexpectedly passed");
     assert!(
-        check_joint_jasa_range(&JOINT_JASA_NEGATIVE_ROWS, &missing_min_endpoint).is_err(),
-        "raising J_jasa_lp_sum_F1 NISQA_TEST_FOR from -0.1016 to -0.1015 unexpectedly passed"
+        err.contains("joint JASA minimum delta mismatch"),
+        "unexpected error: {err}"
     );
-    let mut missing_max_endpoint = JOINT_JASA_NEGATIVE_ROWS;
-    missing_max_endpoint[11].recorded_delta = -0.015;
+    let mut missing_max_plain = JOINT_JASA_NEGATIVE_ROWS;
+    let mut missing_max_f1 = JOINT_JASA_F1_NEGATIVE_ROWS;
+    missing_max_plain[11].recorded_delta = -0.015;
+    missing_max_f1[11].recorded_delta = -0.015;
+    let err = check_joint_jasa_range(&missing_max_plain, &missing_max_f1)
+        .expect_err("removing -0.0102 upper endpoint from joint JASA range unexpectedly passed");
     assert!(
-        check_joint_jasa_range(&missing_max_endpoint, &J_JASA_LP_SUM_F1_ROWS).is_err(),
-        "removing -0.0102 upper endpoint from joint JASA range unexpectedly passed"
+        err.contains("joint JASA maximum delta mismatch"),
+        "unexpected error: {err}"
     );
 
     // Control 18: Mutating the zero-crossing count in check_joint_jasa_range (expected 4
-    // across the three DTW-variant joint arms and 1 on J_jasa_lp_sum_F1) must fail.
-    let mut too_few_crossings = JOINT_JASA_NEGATIVE_ROWS;
-    too_few_crossings[3].expectation = CiExpectation::StrictlyNegative;
+    // across the three plain joint arms and 4 across the three F1 joint arms) must fail
+    // with the specific zero-crossing count error.
+    let mut too_few_plain = JOINT_JASA_NEGATIVE_ROWS;
+    too_few_plain[3].expectation = CiExpectation::StrictlyNegative;
+    let err = check_joint_jasa_range(&too_few_plain, &JOINT_JASA_F1_NEGATIVE_ROWS)
+        .expect_err("3 zero-crossing plain joint CIs (expected 4) unexpectedly passed");
     assert!(
-        check_joint_jasa_range(&too_few_crossings, &J_JASA_LP_SUM_F1_ROWS).is_err(),
-        "3 zero-crossing DTW-variant joint CIs (expected 4) unexpectedly passed"
+        err.contains("expected exactly 4 zero-crossing plain joint JASA CIs"),
+        "unexpected error: {err}"
     );
-    let mut too_many_crossings = JOINT_JASA_NEGATIVE_ROWS;
-    too_many_crossings[0].expectation = CiExpectation::NegativeCrossingZero;
+    let mut too_many_plain = JOINT_JASA_NEGATIVE_ROWS;
+    too_many_plain[0].expectation = CiExpectation::NegativeCrossingZero;
+    let err = check_joint_jasa_range(&too_many_plain, &JOINT_JASA_F1_NEGATIVE_ROWS)
+        .expect_err("5 zero-crossing plain joint CIs (expected 4) unexpectedly passed");
     assert!(
-        check_joint_jasa_range(&too_many_crossings, &J_JASA_LP_SUM_F1_ROWS).is_err(),
-        "5 zero-crossing DTW-variant joint CIs (expected 4) unexpectedly passed"
+        err.contains("expected exactly 4 zero-crossing plain joint JASA CIs"),
+        "unexpected error: {err}"
     );
-    let mut f1_wrong_crossings = J_JASA_LP_SUM_F1_ROWS;
-    f1_wrong_crossings[3].expectation = CiExpectation::StrictlyNegative;
+    let mut too_few_f1 = JOINT_JASA_F1_NEGATIVE_ROWS;
+    too_few_f1[9].expectation = CiExpectation::StrictlyNegative;
+    let err = check_joint_jasa_range(&JOINT_JASA_NEGATIVE_ROWS, &too_few_f1)
+        .expect_err("3 zero-crossing F1 joint CIs (expected 4) unexpectedly passed");
     assert!(
-        check_joint_jasa_range(&JOINT_JASA_NEGATIVE_ROWS, &f1_wrong_crossings).is_err(),
-        "0 zero-crossing J_jasa_lp_sum_F1 CIs (expected 1) unexpectedly passed"
+        err.contains("expected exactly 4 zero-crossing F1 joint JASA CIs"),
+        "unexpected error: {err}"
+    );
+    let mut too_many_f1 = JOINT_JASA_F1_NEGATIVE_ROWS;
+    too_many_f1[4].expectation = CiExpectation::NegativeCrossingZero;
+    let err = check_joint_jasa_range(&JOINT_JASA_NEGATIVE_ROWS, &too_many_f1)
+        .expect_err("5 zero-crossing F1 joint CIs (expected 4) unexpectedly passed");
+    assert!(
+        err.contains("expected exactly 4 zero-crossing F1 joint JASA CIs"),
+        "unexpected error: {err}"
     );
 
-    // Control 19: Sign-flipping a J_jasa_lp_sum_F1 row must fail contrast verification.
-    let mut bad_j_f1 = J_JASA_LP_SUM_F1_ROWS;
+    // Control 19: Sign-flipping a joint JASA+F1 row must fail contrast verification.
+    let mut bad_j_f1 = JOINT_JASA_F1_NEGATIVE_ROWS;
     bad_j_f1[2].arm_rho = bad_j_f1[2].base_rho + 0.05;
     bad_j_f1[2].recorded_delta = bad_j_f1[2].arm_rho - bad_j_f1[2].base_rho;
+    let err = check_ablation_contrasts(&bad_j_f1)
+        .expect_err("sign-flipped J_jasa_lp_sum_F1 row unexpectedly passed");
     assert!(
-        check_ablation_contrasts(&bad_j_f1).is_err(),
-        "sign-flipped J_jasa_lp_sum_F1 row unexpectedly passed"
+        err.contains("expected strictly negative delta and 95% CI"),
+        "unexpected error: {err}"
     );
 }

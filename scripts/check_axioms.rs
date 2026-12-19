@@ -27,14 +27,7 @@ const SOURCES: [&str; 9] = [
     STEP_CHALLENGE,
     WALK_BRIDGE,
 ];
-const SKIP_DIRS: [&str; 6] = [
-    ".git",
-    ".lake",
-    "target",
-    ".venv",
-    "__pycache__",
-    ".devbox",
-];
+const SKIP_ROOT_DIRS: [&str; 5] = [".git", ".lake", "target", ".venv", "__pycache__"];
 const ALLOWED: [&str; 3] = ["propext", "Classical.choice", "Quot.sound"];
 const CONFIGS: [&str; 2] = ["comparator.json", "extraction/comparator.json"];
 
@@ -540,15 +533,20 @@ fn collect_lean_files_in(root: &Path, dir: &Path, found: &mut BTreeSet<String>) 
             .map_err(|e| format!("{}: {e}", entry.path().display()))?;
         let path = entry.path();
         if kind.is_dir() {
-            if entry
-                .file_name()
-                .to_str()
-                .is_some_and(|name| SKIP_DIRS.contains(&name))
+            if dir == root
+                && entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| SKIP_ROOT_DIRS.contains(&name))
             {
                 continue;
             }
             collect_lean_files_in(root, &path, found)?;
-        } else if path.extension().is_some_and(|ext| ext == "lean") {
+        } else if path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("lean"))
+        {
             let rel = path
                 .strip_prefix(root)
                 .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -582,38 +580,116 @@ fn check_lean_file_inventory() -> Audit<()> {
     check_lean_file_inventory_at(Path::new(env!("CARGO_MANIFEST_DIR")))
 }
 
-fn expected_challenge_sorries(name: &str) -> usize {
+const DECL_KEYWORDS: [&str; 10] = [
+    "theorem",
+    "def",
+    "lemma",
+    "example",
+    "abbrev",
+    "instance",
+    "structure",
+    "inductive",
+    "class",
+    "end",
+];
+
+fn last_decl_keyword(slice: &str) -> Option<(&'static str, usize)> {
+    let mut best: Option<(&'static str, usize)> = None;
+    for kw in DECL_KEYWORDS {
+        for (idx, _) in slice.match_indices(kw) {
+            if !slice[..idx].ends_with(word)
+                && !slice[idx + kw.len()..].starts_with(word)
+                && best.is_none_or(|(_, prev)| idx > prev)
+            {
+                best = Some((kw, idx));
+            }
+        }
+    }
+    best
+}
+
+fn has_tactic_block(slice: &str) -> bool {
+    let mut prev_assign = false;
+    for tok in slice.split_whitespace() {
+        if prev_assign && tok == "by" {
+            return true;
+        }
+        prev_assign = tok == ":=";
+    }
+    false
+}
+
+fn expected_challenge_theorems(name: &str) -> Option<&'static [&'static str]> {
     if name == STEP_CHALLENGE {
-        EXTRACTION_CLAIMS.len()
+        Some(EXTRACTION_CLAIMS)
     } else {
-        0
+        None
     }
 }
 
-fn check_challenge_sorries(name: &str, code: &str, expected: usize) -> Audit<()> {
-    let mut count = 0usize;
+fn check_challenge_sorries(name: &str, code: &str, expected: &[&str]) -> Audit<()> {
+    let mut found_theorems = Vec::new();
     for (i, _) in code.match_indices("sorry") {
         let before = &code[..i];
         let after = &code[i + "sorry".len()..];
         if !before.ends_with(word) && !after.starts_with(word) {
-            let mut prev = before.split_whitespace().rev();
-            if prev.next() != Some("by") || prev.next() != Some(":=") {
-                return Err(format!("{name}: uses sorry"));
+            let trimmed_before = before.trim_end();
+            let Some(before_by) = trimmed_before.strip_suffix("by") else {
+                return Err(format!("{name}: sorry outside challenge theorem stub"));
+            };
+            if before_by.ends_with(word) {
+                return Err(format!("{name}: sorry outside challenge theorem stub"));
             }
-            count += 1;
+            let Some(before_assign) = before_by.trim_end().strip_suffix(":=") else {
+                return Err(format!("{name}: sorry outside challenge theorem stub"));
+            };
+            let Some((kw, kw_idx)) = last_decl_keyword(before_assign) else {
+                return Err(format!("{name}: sorry outside expected challenge theorem"));
+            };
+            if kw != "theorem" {
+                return Err(format!("{name}: sorry outside expected challenge theorem"));
+            }
+            let after_kw = &before_assign[kw_idx + kw.len()..];
+            if has_tactic_block(after_kw) {
+                return Err(format!("{name}: sorry outside challenge theorem stub"));
+            }
+            let thm_name = after_kw
+                .trim_start()
+                .split(|c| !name_char(c))
+                .next()
+                .unwrap();
+            found_theorems.push(thm_name);
         }
     }
-    if count != expected {
-        return Err(format!("{name}: uses sorry"));
+    if found_theorems.len() != expected.len() {
+        return Err(format!(
+            "{name}: expected {} challenge sorry stubs, found {}",
+            expected.len(),
+            found_theorems.len()
+        ));
+    }
+    let mut want: Vec<&str> = expected.iter().map(|s| short(s)).collect();
+    found_theorems.sort_unstable();
+    want.sort_unstable();
+    if found_theorems != want {
+        return Err(format!(
+            "{name}: sorry stubs do not match expected challenge theorems"
+        ));
     }
     Ok(())
 }
 
-fn escape_free_with_sorries(name: &str, text: &str, expected_sorries: usize) -> Audit<()> {
+fn escape_free_with_challenge_theorems(
+    name: &str,
+    text: &str,
+    challenge_theorems: Option<&[&str]>,
+) -> Audit<()> {
     let code = strip_noncode(text, false)?;
     for escape in ESCAPES {
-        if escape == "sorry" && expected_sorries > 0 {
-            check_challenge_sorries(name, &code, expected_sorries)?;
+        if escape == "sorry"
+            && let Some(expected) = challenge_theorems
+        {
+            check_challenge_sorries(name, &code, expected)?;
             continue;
         }
         if code.match_indices(escape).any(|(i, _)| {
@@ -630,19 +706,23 @@ fn escape_free_with_sorries(name: &str, text: &str, expected_sorries: usize) -> 
 
 #[cfg(test)]
 fn escape_free(name: &str, text: &str) -> Audit<()> {
-    escape_free_with_sorries(name, text, 0)
+    escape_free_with_challenge_theorems(name, text, None)
 }
 
 fn check_escapes_at(root: &Path) -> Audit<()> {
     for name in SOURCES {
-        let expected_sorries = expected_challenge_sorries(name);
+        let challenge_theorems = expected_challenge_theorems(name);
         let source = read(&root.join(name))?;
-        escape_free_with_sorries(name, &source, expected_sorries)?;
+        escape_free_with_challenge_theorems(name, &source, challenge_theorems)?;
         for escape in ESCAPES {
             let altered = format!("{source}\n{escape}\n");
-            let reason = format!("{name}: uses {escape}");
+            let reason = if escape == "sorry" && challenge_theorems.is_some() {
+                format!("{name}: sorry outside challenge theorem stub")
+            } else {
+                format!("{name}: uses {escape}")
+            };
             require_rejection(
-                escape_free_with_sorries(name, &altered, expected_sorries),
+                escape_free_with_challenge_theorems(name, &altered, challenge_theorems),
                 &reason,
             )?;
         }
@@ -652,24 +732,24 @@ fn check_escapes_at(root: &Path) -> Audit<()> {
             format!("{source}\n#eval! 0\n"),
         ] {
             require_rejection(
-                escape_free_with_sorries(name, &altered, expected_sorries),
+                escape_free_with_challenge_theorems(name, &altered, challenge_theorems),
                 &format!("{name}: uses #eval"),
             )?;
         }
         let attr = format!("{source}\n@[init] def _attr_control : IO Unit := pure ()\n");
         require_rejection(
-            escape_free_with_sorries(name, &attr, expected_sorries),
+            escape_free_with_challenge_theorems(name, &attr, challenge_theorems),
             &format!("{name}: uses init"),
         )?;
         let ambiguous = format!("{source}\ndef _open := \"{{\"\ndef _close := \"}}\"\n");
         require_rejection(
-            escape_free_with_sorries(name, &ambiguous, expected_sorries),
+            escape_free_with_challenge_theorems(name, &ambiguous, challenge_theorems),
             AMBIGUOUS_STRING,
         )?;
         let masked = format!(
             "{source}\n-- partial\n/- opaque -/\ndef _masked := \"unsafe\"\n-- «autoImplicit»\n"
         );
-        escape_free_with_sorries(name, &masked, expected_sorries)?;
+        escape_free_with_challenge_theorems(name, &masked, challenge_theorems)?;
     }
     Ok(())
 }
@@ -1462,8 +1542,15 @@ mod tests {
         check_inventory_at(&scratch.0).unwrap();
         check_escapes_at(&scratch.0).unwrap();
 
-        // Unlisted Lean files in recursive subdirectories under extraction/ or root must fail.
-        for unlisted in ["extraction/nested/Sneaky.lean", "extra/deep/Hidden.lean"] {
+        // Unlisted Lean files in recursive subdirectories—including nested target/.venv
+        // directories and uppercase .LEAN extensions—must fail the file inventory.
+        for unlisted in [
+            "extraction/nested/Sneaky.lean",
+            "extraction/target/Rogue.lean",
+            "scripts/.venv/Rogue.lean",
+            "extraction/Upper.LEAN",
+            "extra/deep/Hidden.lean",
+        ] {
             let path = scratch.0.join(unlisted);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(&path, "theorem sneaky : True := trivial\n").unwrap();
@@ -1498,17 +1585,46 @@ mod tests {
         }
         fs::write(&refine_path, &refine_orig).unwrap();
 
-        // StepChallenge allows only its two `:= by sorry` theorem stubs; extra or non-stub sorry and other escapes fail.
+        // StepChallenge allows only `:= by sorry` directly closing each named EXTRACTION_CLAIMS
+        // theorem; swapping one for a real proof + `def cheat := by sorry`, nested sorry,
+        // wrong count, wrong theorem name, non-stub sorry, or other escapes all fail with
+        // distinct errors.
         let challenge_path = scratch.0.join(STEP_CHALLENGE);
         let challenge_orig = fs::read_to_string(&challenge_path).unwrap();
+        let swapped_with_def = format!(
+            "{}\ndef cheat : False := by sorry\n",
+            challenge_orig.replacen(":= by sorry", ":= by trivial", 1)
+        );
+        let swapped_with_other_thm = format!(
+            "{}\ntheorem other : False := by sorry\n",
+            challenge_orig.replacen(":= by sorry", ":= by trivial", 1)
+        );
+        let nested_tactic_sorry = challenge_orig.replacen(
+            ":= by sorry",
+            ":= by\n  have h : False := by sorry\n  exact False.elim h",
+            1,
+        );
+        let dropped_one_sorry = challenge_orig.replacen(":= by sorry", ":= by trivial", 1);
         for (mutated, expected_err) in [
             (
-                format!("{challenge_orig}\ndef cheat : False := by sorry\n"),
-                "extraction/StepChallenge.lean: uses sorry",
+                swapped_with_def,
+                "extraction/StepChallenge.lean: sorry outside expected challenge theorem",
+            ),
+            (
+                swapped_with_other_thm,
+                "extraction/StepChallenge.lean: sorry stubs do not match expected challenge theorems",
+            ),
+            (
+                nested_tactic_sorry,
+                "extraction/StepChallenge.lean: sorry outside challenge theorem stub",
+            ),
+            (
+                dropped_one_sorry,
+                "extraction/StepChallenge.lean: expected 2 challenge sorry stubs, found 1",
             ),
             (
                 challenge_orig.replacen(":= by sorry", ":= sorry", 1),
-                "extraction/StepChallenge.lean: uses sorry",
+                "extraction/StepChallenge.lean: sorry outside challenge theorem stub",
             ),
             (
                 format!("{challenge_orig}\naxiom bad : False\n"),
