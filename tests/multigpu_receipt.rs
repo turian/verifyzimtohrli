@@ -8,17 +8,18 @@
 //! or `CUDAGraph` capture directly. We verify a recorded ephemeral Modal `L4:2`
 //! receipt anchored to the exact PyPI `torchzimtohrli==0.9.3` wheel
 //! (`534aa7d8aeaeac8fae4766728e0e51cc10c85c2c3c3a1f3fb25385c9690f5a7c`, commit
-//! `d8020826da8e4003428260d2aee64d869eaf7151`, Modal
+//! `3bfe4d3f4282052256942e57eb884c85b37d80ca`, Modal
 //! `ap-JTOH1GqK32YjcPHvawWsOf` / `sb-mcAwrwnCLrkHJwtAHSl2YK`, PyTorch
 //! `2.14.1+cu130`, CUDA `13.0`, driver `620.70.10`, `cuda-bindings 13.3.1`).
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
+use verifyzimtohrli::releases::{PINNED_RELEASES, PinnedRelease};
 
 const RECEIPT_SCHEMA: &str = "zimtohrli-multigpu-cuda-receipt-v1";
 const PINNED_VERSION: &str = "0.9.3";
-const PINNED_COMMIT: &str = "d8020826da8e4003428260d2aee64d869eaf7151";
+const PINNED_COMMIT: &str = "3bfe4d3f4282052256942e57eb884c85b37d80ca";
 const PINNED_WHEEL_SHA256: &str =
     "534aa7d8aeaeac8fae4766728e0e51cc10c85c2c3c3a1f3fb25385c9690f5a7c";
 const VERIFIER_ISSUE: &str = "https://github.com/turian/verifyzimtohrli/issues/394";
@@ -328,7 +329,21 @@ fn verify_parity_group(
     Ok(())
 }
 
+fn pinned_093_release() -> PinnedRelease {
+    *PINNED_RELEASES
+        .iter()
+        .find(|rel| rel.version == PINNED_VERSION)
+        .expect("0.9.3 release must be registered in verifyzimtohrli::releases::PINNED_RELEASES")
+}
+
 fn verify_receipt(r: &MultiGpuReceipt) -> Result<(), String> {
+    let release = pinned_093_release();
+    if release.commit != PINNED_COMMIT || release.wheel_sha256 != PINNED_WHEEL_SHA256 {
+        return Err(format!(
+            "local 0.9.3 pins drifted from src/releases.rs (commit {} vs {}, wheel {} vs {})",
+            PINNED_COMMIT, release.commit, PINNED_WHEEL_SHA256, release.wheel_sha256
+        ));
+    }
     if r.schema != RECEIPT_SCHEMA {
         return Err(format!(
             "schema mismatch: expected {RECEIPT_SCHEMA:?}, observed {:?}",
@@ -1004,15 +1019,21 @@ fn planted_mistake_negative_controls_fail_closed() {
         }
     }
 
-    // Unknown top-level JSON field must fail deserialization via #[serde(deny_unknown_fields)].
+    // Round-tripped baseline JSON must parse cleanly; adding an unknown top-level
+    // field must fail deserialization via #[serde(deny_unknown_fields)].
     let mut raw: serde_json::Value =
         serde_json::from_slice(PINNED_RECEIPT_BYTES).expect("parse raw JSON");
+    let baseline_roundtrip = serde_json::to_vec(&raw).expect("serialize baseline");
+    serde_json::from_slice::<MultiGpuReceipt>(&baseline_roundtrip)
+        .expect("round-tripped baseline JSON must deserialize cleanly");
     raw.as_object_mut()
         .expect("object")
         .insert("unexpected_extra_field".into(), serde_json::json!(true));
-    let raw_bytes = serde_json::to_vec(&raw).expect("serialize");
+    let raw_bytes = serde_json::to_vec(&raw).expect("serialize tampered");
+    let err = serde_json::from_slice::<MultiGpuReceipt>(&raw_bytes)
+        .expect_err("unknown JSON field must be rejected by deny_unknown_fields");
     assert!(
-        serde_json::from_slice::<MultiGpuReceipt>(&raw_bytes).is_err(),
-        "unknown JSON field must be rejected by deny_unknown_fields"
+        err.to_string().contains("unknown field"),
+        "expected 'unknown field' error from deny_unknown_fields, got: {err}"
     );
 }

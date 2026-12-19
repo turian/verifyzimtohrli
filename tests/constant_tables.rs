@@ -12,7 +12,7 @@
 //!   committed at `verification/constant-tables-receipt-0.9.3.json`
 //!   (`torchzimtohrli==0.9.3`, wheel
 //!   `534aa7d8aeaeac8fae4766728e0e51cc10c85c2c3c3a1f3fb25385c9690f5a7c`, commit
-//!   `d8020826da8e4003428260d2aee64d869eaf7151`, Modal
+//!   `3bfe4d3f4282052256942e57eb884c85b37d80ca`, Modal
 //!   `ap-JTOH1GqK32YjcPHvawWsOf` / `sb-mcAwrwnCLrkHJwtAHSl2YK`, PyTorch
 //!   `2.14.1+cu130`, CUDA `13.0`).
 //!
@@ -21,23 +21,26 @@
 //!   tables (`17` `float32` tables + `2` `float64` scalar tables) bit-for-bit
 //!   (`0 ULP` full-table SHA-256) and verifies `0 ULP` parity across
 //!   `cpu/torch`, `cuda:0/torch`, `cuda:1/torch` (under ambient `cuda:0`), and
-//!   `cuda:0/cuda_fused`.
+//!   `cuda:0/cuda_fused` (8 direct frontend GPU buffers plus 11 shared Python
+//!   pipeline tables copied onto `cuda:0` under the fused pipeline configuration).
 //! - Entry-by-entry analytical Glasberg-Moore (1990) ERB-rate audit of all 130
 //!   `K_FREQ` entries verifies uniform ERB-rate spacing across `K_FREQ[1..=129]`
 //!   (`h ≈ 0.319338` ERB, `|step_i - h| <= 0.0005` ERB) and documents the
 //!   lower ghost-entry geometric-extrapolation anomaly at `K_FREQ[0] = 17.858 Hz`
 //!   (`0.241381` ERB step, `24.4%` narrower than `h`, matching
 //!   `K_FREQ[1]^2 / K_FREQ[2] = 17.85818 Hz` rather than an equal ERB step
-//!   `15.797 Hz`, narrowing channel 0's bandwidth from `8.59 Hz` to `7.58 Hz`).
+//!   `15.797 Hz`, narrowing channel 0's bandwidth from `8.819 Hz` to `7.579 Hz`,
+//!   `14.1%` narrower).
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::f64::consts::TAU;
+use verifyzimtohrli::releases::{PINNED_RELEASES, PinnedRelease};
 
 const RECEIPT_SCHEMA: &str = "zimtohrli-constant-tables-receipt-v1";
 const PINNED_VERSION: &str = "0.9.3";
-const PINNED_COMMIT: &str = "d8020826da8e4003428260d2aee64d869eaf7151";
+const PINNED_COMMIT: &str = "3bfe4d3f4282052256942e57eb884c85b37d80ca";
 const PINNED_WHEEL_SHA256: &str =
     "534aa7d8aeaeac8fae4766728e0e51cc10c85c2c3c3a1f3fb25385c9690f5a7c";
 const VERIFIER_ISSUE: &str = "https://github.com/turian/verifyzimtohrli/issues/395";
@@ -524,7 +527,25 @@ fn glasberg_moore_erb_to_hz(erb_rate: f64) -> f64 {
 ///    `K_FREQ[0] = 17.858 Hz`: its ERB step `E(f[1]) - E(f[0]) ≈ 0.241381` ERB is `24.4%`
 ///    narrower than `h`, matching `f[1]^2 / f[2] = 17.85818 Hz` within `0.0005 Hz` rather than
 ///    an equal ERB step below `f[1]` (`15.797 Hz`, `> 2.0 Hz` lower), which narrows channel 0's
-///    bandwidth from `8.59 Hz` to `7.58 Hz`.
+///    bandwidth from `8.8192 Hz` to `7.5793 Hz` (`14.06%` / `14.1%` narrower).
+fn verify_channel0_bandwidth_narrowing(bw0_pinned: f64, bw0_erb: f64) -> Result<(), String> {
+    if !(bw0_pinned > 0.0 && bw0_pinned.is_finite() && bw0_erb > 0.0 && bw0_erb.is_finite()) {
+        return Err(format!(
+            "channel 0 bandwidths must be positive and finite (pinned={bw0_pinned:?}, erb={bw0_erb:?})"
+        ));
+    }
+    let narrowing = 1.0_f64 - bw0_pinned / bw0_erb;
+    if (bw0_pinned - 7.5793_f64).abs() > 1e-3_f64
+        || (bw0_erb - 8.8192_f64).abs() > 1e-3_f64
+        || (narrowing - 0.1406_f64).abs() > 1e-3_f64
+    {
+        return Err(format!(
+            "channel 0 bandwidth narrowing outside pinned bounds: pinned={bw0_pinned:.4} Hz (expected 7.5793 ± 0.001), erb={bw0_erb:.4} Hz (expected 8.8192 ± 0.001), narrowing={narrowing:.4} (expected 0.1406 ± 0.001)"
+        ));
+    }
+    Ok(())
+}
+
 fn verify_k_freq_analytical_erb(freqs: &[f64]) -> Result<(), String> {
     if freqs.len() != 130 {
         return Err(format!("K_FREQ length mismatch: expected 130, observed {}", freqs.len()));
@@ -601,19 +622,29 @@ fn verify_k_freq_analytical_erb(freqs: &[f64]) -> Result<(), String> {
         ));
     }
 
-    // Verify channel-0 bandwidth narrowing consequence.
+    // Verify exact channel-0 bandwidth narrowing consequence.
     let bw0_pinned = (freqs[1] * freqs[2]).sqrt() - (freqs[0] * freqs[1]).sqrt();
     let bw0_erb = (freqs[1] * freqs[2]).sqrt() - (erb_f0 * freqs[1]).sqrt();
-    if !(bw0_erb - bw0_pinned > 1.0_f64) {
-        return Err(format!(
-            "expected channel 0 bandwidth narrowing > 1.0 Hz (pinned={bw0_pinned:.4}, erb={bw0_erb:.4})"
-        ));
-    }
+    verify_channel0_bandwidth_narrowing(bw0_pinned, bw0_erb)?;
 
     Ok(())
 }
 
+fn pinned_093_release() -> PinnedRelease {
+    *PINNED_RELEASES
+        .iter()
+        .find(|rel| rel.version == PINNED_VERSION)
+        .expect("0.9.3 release must be registered in verifyzimtohrli::releases::PINNED_RELEASES")
+}
+
 fn verify_receipt(r: &ConstantTablesReceipt) -> Result<(), String> {
+    let release = pinned_093_release();
+    if release.commit != PINNED_COMMIT || release.wheel_sha256 != PINNED_WHEEL_SHA256 {
+        return Err(format!(
+            "local 0.9.3 pins drifted from src/releases.rs (commit {} vs {}, wheel {} vs {})",
+            PINNED_COMMIT, release.commit, PINNED_WHEEL_SHA256, release.wheel_sha256
+        ));
+    }
     if r.schema != RECEIPT_SCHEMA {
         return Err(format!(
             "schema mismatch: expected {RECEIPT_SCHEMA:?}, observed {:?}",
@@ -884,6 +915,21 @@ fn planted_mistake_negative_controls_fail_closed() {
         "swapping adjacent K_FREQ entries must fail strict monotonicity"
     );
 
+    // Planted negative controls for tight channel-0 bandwidth narrowing bounds
+    // (rejects stale miscomputed equal-ERB bandwidth 8.594 Hz or drifted pinned bandwidth).
+    assert!(
+        verify_channel0_bandwidth_narrowing(7.5793_f64, 8.5940_f64)
+            .unwrap_err()
+            .contains("channel 0 bandwidth narrowing outside pinned bounds"),
+        "wrong equal-ERB channel-0 bandwidth must fail tight narrowing check"
+    );
+    assert!(
+        verify_channel0_bandwidth_narrowing(7.6000_f64, 8.8192_f64)
+            .unwrap_err()
+            .contains("channel 0 bandwidth narrowing outside pinned bounds"),
+        "perturbed pinned channel-0 bandwidth must fail tight narrowing check"
+    );
+
     type Mutator = Box<dyn Fn(&mut ConstantTablesReceipt)>;
     let controls: Vec<(&'static str, Mutator, &'static str)> = vec![
         (
@@ -908,7 +954,7 @@ fn planted_mistake_negative_controls_fail_closed() {
             "cpu_sha256 mismatch against independent Rust reconstruction",
         ),
         (
-            "pre297-cuda0-expf-weight-digest-drift",
+            "cuda0-expf-weight-digest-drift",
             Box::new(|r| {
                 r.tables[7].cuda0_torch_sha256 = "b".repeat(64);
                 r.tables[7].cpu_vs_cuda0_mismatches = 1;
@@ -961,10 +1007,10 @@ fn planted_mistake_negative_controls_fail_closed() {
             "dtype mismatch",
         ),
         (
-            "pre297-weight-offset119-witness-tamper",
+            "weight-offset119-witness-tamper",
             Box::new(|r| {
-                // Pre-torchzimtohrli#297 NVIDIA L4 CUDA expf shifted weight[119]
-                // from 0x3f7d8330 to 0x3f7d832e (2 ULP).
+                // Historical NVIDIA L4 CUDA expf drift shifted weight[119] from
+                // 0x3f7d8330 to 0x3f7d832e (2 ULP) before binary64 exp rounding.
                 r.tables[7].witnesses[1].bits = "3f7d832e".into();
             }),
             "witness mismatch",
@@ -1001,15 +1047,21 @@ fn planted_mistake_negative_controls_fail_closed() {
         }
     }
 
-    // Unknown top-level JSON field must fail deserialization via #[serde(deny_unknown_fields)].
+    // Round-tripped baseline JSON must parse cleanly; adding an unknown top-level
+    // field must fail deserialization via #[serde(deny_unknown_fields)].
     let mut raw: serde_json::Value =
         serde_json::from_slice(PINNED_RECEIPT_BYTES).expect("parse raw JSON");
+    let baseline_roundtrip = serde_json::to_vec(&raw).expect("serialize baseline");
+    serde_json::from_slice::<ConstantTablesReceipt>(&baseline_roundtrip)
+        .expect("round-tripped baseline JSON must deserialize cleanly");
     raw.as_object_mut()
         .expect("object")
         .insert("unexpected_extra_field".into(), serde_json::json!(true));
-    let raw_bytes = serde_json::to_vec(&raw).expect("serialize");
+    let raw_bytes = serde_json::to_vec(&raw).expect("serialize tampered");
+    let err = serde_json::from_slice::<ConstantTablesReceipt>(&raw_bytes)
+        .expect_err("unknown JSON field must be rejected by deny_unknown_fields");
     assert!(
-        serde_json::from_slice::<ConstantTablesReceipt>(&raw_bytes).is_err(),
-        "unknown JSON field must be rejected by deny_unknown_fields"
+        err.to_string().contains("unknown field"),
+        "expected 'unknown field' error from deny_unknown_fields, got: {err}"
     );
 }

@@ -209,8 +209,10 @@ mixed-device rejection, `Zimtohrli.merge_state`, and `CUDAGraph` capture
 receipt offline in [`tests/multigpu_receipt.rs`](../tests/multigpu_receipt.rs)
 ([`verification/multigpu-receipt-0.9.3.json`](../verification/multigpu-receipt-0.9.3.json),
 [verifyzimtohrli#394](https://github.com/turian/verifyzimtohrli/issues/394)),
-and the full 19-table `0 ULP` CPU-vs-CUDA (`torch` and `cuda_fused`) SHA-256
-and analytical `K_FREQ` ERB audit in
+and the full 19-table `0 ULP` CPU-vs-CUDA (`torch` and `cuda_fused`, covering
+8 direct frontend GPU buffers plus 11 shared Python pipeline tables copied onto
+`cuda:0` under the fused pipeline configuration) SHA-256 and analytical
+`K_FREQ` ERB audit in
 [`tests/constant_tables.rs`](../tests/constant_tables.rs)
 ([`verification/constant-tables-receipt-0.9.3.json`](../verification/constant-tables-receipt-0.9.3.json),
 [verifyzimtohrli#395](https://github.com/turian/verifyzimtohrli/issues/395)).

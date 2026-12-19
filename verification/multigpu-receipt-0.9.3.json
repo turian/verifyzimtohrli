@@ -7,7 +7,7 @@
   },
   "pins": {
     "torchzimtohrli_version": "0.9.3",
-    "torchzimtohrli_commit": "d8020826da8e4003428260d2aee64d869eaf7151",
+    "torchzimtohrli_commit": "3bfe4d3f4282052256942e57eb884c85b37d80ca",
     "wheel_sha256": "534aa7d8aeaeac8fae4766728e0e51cc10c85c2c3c3a1f3fb25385c9690f5a7c",
     "torch": "2.14.1+cu130",
     "cuda": "13.0",
