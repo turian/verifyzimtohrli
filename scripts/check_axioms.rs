@@ -33,6 +33,7 @@ const CONFIGS: [&str; 2] = ["comparator.json", "extraction/comparator.json"];
 
 // Keep the inventories independent of both declarations and #print commands.
 const REQUIRED: &[&str] = &[
+    "VerifyZimtohrli.polarity_energy",
     "VerifyZimtohrli.mutual_zero_substitution",
     "VerifyZimtohrli.ranking_cycle_obstruction",
     "VerifyZimtohrli.diagonal_priority",
@@ -92,6 +93,7 @@ const STRESS_CLAIMS: &[&str] = &[
 ];
 
 const CHALLENGE_CLAIMS: &[&str] = &[
+    "VerifyZimtohrli.polarity_energy",
     "VerifyZimtohrli.mutual_zero_substitution",
     "VerifyZimtohrli.ranking_cycle_obstruction",
     "VerifyZimtohrli.diagonal_priority",

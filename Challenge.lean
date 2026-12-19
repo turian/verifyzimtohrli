@@ -3,6 +3,18 @@ import Std
 -- Frozen independently of the solution module.
 namespace VerifyZimtohrli
 
+theorem polarity_energy {X R : Type} [Neg X] [Neg R] [Add R] [Mul R]
+    (re im : X → R)
+    (hr : ∀ s, re (-s) = -(re s)) (hi : ∀ s, im (-s) = -(im s))
+    (left : ∀ a b : R, (-a) * b = -(a * b))
+    (right : ∀ a b : R, a * (-b) = -(a * b))
+    (inv : ∀ a : R, -(-a) = a) (signal : X) :
+    re (-signal) * re (-signal) + im (-signal) * im (-signal) =
+    re signal * re signal + im signal * im signal := by
+  have square (a : R) : (-a) * (-a) = a * a := by
+    rw [left, right, inv]
+  rw [hr, hi, square, square]
+
 section Scores
 universe u v w
 variable {X : Type u} {D : Type v} {S : Type w}

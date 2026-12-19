@@ -2,6 +2,7 @@
   "challenge_module": "Challenge",
   "solution_module": "VerifyZimtohrli",
   "theorem_names": [
+    "VerifyZimtohrli.polarity_energy",
     "VerifyZimtohrli.diagonal_priority",
     "VerifyZimtohrli.forward_walk_incomplete_and_suboptimal",
     "VerifyZimtohrli.jasa_and_unit_interval_claims",
