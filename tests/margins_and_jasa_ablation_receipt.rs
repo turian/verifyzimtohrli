@@ -1,13 +1,13 @@
 #![forbid(unsafe_code)]
 //! Offline executable receipt invariants and planted-mistake negative controls
 //! for the real-corpus branch-margin census (`verifyzimtohrli#396`) and the
-//! controlled single-factor & joint `WindowMean` / JASA (Oct 2026) rank-flip
+//! controlled single-factor and joint `WindowMean` / JASA (Oct 2026) rank-flip
 //! ablation (`verifyzimtohrli#397`).
 //!
 //! Authority:
-//! - Study A (#396) receipt comment:
+//! - Real-corpus branch-margin census (`verifyzimtohrli#396`) receipt comment:
 //!   https://github.com/turian/verifyzimtohrli/issues/396#issuecomment-7860849748
-//! - Study B (#397) receipt comment:
+//! - Single-factor and joint rank-flip ablation (`verifyzimtohrli#397`) receipt comment:
 //!   https://github.com/turian/verifyzimtohrli/issues/397#issuecomment-7860849946
 //! - Ephemeral Modal NVIDIA L4 run `ap-VxFHGct8FhV5LdX2wn2Jwt` (`696.8 s` wall,
 //!   `torchzimtohrli==0.9.3`, `torch 2.16.0+cu132`, CUDA `13.2`, script SHA-256
@@ -17,6 +17,7 @@ const ALGEBRAIC_TOL: f64 = 1e-12;
 const EXPECTED_TOTAL_DTW_STEPS: u64 = 1_199_286;
 const EXPECTED_VOIP_NEGATIVE_C8_CELLS: u64 = 245_540;
 const EXPECTED_TOTAL_EXACT_C8_HITS: u64 = 3;
+const EXPECTED_TOTAL_UNIQUE_SPECS: u64 = 2_024;
 const EXPECTED_TOTAL_WITHIN_PAIRS: u64 = 8_286;
 const EXPECTED_TOTAL_GLOBAL_PAIRS: u64 = 89_601;
 const MAX_F1_ALLOWED_DRIFT: f64 = 5.960464477539062e-7;
@@ -24,6 +25,7 @@ const MAX_F1_ALLOWED_DRIFT: f64 = 5.960464477539062e-7;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CiExpectation {
     StrictlyPositive,
+    PositiveCrossingZero,
     StrictlyNegative,
     NegativeCrossingZero,
 }
@@ -67,11 +69,26 @@ struct NsimC8Row {
 }
 
 #[derive(Clone, Copy, Debug)]
+struct RescaleRow {
+    corpus: &'static str,
+    n_channels: u64,
+    branch_gt: u64,
+    branch_lt: u64,
+    branch_eq: u64,
+    n_specs: u64,
+    argmax_exact_ties: u64,
+    argmax_le_1ulp_pos: u64,
+    min_argmax_rel_margin: f64,
+}
+
+#[derive(Clone, Copy, Debug)]
 struct WindowMeanRow {
     corpus: &'static str,
     max_prefix: f64,
     max_abs_err_vs_f32: f64,
-    max_lost_bits: u32,
+    /// `floor(log2(|prefix| / |window|))`; values `> 24` exceed binary32's
+    /// 24-bit significand so the prefix-subtracted window is pure rounding residue.
+    max_cancel_log2: u32,
     neg_var_cells: u64,
 }
 
@@ -214,33 +231,92 @@ const NSIM_C8_ROWS: [NsimC8Row; 4] = [
     },
 ];
 
+const RESCALE_ODAQ_TRIAL_ROW: RescaleRow = RescaleRow {
+    corpus: "ODAQ_420_trial_ch",
+    n_channels: 420,
+    branch_gt: 252,
+    branch_lt: 166,
+    branch_eq: 2,
+    n_specs: 840,
+    argmax_exact_ties: 0,
+    argmax_le_1ulp_pos: 0,
+    min_argmax_rel_margin: 0.000033669358139809474,
+};
+
+const RESCALE_UNIQUE_ROWS: [RescaleRow; 4] = [
+    RescaleRow {
+        corpus: "ODAQ_388_unique_ch",
+        n_channels: 388,
+        branch_gt: 220,
+        branch_lt: 166,
+        branch_eq: 2,
+        n_specs: 776,
+        argmax_exact_ties: 0,
+        argmax_le_1ulp_pos: 0,
+        min_argmax_rel_margin: 0.000033669358139809474,
+    },
+    RescaleRow {
+        corpus: "EARS_144_ch",
+        n_channels: 144,
+        branch_gt: 123,
+        branch_lt: 21,
+        branch_eq: 0,
+        n_specs: 288,
+        argmax_exact_ties: 0,
+        argmax_le_1ulp_pos: 0,
+        min_argmax_rel_margin: 0.000025374324144303783,
+    },
+    RescaleRow {
+        corpus: "NISQA_TEST_FOR_240_ch",
+        n_channels: 240,
+        branch_gt: 206,
+        branch_lt: 34,
+        branch_eq: 0,
+        n_specs: 480,
+        argmax_exact_ties: 0,
+        argmax_le_1ulp_pos: 0,
+        min_argmax_rel_margin: 0.000011547927901648753,
+    },
+    RescaleRow {
+        corpus: "NISQA_TEST_P501_240_ch",
+        n_channels: 240,
+        branch_gt: 212,
+        branch_lt: 28,
+        branch_eq: 0,
+        n_specs: 480,
+        argmax_exact_ties: 0,
+        argmax_le_1ulp_pos: 0,
+        min_argmax_rel_margin: 0.00001585014182169295,
+    },
+];
+
 const WINDOW_MEAN_ROWS: [WindowMeanRow; 4] = [
     WindowMeanRow {
         corpus: "ODAQ_388_unique_ch db2",
         max_prefix: 442_010.71875,
         max_abs_err_vs_f32: 0.146240234375,
-        max_lost_bits: 38,
+        max_cancel_log2: 38,
         neg_var_cells: 0,
     },
     WindowMeanRow {
         corpus: "EARS_144_ch dadb",
         max_prefix: 89_047.71875,
         max_abs_err_vs_f32: 0.016357421875,
-        max_lost_bits: 32,
+        max_cancel_log2: 32,
         neg_var_cells: 0,
     },
     WindowMeanRow {
         corpus: "NISQA_TEST_FOR_240_ch dadb",
         max_prefix: 173_974.0,
         max_abs_err_vs_f32: 0.08538818359375,
-        max_lost_bits: 40,
+        max_cancel_log2: 40,
         neg_var_cells: 0,
     },
     WindowMeanRow {
         corpus: "NISQA_TEST_P501_240_ch dadb",
         max_prefix: 97_160.78125,
         max_abs_err_vs_f32: 0.04632568359375,
-        max_lost_bits: 40,
+        max_cancel_log2: 40,
         neg_var_cells: 0,
     },
 ];
@@ -296,42 +372,42 @@ const F1_RANKING_INERT_ROWS: [F1RankingInertRow; 4] = [
     },
 ];
 
-const F4_LEVEL_CONTRACTION_ROWS: [AblationContrastRow; 4] = [
+const F2_NSIM_5X5_ROWS: [AblationContrastRow; 4] = [
     AblationContrastRow {
-        label: "F4_jasa_82pct_lin NISQA_TEST_FOR (positive VoIP gain)",
-        base_rho: 0.6392075604045403,
-        arm_rho: 0.6753394103017524,
-        recorded_delta: 0.036131849897212076,
-        ci95_lo: 0.013829313411219719,
-        ci95_hi: 0.0609125083419483,
-        expectation: CiExpectation::StrictlyPositive,
-    },
-    AblationContrastRow {
-        label: "F4_jasa_82pct_lin NISQA_TEST_P501 (positive VoIP gain)",
-        base_rho: 0.7007234382757872,
-        arm_rho: 0.7354253916243221,
-        recorded_delta: 0.034701953348534875,
-        ci95_lo: 0.002947087024718323,
-        ci95_hi: 0.07590723504252782,
-        expectation: CiExpectation::StrictlyPositive,
-    },
-    AblationContrastRow {
-        label: "F4_jasa_82pct_lin ODAQ_all (contrary mild negative drop)",
+        label: "F2_jasa_5x5 ODAQ_all (neutral)",
         base_rho: 0.8368790790475391,
-        arm_rho: 0.8296542264855924,
-        recorded_delta: -0.007224852561946715,
-        ci95_lo: -0.013727328325573985,
-        ci95_hi: -0.0016649331613094907,
+        arm_rho: 0.8357711516974424,
+        recorded_delta: -0.0011079273500966824,
+        ci95_lo: -0.009424165766938372,
+        ci95_hi: 0.004463565714948446,
+        expectation: CiExpectation::NegativeCrossingZero,
+    },
+    AblationContrastRow {
+        label: "F2_jasa_5x5 EARS_EMO_OpenACE (neutral)",
+        base_rho: 0.7436884405078811,
+        arm_rho: 0.74293488144844,
+        recorded_delta: -0.0007535590594410779,
+        ci95_lo: -0.013244885419452209,
+        ci95_hi: 0.011701452034190889,
+        expectation: CiExpectation::NegativeCrossingZero,
+    },
+    AblationContrastRow {
+        label: "F2_jasa_5x5 NISQA_TEST_FOR",
+        base_rho: 0.6392075604045403,
+        arm_rho: 0.6069799208481944,
+        recorded_delta: -0.03222763955634589,
+        ci95_lo: -0.04541810984680922,
+        ci95_hi: -0.02054992474924676,
         expectation: CiExpectation::StrictlyNegative,
     },
     AblationContrastRow {
-        label: "F4_jasa_82pct_lin EARS_EMO_OpenACE (non-significant negative)",
-        base_rho: 0.7436884405078811,
-        arm_rho: 0.7312697872082912,
-        recorded_delta: -0.01241865329958991,
-        ci95_lo: -0.03908820303871916,
-        ci95_hi: 0.006958582475060276,
-        expectation: CiExpectation::NegativeCrossingZero,
+        label: "F2_jasa_5x5 NISQA_TEST_P501",
+        base_rho: 0.7007234382757872,
+        arm_rho: 0.6867504587114754,
+        recorded_delta: -0.01397297956431176,
+        ci95_lo: -0.029715154260971478,
+        ci95_hi: -0.001507043230882126,
+        expectation: CiExpectation::StrictlyNegative,
     },
 ];
 
@@ -374,24 +450,198 @@ const F3A_LP_SUM_ROWS: [AblationContrastRow; 4] = [
     },
 ];
 
-const F2_VOIP_DEGRADATION_ROWS: [AblationContrastRow; 2] = [
+const F3B_LP_QUASI_ROWS: [AblationContrastRow; 4] = [
     AblationContrastRow {
-        label: "F2_jasa_5x5 NISQA_TEST_FOR",
-        base_rho: 0.6392075604045403,
-        arm_rho: 0.6069799208481944,
-        recorded_delta: -0.03222763955634589,
-        ci95_lo: -0.04541810984680922,
-        ci95_hi: -0.02054992474924676,
+        label: "F3b_jasa_lp_quasi ODAQ_all",
+        base_rho: 0.8368790790475391,
+        arm_rho: 0.8019599301975594,
+        recorded_delta: -0.03491914884997971,
+        ci95_lo: -0.06547538613354335,
+        ci95_hi: -0.002608033180653184,
         expectation: CiExpectation::StrictlyNegative,
     },
     AblationContrastRow {
-        label: "F2_jasa_5x5 NISQA_TEST_P501",
-        base_rho: 0.7007234382757872,
-        arm_rho: 0.6867504587114754,
-        recorded_delta: -0.01397297956431176,
-        ci95_lo: -0.029715154260971478,
-        ci95_hi: -0.001507043230882126,
+        label: "F3b_jasa_lp_quasi EARS_EMO_OpenACE",
+        base_rho: 0.7436884405078811,
+        arm_rho: 0.6748030950208345,
+        recorded_delta: -0.06888534548704661,
+        ci95_lo: -0.11717322567908076,
+        ci95_hi: -0.0220061305282605,
         expectation: CiExpectation::StrictlyNegative,
+    },
+    AblationContrastRow {
+        label: "F3b_jasa_lp_quasi NISQA_TEST_FOR",
+        base_rho: 0.6392075604045403,
+        arm_rho: 0.54376817287798,
+        recorded_delta: -0.09543938752656034,
+        ci95_lo: -0.1502836830693234,
+        ci95_hi: -0.04520363362118741,
+        expectation: CiExpectation::StrictlyNegative,
+    },
+    AblationContrastRow {
+        label: "F3b_jasa_lp_quasi NISQA_TEST_P501 (CI crosses zero)",
+        base_rho: 0.7007234382757872,
+        arm_rho: 0.663071923071412,
+        recorded_delta: -0.03765151520437515,
+        ci95_lo: -0.09180747426881533,
+        ci95_hi: 0.00883446423981174,
+        expectation: CiExpectation::NegativeCrossingZero,
+    },
+];
+
+const F3C_L2_P_ROWS: [AblationContrastRow; 4] = [
+    AblationContrastRow {
+        label: "F3c_jasa_l2_p ODAQ_all",
+        base_rho: 0.8368790790475391,
+        arm_rho: 0.8177974601073636,
+        recorded_delta: -0.01908161894017546,
+        ci95_lo: -0.033983456470813134,
+        ci95_hi: -0.00737327543590056,
+        expectation: CiExpectation::StrictlyNegative,
+    },
+    AblationContrastRow {
+        label: "F3c_jasa_l2_p EARS_EMO_OpenACE (neutral, CI crosses zero)",
+        base_rho: 0.7436884405078811,
+        arm_rho: 0.7428786157053351,
+        recorded_delta: -0.0008098248025459887,
+        ci95_lo: -0.009852573681484072,
+        ci95_hi: 0.008035832462043733,
+        expectation: CiExpectation::NegativeCrossingZero,
+    },
+    AblationContrastRow {
+        label: "F3c_jasa_l2_p NISQA_TEST_FOR",
+        base_rho: 0.6392075604045403,
+        arm_rho: 0.599382444716285,
+        recorded_delta: -0.03982511568825531,
+        ci95_lo: -0.07488435938898018,
+        ci95_hi: -0.007962960549407911,
+        expectation: CiExpectation::StrictlyNegative,
+    },
+    AblationContrastRow {
+        label: "F3c_jasa_l2_p NISQA_TEST_P501 (CI crosses zero)",
+        base_rho: 0.7007234382757872,
+        arm_rho: 0.6732475859153573,
+        recorded_delta: -0.02747585236042993,
+        ci95_lo: -0.06495294291380997,
+        ci95_hi: 0.0015561479333072372,
+        expectation: CiExpectation::NegativeCrossingZero,
+    },
+];
+
+const F4_LEVEL_CONTRACTION_ROWS: [AblationContrastRow; 4] = [
+    AblationContrastRow {
+        label: "F4_jasa_82pct_lin NISQA_TEST_FOR (positive VoIP gain)",
+        base_rho: 0.6392075604045403,
+        arm_rho: 0.6753394103017524,
+        recorded_delta: 0.036131849897212076,
+        ci95_lo: 0.013829313411219719,
+        ci95_hi: 0.0609125083419483,
+        expectation: CiExpectation::StrictlyPositive,
+    },
+    AblationContrastRow {
+        label: "F4_jasa_82pct_lin NISQA_TEST_P501 (positive VoIP gain)",
+        base_rho: 0.7007234382757872,
+        arm_rho: 0.7354253916243221,
+        recorded_delta: 0.034701953348534875,
+        ci95_lo: 0.002947087024718323,
+        ci95_hi: 0.07590723504252782,
+        expectation: CiExpectation::StrictlyPositive,
+    },
+    AblationContrastRow {
+        label: "F4_jasa_82pct_lin ODAQ_all (contrary mild negative drop)",
+        base_rho: 0.8368790790475391,
+        arm_rho: 0.8296542264855924,
+        recorded_delta: -0.007224852561946715,
+        ci95_lo: -0.013727328325573985,
+        ci95_hi: -0.0016649331613094907,
+        expectation: CiExpectation::StrictlyNegative,
+    },
+    AblationContrastRow {
+        label: "F4_jasa_82pct_lin EARS_EMO_OpenACE (non-significant negative)",
+        base_rho: 0.7436884405078811,
+        arm_rho: 0.7312697872082912,
+        recorded_delta: -0.01241865329958991,
+        ci95_lo: -0.03908820303871916,
+        ci95_hi: 0.006958582475060276,
+        expectation: CiExpectation::NegativeCrossingZero,
+    },
+];
+
+const F4B_LEVEL_CONTRACTION_POW_ROWS: [AblationContrastRow; 4] = [
+    AblationContrastRow {
+        label: "F4b_jasa_82pct_pow NISQA_TEST_FOR (positive VoIP gain)",
+        base_rho: 0.6392075604045403,
+        arm_rho: 0.67440621939204,
+        recorded_delta: 0.03519865898749974,
+        ci95_lo: 0.011025381811434717,
+        ci95_hi: 0.061861785785985356,
+        expectation: CiExpectation::StrictlyPositive,
+    },
+    AblationContrastRow {
+        label: "F4b_jasa_82pct_pow NISQA_TEST_P501 (positive VoIP gain)",
+        base_rho: 0.7007234382757872,
+        arm_rho: 0.7369355499313813,
+        recorded_delta: 0.036212111655594126,
+        ci95_lo: 0.0033762871414566554,
+        ci95_hi: 0.07892941927060762,
+        expectation: CiExpectation::StrictlyPositive,
+    },
+    AblationContrastRow {
+        label: "F4b_jasa_82pct_pow ODAQ_all (contrary mild negative drop)",
+        base_rho: 0.8368790790475391,
+        arm_rho: 0.8293749769605095,
+        recorded_delta: -0.007504102087029563,
+        ci95_lo: -0.013781252926367402,
+        ci95_hi: -0.0018995163619889516,
+        expectation: CiExpectation::StrictlyNegative,
+    },
+    AblationContrastRow {
+        label: "F4b_jasa_82pct_pow EARS_EMO_OpenACE (non-significant negative)",
+        base_rho: 0.7436884405078811,
+        arm_rho: 0.7312697872082912,
+        recorded_delta: -0.01241865329958991,
+        ci95_lo: -0.03908820303871916,
+        ci95_hi: 0.006958582475060276,
+        expectation: CiExpectation::NegativeCrossingZero,
+    },
+];
+
+const J_F2_F4_LIN_ROWS: [AblationContrastRow; 4] = [
+    AblationContrastRow {
+        label: "J_F2_F4_lin ODAQ_all (CI crosses zero)",
+        base_rho: 0.8368790790475391,
+        arm_rho: 0.8311301671309259,
+        recorded_delta: -0.0057489119166131974,
+        ci95_lo: -0.015498395014127874,
+        ci95_hi: 0.0014194667343219885,
+        expectation: CiExpectation::NegativeCrossingZero,
+    },
+    AblationContrastRow {
+        label: "J_F2_F4_lin EARS_EMO_OpenACE (CI crosses zero)",
+        base_rho: 0.7436884405078811,
+        arm_rho: 0.7334078854462788,
+        recorded_delta: -0.010280555061602303,
+        ci95_lo: -0.03795036079238678,
+        ci95_hi: 0.01176841879155629,
+        expectation: CiExpectation::NegativeCrossingZero,
+    },
+    AblationContrastRow {
+        label: "J_F2_F4_lin NISQA_TEST_FOR (CI crosses zero)",
+        base_rho: 0.6392075604045403,
+        arm_rho: 0.643444681176918,
+        recorded_delta: 0.0042371207723777005,
+        ci95_lo: -0.01688783625296281,
+        ci95_hi: 0.02561649758135528,
+        expectation: CiExpectation::PositiveCrossingZero,
+    },
+    AblationContrastRow {
+        label: "J_F2_F4_lin NISQA_TEST_P501 (CI crosses zero)",
+        base_rho: 0.7007234382757872,
+        arm_rho: 0.72076700246908,
+        recorded_delta: 0.020043564193292784,
+        ci95_lo: -0.013050516480176135,
+        ci95_hi: 0.05981538046763046,
+        expectation: CiExpectation::PositiveCrossingZero,
     },
 ];
 
@@ -629,8 +879,67 @@ fn check_nsim_c8_census(rows: &[NsimC8Row]) -> Result<(), String> {
     Ok(())
 }
 
+fn check_rescale_row(row: &RescaleRow) -> Result<(), String> {
+    if row.branch_gt + row.branch_lt + row.branch_eq != row.n_channels {
+        return Err(format!(
+            "{}: rescale branch partition mismatch ({} + {} + {} != {})",
+            row.corpus, row.branch_gt, row.branch_lt, row.branch_eq, row.n_channels
+        ));
+    }
+    if row.n_specs != 2 * row.n_channels {
+        return Err(format!(
+            "{}: expected 2 spectrograms per channel ({}), got {}",
+            row.corpus,
+            2 * row.n_channels,
+            row.n_specs
+        ));
+    }
+    if row.argmax_exact_ties != 0 || row.argmax_le_1ulp_pos != 0 {
+        return Err(format!(
+            "{}: expected zero intra-spectrogram argmax ties, got exact={}, <=1ulp={}",
+            row.corpus, row.argmax_exact_ties, row.argmax_le_1ulp_pos
+        ));
+    }
+    if !(row.min_argmax_rel_margin > 1e-5) {
+        return Err(format!(
+            "{}: intra-spectrogram argmax min relative margin too small ({})",
+            row.corpus, row.min_argmax_rel_margin
+        ));
+    }
+    Ok(())
+}
+
+fn check_rescale_census(trial_row: &RescaleRow, unique_rows: &[RescaleRow]) -> Result<(), String> {
+    check_rescale_row(trial_row)?;
+    if trial_row.n_channels != 420 || trial_row.branch_eq != 2 {
+        return Err(format!(
+            "{}: expected 420 trial channels with 2 exact peak ties, got ({}, {})",
+            trial_row.corpus, trial_row.n_channels, trial_row.branch_eq
+        ));
+    }
+
+    let mut total_unique_specs = 0_u64;
+    let mut total_unique_peak_ties = 0_u64;
+    for row in unique_rows {
+        check_rescale_row(row)?;
+        total_unique_specs += row.n_specs;
+        total_unique_peak_ties += row.branch_eq;
+    }
+    if total_unique_specs != EXPECTED_TOTAL_UNIQUE_SPECS {
+        return Err(format!(
+            "unique spectrogram total mismatch: got {total_unique_specs}, expected {EXPECTED_TOTAL_UNIQUE_SPECS}"
+        ));
+    }
+    if total_unique_peak_ties != 2 {
+        return Err(format!(
+            "expected 2 exact peak ties across unique channels, got {total_unique_peak_ties}"
+        ));
+    }
+    Ok(())
+}
+
 fn check_window_mean_census(rows: &[WindowMeanRow]) -> Result<(), String> {
-    let mut max_bits = 0_u32;
+    let mut max_cancel = 0_u32;
     let mut max_err = 0.0_f64;
     for row in rows {
         if row.neg_var_cells != 0 {
@@ -642,12 +951,12 @@ fn check_window_mean_census(rows: &[WindowMeanRow]) -> Result<(), String> {
         if !(row.max_prefix > 0.0 && row.max_abs_err_vs_f32 > 0.0) {
             return Err(format!("{}: non-positive prefix/error metrics", row.corpus));
         }
-        max_bits = max_bits.max(row.max_lost_bits);
+        max_cancel = max_cancel.max(row.max_cancel_log2);
         max_err = max_err.max(row.max_abs_err_vs_f32);
     }
-    if max_bits != 40 {
+    if max_cancel != 40 {
         return Err(format!(
-            "expected peak 40 lost mantissa bits across corpora, got {max_bits}"
+            "expected peak cancellation log2 of 40 (2^40 ratio) across corpora, got {max_cancel}"
         ));
     }
     if (max_err - 0.146240234375).abs() > ALGEBRAIC_TOL {
@@ -730,6 +1039,14 @@ fn check_ablation_contrasts(rows: &[AblationContrastRow]) -> Result<(), String> 
                     ));
                 }
             }
+            CiExpectation::PositiveCrossingZero => {
+                if delta <= 0.0 || !(row.ci95_lo < 0.0 && row.ci95_hi > 0.0) {
+                    return Err(format!(
+                        "{}: expected positive delta with 95% CI crossing zero, got {delta} [{}, {}]",
+                        row.label, row.ci95_lo, row.ci95_hi
+                    ));
+                }
+            }
             CiExpectation::StrictlyNegative => {
                 if delta >= 0.0 || row.ci95_hi >= 0.0 {
                     return Err(format!(
@@ -751,34 +1068,49 @@ fn check_ablation_contrasts(rows: &[AblationContrastRow]) -> Result<(), String> 
     Ok(())
 }
 
+fn check_joint_jasa_range(rows: &[AblationContrastRow]) -> Result<(), String> {
+    let mut crossing_zero = 0_usize;
+    for row in rows {
+        if !(row.recorded_delta < -0.010 && row.recorded_delta > -0.102) {
+            return Err(format!(
+                "{}: joint JASA delta {} outside (-0.102, -0.010)",
+                row.label, row.recorded_delta
+            ));
+        }
+        if row.expectation == CiExpectation::NegativeCrossingZero {
+            crossing_zero += 1;
+        }
+    }
+    if crossing_zero != 4 {
+        return Err(format!(
+            "expected exactly 4 zero-crossing joint JASA CIs (3 P501 + EARS J_jasa_l2_p), got {crossing_zero}"
+        ));
+    }
+    Ok(())
+}
+
 #[test]
 fn margins_and_jasa_ablation_receipt_invariants() {
     check_dtw_margin_census(&DTW_MARGIN_ROWS).unwrap();
     check_clapping_detour_witness(&PE_39_CLAPPING_CH1_WITNESS).unwrap();
     check_nsim_c8_census(&NSIM_C8_ROWS).unwrap();
+    check_rescale_census(&RESCALE_ODAQ_TRIAL_ROW, &RESCALE_UNIQUE_ROWS).unwrap();
     check_window_mean_census(&WINDOW_MEAN_ROWS).unwrap();
     check_f1_ranking_inert(&F1_RANKING_INERT_ROWS).unwrap();
-    check_ablation_contrasts(&F4_LEVEL_CONTRACTION_ROWS).unwrap();
+    check_ablation_contrasts(&F2_NSIM_5X5_ROWS).unwrap();
     check_ablation_contrasts(&F3A_LP_SUM_ROWS).unwrap();
-    check_ablation_contrasts(&F2_VOIP_DEGRADATION_ROWS).unwrap();
+    check_ablation_contrasts(&F3B_LP_QUASI_ROWS).unwrap();
+    check_ablation_contrasts(&F3C_L2_P_ROWS).unwrap();
+    check_ablation_contrasts(&F4_LEVEL_CONTRACTION_ROWS).unwrap();
+    check_ablation_contrasts(&F4B_LEVEL_CONTRACTION_POW_ROWS).unwrap();
+    check_ablation_contrasts(&J_F2_F4_LIN_ROWS).unwrap();
     check_ablation_contrasts(&JOINT_JASA_NEGATIVE_ROWS).unwrap();
-
-    // RescaleToMatchEnergy exact peak ties on ODAQ 420-ch (252 > + 166 < + 2 ==)
-    // and zero intra-spectrogram argmax ties across all 2,024 unique spectrograms.
-    let (rescale_gt, rescale_lt, rescale_eq) = (252_u64, 166_u64, 2_u64);
-    assert_eq!(rescale_gt + rescale_lt + rescale_eq, 420);
-    let unique_specs = 776_u64 + 288 + 480 + 480;
-    assert_eq!(unique_specs, 2_024);
-
-    // Every joint JASA 2026 delta is negative across all 4 corpora (within [-0.102, -0.010]).
-    for row in &JOINT_JASA_NEGATIVE_ROWS {
-        assert!(row.recorded_delta < -0.010 && row.recorded_delta > -0.102);
-    }
+    check_joint_jasa_range(&JOINT_JASA_NEGATIVE_ROWS).unwrap();
 }
 
 #[test]
 fn planted_mistake_negative_controls_fail() {
-    // Control 1: Planting a single exact DTW tie must fail the #396 census check.
+    // Control 1: Planting a single exact DTW tie must fail the branch-margin census.
     let mut dtw_tie = DTW_MARGIN_ROWS;
     dtw_tie[0].exact_ties_total = 1;
     assert!(
@@ -786,7 +1118,15 @@ fn planted_mistake_negative_controls_fail() {
         "planted DTW exact tie unexpectedly passed"
     );
 
-    // Control 2: Corrupting the PE_39_clapping 24-step detour jump must fail.
+    // Control 2: Perturbing a corpus DTW step count must fail the total-step sum check.
+    let mut bad_dtw_steps = DTW_MARGIN_ROWS;
+    bad_dtw_steps[1].total_steps += 1;
+    assert!(
+        check_dtw_margin_census(&bad_dtw_steps).is_err(),
+        "perturbed DTW total step count unexpectedly passed"
+    );
+
+    // Control 3: Corrupting the PE_39_clapping 24-step detour jump must fail.
     let mut bad_clapping = PE_39_CLAPPING_CH1_WITNESS;
     bad_clapping.d_flip = bad_clapping.d_canon;
     assert!(
@@ -794,7 +1134,7 @@ fn planted_mistake_negative_controls_fail() {
         "corrupted PE_39_clapping witness unexpectedly passed"
     );
 
-    // Control 3: Breaking the NSIM C_8 cell partition must fail.
+    // Control 4: Breaking the NSIM C_8 cell partition must fail.
     let mut bad_c8 = NSIM_C8_ROWS;
     bad_c8[2].neg_cells += 1;
     assert!(
@@ -802,7 +1142,21 @@ fn planted_mistake_negative_controls_fail() {
         "corrupted NSIM C_8 cell partition unexpectedly passed"
     );
 
-    // Control 4: Planting a negative variance cell in WindowMean must fail.
+    // Control 5: Breaking RescaleToMatchEnergy branch counts or planting an argmax tie must fail.
+    let mut bad_rescale_branch = RESCALE_ODAQ_TRIAL_ROW;
+    bad_rescale_branch.branch_gt += 1;
+    assert!(
+        check_rescale_census(&bad_rescale_branch, &RESCALE_UNIQUE_ROWS).is_err(),
+        "corrupted RescaleToMatchEnergy branch sum unexpectedly passed"
+    );
+    let mut bad_rescale_argmax = RESCALE_UNIQUE_ROWS;
+    bad_rescale_argmax[2].argmax_exact_ties = 1;
+    assert!(
+        check_rescale_census(&RESCALE_ODAQ_TRIAL_ROW, &bad_rescale_argmax).is_err(),
+        "planted intra-spectrogram argmax tie unexpectedly passed"
+    );
+
+    // Control 6: Planting a negative variance cell in WindowMean must fail.
     let mut bad_wm = WINDOW_MEAN_ROWS;
     bad_wm[0].neg_var_cells = 1;
     assert!(
@@ -810,7 +1164,7 @@ fn planted_mistake_negative_controls_fail() {
         "planted negative WindowMean variance cell unexpectedly passed"
     );
 
-    // Control 5: Planting a single F1 rank flip must fail ranking-inertness.
+    // Control 7: Planting a single F1 rank flip must fail ranking-inertness.
     let mut bad_f1_flip = F1_RANKING_INERT_ROWS;
     bad_f1_flip[3].within_flips = 1;
     assert!(
@@ -818,7 +1172,7 @@ fn planted_mistake_negative_controls_fail() {
         "planted F1 rank flip unexpectedly passed"
     );
 
-    // Control 6: Exceeding the 5.96e-7 F1 drift cap must fail.
+    // Control 8: Exceeding the 5.96e-7 F1 drift cap must fail.
     let mut bad_f1_drift = F1_RANKING_INERT_ROWS;
     bad_f1_drift[0].max_abs_delta = 1.0e-5;
     assert!(
@@ -826,7 +1180,7 @@ fn planted_mistake_negative_controls_fail() {
         "excessive F1 drift unexpectedly passed"
     );
 
-    // Control 7: Widening F4 NISQA_TEST_FOR CI to straddle zero must fail.
+    // Control 9: Widening F4 NISQA_TEST_FOR CI to straddle zero must fail.
     let mut bad_f4_voip_ci = F4_LEVEL_CONTRACTION_ROWS;
     bad_f4_voip_ci[0].ci95_lo = -0.001;
     assert!(
@@ -834,7 +1188,7 @@ fn planted_mistake_negative_controls_fail() {
         "F4 VoIP CI straddling zero unexpectedly passed"
     );
 
-    // Control 8: Flipping F4 ODAQ_all contrary negative drop positive must fail.
+    // Control 10: Flipping F4 ODAQ_all contrary negative drop positive must fail.
     let mut bad_f4_odaq = F4_LEVEL_CONTRACTION_ROWS;
     bad_f4_odaq[2].arm_rho = bad_f4_odaq[2].base_rho + 0.0072;
     bad_f4_odaq[2].recorded_delta = bad_f4_odaq[2].arm_rho - bad_f4_odaq[2].base_rho;
@@ -845,7 +1199,7 @@ fn planted_mistake_negative_controls_fail() {
         "flipped F4 ODAQ contrary negative contrast unexpectedly passed"
     );
 
-    // Control 9: Widening F3a NISQA_TEST_P501 strictly negative CI to include zero must fail.
+    // Control 11: Widening F3a NISQA_TEST_P501 strictly negative CI to include zero must fail.
     let mut bad_f3a_ci = F3A_LP_SUM_ROWS;
     bad_f3a_ci[3].ci95_hi = 0.002;
     assert!(
@@ -853,12 +1207,48 @@ fn planted_mistake_negative_controls_fail() {
         "F3a strictly-negative CI widened past zero unexpectedly passed"
     );
 
-    // Control 10: Flipping a Joint JASA arm positive must fail.
+    // Control 12: NegativeCrossingZero must reject a planted CI excluding zero on either side.
+    let mut bad_neg_cross_hi = F4_LEVEL_CONTRACTION_ROWS;
+    bad_neg_cross_hi[3].ci95_hi = -0.001;
+    assert!(
+        check_ablation_contrasts(&bad_neg_cross_hi).is_err(),
+        "NegativeCrossingZero row with strictly negative CI unexpectedly passed"
+    );
+    let mut bad_neg_cross_lo = F4_LEVEL_CONTRACTION_ROWS;
+    bad_neg_cross_lo[3].ci95_lo = 0.001;
+    assert!(
+        check_ablation_contrasts(&bad_neg_cross_lo).is_err(),
+        "NegativeCrossingZero row with strictly positive CI unexpectedly passed"
+    );
+
+    // Control 13: PositiveCrossingZero must reject a planted CI excluding zero.
+    let mut bad_pos_cross = J_F2_F4_LIN_ROWS;
+    bad_pos_cross[2].ci95_lo = 0.001;
+    assert!(
+        check_ablation_contrasts(&bad_pos_cross).is_err(),
+        "PositiveCrossingZero row with strictly positive CI unexpectedly passed"
+    );
+
+    // Control 14: Flipping a Joint JASA arm positive must fail contrast verification.
     let mut bad_joint = JOINT_JASA_NEGATIVE_ROWS;
     bad_joint[3].arm_rho = bad_joint[3].base_rho + 0.015;
     bad_joint[3].recorded_delta = bad_joint[3].arm_rho - bad_joint[3].base_rho;
     assert!(
         check_ablation_contrasts(&bad_joint).is_err(),
         "sign-flipped Joint JASA row unexpectedly passed"
+    );
+
+    // Control 15: Joint JASA delta outside (-0.102, -0.010) must fail the range check.
+    let mut bad_joint_too_small = JOINT_JASA_NEGATIVE_ROWS;
+    bad_joint_too_small[11].recorded_delta = -0.005;
+    assert!(
+        check_joint_jasa_range(&bad_joint_too_small).is_err(),
+        "Joint JASA delta above -0.010 unexpectedly passed"
+    );
+    let mut bad_joint_too_large = JOINT_JASA_NEGATIVE_ROWS;
+    bad_joint_too_large[2].recorded_delta = -0.110;
+    assert!(
+        check_joint_jasa_range(&bad_joint_too_large).is_err(),
+        "Joint JASA delta below -0.102 unexpectedly passed"
     );
 }
