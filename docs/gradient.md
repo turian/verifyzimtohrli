@@ -237,6 +237,56 @@ for incomplete or invalid evidence. The [command test](../tests/gradient.rs)
 reverses the two observed scores at every step while retaining all input
 hashes. We expect the recomputed sign to disagree and the restored case
 to agree again. The Torch summary alone omits the samplewise gradient
-and perturbation hashes. We still need an adapter that exports these
-operands and documents the flag order and margin calculation before we
-can replay an actual Torch run.
+and perturbation hashes, so full directional-sweep replay against an
+installed run still requires an adapter in `torchzimtohrli` that exports
+those operands alongside the documented flag order and margin calculation.
+
+## Second-order and singular-edge oracles and live pinned replay
+
+Alongside first-order directional sweeps on interior waveforms, we check
+five singular and second-order autograd sites with independent Rust
+closed-form float64 oracles and planted-mistake negative controls in
+[the autograd-edges claim verifier](../verification/autograd_edges.rs)
+and [its fast offline test suite](../tests/autograd_edges.rs):
+
+- **Alignment local cost `‖a_i − b_j‖₂^(2p)`** (`2p ≈ 0.645 < 1`):
+  exact first-order `r^(2p−1)` and second-order `r^(2p−2)` radial and
+  tangential blow-up laws with exponent splitting down to `r = 10⁻¹²⁰`,
+  the smoothed `eps`-guarded Hessian at identical frames, and
+  `torchzimtohrli`'s detached-route defense (`align` under
+  `@torch.no_grad()`), which keeps identical frames at zero gradient and
+  zero Hessian-vector product.
+- **NSIM masked square roots `_sqrt(mean_a * mean_b)` and
+  `_sqrt(var_a) * _sqrt(var_b)`**: exact first- and second-order
+  derivatives on normal, subnormal, negative, and zero luminance or
+  variance inputs, verifying that nonpositive arguments map to zero value,
+  first derivative, and second derivative without `0 · ∞ = NaN`.
+- **NSIM structure floor kink `clamp_min(C_8).pow(P_1)`**: exact left
+  and right derivative jump at `STRUCTURE_FLOOR`, Clarke subdifferential
+  containment at the kink, and smooth second-order derivatives on both
+  sides away from the floor.
+- **`_TrailingSum` custom `autograd.Function`**: exact banded Jacobian,
+  leading-window VJP, trailing-window JVP, causal isolation under
+  nonfinite or large upstream gradients, zero-Hessian linearity, and
+  exact quadratic Hessian-vector products `2 Jᵀ J v` across reverse-over-reverse,
+  `hvp`, `vhp`, and `jvp(grad)`.
+- **Pair energy rescaling and approximate MOS mapping**: exponent-split
+  first- and second-order derivatives and Euler homogeneity identities for
+  `(other / own)^p` at tiny and subnormal peaks, inactive zero-peak
+  guarding, peak-tie Clarke subdifferential bounds, and overflow-safe
+  `zimtohrli_to_mos` derivatives at `d = 0`, interior distances, and
+  `d > 1.37` (past the binary32 `exp(c d)` overflow threshold), plus
+  rejection of negative distances.
+
+We also run [the path-filtered pinned replay workflow](../.github/workflows/pinned-claims.yml)
+on hosted Ubuntu CPU runners against the published PyPI
+`torchzimtohrli==0.9.3` wheel (pinned by exact SHA-256) and separately
+pinned unpackaged observers from `torchzimtohrli`. The workflow verifies
+both claim binaries' planted negative controls, replays the
+[metric-state verifier](../verification/metric_state.rs) live through
+`tools/verification/verify_wheel.py` and `tools/observe_metric_state.py`,
+and proves that a tampered installation helper or mutated wheel digest is
+rejected. Live replay of `autograd-edges-claims` against an installed
+wheel uses the same `inputs | observer | check` contract once a
+companion unpackaged observer is added in `torchzimtohrli` (including
+`zimtohrli_to_mos` once released on PyPI).
