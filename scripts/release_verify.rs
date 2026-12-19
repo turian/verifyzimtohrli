@@ -4,9 +4,9 @@ mod devbox_receipt;
 
 use devbox_receipt::{
     CFF_SCHEMA_SHA256, CFF_SCHEMA_URL, JSONSCHEMA_CLI_SHA256, JSONSCHEMA_CLI_URL, REQUIRED_STEPS,
-    ReceiptInput, RepoPins, SANDBOX_MODE, SandboxInfo, StepRecord, Toolchains, format_utc, is_sha1,
-    matches_cargo_version, matches_lake_version, matches_lean_version, matches_rustc_version,
-    valid_run_id, write_receipt,
+    ReceiptInput, RepoPins, SANDBOX_MODE, SandboxInfo, StepRecord, Toolchains, format_sidecar,
+    format_utc, is_sha1, matches_cargo_version, matches_lake_version, matches_lean_version,
+    matches_rustc_version, parse_sidecar, valid_run_id, write_receipt,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -22,6 +22,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const DEFAULT_OUT_DIR: &str = "target/release-verify";
 const USAGE: &str = "usage: release_verify [--out-dir DIR] [--run-id ID]";
+const BACKEND_MANIFEST_FILE: &str = "lake-manifest.json";
+const BACKEND_SHA256_FILE: &str = "backend.sha256";
 
 struct ScratchDir(PathBuf);
 
@@ -492,6 +494,56 @@ fn stage_cff_validator(scratch: &Path) -> Result<(PathBuf, Option<PathBuf>), Str
     Ok((cff_schema, Some(validator_dir)))
 }
 
+fn write_backend_manifest_sha256(
+    extraction_temp: &Path,
+    backend_dir: &Path,
+) -> Result<(PathBuf, String), String> {
+    let manifest_path = backend_dir.join(BACKEND_MANIFEST_FILE);
+    let digest = file_sha256(&manifest_path)?;
+    let sha_path = extraction_temp.join(BACKEND_SHA256_FILE);
+    let content = format_sidecar(&digest, BACKEND_MANIFEST_FILE);
+    fs::write(&sha_path, content.as_bytes())
+        .map_err(|e| format!("write {}: {e}", sha_path.display()))?;
+    Ok((sha_path, digest))
+}
+
+fn check_backend_manifest_sha256(
+    extraction_temp: &Path,
+    backend_dir: &Path,
+) -> Result<String, String> {
+    let sha_path = extraction_temp.join(BACKEND_SHA256_FILE);
+    let raw = fs::read_to_string(&sha_path)
+        .map_err(|e| format!("read {}: {e}", sha_path.display()))?;
+    let expected = parse_sidecar(&raw, BACKEND_MANIFEST_FILE)
+        .ok_or_else(|| format!("malformed {}", sha_path.display()))?
+        .to_owned();
+    let actual = file_sha256(&backend_dir.join(BACKEND_MANIFEST_FILE))?;
+    if actual != expected {
+        return Err(format!(
+            "Aeneas backend {BACKEND_MANIFEST_FILE} SHA-256 mismatch: expected {expected}, got {actual}"
+        ));
+    }
+    run_status(
+        Command::new("sha256sum")
+            .current_dir(backend_dir)
+            .arg("--check")
+            .arg(&sha_path),
+    )
+    .map_err(|e| format!("sha256sum --check {}: {}", sha_path.display(), e.message))?;
+    Ok(actual)
+}
+
+fn ensure_reused_backend_sha256(
+    extraction_temp: &Path,
+    backend_dir: &Path,
+) -> Result<String, String> {
+    let sha_path = extraction_temp.join(BACKEND_SHA256_FILE);
+    if !sha_path.exists() {
+        write_backend_manifest_sha256(extraction_temp, backend_dir)?;
+    }
+    check_backend_manifest_sha256(extraction_temp, backend_dir)
+}
+
 fn stage_extraction(
     scratch: &Path,
     pins: &RepoPins,
@@ -529,6 +581,7 @@ fn stage_extraction(
                     .env("AENEAS_BACKEND", &ab_path),
             )
             .map_err(|e| format!("toolchains backend: {}", e.message))?;
+            ensure_reused_backend_sha256(&rt_path, &ab_path)?;
             return Ok((rt_path, release_dir, ab_path));
         }
     }
@@ -615,8 +668,7 @@ fn stage_extraction(
     )
     .map_err(|e| format!("toolchains backend: {}", e.message))?;
 
-    let manifest_path = backend_dir.join("lake-manifest.json");
-    let before_manifest = file_sha256(&manifest_path)?;
+    let (_, before_manifest) = write_backend_manifest_sha256(&extraction_temp, &backend_dir)?;
     run_status(
         Command::new("lake")
             .current_dir(&backend_dir)
@@ -631,7 +683,7 @@ fn stage_extraction(
             .args(["build", "Aeneas"]),
     )
     .map_err(|e| format!("lake build Aeneas: {}", e.message))?;
-    let after_manifest = file_sha256(&manifest_path)?;
+    let after_manifest = check_backend_manifest_sha256(&extraction_temp, &backend_dir)?;
     if before_manifest != after_manifest {
         return Err("Aeneas backend lake-manifest.json changed during setup".into());
     }
@@ -936,6 +988,7 @@ fn run_native_smoke(scratch: &Path, head: &str, staged: &StagedEnv) -> Result<()
     )?;
     run_status(
         Command::new("target/debug/native_repeat")
+            .arg("--allow-non-hosted-baseline")
             .arg(&zimt)
             .arg(&inputs),
     )
@@ -1068,6 +1121,8 @@ where
         }
     }
 
+    let run_duration_s = duration_seconds(run_start.elapsed());
+
     let (verdict, code) = if failed {
         ("FAIL", 1u8)
     } else {
@@ -1091,7 +1146,6 @@ where
             return ExitCode::from(2);
         }
     };
-    let run_duration_s = duration_seconds(run_start.elapsed());
     let total_duration_s = config.setup_duration_s + run_duration_s;
 
     let receipt = ReceiptInput {
@@ -1249,7 +1303,10 @@ mod support;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use devbox_receipt::{RECEIPT_FILE, Verdict, verify_receipt};
+    use devbox_receipt::{
+        RECEIPT_FILE, StructureVerdict, Verdict, check_receipt_structure, parse_utc_timestamp,
+        verify_receipt,
+    };
 
     const REF: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
@@ -1258,6 +1315,10 @@ mod tests {
     }
 
     fn fixture_config(pins: &RepoPins) -> RunConfig {
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
         RunConfig {
             os: "linux".into(),
             arch: "x86_64".into(),
@@ -1275,7 +1336,7 @@ mod tests {
             },
             pins: pins.clone(),
             setup_duration_s: 12.5,
-            started_utc: now_utc().unwrap(),
+            started_utc: format_utc(now_secs.saturating_sub(13)),
         }
     }
 
@@ -1335,9 +1396,14 @@ mod tests {
 
     #[test]
     fn utc_formatting_and_receipt_round_trip() {
-        assert_eq!(format_utc(0), "1970-01-01T00:00:00Z");
-        assert_eq!(format_utc(1_709_164_800), "2024-02-29T00:00:00Z");
-        assert_eq!(format_utc(1_797_489_274), "2026-12-17T06:34:34Z");
+        for (secs, text) in [
+            (0_u64, "1970-01-01T00:00:00Z"),
+            (1_709_164_800, "2024-02-29T00:00:00Z"),
+            (1_797_489_274, "2026-12-17T06:34:34Z"),
+        ] {
+            assert_eq!(format_utc(secs), text);
+            assert_eq!(parse_utc_timestamp(text), Some(secs));
+        }
 
         let pins = fixture_pins();
         let tmp = support::Scratch::new();
@@ -1351,7 +1417,7 @@ mod tests {
             toolchains: config.toolchains,
             pins: pins.clone(),
             started_utc: "2026-12-17T07:00:00Z".into(),
-            finished_utc: "2026-12-17T07:05:00Z".into(),
+            finished_utc: "2026-12-17T07:05:13Z".into(),
             setup_duration_s: 12.5,
             run_duration_s: 300.0,
             total_duration_s: 312.5,
@@ -1374,7 +1440,7 @@ mod tests {
             &tmp.0,
             REF,
             &pins,
-            Some(&digest),
+            &digest,
             Some(&config.run_id),
         );
         assert_eq!(verified.verdict, Verdict::Pass, "{}", verified.detail);
@@ -1383,10 +1449,12 @@ mod tests {
             &json_path,
             REF,
             &pins,
-            Some(&digest),
+            &digest,
             Some(&config.run_id),
         );
         assert_eq!(verified_file.verdict, Verdict::Pass);
+        let structural = check_receipt_structure(&tmp.0, REF, &pins, None, None);
+        assert_eq!(structural.verdict, StructureVerdict::Valid, "{}", structural.detail);
     }
 
     #[test]
@@ -1430,11 +1498,12 @@ mod tests {
         });
         assert_eq!(code, ExitCode::SUCCESS);
         assert_eq!(phases_seen, REQUIRED_STEPS);
+        let pass_digest = file_sha256(&out_pass.0.join(RECEIPT_FILE)).unwrap();
         let verified = verify_receipt(
             &out_pass.0,
             &head,
             &pins,
-            None,
+            &pass_digest,
             Some(&expected_run_id),
         );
         assert_eq!(verified.verdict, Verdict::Pass, "{}", verified.detail);
@@ -1446,10 +1515,12 @@ mod tests {
 
         // 3. Signal-terminated phase records signal distinctly (exit_code null, signal 9, verdict FAIL).
         let out_sig = support::Scratch::new();
+        let sig_cfg = fixture_config(&pins);
+        let sig_run_id = sig_cfg.run_id.clone();
         let code = verify_with_runner(
             &repo_tmp.0,
             &out_sig.0,
-            fixture_config(&pins),
+            sig_cfg,
             |phase, _| {
                 if phase == "lean_checks" {
                     Err(StepFailure::from_signal(9, "killed by SIGKILL"))
@@ -1459,7 +1530,8 @@ mod tests {
             },
         );
         assert_eq!(code, ExitCode::from(1));
-        let sig_verified = verify_receipt(&out_sig.0, &head, &pins, None, None);
+        let sig_digest = file_sha256(&out_sig.0.join(RECEIPT_FILE)).unwrap();
+        let sig_verified = verify_receipt(&out_sig.0, &head, &pins, &sig_digest, Some(&sig_run_id));
         assert_eq!(sig_verified.verdict, Verdict::Fail);
         assert!(
             sig_verified.detail.contains("signal 9"),
@@ -1473,10 +1545,12 @@ mod tests {
 
         // 4. HEAD moving mid-run blocks the receipt (verdict BLOCKED, exit 2).
         let out_moved = support::Scratch::new();
+        let moved_cfg = fixture_config(&pins);
+        let moved_run_id = moved_cfg.run_id.clone();
         let code = verify_with_runner(
             &repo_tmp.0,
             &out_moved.0,
-            fixture_config(&pins),
+            moved_cfg,
             |phase, _| {
                 if phase == "lean_build" {
                     fs::write(repo_tmp.0.join("tracked.txt"), "v2\n").unwrap();
@@ -1501,7 +1575,9 @@ mod tests {
             },
         );
         assert_eq!(code, ExitCode::from(2));
-        let moved_verified = verify_receipt(&out_moved.0, &head, &pins, None, None);
+        let moved_digest = file_sha256(&out_moved.0.join(RECEIPT_FILE)).unwrap();
+        let moved_verified =
+            verify_receipt(&out_moved.0, &head, &pins, &moved_digest, Some(&moved_run_id));
         assert_eq!(moved_verified.verdict, Verdict::Blocked);
     }
 
@@ -1664,5 +1740,139 @@ mod tests {
         assert_eq!(info.mode, SANDBOX_MODE);
         assert_eq!(info.binary, fs::canonicalize(&fake_pass).unwrap().to_str().unwrap());
         assert_eq!(info.sha256, file_sha256(&fake_pass).unwrap());
+    }
+
+    #[test]
+    fn extraction_backend_sha256_staging_to_receipt_verification_and_controls() {
+        let pins = fixture_pins();
+        let repo_tmp = support::Scratch::new();
+        let head = init_temp_git_repo(&repo_tmp.0);
+
+        // Stage a synthetic Aeneas backend layout matching extraction/check.rs and extraction/compare_step.rs.
+        let stage_tmp = support::Scratch::new();
+        let extraction_temp = stage_tmp.0.join("extraction");
+        let backend_dir = extraction_temp.join("aeneas-release/backends/lean");
+        fs::create_dir_all(&backend_dir).unwrap();
+        let manifest_path = backend_dir.join(BACKEND_MANIFEST_FILE);
+        let original_manifest = br#"{"version":"1.1.0","packages":[{"name":"mathlib"}]}"#;
+        fs::write(&manifest_path, original_manifest).unwrap();
+
+        // 1. Fresh staging writes backend.sha256 in GNU sha256sum format and passes sha256sum --check.
+        let (sha_path, manifest_digest) =
+            write_backend_manifest_sha256(&extraction_temp, &backend_dir).unwrap();
+        assert_eq!(sha_path, extraction_temp.join(BACKEND_SHA256_FILE));
+        assert_eq!(
+            fs::read_to_string(&sha_path).unwrap(),
+            format!("{manifest_digest}  {BACKEND_MANIFEST_FILE}\n")
+        );
+        assert_eq!(
+            check_backend_manifest_sha256(&extraction_temp, &backend_dir).unwrap(),
+            manifest_digest
+        );
+
+        // 2. Planted negative control: missing backend.sha256 fails closed.
+        fs::remove_file(&sha_path).unwrap();
+        let missing_err =
+            check_backend_manifest_sha256(&extraction_temp, &backend_dir).unwrap_err();
+        assert!(missing_err.contains("backend.sha256"), "{missing_err}");
+
+        // Reuse helper generates and verifies backend.sha256 when absent in a pre-staged directory.
+        assert_eq!(
+            ensure_reused_backend_sha256(&extraction_temp, &backend_dir).unwrap(),
+            manifest_digest
+        );
+        assert!(sha_path.is_file());
+
+        // 3. Planted negative control: tampered backend.sha256 fails closed (and reuse refuses to overwrite it).
+        fs::write(
+            &sha_path,
+            format!("{}  {BACKEND_MANIFEST_FILE}\n", "0".repeat(64)),
+        )
+        .unwrap();
+        let tampered_err =
+            check_backend_manifest_sha256(&extraction_temp, &backend_dir).unwrap_err();
+        assert!(tampered_err.contains("SHA-256 mismatch"), "{tampered_err}");
+        let reuse_tampered_err =
+            ensure_reused_backend_sha256(&extraction_temp, &backend_dir).unwrap_err();
+        assert!(
+            reuse_tampered_err.contains("SHA-256 mismatch"),
+            "{reuse_tampered_err}"
+        );
+
+        // Malformed filename in backend.sha256 also fails closed.
+        fs::write(&sha_path, format!("{manifest_digest}  other.json\n")).unwrap();
+        let malformed_err =
+            check_backend_manifest_sha256(&extraction_temp, &backend_dir).unwrap_err();
+        assert!(malformed_err.contains("malformed"), "{malformed_err}");
+
+        // 4. Planted negative control: mutated lake-manifest.json after writing backend.sha256 fails closed.
+        write_backend_manifest_sha256(&extraction_temp, &backend_dir).unwrap();
+        fs::write(&manifest_path, b"{\"mutated\":true}\n").unwrap();
+        let mutated_err =
+            check_backend_manifest_sha256(&extraction_temp, &backend_dir).unwrap_err();
+        assert!(mutated_err.contains("SHA-256 mismatch"), "{mutated_err}");
+
+        // Restore manifest and re-verify before end-to-end receipt run.
+        fs::write(&manifest_path, original_manifest).unwrap();
+        assert_eq!(
+            check_backend_manifest_sha256(&extraction_temp, &backend_dir).unwrap(),
+            manifest_digest
+        );
+
+        // 5. End-to-end devbox verification flow: extraction phase runs sha256sum --check backend.sha256,
+        // writes canonical receipt + sidecar, and passes external SHA-256-pinned verification.
+        let out_dir = support::Scratch::new();
+        let mut cfg = fixture_config(&pins);
+        cfg.run_id = format!("box:devbox-test:{}:42", cfg.started_utc);
+        let run_id = cfg.run_id.clone();
+        let exit = verify_with_runner(&repo_tmp.0, &out_dir.0, cfg, |phase, _| {
+            if phase == "extraction" {
+                check_backend_manifest_sha256(&extraction_temp, &backend_dir)
+                    .map(|_| ())
+                    .map_err(|msg| StepFailure::from_exit(1, msg))
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(exit, ExitCode::SUCCESS);
+
+        let receipt_digest = file_sha256(&out_dir.0.join(RECEIPT_FILE)).unwrap();
+        let verified = verify_receipt(&out_dir.0, &head, &pins, &receipt_digest, Some(&run_id));
+        assert_eq!(verified.verdict, Verdict::Pass, "{}", verified.detail);
+        // Derived box: run_id also succeeds with externally supplied SHA-256 alone.
+        let verified_box = verify_receipt(&out_dir.0, &head, &pins, &receipt_digest, None);
+        assert_eq!(verified_box.verdict, Verdict::Pass, "{}", verified_box.detail);
+        assert!(verified_box.detail.contains("run_id_auth=derived-box"));
+
+        // Planted negative control: wrong external SHA-256 fails closed even with valid sidecar.
+        let wrong_sha = "f".repeat(64);
+        assert_ne!(wrong_sha, receipt_digest);
+        let bad_pin = verify_receipt(&out_dir.0, &head, &pins, &wrong_sha, Some(&run_id));
+        assert_eq!(bad_pin.verdict, Verdict::Blocked);
+
+        // 6. Planted negative control: host mismatch fails platform guard and fails receipt verification.
+        assert!(check_platform("macos").is_err());
+        let mut wrong_host_cfg = fixture_config(&pins);
+        wrong_host_cfg.os = "macos".into();
+        let wrong_host_run_id = wrong_host_cfg.run_id.clone();
+        let wrong_host_out = support::Scratch::new();
+        let code = verify_with_runner(&repo_tmp.0, &wrong_host_out.0, wrong_host_cfg, |_, _| {
+            Ok(())
+        });
+        assert_eq!(code, ExitCode::SUCCESS);
+        let wrong_host_digest = file_sha256(&wrong_host_out.0.join(RECEIPT_FILE)).unwrap();
+        let wrong_host_verified = verify_receipt(
+            &wrong_host_out.0,
+            &head,
+            &pins,
+            &wrong_host_digest,
+            Some(&wrong_host_run_id),
+        );
+        assert_eq!(wrong_host_verified.verdict, Verdict::Blocked);
+        assert!(
+            wrong_host_verified.detail.contains("Linux environment"),
+            "{}",
+            wrong_host_verified.detail
+        );
     }
 }

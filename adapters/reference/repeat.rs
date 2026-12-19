@@ -419,6 +419,29 @@ fn check_coverage(stats: &Value) -> Check<()> {
     )
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BaselineMode {
+    RequireHostedBaseline,
+    AllowNonHostedLinuxX64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BaselineApplicability {
+    Applicable,
+    NotApplicableNonHosted,
+    Unsupported,
+}
+
+impl BaselineApplicability {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Applicable => "APPLICABLE",
+            Self::NotApplicableNonHosted => "NOT_APPLICABLE",
+            Self::Unsupported => "UNSUPPORTED",
+        }
+    }
+}
+
 fn baseline_scope(os: &str, runner: &Value, pins: &str) -> bool {
     runner["GITHUB_ACTIONS"] == "true"
         && runner["RUNNER_OS"] == "Linux"
@@ -427,21 +450,67 @@ fn baseline_scope(os: &str, runner: &Value, pins: &str) -> bool {
         && pins == BASELINE_PINS
 }
 
-fn cross_run(observed: &Value, supported: bool, expected: &Value) -> Check<Value> {
+pub(crate) fn classify_baseline_applicability(
+    os: &str,
+    runner: &Value,
+    pins: &str,
+    host_os: &str,
+    host_arch: &str,
+    mode: BaselineMode,
+) -> BaselineApplicability {
+    if baseline_scope(os, runner, pins) {
+        return BaselineApplicability::Applicable;
+    }
+    if mode == BaselineMode::AllowNonHostedLinuxX64
+        && runner["GITHUB_ACTIONS"] != "true"
+        && host_os == "linux"
+        && host_arch == "x86_64"
+        && os.starts_with("Linux-")
+        && pins == BASELINE_PINS
+    {
+        return BaselineApplicability::NotApplicableNonHosted;
+    }
+    BaselineApplicability::Unsupported
+}
+
+fn cross_run_with_applicability(
+    observed: &Value,
+    applicability: BaselineApplicability,
+    expected: &Value,
+) -> Check<Value> {
     require(
         profiles(observed) && profiles(expected),
         "cross-run profiles",
     )?;
-    if !supported {
-        return Ok(json!({"status":"UNSUPPORTED","reason":"outside baseline configuration"}));
+    match applicability {
+        BaselineApplicability::Unsupported => {
+            Ok(json!({"status":"UNSUPPORTED","reason":"outside baseline configuration"}))
+        }
+        BaselineApplicability::NotApplicableNonHosted => Ok(json!({
+            "status":"NOT_APPLICABLE",
+            "reason":"non-hosted Linux x86_64 environment; hosted GitHub Actions baseline not applicable"
+        })),
+        BaselineApplicability::Applicable => {
+            let changed: Vec<_> = PROFILES
+                .into_iter()
+                .filter(|p| observed[*p] != expected[*p])
+                .collect();
+            Ok(json!({
+                "status": if changed.is_empty() { "MATCH" } else { "MISMATCH" },
+                "changed_profiles": changed
+            }))
+        }
     }
-    let changed: Vec<_> = PROFILES
-        .into_iter()
-        .filter(|p| observed[*p] != expected[*p])
-        .collect();
-    Ok(
-        json!({"status":if changed.is_empty() {"MATCH"} else {"MISMATCH"},"changed_profiles":changed}),
-    )
+}
+
+#[cfg(test)]
+fn cross_run(observed: &Value, supported: bool, expected: &Value) -> Check<Value> {
+    let applicability = if supported {
+        BaselineApplicability::Applicable
+    } else {
+        BaselineApplicability::Unsupported
+    };
+    cross_run_with_applicability(observed, applicability, expected)
 }
 
 fn scores(result: &Value) -> Value {
@@ -453,35 +522,54 @@ fn scores(result: &Value) -> Value {
     hashes
 }
 
-pub(crate) fn finish(
+pub(crate) fn finish_with_applicability(
     mut result: Value,
     receipts: [&str; 2],
     pins: &str,
-    supported: bool,
+    applicability: BaselineApplicability,
 ) -> Check<Value> {
     check_coverage(&result["profiles"])?;
     result["receipt_sha256"] = json!(receipts);
     result["pins_sha256"] = json!(pins);
     result["inventory_sha256"] = json!(INVENTORY_SHA256);
     result["baseline_revision"] = json!(BASELINE_REVISION);
+    result["baseline_applicability"] = json!(applicability.label());
     if result["first_difference"].is_null() {
+        result["repeatability"] = json!("PASS");
         result["score_version"] = json!(SCORE_VERSION);
         let observed = scores(&result);
         for p in PROFILES {
             result["profiles"][p]["score_sha256"] = observed[p].clone();
         }
-        result["cross_run"] = cross_run(&observed, supported, &baseline_scores())?;
+        result["cross_run"] =
+            cross_run_with_applicability(&observed, applicability, &baseline_scores())?;
     } else {
+        result["repeatability"] = json!("FAIL");
         result["cross_run"] = json!({"status":"SKIPPED","reason":"fresh processes differed"});
     }
     result["result"] = json!(match result["cross_run"]["status"].as_str() {
-        Some("MATCH") => "PASS",
+        Some("MATCH" | "NOT_APPLICABLE") => "PASS",
         Some("MISMATCH") => "BLOCKED",
         Some("UNSUPPORTED") => "UNSUPPORTED",
         Some("SKIPPED") => "FAIL",
         _ => return Err("cross-run status".into()),
     });
     Ok(result)
+}
+
+#[allow(dead_code)]
+pub(crate) fn finish(
+    result: Value,
+    receipts: [&str; 2],
+    pins: &str,
+    supported: bool,
+) -> Check<Value> {
+    let applicability = if supported {
+        BaselineApplicability::Applicable
+    } else {
+        BaselineApplicability::Unsupported
+    };
+    finish_with_applicability(result, receipts, pins, applicability)
 }
 
 fn write_result(stage: &Path, result: &Value, mut log: impl Write) -> Check<u8> {
@@ -528,7 +616,30 @@ fn write_result(stage: &Path, result: &Value, mut log: impl Write) -> Check<u8> 
     })
 }
 
-fn run(stage: &Path, directory: &Path) -> Check<u8> {
+fn parse_args<'a>(
+    args: &'a [std::ffi::OsString],
+) -> Result<(BaselineMode, &'a Path, &'a Path), &'static str> {
+    match args {
+        [stage, directory]
+            if stage != "--allow-non-hosted-baseline"
+                && directory != "--allow-non-hosted-baseline" =>
+        {
+            Ok((
+                BaselineMode::RequireHostedBaseline,
+                Path::new(stage),
+                Path::new(directory),
+            ))
+        }
+        [flag, stage, directory] if flag == "--allow-non-hosted-baseline" => Ok((
+            BaselineMode::AllowNonHostedLinuxX64,
+            Path::new(stage),
+            Path::new(directory),
+        )),
+        _ => Err("usage: native_repeat [--allow-non-hosted-baseline] STAGE EXPORTED_FIXTURES"),
+    }
+}
+
+fn run(stage: &Path, directory: &Path, mode: BaselineMode) -> Check<u8> {
     match fs::remove_file(stage.join("repeat.json")) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
         _ => (),
@@ -546,25 +657,31 @@ fn run(stage: &Path, directory: &Path) -> Check<u8> {
     let result = compare(&first, &second, &expected, &inputs(directory)?)?;
     let runner = json!({"GITHUB_ACTIONS":std::env::var("GITHUB_ACTIONS").ok(),
         "RUNNER_OS":std::env::var("RUNNER_OS").ok(),"RUNNER_ARCH":std::env::var("RUNNER_ARCH").ok()});
-    let supported = baseline_scope(
+    let applicability = classify_baseline_applicability(
         first["os"].as_str().ok_or("smoke metadata")?,
         &runner,
         &pins,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        mode,
     );
     write_result(
         stage,
-        &finish(result, [&x, &y], &pins, supported)?,
+        &finish_with_applicability(result, [&x, &y], &pins, applicability)?,
         std::io::stdout(),
     )
 }
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let [stage, directory] = args.as_slice() else {
-        eprintln!("usage: native_repeat STAGE EXPORTED_FIXTURES");
-        return ExitCode::FAILURE;
+    let (mode, stage, directory) = match parse_args(&args) {
+        Ok(parsed) => parsed,
+        Err(usage) => {
+            eprintln!("{usage}");
+            return ExitCode::FAILURE;
+        }
     };
-    match run(Path::new(stage), Path::new(directory)) {
+    match run(stage, directory, mode) {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
             let detail = if error.is::<std::io::Error>() {

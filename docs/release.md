@@ -63,12 +63,15 @@ After the devbox run finishes, we obtain `$RECEIPT_SHA256` from the
 **independent published record** (the operator or judge's devbox run
 receipt/log or the GitHub issue comment that posted the result — never from the
 `release-verify.sha256` sidecar shipped next to `release-verify.json`, which
-only checks transfer integrity and would be circular). Note that `--devbox-run-id`
-currently has no independent source from `devbox` yet (installed `devbox` does
-not export `DEVBOX_RUN_ID` or `DEVBOX_TRACE_ID`, so `make release-verify`
-derives `box:<hostname>:<started_utc>:<pid>`), until
+only checks transfer integrity and would be circular). Authoritative
+verification requires `--devbox-receipt-sha256` (omitting it fails closed with
+exit `2`); whenever the receipt records an external (non-`box:`) run identity,
+authoritative verification also requires `--devbox-run-id` to match it. When
+installed `devbox` does not export `DEVBOX_RUN_ID` or `DEVBOX_TRACE_ID`,
+`make release-verify` derives `box:<hostname>:<started_utc>:<pid>` (which
+accepts `--devbox-receipt-sha256` alone until
 [verifyzimtohrli#298](https://github.com/turian/verifyzimtohrli/issues/298)
-binds the receipt to `devbox`'s own run receipt:
+binds the receipt to `devbox`'s own run receipt):
 
 ```sh
 cargo run --locked --bin release -- \
@@ -79,6 +82,18 @@ cargo run --locked --bin release -- \
   --suite-only
 ```
 
+To inspect receipt formatting, pins, step ordering and timing consistency
+without an independent execution digest (non-authoritative check only, which
+prints `receipt-structure STRUCTURE_ONLY` and never returns authoritative
+`PASS`), we use `--check-receipt-structure`:
+
+```sh
+cargo run --locked --bin release -- \
+  --ref "$REF" \
+  --devbox-receipt "$OUT" \
+  --check-receipt-structure
+```
+
 `make release-verify` fails closed on macOS (`Darwin`, exit `2` `BLOCKED`) so
 heavy Rust, Lean, extraction and native builds never run on a laptop. On a
 Linux devbox or approved Linux worker, `make release-verify` requires a clean
@@ -86,12 +101,20 @@ checkout, runs an explicit setup phase (verifying active `rustc`/`cargo`
 against `rust-toolchain.toml`, building binaries offline, probing Bubblewrap
 and hashing its binary before any Lean check, staging the pinned Lean/Lake
 toolchain, staging the pinned CFF 1.2.0 schema and `jsonschema-cli 0.61.2`, and
-staging the pinned Charon, Aeneas and Mathlib extraction backend), runs five
-timed verification phases in order (`rust_tests`, `lean_build`, `lean_checks`,
-`extraction` and `native_smoke`), rechecks that `HEAD` and the working tree
-stayed clean, and writes canonical JSON `release-verify.json` (schema
-`devbox-release-verify-v1`) plus `release-verify.sha256` into `OUT_DIR`,
+staging the pinned Charon, Aeneas and Mathlib extraction backend while writing
+and checking `backend.sha256` for `lake-manifest.json`), runs five
+timed verification phases in exact order (`rust_tests`, `lean_build`,
+`lean_checks`, `extraction` and `native_smoke`), rechecks that `HEAD` and the
+working tree stayed clean, and writes canonical JSON `release-verify.json`
+(schema `devbox-release-verify-v1`) plus `release-verify.sha256` into `OUT_DIR`,
 `DEVBOX_OUT_DIR`, `DEVBOX_DATA_OUT` or `target/release-verify` (in that order).
+During `native_smoke`, `make release-verify` invokes
+`native_repeat --allow-non-hosted-baseline` so exact fresh-process
+repeatability runs on a genuine Linux `x86_64` devbox without spoofing
+`GITHUB_ACTIONS=true`: fresh-process repeatability must pass bit-for-bit,
+while `repeat.json` records `baseline_applicability: "NOT_APPLICABLE"` and
+`cross_run.status: "NOT_APPLICABLE"` outside pinned GitHub-hosted Linux X64
+runners (and still enforces the historical baseline when run on GitHub Actions).
 Because `devbox`'s `-workload lean` extends `python`, saved-data export uses
 `-data-in` (an empty seed directory) together with `-data-out` so `devbox`
 returns `DEVBOX_OUT_DIR`. Admission of `turian/verifyzimtohrli`
@@ -233,12 +256,14 @@ cargo run --locked --bin release -- \
   --devbox-run-id "$DEVBOX_RUN_ID"
 ```
 
-When `--devbox-receipt` is supplied, `scripts/release.rs` runs offline without
-`gh` or `bakery`. It checks locally via Git that `$REF` is reachable on `main`,
-loads `rust-toolchain.toml`, `lean-toolchain`, `extraction.toml` and
-`adapters/reference/pins.json` at `$REF`, verifies the `release-verify.sha256`
-sidecar (transfer integrity) together with any `--devbox-receipt-sha256` and
-`--devbox-run-id` pins from the independent record, parses
+When `--devbox-receipt` is supplied for authoritative verification,
+`scripts/release.rs` runs offline without `gh` or `bakery` and requires an
+externally supplied `--devbox-receipt-sha256` (plus `--devbox-run-id` whenever
+the receipt records a non-`box:` external run identity). It checks locally via
+Git that `$REF` is reachable on `main`, loads `rust-toolchain.toml`,
+`lean-toolchain`, `extraction.toml` and `adapters/reference/pins.json` at
+`$REF`, verifies the `release-verify.sha256` sidecar (transfer integrity)
+together with `--devbox-receipt-sha256` and `--devbox-run-id`, parses
 `release-verify.json` with duplicate-key rejection, enforces canonical JSON,
 and verifies `schema == "devbox-release-verify-v1"`, `repository`, exact
 `commit == $REF`, non-empty `run_id`, `environment.os == "linux"`, probed
@@ -246,14 +271,24 @@ Bubblewrap sandbox metadata (`binary`, `mode == "bubblewrap-userns-net"`,
 `sha256`), exact pinned `rustc`/`cargo`/`lean`/`lake` versions, exact
 `extraction_pins` and `inputs` digests, valid ordered UTC timestamps, finite
 non-negative `setup_duration_s`, `run_duration_s`, `total_duration_s` and
-per-step timings, and all five required steps (`rust_tests`, `lean_build`,
+per-step timings, timing consistency (`total_duration_s` within `0.01s` of
+`setup_duration_s + run_duration_s`, sum of step durations consistent with
+`run_duration_s` within `0.05s` underflow and `2.0s` overhead, monotonic
+`total_duration_s` consistent with wall-clock `finished_utc - started_utc`
+within `2.0s` shortfall and `10.0s` overhead, and `0.0s` duration for skipped
+steps), and all five required steps in exact order (`rust_tests`, `lean_build`,
 `lean_checks`, `extraction` and `native_smoke`) exactly once with consistent
 `exit_code` and `signal` fields. A failed, signal-terminated or timed-out step
-or `FAIL` verdict gives FAIL 1; a non-main commit or missing, skipped, blocked,
-cancelled, duplicate, unknown, tampered, wrong-commit, wrong-pin, wrong-run-id,
-duplicate-key, non-canonical or non-finite-timing receipt gives BLOCKED 2. With
-`--v20`, `review.json` binds the verified `devbox_receipt_sha256` in place of
-hosted workflow URLs.
+or `FAIL` verdict gives FAIL 1; a missing external `--devbox-receipt-sha256`,
+unpinned external `run_id`, non-main commit, out-of-order steps, contradictory
+timings, or missing, skipped, blocked, cancelled, duplicate, unknown, tampered,
+wrong-commit, wrong-pin, wrong-run-id, duplicate-key, non-canonical or
+non-finite-timing receipt gives BLOCKED 2. Structural inspection without an
+independent execution digest uses `--check-receipt-structure`, which is
+mutually exclusive with release qualification flags (`--suite-only`, `--tag`,
+`--v20`, `--cpu-replay`) and reports `receipt-structure STRUCTURE_ONLY` rather
+than authoritative `PASS`. With `--v20`, `review.json` binds the verified
+`devbox_receipt_sha256` in place of hosted workflow URLs.
 
 Without `--devbox-receipt`, `scripts/release.rs` reads exact-main GitHub
 Actions receipts:

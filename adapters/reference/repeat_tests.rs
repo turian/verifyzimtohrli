@@ -315,3 +315,186 @@ fn signed_zero() {
         assert!(stats.get(format!("{key}_at")).is_none());
     }
 }
+
+#[test]
+fn non_hosted_linux_x64_repeatability_is_separate_from_hosted_baseline() {
+    use std::ffi::OsString;
+
+    let path = Path::new(HERE).join("pins.json");
+    let (_, digest) = load_hashed(&path).unwrap();
+    let hosted = json!({"GITHUB_ACTIONS":"true","RUNNER_OS":"Linux","RUNNER_ARCH":"X64"});
+    let devbox = json!({"GITHUB_ACTIONS":null,"RUNNER_OS":null,"RUNNER_ARCH":null});
+
+    // Hosted Linux X64 always enforces historical baseline in both modes.
+    for mode in [
+        BaselineMode::RequireHostedBaseline,
+        BaselineMode::AllowNonHostedLinuxX64,
+    ] {
+        assert_eq!(
+            classify_baseline_applicability("Linux-6.8.0", &hosted, &digest, "linux", "x86_64", mode),
+            BaselineApplicability::Applicable
+        );
+    }
+
+    // Ordinary Linux x86_64 devbox: UNSUPPORTED under RequireHostedBaseline, NOT_APPLICABLE under AllowNonHostedLinuxX64.
+    assert_eq!(
+        classify_baseline_applicability(
+            "Linux-6.8.0",
+            &devbox,
+            &digest,
+            "linux",
+            "x86_64",
+            BaselineMode::RequireHostedBaseline,
+        ),
+        BaselineApplicability::Unsupported
+    );
+    assert_eq!(
+        classify_baseline_applicability(
+            "Linux-6.8.0",
+            &devbox,
+            &digest,
+            "linux",
+            "x86_64",
+            BaselineMode::AllowNonHostedLinuxX64,
+        ),
+        BaselineApplicability::NotApplicableNonHosted
+    );
+
+    // Planted negative controls: host mismatch, OS mismatch, pins mismatch, or non-X64 GitHub runner stay UNSUPPORTED.
+    let hosted_arm = json!({"GITHUB_ACTIONS":"true","RUNNER_OS":"Linux","RUNNER_ARCH":"ARM64"});
+    let zero_digest = "0".repeat(64);
+    for (os, env, pins, host_os, host_arch) in [
+        ("Linux-6.8.0", &devbox, digest.as_str(), "macos", "x86_64"),
+        ("Linux-6.8.0", &devbox, digest.as_str(), "linux", "aarch64"),
+        ("Darwin-24.0", &devbox, digest.as_str(), "linux", "x86_64"),
+        ("Linux-6.8.0", &devbox, zero_digest.as_str(), "linux", "x86_64"),
+        ("Linux-6.8.0", &hosted_arm, digest.as_str(), "linux", "x86_64"),
+    ] {
+        assert_eq!(
+            classify_baseline_applicability(
+                os,
+                env,
+                pins,
+                host_os,
+                host_arch,
+                BaselineMode::AllowNonHostedLinuxX64,
+            ),
+            BaselineApplicability::Unsupported,
+            "expected UNSUPPORTED for os={os} host={host_os}/{host_arch}"
+        );
+    }
+
+    // Build a full-coverage synthetic comparison payload (88/66 challenge_era, 154/0 google_latest).
+    let make_full_result = |first_diff: Value| {
+        json!({
+            "schema": "native-repeat-v1",
+            "profiles": {
+                "challenge_era": {"scored": 88, "unsupported": 66, "changed": if first_diff.is_null() { 0 } else { 1 }, "max_abs": 0, "max_ulp": 0},
+                "google_latest": {"scored": 154, "unsupported": 0, "changed": 0, "max_abs": 0, "max_ulp": 0},
+            },
+            "first_difference": first_diff,
+            "channel_scores": {
+                "challenge_era": {"first": [SCORE_VERSION, INVENTORY_SHA256, "challenge_era", []], "changes": []},
+                "google_latest": {"first": [SCORE_VERSION, INVENTORY_SHA256, "google_latest", []], "changes": []},
+            },
+        })
+    };
+
+    let r1 = "a".repeat(64);
+    let r2 = "b".repeat(64);
+
+    // 1. Clean devbox fresh-process match -> PASS (exit 0) with NOT_APPLICABLE hosted baseline.
+    let devbox_pass = finish_with_applicability(
+        make_full_result(Value::Null),
+        [r1.as_str(), r2.as_str()],
+        &digest,
+        BaselineApplicability::NotApplicableNonHosted,
+    )
+    .unwrap();
+    assert_eq!(devbox_pass["repeatability"], "PASS");
+    assert_eq!(devbox_pass["baseline_applicability"], "NOT_APPLICABLE");
+    assert_eq!(devbox_pass["cross_run"]["status"], "NOT_APPLICABLE");
+    assert_eq!(devbox_pass["result"], "PASS");
+    let dir = Scratch::new();
+    let mut log = Vec::new();
+    assert_eq!(write_result(&dir.0, &devbox_pass, &mut log).unwrap(), 0);
+    let log_text = String::from_utf8(log).unwrap();
+    assert!(
+        log_text.contains("Native baseline comparison NOT_APPLICABLE\n"),
+        "{log_text}"
+    );
+
+    // 2. Planted negative control: fresh processes differ on devbox -> FAIL (exit 1).
+    let devbox_fail = finish_with_applicability(
+        make_full_result(json!(["challenge_era long channel 0", "3f000000", "3f000001"])),
+        [r1.as_str(), r2.as_str()],
+        &digest,
+        BaselineApplicability::NotApplicableNonHosted,
+    )
+    .unwrap();
+    assert_eq!(devbox_fail["repeatability"], "FAIL");
+    assert_eq!(devbox_fail["baseline_applicability"], "NOT_APPLICABLE");
+    assert_eq!(devbox_fail["cross_run"]["status"], "SKIPPED");
+    assert_eq!(devbox_fail["result"], "FAIL");
+    let dir2 = Scratch::new();
+    let mut log2 = Vec::new();
+    assert_eq!(write_result(&dir2.0, &devbox_fail, &mut log2).unwrap(), 1);
+
+    // 3. Default RequireHostedBaseline on unsupported host stays UNSUPPORTED (exit 2).
+    let unsupported = finish_with_applicability(
+        make_full_result(Value::Null),
+        [r1.as_str(), r2.as_str()],
+        &digest,
+        BaselineApplicability::Unsupported,
+    )
+    .unwrap();
+    assert_eq!(unsupported["repeatability"], "PASS");
+    assert_eq!(unsupported["baseline_applicability"], "UNSUPPORTED");
+    assert_eq!(unsupported["cross_run"]["status"], "UNSUPPORTED");
+    assert_eq!(unsupported["result"], "UNSUPPORTED");
+    let dir3 = Scratch::new();
+    let mut log3 = Vec::new();
+    assert_eq!(write_result(&dir3.0, &unsupported, &mut log3).unwrap(), 2);
+
+    // 4. Hosted runner (Applicable) with mismatched scores still fails with BLOCKED (exit 2).
+    let hosted_mismatch = finish_with_applicability(
+        make_full_result(Value::Null),
+        [r1.as_str(), r2.as_str()],
+        &digest,
+        BaselineApplicability::Applicable,
+    )
+    .unwrap();
+    assert_eq!(hosted_mismatch["repeatability"], "PASS");
+    assert_eq!(hosted_mismatch["baseline_applicability"], "APPLICABLE");
+    assert_eq!(hosted_mismatch["cross_run"]["status"], "MISMATCH");
+    assert_eq!(hosted_mismatch["result"], "BLOCKED");
+    let dir4 = Scratch::new();
+    let mut log4 = Vec::new();
+    assert_eq!(write_result(&dir4.0, &hosted_mismatch, &mut log4).unwrap(), 2);
+
+    // 5. CLI flag parsing.
+    let args_default = [OsString::from("/stage"), OsString::from("/inputs")];
+    assert_eq!(
+        parse_args(&args_default).unwrap(),
+        (
+            BaselineMode::RequireHostedBaseline,
+            Path::new("/stage"),
+            Path::new("/inputs"),
+        )
+    );
+    let args_devbox = [
+        OsString::from("--allow-non-hosted-baseline"),
+        OsString::from("/stage"),
+        OsString::from("/inputs"),
+    ];
+    assert_eq!(
+        parse_args(&args_devbox).unwrap(),
+        (
+            BaselineMode::AllowNonHostedLinuxX64,
+            Path::new("/stage"),
+            Path::new("/inputs"),
+        )
+    );
+    assert!(parse_args(&[OsString::from("--unknown"), OsString::from("/a"), OsString::from("/b")]).is_err());
+    assert!(parse_args(&[OsString::from("--allow-non-hosted-baseline"), OsString::from("/a")]).is_err());
+}
