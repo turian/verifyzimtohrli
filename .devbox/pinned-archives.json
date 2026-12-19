@@ -134,6 +134,42 @@
       "url": "https://github.com/leanprover/lean4-cli",
       "rev": "50810f72af7618bee62fe9800dc26e806c188703",
       "tree": "4b16d89b2945e965b45f505d85772ba9ef0c2aed"
+    },
+    {
+      "name": "cpython-3.15.2.tar.gz",
+      "kind": "file",
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261124/cpython-3.15.2%2B20261124-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+      "sha256": "d94bcba1ca1c63f591fa63109c3eeaacc76ee6796844ac7bdf2ae10715646f05"
+    },
+    {
+      "name": "cpython-3.14.10.tar.gz",
+      "kind": "file",
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261124/cpython-3.14.10%2B20261124-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+      "sha256": "73ee0629c19e9f87077f318cd50d7e703137c274479ce8e8fd5723e75c86c9bc"
+    },
+    {
+      "name": "cpython-3.13.18.tar.gz",
+      "kind": "file",
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261124/cpython-3.13.18%2B20261124-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+      "sha256": "b56ceb4fc1d8f0c49b7bd4dc91cd176bad7b86a88b9fc509bae6b10b3ee36692"
+    },
+    {
+      "name": "cpython-3.12.16.tar.gz",
+      "kind": "file",
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261124/cpython-3.12.16%2B20261124-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+      "sha256": "7e1adaea26c959d13aa1120be1ae62a1ea1bb52adcb382679fffe9217e22adff"
+    },
+    {
+      "name": "cpython-3.11.18.tar.gz",
+      "kind": "file",
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261124/cpython-3.11.18%2B20261124-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+      "sha256": "d873f435e58d396a18858d4f52a335f1abe8cea385cb9d411ec511f958249d54"
+    },
+    {
+      "name": "uv-x86_64-unknown-linux-gnu.tar.gz",
+      "kind": "file",
+      "url": "https://github.com/astral-sh/uv/releases/download/0.13.10/uv-x86_64-unknown-linux-gnu.tar.gz",
+      "sha256": "bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c"
     }
   ]
 }
