@@ -24,7 +24,9 @@ verify-extraction:
 
 release-verify:
 	@test "$$(uname -s)" = "Linux" || { echo "BLOCKED make release-verify runs on a Linux devbox or CI worker, not $$(uname -s); run it through devbox run or use make verify" >&2; exit 2; }
-	@OUT_DIR="$(OUT_DIR)" cargo run --locked --bin release_verify
+	@mkdir -p target
+	@$(RUSTC) --edition=2024 scripts/release_bootstrap.rs -o target/release_bootstrap
+	@OUT_DIR="$(OUT_DIR)" target/release_bootstrap
 
 .PHONY: maintenance-help
 help: maintenance-help

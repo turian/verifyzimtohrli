@@ -1,6 +1,11 @@
 //! Run release verification on a Linux devbox or worker and emit a SHA-256-pinned receipt.
 #[allow(dead_code)]
 mod devbox_receipt;
+mod native_devbox;
+#[cfg(test)]
+#[allow(dead_code)]
+mod release_bootstrap;
+mod staged_archives;
 
 use devbox_receipt::{
     CFF_SCHEMA_SHA256, CFF_SCHEMA_URL, JSONSCHEMA_CLI_SHA256, JSONSCHEMA_CLI_URL, REQUIRED_STEPS,
@@ -389,7 +394,12 @@ fn offline_already_requested() -> bool {
         .is_some_and(|v| matches!(v.as_str(), "true" | "1"))
 }
 
-fn curl_download(url: &str, dest: &Path) -> Result<(), String> {
+fn stage_file(archives: Option<&Path>, url: &str, dest: &Path) -> Result<(), String> {
+    if let Some(root) = archives {
+        let name = staged_archives::file_name(url)?;
+        fs::copy(root.join(&name), dest).map_err(|e| format!("stage {name}: {e}"))?;
+        return Ok(());
+    }
     run_status(
         Command::new("curl")
             .args([
@@ -409,6 +419,8 @@ fn curl_download(url: &str, dest: &Path) -> Result<(), String> {
 }
 
 struct StagedEnv {
+    archives: Option<PathBuf>,
+    archive_receipt: Option<String>,
     sandbox: SandboxInfo,
     toolchains: Toolchains,
     lean_bin: PathBuf,
@@ -419,7 +431,7 @@ struct StagedEnv {
     aeneas_backend: PathBuf,
 }
 
-fn stage_pinned_lean(scratch: &Path, pins: &RepoPins) -> Result<(PathBuf, String, String), String> {
+fn stage_pinned_lean(scratch: &Path, pins: &RepoPins, archives: Option<&Path>) -> Result<(PathBuf, String, String), String> {
     // Devbox's `lean` workload provisions this sealed tree after verifying the exact same
     // Lean release archive SHA-256 (`2b7ab1ed…` for v4.36.0) and whole-tree SHA-256.
     let devbox_tree =
@@ -428,6 +440,13 @@ fn stage_pinned_lean(scratch: &Path, pins: &RepoPins) -> Result<(PathBuf, String
         && is_executable(&devbox_tree.join("lake"))
     {
         devbox_tree
+    } else if let Some(root) = archives {
+        let name = format!("lean-{}-linux", pins.lean_version);
+        let archive = root.join(format!("{name}.tar.zst"));
+        verify_file_digest(&archive, &pins.lean_archive_sha256, "Lean archive")?;
+        run_status(Command::new("tar").args(["--zstd", "-xf"]).arg(archive).arg("-C").arg(scratch))
+            .map_err(|e| format!("unpack Lean: {}", e.message))?;
+        scratch.join(name).join("bin")
     } else {
         let stage_dir = scratch.join("lean-stage");
         fs::create_dir_all(&stage_dir)
@@ -455,8 +474,8 @@ fn stage_pinned_lean(scratch: &Path, pins: &RepoPins) -> Result<(PathBuf, String
     Ok((lean_bin, lean_ver, lake_ver))
 }
 
-fn stage_cff_validator(scratch: &Path) -> Result<(PathBuf, Option<PathBuf>), String> {
-    if let Ok(existing) = env::var("CFF_SCHEMA")
+fn stage_cff_validator(scratch: &Path, archives: Option<&Path>) -> Result<(PathBuf, Option<PathBuf>), String> {
+    if archives.is_none() && let Ok(existing) = env::var("CFF_SCHEMA")
         && !existing.trim().is_empty()
     {
         let schema_path = PathBuf::from(existing.trim());
@@ -475,7 +494,7 @@ fn stage_cff_validator(scratch: &Path) -> Result<(PathBuf, Option<PathBuf>), Str
     fs::create_dir_all(&validator_dir)
         .map_err(|e| format!("create {}: {e}", validator_dir.display()))?;
     let archive = scratch.join("validator.tar.gz");
-    curl_download(JSONSCHEMA_CLI_URL, &archive)?;
+    stage_file(archives, JSONSCHEMA_CLI_URL, &archive)?;
     verify_file_digest(&archive, JSONSCHEMA_CLI_SHA256, "jsonschema-cli archive")?;
     run_status(
         Command::new("tar")
@@ -489,7 +508,7 @@ fn stage_cff_validator(scratch: &Path) -> Result<(PathBuf, Option<PathBuf>), Str
     let _ = fs::remove_file(&archive);
 
     let cff_schema = scratch.join("cff.json");
-    curl_download(CFF_SCHEMA_URL, &cff_schema)?;
+    stage_file(archives, CFF_SCHEMA_URL, &cff_schema)?;
     verify_file_digest(&cff_schema, CFF_SCHEMA_SHA256, "CFF schema")?;
     Ok((cff_schema, Some(validator_dir)))
 }
@@ -548,12 +567,13 @@ fn stage_extraction(
     scratch: &Path,
     pins: &RepoPins,
     lean_bin: &Path,
+    archives: Option<&Path>,
 ) -> Result<(PathBuf, PathBuf, PathBuf), String> {
     run_status(Command::new("target/debug/toolchains").arg("pins"))
         .map_err(|e| format!("toolchains pins: {}", e.message))?;
 
     // Reuse an already-staged Aeneas backend if it satisfies extraction/check.rs's contract.
-    if let (Ok(rt), Ok(ab)) = (env::var("RUNNER_TEMP"), env::var("AENEAS_BACKEND"))
+    if archives.is_none() && let (Ok(rt), Ok(ab)) = (env::var("RUNNER_TEMP"), env::var("AENEAS_BACKEND"))
         && !rt.trim().is_empty()
         && !ab.trim().is_empty()
     {
@@ -598,7 +618,7 @@ fn stage_extraction(
         "https://raw.githubusercontent.com/AeneasVerif/aeneas/{}/charon-pin",
         pins.aeneas_revision
     );
-    curl_download(&charon_pin_url, &charon_pin_path)?;
+    stage_file(archives, &charon_pin_url, &charon_pin_path)?;
     let charon_pin = fs::read_to_string(&charon_pin_path)
         .map_err(|e| format!("read charon-pin: {e}"))?;
     if !charon_pin_matches(&charon_pin, &pins.charon_revision) {
@@ -614,7 +634,7 @@ fn stage_extraction(
         "https://github.com/AeneasVerif/aeneas/releases/download/{}/aeneas-linux-x86_64.tar.gz",
         pins.aeneas_release
     );
-    curl_download(&aeneas_url, &archive)?;
+    stage_file(archives, &aeneas_url, &archive)?;
     verify_file_digest(&archive, &pins.aeneas_sha256, "aeneas archive")?;
     run_status(
         Command::new("tar")
@@ -636,6 +656,7 @@ fn stage_extraction(
                 "toolchain",
                 "install",
                 &pins.charon_rust,
+                "--no-self-update",
                 "--profile",
                 "minimal",
                 "--component",
@@ -668,6 +689,9 @@ fn stage_extraction(
     )
     .map_err(|e| format!("toolchains backend: {}", e.message))?;
 
+    if let Some(root) = archives {
+        staged_archives::install_packages(root, &backend_dir)?;
+    }
     let (_, before_manifest) = write_backend_manifest_sha256(&extraction_temp, &backend_dir)?;
     run_status(
         Command::new("lake")
@@ -708,12 +732,20 @@ fn run_setup(scratch: &Path, pins: &RepoPins) -> Result<StagedEnv, String> {
     .map_err(|e| format!("cargo build --locked --offline --bins: {}", e.message))?;
 
     let sandbox = detect_and_probe_bwrap()?;
-    let (lean_bin, lean, lake) = stage_pinned_lean(scratch, pins)?;
-    let (cff_schema, validator_dir) = stage_cff_validator(scratch)?;
+    let archive_root = scratch.join("verified-archives");
+    let archive_receipt = env::var_os("DEVBOX_DATA_DIR").map(|input| {
+        let head = git_clean_head(Path::new("."))?;
+        staged_archives::prepare(Path::new(&input), &archive_root, &head)
+    }).transpose()?;
+    let archives = archive_receipt.as_ref().map(|_| archive_root.as_path());
+    let (lean_bin, lean, lake) = stage_pinned_lean(scratch, pins, archives)?;
+    let (cff_schema, validator_dir) = stage_cff_validator(scratch, archives)?;
     let (extraction_temp, aeneas_release, aeneas_backend) =
-        stage_extraction(scratch, pins, &lean_bin)?;
+        stage_extraction(scratch, pins, &lean_bin, archives)?;
 
     Ok(StagedEnv {
+        archives: archives.map(Path::to_owned),
+        archive_receipt,
         sandbox,
         toolchains: Toolchains {
             rustc,
@@ -880,23 +912,37 @@ fn run_native_smoke(scratch: &Path, head: &str, staged: &StagedEnv) -> Result<()
         ));
     }
 
-    run_status(
-        Command::new("make")
-            .env("CARGO_NET_OFFLINE", "true")
-            .env("UV_OFFLINE", "1")
-            .arg("check-deps"),
-    )?;
-    run_status(Command::new("target/debug/check_adapters").arg("python"))?;
+    let mut deps = Command::new("make");
+    deps.env("CARGO_NET_OFFLINE", "true").env("UV_OFFLINE", "1").arg("check-deps");
+    let mut adapters = Command::new("target/debug/check_adapters");
+    adapters.env("RUNNER_TEMP", scratch).arg("python");
+    let archives = staged.archives.as_deref();
+    let bwrap = Path::new(&staged.sandbox.binary);
+    if let Some(dir) = archives {
+        native_devbox::tools(dir, scratch, &mut deps, &mut adapters)?;
+    }
+    run_status(&mut deps)?;
+    run_status(&mut adapters)?;
     run_status(Command::new("python3").args(["-I", "-B", "adapters/odaq/test_stage.py"]))?;
 
     let zimt = scratch.join("zimt");
+    let mut triangle = Command::new("cargo");
+    let mut profile = Command::new("target/debug/profile_reference");
+    if let Some(dir) = archives {
+        native_devbox::build(dir, bwrap, &zimt)?;
+        triangle.env("NATIVE_DEVBOX_BWRAP", bwrap);
+        profile.env("NATIVE_DEVBOX_BWRAP", bwrap);
+    } else {
+        run_status(
+            Command::new("python3")
+                .args(["-I", "adapters/reference/stage.py"])
+                .arg(&zimt),
+        )?;
+        triangle.env_remove("NATIVE_DEVBOX_BWRAP");
+        profile.env_remove("NATIVE_DEVBOX_BWRAP");
+    }
     run_status(
-        Command::new("python3")
-            .args(["-I", "adapters/reference/stage.py"])
-            .arg(&zimt),
-    )?;
-    run_status(
-        Command::new("cargo")
+        triangle
             .env("CARGO_NET_OFFLINE", "true")
             .env("RUNNER_TEMP", scratch)
             .args([
@@ -935,7 +981,7 @@ fn run_native_smoke(scratch: &Path, head: &str, staged: &StagedEnv) -> Result<()
             .args(["-I", "-B", "fixtures/filter/trace.py", "--taps"])
             .arg(&header),
     )?;
-    run_status(Command::new("target/debug/profile_reference").arg(&zimt))?;
+    run_status(profile.arg(&zimt))?;
 
     let resonator_output = capture_stdout(&mut Command::new("target/debug/resonator"))?;
     let mut checker = Command::new("python3")
@@ -965,13 +1011,20 @@ fn run_native_smoke(scratch: &Path, head: &str, staged: &StagedEnv) -> Result<()
             .arg("export")
             .arg(&inputs),
     )?;
-    run_status(
-        Command::new("python3")
-            .args(["-I", "adapters/reference/stage.py"])
-            .arg(&zimt)
-            .args(["--replay", "--fixtures"])
-            .arg(&inputs),
-    )?;
+    let replay = || {
+        if archives.is_some() {
+            native_devbox::observe(bwrap, &zimt, Some(&inputs))
+        } else {
+            run_status(
+                Command::new("python3")
+                    .args(["-I", "adapters/reference/stage.py"])
+                    .arg(&zimt)
+                    .args(["--replay", "--fixtures"])
+                    .arg(&inputs),
+            )
+        }
+    };
+    replay()?;
     run_status(
         Command::new("cargo")
             .env("CARGO_NET_OFFLINE", "true")
@@ -979,13 +1032,7 @@ fn run_native_smoke(scratch: &Path, head: &str, staged: &StagedEnv) -> Result<()
     )?;
     fs::rename(zimt.join("fixtures.json"), zimt.join("first.json"))
         .map_err(|e| StepFailure::from_exit(1, format!("rename fixtures.json: {e}")))?;
-    run_status(
-        Command::new("python3")
-            .args(["-I", "adapters/reference/stage.py"])
-            .arg(&zimt)
-            .args(["--replay", "--fixtures"])
-            .arg(&inputs),
-    )?;
+    replay()?;
     run_status(
         Command::new("target/debug/native_repeat")
             .arg("--allow-non-hosted-baseline")
@@ -1046,6 +1093,7 @@ fn parse_cli<'a>(argv: &[&'a str]) -> Result<Option<CliArgs<'a>>, &'static str> 
 }
 
 struct RunConfig {
+    archive_receipt: Option<String>,
     os: String,
     arch: String,
     run_id: String,
@@ -1149,6 +1197,7 @@ where
     let total_duration_s = config.setup_duration_s + run_duration_s;
 
     let receipt = ReceiptInput {
+        archive_receipt: config.archive_receipt,
         commit: head.clone(),
         os: config.os,
         arch: config.arch,
@@ -1260,6 +1309,7 @@ fn run(cli: CliArgs<'_>) -> ExitCode {
     );
 
     let config = RunConfig {
+        archive_receipt: staged.archive_receipt.clone(),
         os: env::consts::OS.to_owned(),
         arch: env::consts::ARCH.to_owned(),
         run_id,
@@ -1320,6 +1370,7 @@ mod tests {
             .unwrap()
             .as_secs();
         RunConfig {
+            archive_receipt: None,
             os: "linux".into(),
             arch: "x86_64".into(),
             run_id: "devbox-run-20261217T070000Z-test".into(),
@@ -1409,6 +1460,7 @@ mod tests {
         let tmp = support::Scratch::new();
         let config = fixture_config(&pins);
         let input = ReceiptInput {
+            archive_receipt: Some("a".repeat(64)),
             commit: REF.into(),
             os: config.os,
             arch: config.arch,
@@ -1433,7 +1485,14 @@ mod tests {
                 })
                 .collect(),
         };
+        let mut broken = input.clone();
+        broken.archive_receipt = Some("invalid".to_owned());
+        assert!(write_receipt(&tmp.0, &broken).is_err());
         let (json_path, sha_path, digest) = write_receipt(&tmp.0, &input).unwrap();
+        let data: Value = serde_json::from_slice(&fs::read(&json_path).unwrap()).unwrap();
+        assert_eq!(data["inputs"]["devbox"]["pinned_archives_receipt_sha256"], "a".repeat(64));
+        assert_eq!(data["inputs"]["devbox"]["manifest_sha256"],
+            file_sha256(Path::new(".devbox/pinned-archives.json")).unwrap());
         assert!(json_path.is_file());
         assert!(sha_path.is_file());
         let verified = verify_receipt(
@@ -1453,6 +1512,12 @@ mod tests {
             Some(&config.run_id),
         );
         assert_eq!(verified_file.verdict, Verdict::Pass);
+        let mut other = pins.clone();
+        other.archive_manifest_sha256 = "0".repeat(64);
+        let mismatched = verify_receipt(
+            &json_path, REF, &other, &digest, Some(&config.run_id)
+        );
+        assert_eq!(mismatched.verdict, Verdict::Blocked);
         let structural = check_receipt_structure(&tmp.0, REF, &pins, None, None);
         assert_eq!(structural.verdict, StructureVerdict::Valid, "{}", structural.detail);
     }
@@ -1604,6 +1669,21 @@ mod tests {
         assert!(parse_cli(&["--run-id", "bad id"]).is_err());
         assert!(parse_cli(&["--unknown"]).is_err());
         assert!(parse_cli(&["--out-dir", "/a", "--out-dir", "/b"]).is_err());
+    }
+
+    #[test]
+    fn staged_sources_require_exact_filenames_and_never_fall_back() {
+        let root = support::Scratch::new();
+        let dest = root.0.join("output");
+        let staged = Some(root.0.as_path());
+        fs::write(root.0.join("schema.json"), b"wrong URL basename").unwrap();
+        let err = stage_file(staged, CFF_SCHEMA_URL, &dest).unwrap_err();
+        assert!(err.contains("stage citation-file-format-schema.json"), "{err}");
+        assert!(!dest.exists());
+        fs::write(root.0.join("citation-file-format-schema.json"), b"verified bytes").unwrap();
+        assert!(stage_file(staged, "https://invalid.example/schema.json", &dest).is_err());
+        stage_file(staged, CFF_SCHEMA_URL, &dest).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"verified bytes");
     }
 
     #[test]

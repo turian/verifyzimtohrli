@@ -8,13 +8,16 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 use verifyzimtohrli::schema::Array;
 
+#[path = "../adapters/reference/bubblewrap.rs"]
+mod bubblewrap;
+
 // Fixed before replay. Flag large differences separately from any strict failure.
 // This reporting threshold is not an error bound for the ideal real-valued score.
 const MARGIN: f64 = 1e-5;
 const SAMPLES: usize = 16 * 564;
 const WORKER_RLIMIT_AS_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const WORKER_TIMEOUT_SECS: u64 = 120;
-const HOST_DOCKER_TIMEOUT: Duration = Duration::from_secs(180);
+const HOST_WORKER_TIMEOUT: Duration = Duration::from_secs(180);
 const GRID: [(usize, f32); 7] = [
     (15, 0.25),
     (15, 0.0), // Known zero-distance pair.
@@ -47,7 +50,7 @@ fn worker_docker_args(
     inputs: &Path,
     image: &str,
 ) -> Vec<String> {
-    vec![
+    let mut args = vec![
         "run".to_owned(),
         "--rm".to_owned(),
         format!("--cidfile={}", manifest.with_extension("cid").display()),
@@ -73,6 +76,13 @@ fn worker_docker_args(
         "-w".to_owned(),
         "/stage".to_owned(),
         image.to_owned(),
+    ];
+    args.extend(worker_args());
+    args
+}
+
+fn worker_args() -> Vec<String> {
+    vec![
         "timeout".to_owned(),
         "--kill-after=5s".to_owned(),
         format!("{WORKER_TIMEOUT_SECS}s"),
@@ -145,7 +155,7 @@ fn stop_container(cidfile: &Path) -> Result<(), String> {
 
 fn wait_for_worker(
     child: &mut Child,
-    cidfile: &Path,
+    docker_cidfile: Option<&Path>,
     timeout: Duration,
 ) -> Result<ExitStatus, String> {
     let deadline = Instant::now() + timeout;
@@ -154,20 +164,40 @@ fn wait_for_worker(
             return Ok(status);
         }
         if Instant::now() >= deadline {
-            let cleanup = stop_container(cidfile);
+            // Bubblewrap uses --die-with-parent in its own PID namespace.
+            // Only the Docker client leaves work with a separate daemon.
+            let cleanup = docker_cidfile.map(stop_container).transpose();
             let _ = child.kill();
             let _ = child.wait();
             cleanup?;
-            return Err(format!("Docker worker timed out after {}s", timeout.as_secs()));
+            return Err(format!("native worker timed out after {}s", timeout.as_secs()));
         }
         std::thread::sleep(Duration::from_millis(10));
     }
 }
 
 #[test]
-#[ignore = "requires the pinned Docker image in the native reference job"]
-fn host_timeout_stops_the_running_container() {
+fn timeout_without_a_container_reaps_only_the_worker() {
+    let mut child = Command::new("/bin/sleep").arg("10").spawn().unwrap();
+    let err = wait_for_worker(&mut child, None, Duration::ZERO).unwrap_err();
+    assert!(err.contains("timed out"), "{err}");
+    assert!(child.try_wait().unwrap().is_some());
+}
+
+#[test]
+#[ignore = "requires the staged native worker in the reference job"]
+fn host_timeout_stops_the_native_worker() {
     let temp = PathBuf::from(std::env::var_os("RUNNER_TEMP").unwrap());
+    if let Some(binary) = std::env::var_os("NATIVE_DEVBOX_BWRAP") {
+        let mut child = bubblewrap::sandbox(Path::new(&binary), &temp.join("zimt"), false)
+            .args(["--chdir", "/stage", "--", "sleep", "60"])
+            .spawn()
+            .unwrap();
+        let err = wait_for_worker(&mut child, None, Duration::from_millis(500)).unwrap_err();
+        assert!(err.contains("timed out"), "{err}");
+        assert!(child.try_wait().unwrap().is_some());
+        return;
+    }
     let cidfile = temp.join("triangle-timeout.cid");
     let pins: Value = serde_json::from_str(include_str!("../adapters/reference/pins.json")).unwrap();
     let mut child = Command::new("docker")
@@ -199,7 +229,7 @@ fn host_timeout_stops_the_running_container() {
         assert!(Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(50));
     }
-    let err = wait_for_worker(&mut child, &cidfile, Duration::ZERO).unwrap_err();
+    let err = wait_for_worker(&mut child, Some(&cidfile), Duration::ZERO).unwrap_err();
     assert!(err.contains("timed out"), "{err}");
     assert!(!running());
 }
@@ -229,19 +259,33 @@ fn observe(name: &str, waves: &[Array]) -> Vec<Vec<f64>> {
     }
     let manifest = dir.join("inventory.json");
     serde_json::to_writer(File::create_new(&manifest).unwrap(), &inventory).unwrap();
-    let pins: Value =
-        serde_json::from_str(include_str!("../adapters/reference/pins.json")).unwrap();
-    let docker_args = worker_docker_args(
-        owner.uid(),
-        owner.gid(),
-        env!("CARGO_MANIFEST_DIR"),
-        &temp,
-        &manifest,
-        &inputs,
-        pins["image"].as_str().unwrap(),
-    );
-    let mut child = Command::new("docker")
-        .args(&docker_args)
+    let (mut worker, docker_cidfile) = if let Some(binary) = std::env::var_os("NATIVE_DEVBOX_BWRAP") {
+        let mut cmd = bubblewrap::sandbox(Path::new(&binary), &temp.join("zimt"), false);
+        cmd.arg("--ro-bind")
+            .arg(&manifest)
+            .arg("/inventory.json")
+            .arg("--ro-bind")
+            .arg(&inputs)
+            .arg("/fixtures")
+            .args(["--chdir", "/stage", "--"])
+            .args(worker_args());
+        (cmd, None)
+    } else {
+        let pins: Value =
+            serde_json::from_str(include_str!("../adapters/reference/pins.json")).unwrap();
+        let mut cmd = Command::new("docker");
+        cmd.args(worker_docker_args(
+            owner.uid(),
+            owner.gid(),
+            env!("CARGO_MANIFEST_DIR"),
+            &temp,
+            &manifest,
+            &inputs,
+            pins["image"].as_str().unwrap(),
+        ));
+        (cmd, Some(manifest.with_extension("cid")))
+    };
+    let mut child = worker
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()
@@ -251,10 +295,10 @@ fn observe(name: &str, waves: &[Array]) -> Vec<Vec<f64>> {
         let mut buf = Vec::new();
         child_stdout.read_to_end(&mut buf).map(|_| buf)
     });
-    let status = wait_for_worker(&mut child, &manifest.with_extension("cid"), HOST_DOCKER_TIMEOUT)
+    let status = wait_for_worker(&mut child, docker_cidfile.as_deref(), HOST_WORKER_TIMEOUT)
         .unwrap_or_else(|err| panic!("{name}: {err}"));
     let stdout = reader.join().unwrap().unwrap();
-    assert!(status.success(), "docker worker failed with {status}");
+    assert!(status.success(), "native worker failed with {status}");
     let evidence: Value = serde_json::from_slice(&stdout).unwrap();
     let rows = evidence["rows"].as_array().unwrap();
     assert_eq!(rows.len(), inventory.len());

@@ -40,43 +40,45 @@ fn verify_producer_uv_retired(
     Ok(())
 }
 
-const FORBIDDEN_ODAQ_DISCLOSURES: &[&str] = &[
-    "PE_39_clapping",
-    "PE_27_castanets",
-    "PE_2048_MS_",
-    "39_clapping.wav",
-    "LP35.wav",
-    "LP70.wav",
-    "odaq_clapping",
-    "odaq_castanets",
-    "pair_idx=110",
-];
-
-fn verify_odaq_public_docs(
-    odaq_md: &str,
-    reference_bugs_md: &str,
-    scientific_findings_md: &str,
-    report_md: &str,
-    report_html: &str,
-) -> Result<(), String> {
-    if !odaq_md.contains("exclude the recordings, ratings and individual observations") {
-        return Err("docs/odaq.md missing aggregate-only disclosure policy".into());
-    }
-    for (name, doc) in [
-        ("docs/reference-bugs.md", reference_bugs_md),
-        ("docs/scientific-findings.md", scientific_findings_md),
-        ("docs/report/report.md", report_md),
-        ("docs/report/index.html", report_html),
-    ] {
-        for forbidden in FORBIDDEN_ODAQ_DISCLOSURES {
-            if doc.contains(forbidden) {
-                return Err(format!(
-                    "{name} exposes individual ODAQ observation identifier {forbidden:?}"
-                ));
-            }
-        }
+// The low-pass anchor names describe conditions shared by many trials.
+// A trial prefix, filename or explicit pair index identifies an observation.
+fn verify_odaq_public_docs(path: &Path, text: &str) -> Result<(), String> {
+    let lower = text.to_ascii_lowercase();
+    let trial = lower.split("pe_").skip(1).any(|suffix| {
+        suffix.split_once('_').is_some_and(|(number, _)| {
+            !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
+        })
+    });
+    let index = lower
+        .split("pair_idx")
+        .skip(1)
+        .any(|suffix| suffix.trim_start().starts_with('='));
+    if trial
+        || index
+        || ["39_clapping.wav", "odaq_clapping", "odaq_castanets"]
+            .iter()
+            .any(|&name| lower.contains(name))
+    {
+        return Err(format!("{} exposes an ODAQ trial identifier", path.display()));
     }
     Ok(())
+}
+
+fn scan_public_path(path: &Path) {
+    let kind = path.symlink_metadata().unwrap().file_type();
+    if kind.is_dir() {
+        for entry in path.read_dir().unwrap() {
+            scan_public_path(&entry.unwrap().path());
+        }
+    } else {
+        assert!(
+            kind.is_file(),
+            "expected a regular file at {}",
+            path.display()
+        );
+        let text = std::fs::read_to_string(path).unwrap();
+        verify_odaq_public_docs(path, &text).unwrap();
+    }
 }
 
 fn verify_doc_consistency(
@@ -176,48 +178,26 @@ fn producer_uv_override_is_retired_with_negative_controls() {
 
 #[test]
 fn public_docs_enforce_odaq_aggregate_disclosure_with_negative_controls() {
-    let odaq_md = include_str!("../docs/odaq.md");
-    let reference_bugs_md = include_str!("../docs/reference-bugs.md");
-    let scientific_findings_md = include_str!("../docs/scientific-findings.md");
-    let report_md = include_str!("../docs/report/report.md");
-    let report_html = include_str!("../docs/report/index.html");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    assert!(
+        include_str!("../docs/odaq.md")
+            .contains("exclude the recordings, ratings and individual observations")
+    );
+    scan_public_path(&root.join("docs"));
+    scan_public_path(&root.join("README.md"));
 
-    verify_odaq_public_docs(
-        odaq_md,
-        reference_bugs_md,
-        scientific_findings_md,
-        report_md,
-        report_html,
-    )
-    .unwrap();
-
-    // Planted-mistake negative controls: exposing an individual ODAQ trial identifier must fail.
-    for leaked in [
-        "PE_39_clapping/LP35.wav",
-        "PE_27_castanets/PE_2048_MS_NMR10.wav",
+    let path = Path::new("docs/new/nested/report.html");
+    verify_odaq_public_docs(path, "LP35.wav and LP70.wav are low-pass anchors.").unwrap();
+    for leak in [
+        "PE_123456789_synthetic/LP35.wav",
+        "pe_1_unseen",
         "odaq_clapping",
-        "pair_idx=110",
+        "odaq_castanets",
+        "pair_idx=999",
+        "pair_idx = 1",
     ] {
-        let bad_bugs = format!("{reference_bugs_md}\n{leaked}\n");
-        assert!(
-            verify_odaq_public_docs(odaq_md, &bad_bugs, scientific_findings_md, report_md, report_html)
-                .is_err()
-        );
-        let bad_findings = format!("{scientific_findings_md}\n{leaked}\n");
-        assert!(
-            verify_odaq_public_docs(odaq_md, reference_bugs_md, &bad_findings, report_md, report_html)
-                .is_err()
-        );
-        let bad_report_md = format!("{report_md}\n{leaked}\n");
-        assert!(
-            verify_odaq_public_docs(odaq_md, reference_bugs_md, scientific_findings_md, &bad_report_md, report_html)
-                .is_err()
-        );
-        let bad_report_html = format!("{report_html}\n{leaked}\n");
-        assert!(
-            verify_odaq_public_docs(odaq_md, reference_bugs_md, scientific_findings_md, report_md, &bad_report_html)
-                .is_err()
-        );
+        let error = verify_odaq_public_docs(path, leak).unwrap_err();
+        assert!(error.contains("nested/report.html") && !error.contains(leak));
     }
 }
 

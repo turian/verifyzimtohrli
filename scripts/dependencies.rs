@@ -39,6 +39,17 @@ fn yaml(text: &str) -> Result<Value> {
     Ok(serde_json::to_value(document)?)
 }
 
+// Separate product and observer checkouts keep their own pins.
+fn workspace_checkout(step: &Value) -> bool {
+    const REPO: &str = concat!("turian/", env!("CARGO_PKG_NAME"));
+    step["uses"]
+        .as_str()
+        .is_some_and(|s| s.to_ascii_lowercase().starts_with("actions/checkout@"))
+        && step["with"]["repository"].as_str().is_none_or(|repo| {
+            repo == "${{ github.repository }}" || repo.eq_ignore_ascii_case(REPO)
+        })
+}
+
 fn check_policy(text: &str, expected: &Coverage) -> Result<()> {
     let config = yaml(text)?;
     let mut actual = Coverage::new();
@@ -373,6 +384,12 @@ impl Inventory {
 
     fn workflow(&mut self, text: &str) -> Result<()> {
         let doc = yaml(text)?;
+        let on = &doc["on"];
+        let tests_pull_request = on.get("pull_request").is_some()
+            || on == "pull_request"
+            || on
+                .as_array()
+                .is_some_and(|events| events.iter().any(|event| event == "pull_request"));
         let mut jobs = Vec::new();
         if let Some(value) = doc.get("jobs") {
             jobs.extend(value.as_object().ok_or("invalid jobs")?.values());
@@ -388,6 +405,15 @@ impl Inventory {
             if let Some(steps) = job.get("steps") {
                 for step in array(steps)? {
                     self.action(step, job)?;
+                    if tests_pull_request
+                        && workspace_checkout(step)
+                        && let Some(reference) = step["with"].get("ref")
+                        && reference != "${{ github.sha }}"
+                        && !(on.get("workflow_call").is_some()
+                            && reference == "${{ job.workflow_sha }}")
+                    {
+                        return Err("PR checkout must use the merge commit".into());
+                    }
                 }
             }
         }
@@ -790,6 +816,38 @@ mod tests {
     const SHA: &str = "3d3c42e5aac5ba805825da76410c181273ba90b1";
     const HEX64_A: &str = "bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c";
     const HEX64_B: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn pull_requests_test_the_merge_commit() {
+        let default = format!(
+            "on: [pull_request, push]\njobs:\n  check:\n    steps:\n      - uses: actions/checkout@{SHA}\n"
+        );
+        let old_ref = "${{ github.event.pull_request.head.sha || github.sha }}";
+        let override_ref = format!("{default}        with:\n          ref: {old_ref}\n");
+        let mut inventory = Inventory::default();
+        inventory.workflow(&default).unwrap();
+        let local = format!("{override_ref}          repository: ${{{{ github.repository }}}}\n");
+        assert!(inventory.workflow(&local).is_err());
+        inventory
+            .workflow(
+                &local
+                    .replace("${{ github.repository }}", "other/producer")
+                    .replace(old_ref, SHA),
+            )
+            .unwrap();
+        inventory
+            .workflow(&override_ref.replace(old_ref, "${{ github.sha }}"))
+            .unwrap();
+        for trigger in [
+            "pull_request",
+            "[pull_request, push]",
+            "{pull_request: null}",
+        ] {
+            let bad = override_ref.replace("[pull_request, push]", trigger);
+            let err = inventory.workflow(&bad).unwrap_err();
+            assert!(err.to_string().contains("merge commit"));
+        }
+    }
 
     #[test]
     fn require_complete_unique_weekly_coverage() {

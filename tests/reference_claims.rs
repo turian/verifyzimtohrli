@@ -712,7 +712,7 @@ fn native_scoring_entry_points_enforce_rlimit_as_and_timeouts() {
     // Separate executable tests exercise each Rust command builder. Here
     // we check the production caller, outside those test modules.
     assert!(guarded_call(
-        TRIANGLE_RS, ") -> Vec<String> {",
+        TRIANGLE_RS, "fn worker_args() -> Vec<String> {",
         r#""timeout".to_owned(),
             "--kill-after=5s".to_owned(),
             format!("{WORKER_TIMEOUT_SECS}s"),

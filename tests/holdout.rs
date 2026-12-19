@@ -37,12 +37,16 @@ fn supplied(root: &Path, id: &str, staged: &str) -> Value {
 }
 
 fn controls(root: &Path) -> (Value, Value) {
+    controls_with_channels(root, |i| if matches!(i, 2 | 25) { 2 } else { 1 })
+}
+
+fn controls_with_channels(root: &Path, channels_for: impl Fn(usize) -> usize) -> (Value, Value) {
     let mut recordings = vec![];
     let mut grants = vec![];
     let mapping = sha(b"test mapping");
     fs::write(root.join(format!("{mapping}.mapping")), b"test mapping").unwrap();
     for i in 0usize..32 {
-        let channels = if i == 2 { 2 } else { 1 };
+        let channels = channels_for(i);
         let mut pairs = vec![];
         let mut variants = vec![];
         // Uneven provider inventories, plus a control with identical PCM per source.
@@ -80,7 +84,7 @@ fn controls(root: &Path) -> (Value, Value) {
         recordings.push(json!({
             "original_sha256": a["original_sha256"], "reference_sha256": reference,
             "split": if i == 0 || i >= 25 { "holdout" } else { "development" },
-            "material": match i { 0 => "speech", 1 => "music", 2 => "effects", 25 => "environment", _ => "mixed" },
+            "material": match i { 0 => "speech", 1 | 25 => "music", 2 => "effects", _ => "mixed" },
             "density": if i == 0 { "quiet" } else { "dense" },
             "envelope": if i == 0 { "sustained" } else { "transient" },
             "pairs": pairs
@@ -192,6 +196,7 @@ fn check_counts_grants_and_leakage() {
     rejects(&bad, "duplicate source");
     let mut gap = plan.clone();
     gap["recordings"][1]["material"] = json!("environment");
+    gap["recordings"][25]["material"] = json!("environment");
     assert!(
         check(&dir.0, &gap, &grants)
             .unwrap_err()
@@ -236,7 +241,7 @@ fn confirmation_subset_rejects_trivial_1_1_5_and_insufficient_diversity() {
     );
     assert!(
         error.contains(
-            "missing Shortfall { sources: 0, changed_pairs: 0, held_groups: 0, held_sources: 7, held_pairs: 43, held_conditions: 0, held_materials: 1 }"
+            "missing Shortfall { sources: 0, changed_pairs: 0, held_groups: 1, held_sources: 7, held_pairs: 43, held_conditions: 0, held_materials: 1 }"
         ),
         "{error}"
     );
@@ -370,6 +375,72 @@ fn confirmation_subset_rejects_trivial_1_1_5_and_insufficient_diversity() {
 
     // Restored baseline passes cleanly.
     assert_eq!(check(&dir.0, &plan, &grants).unwrap(), baseline);
+}
+
+#[test]
+fn confirmation_needs_two_connected_groups_and_its_own_material_and_channel_coverage() {
+    let dir = Scratch::new();
+    let (plan, mut grants) = controls(&dir.0);
+    // Keep all eight active sources and 48 changes, but link seven sources.
+    for i in 25..32 {
+        grants[i]["group"] = json!("shared");
+    }
+    let counts = check(&dir.0, &plan, &grants).unwrap();
+    assert_eq!(
+        (counts.held_groups, counts.held_sources, counts.held_pairs),
+        (2, 8, 48)
+    );
+    // Link the last group through an unselected grant with a shared reference.
+    let mut bridge = grants[0].clone();
+    bridge["group"] = json!("shared");
+    bridge["source"] = json!("unselected");
+    bridge["reference"]["original_sha256"] = json!(sha(b"other container"));
+    bridge["variants"] = json!([]);
+    grants.as_array_mut().unwrap().push(bridge);
+    let error = check(&dir.0, &plan, &grants).unwrap_err();
+    assert!(
+        error.contains("missing Shortfall { sources: 0, changed_pairs: 0, held_groups: 1, held_sources: 0, held_pairs: 0, held_conditions: 0, held_materials: 0 }"),
+        "{error}"
+    );
+    grants.as_array_mut().unwrap().pop();
+    assert_eq!(check(&dir.0, &plan, &grants).unwrap(), counts);
+
+    // A broad material count can still omit either named category.
+    for (i, material) in [(0usize, "speech"), (25, "music")] {
+        let mut changed = plan.clone();
+        changed["recordings"][i]["material"] = json!("environment");
+        changed["recordings"][3]["material"] = json!(material);
+        assert_eq!(
+            check(&dir.0, &changed, &grants).unwrap_err(),
+            format!("missing holdout coverage: {material}")
+        );
+    }
+
+    // A dual-mono reference cannot supply asymmetry, even with asymmetric estimates.
+    let mut dual = plan.clone();
+    let mut dual_grants = grants.clone();
+    let hash = stage(&dir.0, &[-0.5, 0.25, -0.5, 0.25]);
+    dual["recordings"][25]["reference_sha256"] = json!(hash);
+    dual["recordings"][25]["pairs"][0]["estimate_sha256"] = json!(hash);
+    dual_grants[25]["reference"]["staged_sha256"] = json!(hash);
+    dual_grants[25]["variants"][0]["estimate"]["staged_sha256"] = json!(hash);
+    assert_eq!(
+        check(&dir.0, &dual, &dual_grants).unwrap_err(),
+        "missing holdout coverage: asymmetric stereo"
+    );
+
+    // The development split has both layouts. Each held set lacks just one.
+    for (channels, missing) in [(1, "asymmetric stereo"), (2, "mono")] {
+        let (plan, grants) = controls_with_channels(&dir.0, |i| match i {
+            0 | 25..=31 => channels,
+            2 => 2,
+            _ => 1,
+        });
+        assert_eq!(
+            check(&dir.0, &plan, &grants).unwrap_err(),
+            format!("missing holdout coverage: {missing}")
+        );
+    }
 }
 
 #[test]
@@ -583,11 +654,15 @@ fn published_study_totals_cannot_supply_independent_confirmation() {
     // ordered PCM pairs as changed leaves only 22 references and no seal.
     // https://github.com/turian/verifyzimtohrli/issues/6#issuecomment-7728879522
     assert_eq!(
-        shortfall(22, 194, 0, 0, 0, 0, 0),
+        shortfall(&Counts {
+            sources: 22,
+            pairs: 194,
+            ..Counts::default()
+        }),
         Shortfall {
             sources: 10,
             changed_pairs: 0,
-            held_groups: 1,
+            held_groups: 2,
             held_sources: 8,
             held_pairs: 48,
             held_conditions: 2,
@@ -597,11 +672,15 @@ fn published_study_totals_cannot_supply_independent_confirmation() {
     // SASSEC had 14 identities among 182 distinct ordered pairs.
     // https://github.com/turian/verifyzimtohrli/issues/6#issuecomment-7725892925
     assert_eq!(
-        shortfall(14, 182 - 14, 0, 0, 0, 0, 0),
+        shortfall(&Counts {
+            sources: 14,
+            pairs: 182 - 14,
+            ..Counts::default()
+        }),
         Shortfall {
             sources: 18,
             changed_pairs: 24,
-            held_groups: 1,
+            held_groups: 2,
             held_sources: 8,
             held_pairs: 48,
             held_conditions: 2,
@@ -610,18 +689,37 @@ fn published_study_totals_cannot_supply_independent_confirmation() {
     );
     // Trivial 1/1/5 confirmation subset must report explicit shortfalls.
     assert_eq!(
-        shortfall(32, 192, 1, 1, 5, 3, 1),
+        shortfall(&Counts {
+            sources: 32,
+            pairs: 192,
+            held_groups: 1,
+            held_sources: 1,
+            held_pairs: 5,
+            held_conditions: 3,
+            held_materials: 1,
+            ..Counts::default()
+        }),
         Shortfall {
             sources: 0,
             changed_pairs: 0,
-            held_groups: 0,
+            held_groups: 1,
             held_sources: 7,
             held_pairs: 43,
             held_conditions: 0,
             held_materials: 1,
         }
     );
-    assert_eq!(shortfall(32, 192, 1, 8, 48, 2, 2), Shortfall::default());
+    let minimum = Counts {
+        sources: 32,
+        pairs: 192,
+        held_groups: 2,
+        held_sources: 8,
+        held_pairs: 48,
+        held_conditions: 2,
+        held_materials: 2,
+        ..Counts::default()
+    };
+    assert_eq!(shortfall(&minimum), Shortfall::default());
 }
 
 #[test]

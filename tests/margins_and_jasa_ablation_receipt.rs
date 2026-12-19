@@ -49,7 +49,7 @@ struct DtwMarginRow {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct ClappingDetourWitness {
+struct DetourWitness {
     d_canon: f64,
     d_flip: f64,
     abs_delta_flip: f64,
@@ -178,7 +178,7 @@ const DTW_MARGIN_ROWS: [DtwMarginRow; 4] = [
     },
 ];
 
-const PE_39_CLAPPING_CH1_WITNESS: ClappingDetourWitness = ClappingDetourWitness {
+const DETOUR_WITNESS: DetourWitness = DetourWitness {
     d_canon: 0.032743752002716064,
     d_flip: 0.03308391571044922,
     abs_delta_flip: 0.0003401637077331543,
@@ -977,25 +977,16 @@ fn check_dtw_margin_census(rows: &[DtwMarginRow]) -> Result<(), String> {
     Ok(())
 }
 
-fn check_clapping_detour_witness(w: &ClappingDetourWitness) -> Result<(), String> {
+fn check_detour_witness(w: &DetourWitness) -> Result<(), String> {
     let computed_delta = (w.d_flip - w.d_canon).abs();
     if (computed_delta - w.abs_delta_flip).abs() > ALGEBRAIC_TOL {
-        return Err(format!(
-            "PE_39_clapping delta mismatch: computed {computed_delta}, recorded {}",
-            w.abs_delta_flip
-        ));
+        return Err("detour delta disagrees with the recorded difference".into());
     }
     if w.reconv_steps != 24 {
-        return Err(format!(
-            "PE_39_clapping expected 24-step detour, got {}",
-            w.reconv_steps
-        ));
+        return Err("expected a 24-step detour".into());
     }
     if !(w.abs_delta_flip > 3.40e-4 && w.abs_delta_flip < 3.41e-4 && w.min_margin > 2.5e-3) {
-        return Err(format!(
-            "PE_39_clapping witness out of bounds: delta={}, margin={}",
-            w.abs_delta_flip, w.min_margin
-        ));
+        return Err("detour witness delta or margin outside its bounds".into());
     }
     Ok(())
 }
@@ -1294,7 +1285,7 @@ fn check_joint_jasa_range(
 #[test]
 fn margins_and_jasa_ablation_receipt_invariants() {
     check_dtw_margin_census(&DTW_MARGIN_ROWS).unwrap();
-    check_clapping_detour_witness(&PE_39_CLAPPING_CH1_WITNESS).unwrap();
+    check_detour_witness(&DETOUR_WITNESS).unwrap();
     check_nsim_c8_census(&NSIM_C8_ROWS).unwrap();
     check_rescale_census(&RESCALE_ODAQ_TRIAL_ROW, &RESCALE_UNIQUE_ROWS).unwrap();
     check_window_mean_census(&WINDOW_MEAN_ROWS).unwrap();
@@ -1330,12 +1321,12 @@ fn planted_mistake_negative_controls_fail() {
         "perturbed DTW total step count unexpectedly passed"
     );
 
-    // Control 3: Corrupting the PE_39_clapping 24-step detour jump must fail.
-    let mut bad_clapping = PE_39_CLAPPING_CH1_WITNESS;
-    bad_clapping.d_flip = bad_clapping.d_canon;
+    // Control 3: Corrupting the 24-step detour jump must fail.
+    let mut bad_detour = DETOUR_WITNESS;
+    bad_detour.d_flip = bad_detour.d_canon;
     assert!(
-        check_clapping_detour_witness(&bad_clapping).is_err(),
-        "corrupted PE_39_clapping witness unexpectedly passed"
+        check_detour_witness(&bad_detour).is_err(),
+        "corrupted detour witness unexpectedly passed"
     );
 
     // Control 4: Breaking the NSIM C_8 cell partition must fail.

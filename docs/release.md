@@ -54,9 +54,11 @@ set -eu
 VERSION="${next_version:?target release version, e.g. 0.9.1}"
 TAG="v$VERSION"
 REF=$(git rev-parse HEAD)
-SEED=$(mktemp -d)
-OUT="$PWD/release-verify-out"
-devbox run -workload lean -data-in "$SEED" -data-out "$OUT" "turian/verifyzimtohrli@$REF" -- make release-verify
+WORK=$(mktemp -d)
+SEED="$WORK/pins"
+OUT="$WORK/result"
+devbox pinned-archives -out "$SEED" "turian/verifyzimtohrli@$REF"
+devbox run -provider hetzner -workload lean-release-verify -fresh -expect os=debian-13 -timeout 6h -data-in "$SEED" -data-out "$OUT" "turian/verifyzimtohrli@$REF" -- make release-verify
 ```
 
 After the devbox run finishes, we obtain `$RECEIPT_SHA256` from the
@@ -115,12 +117,18 @@ repeatability runs on a genuine Linux `x86_64` devbox without spoofing
 while `repeat.json` records `baseline_applicability: "NOT_APPLICABLE"` and
 `cross_run.status: "NOT_APPLICABLE"` outside pinned GitHub-hosted Linux X64
 runners (and still enforces the historical baseline when run on GitHub Actions).
-Because `devbox`'s `-workload lean` extends `python`, saved-data export uses
-`-data-in` (an empty seed directory) together with `-data-out` so `devbox`
-returns `DEVBOX_OUT_DIR`. Admission of `turian/verifyzimtohrli`
-`make release-verify`, required egress, Bubblewrap and long-job support on
-`-workload lean` is tracked in
-[devbox#1386](https://github.com/turian-2027/devbox/issues/1386), and unifying
+We bind the staged inputs to this commit and to the SHA-256 of
+`.devbox/pinned-archives.json`. The controller stages the toolchain archives,
+native sources and Git packs. We check the split files and their joined bytes,
+restore the Lake packages at the specified commits and record the staging
+receipt digest in `inputs.devbox`. We keep rustup and Cargo in a temporary
+directory. Rust components, crates, PyPI wheels and the Mathlib cache still
+need their approved download hosts. A missing staged input blocks the run.
+
+The native build needs the Debian C++ compiler in the
+[verification profile](https://github.com/turian-2027/devbox/issues/1386).
+We record its bubblewrap runtime separately from the hosted comparison image.
+Work on unifying
 the receipt envelope and devbox run-receipt binding with `verify2fmodel` is
 tracked in [verifyzimtohrli#298](https://github.com/turian/verifyzimtohrli/issues/298)
 (paired with [verify2fmodel#237](https://github.com/turian/verify2fmodel/issues/237)).

@@ -140,6 +140,7 @@ impl StructureCheck {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RepoPins {
+    pub archive_manifest_sha256: String,
     pub rust_channel: String,
     pub lean_version: String,
     pub lean_archive_sha256: String,
@@ -196,6 +197,7 @@ impl RepoPins {
         lean_toolchain: &str,
         extraction_toml: &str,
         reference_pins_json: &str,
+        archive_manifest: &str,
     ) -> std::result::Result<Self, String> {
         let rust: RustToolchainFile =
             toml::from_str(rust_toolchain_toml).map_err(|e| format!("rust-toolchain.toml: {e}"))?;
@@ -242,6 +244,7 @@ impl RepoPins {
         }
 
         Ok(Self {
+            archive_manifest_sha256: format!("{:x}", Sha256::digest(archive_manifest.as_bytes())),
             rust_channel,
             lean_version: ext.lean.version,
             lean_archive_sha256: ext.lean.linux_x86_64_sha256,
@@ -265,6 +268,7 @@ impl RepoPins {
             &read("lean-toolchain")?,
             &read("extraction.toml")?,
             &read("adapters/reference/pins.json")?,
+            &read(".devbox/pinned-archives.json")?,
         )
     }
 
@@ -338,6 +342,7 @@ pub struct Toolchains {
 
 #[derive(Clone, Debug)]
 pub struct ReceiptInput {
+    pub archive_receipt: Option<String>,
     pub commit: String,
     pub os: String,
     pub arch: String,
@@ -509,6 +514,22 @@ pub fn validate_timing_consistency(
     Ok(())
 }
 
+fn run_inputs(pins: &RepoPins, archive_receipt: Option<&str>) -> Result<Value, String> {
+    let mut inputs = pins.inputs_value();
+    if let Some(digest) = archive_receipt {
+        if !is_sha256(digest) {
+            return Err("invalid pinned-archives receipt digest".into());
+        }
+        // reference_image identifies the hosted comparison baseline, not the local compiler.
+        inputs["devbox"] = json!({
+            "pinned_archives_receipt_sha256": digest,
+            "manifest_sha256": pins.archive_manifest_sha256,
+            "native_runtime": "debian-13-gcc-14.2.0-bubblewrap",
+        });
+    }
+    Ok(inputs)
+}
+
 pub fn build_receipt_value(input: &ReceiptInput) -> std::result::Result<Value, String> {
     if !is_sha1(&input.commit) {
         return Err("commit must be a 40-character lowercase SHA-1".into());
@@ -580,7 +601,7 @@ pub fn build_receipt_value(input: &ReceiptInput) -> std::result::Result<Value, S
         },
         "extraction_pins": input.pins.extraction_pins_value(),
         "finished_utc": input.finished_utc,
-        "inputs": input.pins.inputs_value(),
+        "inputs": run_inputs(&input.pins, input.archive_receipt.as_deref())?,
         "repository": REPOSITORY,
         "run_duration_s": input.run_duration_s,
         "run_id": input.run_id,
@@ -871,7 +892,13 @@ fn inspect_receipt_core(
             "devbox receipt extraction_pins do not match extraction.toml".into(),
         );
     }
-    if root["inputs"] != pins.inputs_value() {
+    let archive_receipt = root["inputs"].get("devbox")
+        .and_then(|staged| staged.get("pinned_archives_receipt_sha256"))
+        .and_then(Value::as_str);
+    let Ok(expected_inputs) = run_inputs(pins, archive_receipt) else {
+        return InspectionOutcome::Blocked("invalid staged input receipt".into());
+    };
+    if root["inputs"] != expected_inputs {
         return InspectionOutcome::Blocked(
             "devbox receipt inputs do not match repository pins".into(),
         );
