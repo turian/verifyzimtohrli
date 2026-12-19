@@ -8,6 +8,9 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use verifyzimtohrli::schema::Array;
 
+#[path = "../adapters/reference/bubblewrap.rs"]
+mod bubblewrap;
+
 // Fixed before replay. Flag large differences separately from any strict failure.
 // This reporting threshold is not an error bound for the ideal real-valued score.
 const MARGIN: f64 = 1e-5;
@@ -47,7 +50,7 @@ fn worker_docker_args(
     inputs: &Path,
     image: &str,
 ) -> Vec<String> {
-    vec![
+    let mut args = vec![
         "run".to_owned(),
         "--rm".to_owned(),
         "--pull=never".to_owned(),
@@ -72,6 +75,13 @@ fn worker_docker_args(
         "-w".to_owned(),
         "/stage".to_owned(),
         image.to_owned(),
+    ];
+    args.extend(worker_args());
+    args
+}
+
+fn worker_args() -> Vec<String> {
+    vec![
         "timeout".to_owned(),
         "--kill-after=5s".to_owned(),
         format!("{WORKER_TIMEOUT_SECS}s"),
@@ -145,19 +155,33 @@ fn observe(name: &str, waves: &[Array]) -> Vec<Vec<f64>> {
     }
     let manifest = dir.join("inventory.json");
     serde_json::to_writer(File::create_new(&manifest).unwrap(), &inventory).unwrap();
-    let pins: Value =
-        serde_json::from_str(include_str!("../adapters/reference/pins.json")).unwrap();
-    let docker_args = worker_docker_args(
-        owner.uid(),
-        owner.gid(),
-        env!("CARGO_MANIFEST_DIR"),
-        &temp,
-        &manifest,
-        &inputs,
-        pins["image"].as_str().unwrap(),
-    );
-    let mut child = Command::new("docker")
-        .args(&docker_args)
+    let mut worker = if let Some(binary) = std::env::var_os("NATIVE_DEVBOX_BWRAP") {
+        let mut cmd = bubblewrap::sandbox(Path::new(&binary), &temp.join("zimt"), false);
+        cmd.arg("--ro-bind")
+            .arg(&manifest)
+            .arg("/inventory.json")
+            .arg("--ro-bind")
+            .arg(&inputs)
+            .arg("/fixtures")
+            .args(["--chdir", "/stage", "--"])
+            .args(worker_args());
+        cmd
+    } else {
+        let pins: Value =
+            serde_json::from_str(include_str!("../adapters/reference/pins.json")).unwrap();
+        let mut cmd = Command::new("docker");
+        cmd.args(worker_docker_args(
+            owner.uid(),
+            owner.gid(),
+            env!("CARGO_MANIFEST_DIR"),
+            &temp,
+            &manifest,
+            &inputs,
+            pins["image"].as_str().unwrap(),
+        ));
+        cmd
+    };
+    let mut child = worker
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()
@@ -176,14 +200,14 @@ fn observe(name: &str, waves: &[Array]) -> Vec<Vec<f64>> {
             let _ = child.kill();
             let _ = child.wait();
             panic!(
-                "docker worker timed out after {}s for {name}",
+                "native worker timed out after {}s for {name}",
                 HOST_DOCKER_TIMEOUT.as_secs()
             );
         }
         std::thread::sleep(Duration::from_millis(10));
     };
     let stdout = reader.join().unwrap().unwrap();
-    assert!(status.success(), "docker worker failed with {status}");
+    assert!(status.success(), "native worker failed with {status}");
     let evidence: Value = serde_json::from_slice(&stdout).unwrap();
     let rows = evidence["rows"].as_array().unwrap();
     assert_eq!(rows.len(), inventory.len());
