@@ -1604,6 +1604,7 @@ where
 /// validating the staged output WAV with the pure-Rust guard and checking exact requested
 /// codec/rate/channel agreement, checking sample-level equivalence against pure-Rust WAV decode
 /// whenever the input is a WAV, and atomically installing the validated output.
+#[allow(dead_code)]
 pub fn strict_ffmpeg_decode_with<F>(
     input: &Path,
     output: &Path,
