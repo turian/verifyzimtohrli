@@ -854,6 +854,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn finite_sum_can_leave_the_normal_binary64_range_after_scaling() {
+        let mut one = ExactSum::ZERO;
+        one.add_f32_product(1.0, 1.0, false);
+        assert!(!one.overflow);
+        assert_eq!(one.to_f64_scaled(-1022), Some(f64::MIN_POSITIVE));
+        assert_eq!(one.to_f64_scaled(-1023), None);
+        assert_eq!(one.to_f64_scaled(1024), None);
+        assert_eq!(one.to_f64_scaled(1023), Some(2.0_f64.powi(1023)));
+    }
+
+    #[test]
     fn exact_sum_handles_subnormal_products_and_ties_to_even() {
         let mut sub = ExactSum::ZERO;
         let tiny = f32::from_bits(1);

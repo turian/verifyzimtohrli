@@ -283,6 +283,51 @@ const WEAKENINGS: &[(&str, &str, &str)] = &[
         "(lt : S → S → Prop)",
         " (_total : ∀ x y, x = y ∨ lt x y ∨ lt y x)",
     ),
+    (
+        "backward_minimum",
+        "\ntheorem backward_minimum (g : Grid) (d w s : Nat)",
+        " (_unit : d = w)",
+    ),
+    (
+        "transpose_law",
+        "\ntheorem transpose_law (g : Grid) (a b : Nat)",
+        " (_square : a = b)",
+    ),
+    (
+        "stability_gap",
+        "\ntheorem stability_gap (g other : Grid) (a b eps : Nat)",
+        " (_equal_grids : g = other)",
+    ),
+    (
+        "rolling_refinement",
+        "\ntheorem rolling_refinement (g : Grid) (d w s : Nat)",
+        " (_free : w = 0)",
+    ),
+    (
+        "triangle_violation",
+        "\ntheorem triangle_violation {R : Type} [OfNat R 0] [OfNat R 1] [Add R] [LT R]\n    (score : Nat → Nat → Nat → Nat → Nat → R) (finish : R → R)",
+        " (_constant : ∀ z, finish z = 0)",
+    ),
+    (
+        "resonator_bounds",
+        "\ntheorem resonator_bounds (u v : Nat → Int) (n : Nat)",
+        " (_no_input : n = 0)",
+    ),
+    (
+        "causal_suffix",
+        "\ntheorem causal_suffix {R P : Type} [OfNat R 0] [Sub R] [Div R]\n    (start : Nat) (evaluate : (Fin (start + 32) → R) → P → R) (peak : (Nat → R) → P)\n    (x : R → Nat → R) (near : R → Prop)",
+        " (_origin : start = 0)",
+    ),
+    (
+        "product_and_step",
+        "\ntheorem product_and_step (m k n l count : Nat)",
+        " (_one_product : count = 1)",
+    ),
+    (
+        "finite_candidates",
+        "\ntheorem finite_candidates (p r e x d w cap : Nat)",
+        " (_zero_local : x = 0)",
+    ),
 ];
 
 fn weaker(source: &str, anchor: &str, hypothesis: &str) -> Result<String> {
@@ -301,6 +346,36 @@ fn changed_selector(source: &str) -> Result<String> {
     )?;
     changed.push_str("\nexample : choose 3 2 1 = .reference := by decide\nend VerifyZimtohrli\n");
     Ok(changed)
+}
+
+// Replacing choose makes the new universal optimality and transposition
+// statements false. Keep the existing selector control focused on the
+// independently provable prefix up to axial_priority. All unaltered and
+// weaker-statement runs always use the full config.
+fn selector_config(config: &str, changed: &str) -> Result<String> {
+    let (head, fields) = config
+        .split_once("\"theorem_names\": [")
+        .ok_or("missing theorem inventory")?;
+    let (_, tail) = fields
+        .split_once(']')
+        .ok_or("unterminated theorem inventory")?;
+    let mut targets = Vec::new();
+    for &(name, _, _) in WEAKENINGS {
+        let key = format!("\"VerifyZimtohrli.{name}\"");
+        if !config.contains(&key) {
+            return Err(format!("missing {key}").into());
+        }
+        if changed.contains(&format!("theorem {name} ")) {
+            targets.push(key);
+        }
+    }
+    if !targets.iter().any(|k| k == "\"VerifyZimtohrli.diagonal_priority\"") {
+        return Err("missing selector target".into());
+    }
+    Ok(format!(
+        "{head}\"theorem_names\": [{}]{tail}",
+        targets.join(", ")
+    ))
 }
 
 fn extra_axiom(source: &str) -> Result<String> {
@@ -479,7 +554,12 @@ fn check(work: &Path) -> Result {
             }
             Task::ChangedSelector => {
                 let (sandbox, tmp) = stage_sandbox(&root, work, sandbox_name)?;
-                fs::write(sandbox.join(SOURCE), changed_selector(&source)?)?;
+                let changed = changed_selector(&source)?;
+                let config = sandbox.join("comparator.json");
+                let selected = selector_config(&fs::read_to_string(&config)?, &changed)?;
+                fs::write(&config, selected)?;
+                run(Command::new(&check_axioms).arg("--check-config").arg(config))?;
+                fs::write(sandbox.join(SOURCE), changed)?;
                 run_lake_ok(&sandbox, &tmp, &["check"], "check.log", &io_lock)?;
                 reject(
                     &sandbox,
@@ -538,11 +618,16 @@ fn check(work: &Path) -> Result {
 fn independent_mutations() {
     let original = include_str!("../VerifyZimtohrli.lean");
     let changed = changed_selector(original).unwrap();
+    let selector = selector_config(include_str!("../comparator.json"), &changed).unwrap();
     for &(name, anchor, hypothesis) in WEAKENINGS {
         let weak = weaker(original, anchor, hypothesis).unwrap();
         assert_eq!(weak.replace(hypothesis, ""), original);
         assert!(weaker(&original.repeat(2), anchor, hypothesis).is_err());
-        assert!(changed.contains(&format!("theorem {name} ")));
+        assert!(original.contains(&format!("theorem {name} ")));
+        assert_eq!(
+            selector.contains(&format!("\"VerifyZimtohrli.{name}\"")),
+            changed.contains(&format!("theorem {name} "))
+        );
     }
     assert!(changed.contains("if reference < diagonal then\n    .reference\n"));
     assert!(changed.contains("example : choose 3 2 1 = .reference := by decide"));

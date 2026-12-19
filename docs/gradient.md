@@ -147,9 +147,15 @@ its gradient and three `RecordedScore` rows to `replay_descent`. We require
 estimate as contiguous little-endian binary32 samples with SHA-256.
 The first two digests must match the starting bytes. We reconstruct the
 third input from the gradient and compare its digest. We then call
-`Update::decreased` on the returned observations, which revalidates the
-protocol, step bound, peak amplitudes, estimate bounds and digests, and
-all three observation branches, margins and finite distance bounds. A successful parse
+`Update::decreased` on the returned observations. We recompute the final
+peak and digest, check each final sample independently of the peak, and
+check the protocol, step bound and three observation branches, margins
+and finite distances. We retain the public fields for inspection and
+mutation tests. The original samples are absent from this object, so
+we can check only the range of the recorded starting peak, syntax of the
+starting digest and inequality of the digests. We rely on construction
+or replay with the original samples for their values and the step size.
+A successful parse
 alone establishes no decrease. Replay checks consistency of the recorded
 observations. We still need an independently witnessed execution to
 establish their origin and that the unchanged input ran twice.

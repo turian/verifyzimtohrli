@@ -40,15 +40,21 @@ starting at zero for the length. Empty, truncated, duplicate or extra rows fail.
 
 ## Can the wrong grid produce the right path?
 
-For all sixteen 3×3 masks we predict every rank independently of the
-Rust prefix matrix. Write the four row-major bits as $w,x,y,z$ and
-the diagonal discount as $k$, with $0<k<1$. The first interior cost is
-$kw$. The two axial successors add $x$ and $y$ to that cost. The last
-diagonal adds $kz$, since going through either axial predecessor adds
-at least $z$. To rank these cells we can therefore encode increments
-$0,k,1$ by integers $0,1,2$ and put the border above every sum.
-This argument uses the binary inputs and the single interior square.
-It gives no bound for rounding on a larger grid.
+We independently reconstruct every prefix matrix in Lean from the
+dimensions and the binary mask. The [Rust discount](../src/alignment.rs)
+is the exact binary64 number $2035509627558203/2^{51}$. We multiply
+the recurrence by $2^{51}$ and place the border at $8\cdot2^{51}$.
+For every interior cell here, we can take at most three unit-cost
+steps from the origin using a diagonal first. Its minimum is therefore
+at most three, so any finite interior predecessor plus one increment
+is at most four. All multiples of $2^{-51}$ through four fit exactly
+in binary64. The border cannot win against these paths.
+
+We count strictly cheaper cells over the whole matrix, including the
+origin and borders. We compare these ranks before reading any path
+field and report the first mismatched row-major index. This is a
+finite check on all 689 binary grids. Larger grids or nonbinary
+operands need their own rounding argument.
 
 Mask 9 has local costs $(1,0,0,1)$, the same as the [supplied one-band
 frames in both argument orders](alignment.md#which-axis-advances-on-a-tie).
@@ -67,7 +73,10 @@ rows with the original rows.
 - On the 1×2 grid we lower the border rank from one to zero. The
   altered ranks `[0, 0]` still satisfy the rank-count rule. The
   sentinel check must reject cell (0,1).
-- We relabel the mask 8 row as mask 9. The first differing rank is
+- We relabel the 4×4 mask 0 row as mask 1. Both take only diagonal
+  moves, but the first strictly positive interior cost moves the
+  rank at index 5 from zero to one.
+- We relabel the 3×3 mask 8 row as mask 9. The first differing rank is
   at row-major index 4, where we expect one and receive zero.
 - On mask 9 we run the [Lean `changedTie` selector](../VerifyZimtohrli.lean)
   on the predicted ranks. Its non-strict comparison moves to (1,2)
@@ -79,16 +88,16 @@ rows with the original rows.
 - On the 1×2 grid, forcing the trailing step to (0,1) changes field 0
   from one cell to two. We include the altered endpoint in the control.
 
-We require the mask 9 controls exactly once. We count the 4×4 tie and
+We require the 4×4 rank control and mask 9 controls exactly once. We count the 4×4 tie and
 1×2 stop only after rejection at the expected field and successful replay
 of the restored copy. We separately remove and duplicate each of these
 two completed controls in memory and require the counter to reject all
 four changes. We report `tie=1, stop=1` alongside the 689 comparisons.
 
-We trust the file exchange and, outside the 3×3 cases, the Rust conversion
-from costs to ranks. We check [one extracted Rust decision](extraction.md)
-separately, given the three strict comparisons. We have no proof of
-the complete Rust loop or the prefix recurrence. We have
-not established waveform reachability for these controls. The
-[separate native probes](alignment.md) test supplied frames. This replay
-makes no claim about Google C++, Torch, CUDA or global path optimality.
+We trust the file exchange and the correspondence of the fixed discount
+with the Rust literal. We check [one extracted Rust decision](extraction.md)
+separately, given the three strict comparisons. The [prefix and rolling
+proofs](lean.md#which-walk-minimizes-cost) cover exact integer models.
+We have no proof of the compiled Rust loop or waveform reachability.
+The [separate native probes](alignment.md) test supplied frames. This
+replay makes no claim about Google C++, Torch, CUDA or listener preferences.

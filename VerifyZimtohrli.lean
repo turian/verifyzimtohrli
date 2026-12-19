@@ -149,8 +149,9 @@ def stepCost (localCost : Grid) (diagWeight axialWeight : Nat)
     (src dst : Nat × Nat) : Nat :=
   if dst.1 = src.1 + 1 ∧ dst.2 = src.2 + 1 then
     diagWeight * localCost dst.1 dst.2
-  else
+  else if (dst.1 = src.1 + 1 ∧ dst.2 = src.2) ∨ (dst.2 = src.2 + 1 ∧ dst.1 = src.1) then
     axialWeight * localCost dst.1 dst.2
+  else 0
 
 def pathCost (localCost : Grid) (diagWeight axialWeight : Nat) :
     List (Nat × Nat) → Nat
@@ -841,7 +842,7 @@ theorem dtw_diagonal_discount_unique_minimizer
       obtain ⟨hu, hv, hcost⟩ := ih
       obtain ⟨tail, rfl⟩ := head_of_path h
       have hstep : stepCost (fun _ _ => c) mu w (i, j) (i + 1, j + 1) = mu * c := by
-        unfold stepCost; split <;> first | rfl | omega
+        simp [stepCost]
       refine ⟨by omega, by omega, ?_⟩
       change stepCost (fun _ _ => c) mu w (i, j) (i + 1, j + 1) +
           pathCost (fun _ _ => c) mu w ((i + 1, j + 1) :: tail) = _
@@ -852,7 +853,7 @@ theorem dtw_diagonal_discount_unique_minimizer
       obtain ⟨hu, hv, hcost⟩ := ih
       obtain ⟨tail, rfl⟩ := head_of_path h
       have hstep : stepCost (fun _ _ => c) mu w (i, j) (i + 1, j) = w * c := by
-        unfold stepCost; split <;> first | omega | rfl
+        simp [stepCost]
       refine ⟨by omega, by omega, ?_⟩
       change stepCost (fun _ _ => c) mu w (i, j) (i + 1, j) +
           pathCost (fun _ _ => c) mu w ((i + 1, j) :: tail) = _
@@ -863,7 +864,7 @@ theorem dtw_diagonal_discount_unique_minimizer
       obtain ⟨hu, hv, hcost⟩ := ih
       obtain ⟨tail, rfl⟩ := head_of_path h
       have hstep : stepCost (fun _ _ => c) mu w (i, j) (i, j + 1) = w * c := by
-        unfold stepCost; split <;> first | omega | rfl
+        simp [stepCost]
       refine ⟨by omega, by omega, ?_⟩
       change stepCost (fun _ _ => c) mu w (i, j) (i, j + 1) +
           pathCost (fun _ _ => c) mu w ((i, j + 1) :: tail) = _
@@ -1366,6 +1367,529 @@ theorem forced_tail_rejected (c : Grid) :
   · exact .stop (by decide) (by decide) (Or.inl rfl)
   · intro s
     exact (Nat.lt_irrefl 0) s.1
+
+
+-- An admissible path enters from the origin and never uses another border cell.
+def adjacentCell (x y i j : Nat) : Prop :=
+  (i = x + 1 ∧ j = y + 1) ∨ (i = x + 1 ∧ j = y) ∨ (i = x ∧ j = y + 1)
+
+inductive PrefixPath : Nat → Nat → List (Nat × Nat) → Prop where
+  | start : PrefixPath 0 0 [(0, 0)]
+  | step {x y i j : Nat} {ps : List (Nat × Nat)} :
+      PrefixPath x y ps → 0 < i → 0 < j → adjacentCell x y i j →
+      PrefixPath i j (ps ++ [(i, j)])
+
+def BackwardMinimum (g : Grid) (d w s : Nat) : Prop :=
+  ∀ i j fuel, i + j ≤ fuel → dtwCost g d w s i j < s →
+    let route := (runBacktrackRev g d w s fuel i j).reverse
+    PrefixPath i j route ∧ pathCost g d w route = dtwCost g d w s i j ∧
+    ∀ ps, PrefixPath i j ps → dtwCost g d w s i j ≤ pathCost g d w ps
+
+def flipMove : Move → Move
+  | .reference => .estimate
+  | .estimate => .reference
+  | .diagonal => .diagonal
+
+def flipGrid (g : Grid) : Grid := fun i j => g j i
+
+def onDecisions (g : Grid) (a b : Nat) (test : Nat → Nat → Nat → Prop) :
+    Nat → Nat → Nat → Prop
+  | 0, _, _ => True
+  | fuel + 1, i, j =>
+    if i = a ∨ j = b then True else
+      let d := g (i + 1) (j + 1)
+      let r := g (i + 1) j
+      let e := g i (j + 1)
+      let p := advance i j (choose d r e)
+      test d r e ∧ onDecisions g a b test fuel p.1 p.2
+
+def TransposeLaw (g : Grid) (a b : Nat) : Prop :=
+  (∀ d r e, flipMove (choose d r e) = choose d e r ↔ ¬ (r = e ∧ r < d)) ∧
+  ∀ fuel i j,
+    (runWalk g a b fuel i j).map Prod.swap = runWalk (flipGrid g) b a fuel j i ↔
+      onDecisions g a b (fun d r e => ¬ (r = e ∧ r < d)) fuel i j
+
+def separated (eps d r e : Nat) : Prop :=
+  (d + 2*eps < r ∧ d + 2*eps < e) ∨
+  (r + 2*eps < d ∧ r + 2*eps < e) ∨
+  (e + 2*eps < d ∧ e + 2*eps < r)
+
+def StableWalk (g other : Grid) (a b eps : Nat) : Prop :=
+  (∀ x y, x ≤ a → y ≤ b → g x y ≤ other x y + eps ∧ other x y ≤ g x y + eps) →
+  ∀ fuel i j, i ≤ a → j ≤ b → onDecisions g a b (separated eps) fuel i j →
+    runWalk g a b fuel i j = runWalk other a b fuel i j
+
+-- Store the two latest anti-diagonals indexed by row. At the update
+-- the outgoing, current and newly written diagonals are all live.
+def nextBand (g : Grid) (d w s n : Nat) (old now : Nat → Nat) (i : Nat) : Nat :=
+  if i = 0 ∨ n + 1 ≤ i then s else
+    let c := g i (n + 1 - i)
+    min (old (i - 1) + d * c) (min (now (i - 1) + w * c) (now i + w * c))
+
+def bandsAt (g : Grid) (d w s : Nat) : Nat → (Nat → Nat) × (Nat → Nat)
+  | 0 => (fun _ => s, fun _ => 0)
+  | n + 1 =>
+    let p := bandsAt g d w s n
+    (p.2, nextBand g d w s n p.1 p.2)
+
+def ringGrid (g : Grid) (d w s : Nat) : Grid :=
+  fun i j => (bandsAt g d w s (i + j)).2 i
+
+abbrev Bands := (Nat → Nat) × (Nat → Nat)
+
+def shiftBands (g : Grid) (d w s n : Nat) (p : Bands) : Bands :=
+  (p.2, nextBand g d w s n p.1 p.2)
+
+def rollingWalk (g : Grid) (d w s a b : Nat) :
+    Nat → Nat → Nat → Bands → List (Nat × Nat)
+  | 0, i, j, _ => [(i,j)]
+  | fuel+1, i, j, state =>
+    if i = a ∨ j = b then [(i,j)] else
+      let first := shiftBands g d w s (i+j) state
+      let second := shiftBands g d w s (i+j+1) first
+      let m := choose (second.2 (i+1)) (first.2 (i+1)) (first.2 i)
+      let p := advance i j m
+      (i,j) :: rollingWalk g d w s a b fuel p.1 p.2 (if m = .diagonal then second else first)
+
+def RingRefinement (g : Grid) (d w s : Nat) : Prop :=
+  ringGrid g d w s = dtwCost g d w s ∧
+  ∀ a b fuel i j, rollingWalk g d w s a b fuel i j (bandsAt g d w s (i+j)) =
+    runWalk (dtwCost g d w s) a b fuel i j
+
+-- The 3×3 prefix grid when the first two frames are 2,0 on each side.
+-- At (1,1) all costs vanish. The three remaining interior cells store
+-- the axial costs x and y, and the cheapest of the three ways into (2,2).
+def threePath (x y diag axial : Nat) : List (Nat × Nat) :=
+  runWalk (fun i j =>
+    if i = 0 ∨ j = 0 then (if i = j then 0 else 1)
+    else if j = 1 then (if i = 1 then 0 else x)
+    else if i = 1 then y else min diag (min (x + axial) (y + axial))) 2 2 4 0 0
+
+-- Exact one-band windows. Means are in thirds, residual moments in 27ths.
+-- The last samples are 0,0 on each axial route and 1,2 on the diagonal.
+def lastWindow {R : Type} (score : Nat → Nat → Nat → Nat → Nat → R)
+    (x y : Nat) : R :=
+  let residual : Nat → Int := fun t => 3*(t:Int) - (2+t)
+  let moment : Nat → Nat → Nat := fun u v =>
+    (4*4 + (-2)*(-2) + residual u * residual v).toNat
+  score (2+x) (2+y) (moment x x) (moment y y) (moment x y)
+
+def TriangleWitness {R : Type} [OfNat R 0] [OfNat R 1] [Add R] [LT R]
+    (score : Nat → Nat → Nat → Nat → Nat → R) (finish : R → R) : Prop :=
+  (∀ m p, score m m p p p = 1) →
+  (∀ m n p q v, 4*m*n < (m+n)^2 → v^2 ≤ p*q → score m n p q v < 1) →
+  finish 1 = 0 → (∀ z, z < 1 → 0 < finish z) → (0:R) + 0 = 0 →
+  ∀ d w bigD bigW, 0 < d → d < w → 0 < bigD → w < bigW →
+    threePath w 0 d w = [(0,0),(1,1),(1,2)] ∧
+    threePath 0 bigW bigD bigW = [(0,0),(1,1),(2,1)] ∧
+    threePath w bigW d w = [(0,0),(1,1),(2,2)] ∧
+    finish (lastWindow score 0 0) + finish (lastWindow score 0 0) <
+      finish (lastWindow score 1 2)
+
+-- Decimal coefficients of _resonator._resonate before conversion to binary32.
+-- The state after n inputs has common denominator scale^n.
+def scale : Int := 100000000000000000
+def coeffA : Int := 97018703367139569
+def coeffB : Int := -2209312182872265
+
+def driven (u : Nat → Int) : Nat → Int × Int
+  | 0 => (0,0)
+  | n+1 =>
+    let p := driven u n
+    let x := coeffA*p.1 + coeffB*p.2 + scale^(n+1)*u n
+    (x, scale*p.2 + x)
+
+def energy (x y : Int) : Int :=
+  2*coeffA*x*x + 2*(scale+coeffB-coeffA)*x*y - 2*coeffB*y*y
+
+def ResonanceLaw (u v : Nat → Int) (n : Nat) : Prop :=
+  (∀ a b : Int, driven (fun i => a*u i+b*v i) n =
+    (a*(driven u n).1+b*(driven v n).1,a*(driven u n).2+b*(driven v n).2)) ∧
+  driven (fun i => -u i) n = (-(driven u n).1,-(driven u n).2) ∧
+  ∀ U : Int, (∀ i, i < n → u i * u i ≤ U * U) →
+    let p := driven u n
+    10^15*(p.1*p.1+p.2*p.2) ≤ energy p.1 p.2 ∧
+    energy p.1 p.2 ≤ 10^22*(scale^n*scale^n)*(U*U)
+
+-- A score factors through the FIR input cone and a separate global scale.
+-- Zero difference quotients over a punctured neighborhood give zero derivative.
+def SuffixLaw {R P : Type} [OfNat R 0] [Sub R] [Div R]
+    (start : Nat) (evaluate : (Fin (start + 32) → R) → P → R) (peak : (Nat → R) → P)
+    (x : R → Nat → R) (near : R → Prop) : Prop :=
+  (∀ t, near t → ∀ k, k < start + 32 → x t k = x 0 k) →
+  (∀ t, near t → peak (x t) = peak (x 0)) →
+  (∀ a : R, a - a = 0) → (∀ t : R, t ≠ 0 → (0:R)/t = 0) →
+  let y := fun t => evaluate (fun j => x t j.val) (peak (x t))
+  ∀ t, near t → t ≠ 0 → (y t - y 0) / t = 0
+
+-- Units of 2^-298 for products, 2^-24 for descent samples.
+def ScalarBudget (m k n l count : Nat) : Prop :=
+  m < 2^24 → n < 2^24 → k ≤ 253 → l ≤ 253 → count ≤ 2^148 →
+    k + l + 48 ≤ 554 ∧ count * ((m*n)*2^(k+l)) < 2^(11*64-1) ∧
+    ∀ ideal actual unit : Nat, ideal ≤ 8192*unit → actual ≤ ideal + unit →
+      actual ≤ 8194*unit
+
+-- Bound finite nonnegative operands in a common exact fixed-point scale.
+-- A saturating border is kept out of arithmetic on interior costs.
+def FiniteStep (p r e x d w cap : Nat) : Prop :=
+  w*x ≤ cap → d ≤ w → max p (max r e) ≤ cap - w*x →
+    d*x ≤ cap ∧ p+d*x ≤ cap ∧ r+w*x ≤ cap ∧ e+w*x ≤ cap ∧
+    min (p+d*x) (min (r+w*x) (e+w*x)) ≤ cap
+
+theorem backward_minimum (g : Grid) (d w s : Nat) :
+    BackwardMinimum g d w s := by
+  let C := dtwCost g d w s
+  let cost := pathCost g d w
+  have recurrence (i j : Nat) : C (i+1) (j+1) =
+      min (C i j + d*g (i+1) (j+1))
+        (min (C i (j+1) + w*g (i+1) (j+1)) (C (i+1) j + w*g (i+1) (j+1))) := by
+    rfl
+  have extend (ps : List (Nat × Nat)) (p q : Nat × Nat) :
+      cost (ps ++ [p] ++ [q]) = cost (ps ++ [p]) + stepCost g d w p q := by
+    induction ps with
+    | nil => simp [cost, pathCost]
+    | cons a ps ih =>
+      cases ps with
+      | nil => simp [cost, pathCost]
+      | cons b ps =>
+        change stepCost g d w a b + cost (b :: ps ++ [p] ++ [q]) =
+          stepCost g d w a b + cost (b :: ps ++ [p]) + _
+        rw [ih, Nat.add_assoc]
+  have snoc {x y ps} (h : PrefixPath x y ps) (q : Nat × Nat) :
+      cost (ps ++ [q]) = cost ps + stepCost g d w (x,y) q := by
+    cases h with
+    | start => exact extend [] _ _
+    | step => exact extend _ _ _
+  have lower {i j ps} (h : PrefixPath i j ps) : C i j ≤ cost ps := by
+    induction h with
+    | start => exact Nat.le_refl 0
+    | @step x y i j ps h hi hj edge ih =>
+      rw [snoc h]
+      cases i with
+      | zero => omega
+      | succ i =>
+        cases j with
+        | zero => omega
+        | succ j =>
+          rw [recurrence]
+          rcases edge with ⟨h₁,h₂⟩ | ⟨h₁,h₂⟩ | ⟨h₁,h₂⟩ <;>
+            simp only [Nat.succ.injEq] at h₁ h₂ <;> subst x <;> subst y <;>
+            simp [stepCost] <;> omega
+  intro i j fuel
+  induction fuel generalizing i j with
+  | zero =>
+    intro h _
+    have hi : i = 0 := by omega
+    have hj : j = 0 := by omega
+    subst i j
+    exact ⟨.start, rfl, fun _ => lower⟩
+  | succ fuel ih =>
+    intro h hs
+    change C i j < s at hs
+    cases i <;> cases j
+    · exact ⟨.start, rfl, fun _ => lower⟩
+    · exact False.elim (Nat.lt_irrefl s hs)
+    · exact False.elim (Nat.lt_irrefl s hs)
+    rename_i i j
+    let cell := g (i+1) (j+1)
+    let D := C i j + d*cell
+    let R := C i (j+1) + w*cell
+    let E := C (i+1) j + w*cell
+    let p := retreat (i+1) (j+1) (choose D R E)
+    have winner : adjacentCell p.1 p.2 (i+1) (j+1) ∧
+        C (i+1) (j+1) = C p.1 p.2 + stepCost g d w p (i+1,j+1) := by
+      rw [recurrence]
+      change _ ∧ min D (min R E) = _
+      unfold p choose
+      split <;> split <;> simp [retreat, adjacentCell, stepCost, D, R, E, cell] at * <;> omega
+    obtain ⟨edge, eq⟩ := winner
+    have small : p.1 + p.2 ≤ fuel := by
+      unfold adjacentCell at edge
+      omega
+    obtain ⟨valid, actual, _⟩ := ih p.1 p.2 small (by change C _ _ < s; omega)
+    change PrefixPath _ _ (((i+1,j+1) :: runBacktrackRev g d w s fuel p.1 p.2).reverse) ∧
+      cost (((i+1,j+1) :: runBacktrackRev g d w s fuel p.1 p.2).reverse) = C _ _ ∧ _
+    rw [List.reverse_cons, snoc valid]
+    exact ⟨.step valid (by omega) (by omega) edge, (congrArg (· + _) actual).trans eq.symm,
+      fun _ => lower⟩
+
+theorem transpose_law (g : Grid) (a b : Nat) :
+    TransposeLaw g a b := by
+  have equiv (d r e : Nat) :
+      flipMove (choose d r e) = choose d e r ↔ ¬ (r = e ∧ r < d) := by
+    unfold choose
+    repeat' split
+    all_goals simp [flipMove] <;> omega
+  refine ⟨equiv, ?_⟩
+  have first (c : Grid) (x y n i j : Nat) :
+      (runWalk c x y n i j).head? = some (i,j) := by
+    cases n with
+    | zero => rfl
+    | succ n => rw [runWalk]; split <;> rfl
+  intro fuel
+  induction fuel with
+  | zero => intros; simp [runWalk, onDecisions]
+  | succ n ih =>
+    intro i j
+    by_cases stop : i = a ∨ j = b
+    · simp only [runWalk, onDecisions, ite_eq_left stop, ite_eq_left (Or.symm stop)]
+      simp
+    have go : ¬(j = b ∨ i = a) := fun h => stop h.symm
+    simp only [runWalk, onDecisions, ite_eq_right stop, ite_eq_right go, List.map_cons,
+      Prod.swap_prod_mk, List.cons.injEq, true_and]
+    let d := g (i+1) (j+1)
+    let r := g (i+1) j
+    let e := g i (j+1)
+    let p := advance i j (choose d r e)
+    let q := advance j i (choose d e r)
+    have swapped : p.swap = q ↔ ¬ (r = e ∧ r < d) := by
+      rw [← equiv]
+      unfold p q
+      cases choose d r e <;> cases choose d e r <;> simp [advance, flipMove]
+    change (runWalk g a b n p.1 p.2).map Prod.swap = runWalk (flipGrid g) b a n q.1 q.2 ↔
+      ¬ (r = e ∧ r < d) ∧ _
+    constructor
+    · intro equal
+      have agree : p.swap = q := by
+        have head := congrArg List.head? equal
+        rw [List.head?_map, first, first] at head
+        exact Option.some.inj head
+      refine ⟨swapped.mp agree, (ih _ _).mp ?_⟩
+      rw [← agree] at equal
+      exact equal
+    · rintro ⟨ok,tail⟩
+      rw [← swapped.mpr ok]
+      exact (ih _ _).mpr tail
+
+theorem stability_gap (g other : Grid) (a b eps : Nat) :
+    StableWalk g other a b eps := by
+  intro close fuel
+  induction fuel with
+  | zero => intros; rfl
+  | succ n ih =>
+    intro i j hi hj secure
+    by_cases stop : i = a ∨ j = b
+    · simp only [runWalk, ite_eq_left stop]
+    have localGap (d r e d' r' e' : Nat) (gap : separated eps d r e)
+        (hd : d ≤ d' + eps ∧ d' ≤ d + eps)
+        (hr : r ≤ r' + eps ∧ r' ≤ r + eps)
+        (he : e ≤ e' + eps ∧ e' ≤ e + eps) :
+        choose d r e = choose d' r' e' := by
+      unfold choose
+      unfold separated at gap
+      split <;> split <;> split <;> split <;> first | rfl | omega
+    simp only [onDecisions, ite_eq_right stop] at secure
+    obtain ⟨gap, tail⟩ := secure
+    have same := localGap _ _ _ _ _ _ gap
+      (close (i+1) (j+1) (by omega) (by omega))
+      (close (i+1) j (by omega) hj) (close i (j+1) hi (by omega))
+    simp only [runWalk, ite_eq_right stop, ← same]
+    refine congrArg (List.cons (i,j)) (ih _ _ ?_ ?_ tail)
+    all_goals cases choose (g (i+1) (j+1)) (g (i+1) j) (g i (j+1)) <;> simp [advance] <;> omega
+
+theorem rolling_refinement (g : Grid) (d w s : Nat) :
+    RingRefinement g d w s := by
+  have correct (n i j : Nat) (h : i + j = n) :
+      (bandsAt g d w s n).2 i = dtwCost g d w s i j := by
+    induction n using Nat.strongRecOn generalizing i j with
+    | ind n ih =>
+      cases i <;> cases j
+      · subst n; rfl
+      · rename_i j
+        subst n
+        simp only [bandsAt, nextBand, true_or, ite_true]
+        rfl
+      · rename_i i
+        subst n
+        simp only [bandsAt, nextBand, Nat.le_refl, or_true, ite_true]
+        rfl
+      rename_i i j
+      have total : n = (i+j)+1+1 := by omega
+      clear h
+      subst n
+      have left := ih (i+j+1) (by omega) i (j+1) (by omega)
+      have right := ih (i+j+1) (by omega) (i+1) j (by omega)
+      have diag := ih (i+j) (by omega) i j rfl
+      rw [bandsAt]
+      simp only [nextBand, ite_eq_right (show ¬ (i+1 = 0 ∨ i+j+1+1 ≤ i+1) by omega),
+        Nat.add_sub_cancel, show i+j+1+1 - (i+1) = j+1 by omega]
+      rw [left, right]
+      change min ((bandsAt g d w s (i+j)).2 i + _) _ = _
+      rw [diag]
+      rfl
+  have result : ringGrid g d w s = dtwCost g d w s :=
+    funext fun i => funext fun j => correct _ _ _ rfl
+  refine ⟨result, ?_⟩
+  intro a b fuel
+  induction fuel with
+  | zero => intros; rfl
+  | succ fuel ih =>
+    intro i j
+    rw [rollingWalk, runWalk]
+    split
+    · rfl
+    let first := shiftBands g d w s (i+j) (bandsAt g d w s (i+j))
+    let second := shiftBands g d w s (i+j+1) first
+    have D : second.2 (i+1) = dtwCost g d w s (i+1) (j+1) :=
+      correct (i+j+1+1) _ _ (by omega)
+    have R : first.2 (i+1) = dtwCost g d w s (i+1) j :=
+      correct (i+j+1) _ _ (by omega)
+    have E : first.2 i = dtwCost g d w s i (j+1) :=
+      correct (i+j+1) _ _ (by omega)
+    rw [← D, ← R, ← E]
+    let m := choose (second.2 (i+1)) (first.2 (i+1)) (first.2 i)
+    let p := advance i j m
+    have update : (if m = .diagonal then second else first) = bandsAt g d w s (p.1+p.2) := by
+      unfold p
+      cases m <;> simp only [advance, ite_true, ite_false, reduceCtorEq]
+      · rw [show i + 1 + (j + 1) = i+j+1+1 by omega]; rfl
+      · rw [show i+1+j = i+j+1 by omega]; rfl
+      · rw [show i+(j+1) = i+j+1 by omega]; rfl
+    exact congrArg (List.cons (i,j))
+      ((congrArg (rollingWalk g d w s a b fuel p.1 p.2) update).trans (ih _ _))
+
+theorem triangle_violation {R : Type} [OfNat R 0] [OfNat R 1] [Add R] [LT R]
+    (score : Nat → Nat → Nat → Nat → Nat → R) (finish : R → R) :
+    TriangleWitness score finish := by
+  intro identity strict full loss addZero d w bigD bigW hd hw hb hc
+  have exactSame : lastWindow score 0 0 = 1 := identity 2 24
+  have mismatch : lastWindow score 1 2 < 1 := strict 3 4 20 24 20 (by decide) (by decide)
+  have chooseZero : choose 0 1 1 = .diagonal := by decide
+  refine ⟨?_,?_,?_,?_⟩
+  · have m : choose (min d (min (w+w) (0+w))) w 0 = .estimate := by
+      unfold choose
+      split <;> split <;> first | rfl | omega
+    simp only [threePath, runWalk, chooseZero, m, advance, Nat.reduceAdd,
+      Nat.reduceEqDiff, false_or, or_false, or_true, ite_false, ite_true]
+  · have m : choose (min bigD (min (0+bigW) (bigW+bigW))) 0 bigW = .reference := by
+      unfold choose
+      split <;> split <;> first | rfl | omega
+    simp only [threePath, runWalk, chooseZero, m, advance, Nat.reduceAdd,
+      Nat.reduceEqDiff, false_or, or_false, ite_false, ite_true]
+  · have m : choose (min d (min (w+w) (bigW+w))) w bigW = .diagonal := by
+      unfold choose
+      split <;> split <;> first | rfl | omega
+    simp only [threePath, runWalk, chooseZero, m, advance, Nat.reduceAdd,
+      Nat.reduceEqDiff, false_or, or_false, or_true, ite_false, ite_true]
+  · rw [exactSame, full, addZero]
+    exact loss _ mismatch
+
+theorem resonator_bounds (u v : Nat → Int) (n : Nat) :
+    ResonanceLaw u v n := by
+  have linear (a b : Int) : driven (fun i => a*u i+b*v i) n =
+      (a*(driven u n).1+b*(driven v n).1,a*(driven u n).2+b*(driven v n).2) := by
+    induction n with
+    | zero => simp [driven]
+    | succ n ih =>
+      rw [driven, ih, driven, driven]
+      apply Prod.ext <;> dsimp <;> grind only
+  refine ⟨linear, by simpa using linear (-1) 0, ?_⟩
+  clear linear
+  have sq (t : Int) : 0 ≤ t*t := by
+    by_cases pos : 0 ≤ t
+    · exact Int.mul_nonneg pos pos
+    · have := Int.mul_le_mul_of_nonpos_left (show t ≤ 0 by omega) (show t ≤ 0 by omega)
+      simpa using this
+  have coercive (x y : Int) : 10^15*(x*x+y*y) ≤ energy x y := by
+    have aux : 0 ≤ x*x + 2*(x*y) + y*y := by
+      have := sq (x+y)
+      grind only
+    have := sq x
+    have := sq y
+    unfold energy scale coeffA coeffB
+    -- Pull the numerical coefficients out so omega sees the monomials.
+    simp only [Int.mul_assoc]
+    omega
+  have contract (x y : Int) :
+      let m := coeffA*x + coeffB*y
+      energy m (scale*y+m) = scale*coeffA*energy x y := by
+    unfold energy
+    grind only
+  have young (x y f : Int) :
+      100*energy (x+f) (y+f) ≤ 101*energy x y + 10100*energy f f := by
+    have pos := coercive (x-100*f) (y-100*f)
+    have px := sq (x-100*f)
+    have py := sq (y-100*f)
+    have splitForm : 101*energy x y + 10100*energy f f =
+        100*energy (x+f) (y+f) + energy (x-100*f) (y-100*f) := by
+      unfold energy
+      grind only
+    omega
+  intro U bound
+  refine ⟨coercive _ _, ?_⟩
+  induction n with
+  | zero =>
+    simp only [driven, energy, Int.mul_zero, Int.add_zero, Int.sub_zero]
+    exact Int.mul_nonneg (by decide) (sq U)
+  | succ n ih =>
+    have prev := ih (fun i h => bound i (by omega))
+    have input := bound n (by omega)
+    let k := scale^(n+1)
+    let f := k*u n
+    let x := (driven u n).1
+    let y := (driven u n).2
+    let m := coeffA*x+coeffB*y
+    have y1 := young m (scale*y+m) f
+    have decay : energy m (scale*y+m) = scale*coeffA*energy x y := contract x y
+    have excite : energy f f = 2*scale*(k*k)*(u n*u n) := by
+      unfold energy f
+      grind only
+    rw [decay, excite] at y1
+    have force := Int.mul_le_mul_of_nonneg_left input (sq k)
+    have pos := Int.mul_nonneg (sq (scale^n)) (sq U)
+    have denom : (k*k)*(U*U) = scale*scale*((scale^n*scale^n)*(U*U)) := by
+      unfold k
+      rw [Int.pow_succ]
+      grind only
+    rw [driven]
+    change energy (m+f) (scale*y+(m+f)) ≤ 10^22*(k*k)*(U*U)
+    rw [← Int.add_assoc]
+    change energy x y ≤ _ at prev
+    rw [Int.mul_assoc (10^22), denom]
+    rw [Int.mul_assoc (10^22)] at prev
+    rw [Int.mul_assoc (2*scale)] at y1
+    rw [denom] at force
+    unfold scale coeffA at y1
+    unfold scale at force prev pos ⊢
+    omega
+
+theorem causal_suffix {R P : Type} [OfNat R 0] [Sub R] [Div R]
+    (start : Nat) (evaluate : (Fin (start + 32) → R) → P → R) (peak : (Nat → R) → P)
+    (x : R → Nat → R) (near : R → Prop) :
+    SuffixLaw start evaluate peak x near := by
+  intro equal sameScale subZero divZero y t ht nz
+  have cone : (fun j : Fin (start+32) => x t j.val) = fun j => x 0 j.val :=
+    funext fun j => equal t ht j.val j.isLt
+  have hold : y t = y 0 := by
+    unfold y
+    rw [cone, sameScale t ht]
+  rw [hold, subZero, divZero t nz]
+
+set_option exponentiation.threshold 1024 in
+theorem product_and_step (m k n l count : Nat) :
+    ScalarBudget m k n l count := by
+  intro hm hn hk hl hc
+  have mantissa := Nat.mul_le_mul (Nat.le_of_lt hm) (Nat.le_of_lt hn)
+  have allProducts := Nat.mul_le_mul hc (Nat.mul_le_mul mantissa (Nat.le_refl (2^(k+l))))
+  rw [← Nat.pow_add, ← Nat.pow_add, ← Nat.pow_add] at allProducts
+  exact ⟨by omega, Nat.lt_of_le_of_lt allProducts
+    (Nat.pow_lt_pow_right (by decide) (by omega)), fun _ _ _ _ _ => by omega⟩
+
+theorem finite_candidates (p r e x d w cap : Nat) :
+    FiniteStep p r e x d w cap := by
+  intro fits smaller bounded
+  have := Nat.mul_le_mul_right x smaller
+  omega
+
+#print axioms backward_minimum
+#print axioms transpose_law
+#print axioms stability_gap
+#print axioms rolling_refinement
+#print axioms triangle_violation
+#print axioms resonator_bounds
+#print axioms causal_suffix
+#print axioms product_and_step
+#print axioms finite_candidates
 
 #print axioms diagonal_priority
 #print axioms forward_walk_incomplete_endpoint
