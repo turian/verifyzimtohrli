@@ -1,15 +1,20 @@
 //! Per-channel Distance on mono waveforms. <https://github.com/turian/verifyzimtohrli/issues/212>
 use serde_json::{Value, json};
 use std::fs::{self, File};
+use std::io::Read;
 use std::os::unix::fs::MetadataExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 use verifyzimtohrli::schema::Array;
 
 // Fixed before replay. Flag large differences separately from any strict failure.
 // This reporting threshold is not an error bound for the ideal real-valued score.
 const MARGIN: f64 = 1e-5;
 const SAMPLES: usize = 16 * 564;
+const WORKER_RLIMIT_AS_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+const WORKER_TIMEOUT_SECS: u64 = 120;
+const HOST_DOCKER_TIMEOUT: Duration = Duration::from_secs(180);
 const GRID: [(usize, f32); 7] = [
     (15, 0.25),
     (15, 0.0), // Known zero-distance pair.
@@ -31,6 +36,88 @@ fn triangle_controls() {
     assert!(triangle_excess(0.25, 0.5, 0.625) < 0.0);
     assert!(triangle_excess(0.0, 0.25, 0.5) > MARGIN);
     assert!(triangle_excess(0.0, 0.5, 0.25) < 0.0);
+}
+
+fn worker_docker_args(
+    uid: u32,
+    gid: u32,
+    manifest_dir: &str,
+    temp: &Path,
+    manifest: &Path,
+    inputs: &Path,
+    image: &str,
+) -> Vec<String> {
+    vec![
+        "run".to_owned(),
+        "--rm".to_owned(),
+        "--pull=never".to_owned(),
+        "--network=none".to_owned(),
+        "--cap-drop=ALL".to_owned(),
+        "--user".to_owned(),
+        format!("{uid}:{gid}"),
+        "-e".to_owned(),
+        "HOME=/tmp".to_owned(),
+        "-e".to_owned(),
+        "OPENBLAS_NUM_THREADS=1".to_owned(),
+        "-e".to_owned(),
+        "OMP_NUM_THREADS=1".to_owned(),
+        "-v".to_owned(),
+        format!("{manifest_dir}/adapters/reference:/adapter:ro"),
+        "-v".to_owned(),
+        format!("{}/zimt:/stage:ro", temp.display()),
+        "-v".to_owned(),
+        format!("{}:/inventory.json:ro", manifest.display()),
+        "-v".to_owned(),
+        format!("{}:/fixtures:ro", inputs.display()),
+        "-w".to_owned(),
+        "/stage".to_owned(),
+        image.to_owned(),
+        "timeout".to_owned(),
+        "--kill-after=5s".to_owned(),
+        format!("{WORKER_TIMEOUT_SECS}s"),
+        "prlimit".to_owned(),
+        format!("--as={WORKER_RLIMIT_AS_BYTES}"),
+        "--".to_owned(),
+        "/stage/python/bin/python3.13".to_owned(),
+        "-I".to_owned(),
+        "-B".to_owned(),
+        "/adapter/observe.py".to_owned(),
+        "--worker".to_owned(),
+        "google_latest".to_owned(),
+        "/fixtures".to_owned(),
+    ]
+}
+
+#[test]
+fn worker_docker_command_enforces_timeout_and_rlimit_as() {
+    let args = worker_docker_args(
+        1000,
+        1000,
+        "/repo",
+        Path::new("/tmp/runner"),
+        Path::new("/tmp/runner/inv.json"),
+        Path::new("/tmp/runner/inputs"),
+        "example@sha256:0000",
+    );
+    let tail = &args[args.len() - 13..];
+    assert_eq!(
+        tail,
+        [
+            "timeout",
+            "--kill-after=5s",
+            &format!("{WORKER_TIMEOUT_SECS}s"),
+            "prlimit",
+            &format!("--as={WORKER_RLIMIT_AS_BYTES}"),
+            "--",
+            "/stage/python/bin/python3.13",
+            "-I",
+            "-B",
+            "/adapter/observe.py",
+            "--worker",
+            "google_latest",
+            "/fixtures",
+        ]
+    );
 }
 
 // Reuse the staged observer with a separate inventory. The worker sees only inputs.
@@ -60,48 +147,44 @@ fn observe(name: &str, waves: &[Array]) -> Vec<Vec<f64>> {
     serde_json::to_writer(File::create_new(&manifest).unwrap(), &inventory).unwrap();
     let pins: Value =
         serde_json::from_str(include_str!("../adapters/reference/pins.json")).unwrap();
-    let result = Command::new("docker")
-        .args([
-            "run",
-            "--rm",
-            "--pull=never",
-            "--network=none",
-            "--cap-drop=ALL",
-            "--user",
-            &format!("{}:{}", owner.uid(), owner.gid()),
-            "-e",
-            "HOME=/tmp",
-            "-e",
-            "OPENBLAS_NUM_THREADS=1",
-            "-e",
-            "OMP_NUM_THREADS=1",
-            "-v",
-            &format!(
-                "{}/adapters/reference:/adapter:ro",
-                env!("CARGO_MANIFEST_DIR")
-            ),
-            "-v",
-            &format!("{}/zimt:/stage:ro", temp.display()),
-            "-v",
-            &format!("{}:/inventory.json:ro", manifest.display()),
-            "-v",
-            &format!("{}:/fixtures:ro", inputs.display()),
-            "-w",
-            "/stage",
-            pins["image"].as_str().unwrap(),
-            "/stage/python/bin/python3.13",
-            "-I",
-            "-B",
-            "/adapter/observe.py",
-            "--worker",
-            "google_latest",
-            "/fixtures",
-        ])
+    let docker_args = worker_docker_args(
+        owner.uid(),
+        owner.gid(),
+        env!("CARGO_MANIFEST_DIR"),
+        &temp,
+        &manifest,
+        &inputs,
+        pins["image"].as_str().unwrap(),
+    );
+    let mut child = Command::new("docker")
+        .args(&docker_args)
+        .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
-        .output()
+        .spawn()
         .unwrap();
-    assert!(result.status.success());
-    let evidence: Value = serde_json::from_slice(&result.stdout).unwrap();
+    let mut child_stdout = child.stdout.take().unwrap();
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        child_stdout.read_to_end(&mut buf).map(|_| buf)
+    });
+    let deadline = Instant::now() + HOST_DOCKER_TIMEOUT;
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!(
+                "docker worker timed out after {}s for {name}",
+                HOST_DOCKER_TIMEOUT.as_secs()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let stdout = reader.join().unwrap().unwrap();
+    assert!(status.success(), "docker worker failed with {status}");
+    let evidence: Value = serde_json::from_slice(&stdout).unwrap();
     let rows = evidence["rows"].as_array().unwrap();
     assert_eq!(rows.len(), inventory.len());
     let mut distances = vec![];

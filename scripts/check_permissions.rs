@@ -14,11 +14,46 @@ use zip::{HasZipMetadata, ZipArchive};
 const UNREADABLE: &str = "unreadable archive or inventory";
 type Result<T> = std::result::Result<T, &'static str>;
 
-fn pinned(path: &Path, pin: &OsStr) -> Result<Vec<u8>> {
-    if !path.symlink_metadata().map_err(|_| UNREADABLE)?.is_file() {
+#[derive(Clone, Copy, Debug)]
+struct ArchiveLimits {
+    max_input_bytes: u64,
+    max_expanded_bytes: u64,
+    max_member_bytes: u64,
+    max_member_count: usize,
+}
+
+const ARCHIVE_LIMITS: ArchiveLimits = ArchiveLimits {
+    max_input_bytes: 64 * 1024 * 1024,
+    max_expanded_bytes: 128 * 1024 * 1024,
+    max_member_bytes: 32 * 1024 * 1024,
+    max_member_count: 4_096,
+};
+const MAX_INVENTORY_BYTES: u64 = 4 * 1024 * 1024;
+
+fn read_bounded(
+    reader: impl Read,
+    max_bytes: u64,
+    overflow_err: &'static str,
+) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut limited = reader.take(max_bytes.saturating_add(1));
+    limited.read_to_end(&mut out).map_err(|_| UNREADABLE)?;
+    if (out.len() as u64) > max_bytes {
+        return Err(overflow_err);
+    }
+    Ok(out)
+}
+
+fn pinned_with_limit(path: &Path, pin: &OsStr, max_bytes: u64) -> Result<Vec<u8>> {
+    let meta = path.symlink_metadata().map_err(|_| UNREADABLE)?;
+    if !meta.is_file() {
         return Err("expected a regular input");
     }
-    let bytes = fs::read(path).map_err(|_| UNREADABLE)?;
+    if meta.len() > max_bytes {
+        return Err("input exceeds size limit");
+    }
+    let file = File::open(path).map_err(|_| UNREADABLE)?;
+    let bytes = read_bounded(file, max_bytes, "input exceeds size limit")?;
     if pin != OsStr::new(&format!("{:x}", Sha256::digest(&bytes))) {
         return Err("input digest mismatch");
     }
@@ -50,6 +85,9 @@ struct Stage<'a> {
     prefix: &'static str,
     allowed: HashSet<String>,
     seen: HashSet<String>,
+    limits: ArchiveLimits,
+    extracted_bytes: u64,
+    member_count: usize,
 }
 
 fn u16_le(bytes: &[u8], offset: usize) -> Option<u16> {
@@ -282,6 +320,10 @@ impl Stage<'_> {
         } else {
             name
         };
+        if self.member_count >= self.limits.max_member_count {
+            return Err("archive exceeds member count limit");
+        }
+        self.member_count += 1;
         if !self.seen.insert(name.to_owned()) {
             return Err("duplicate member");
         }
@@ -301,6 +343,16 @@ impl Stage<'_> {
             }
             return Ok(());
         }
+        if size > self.limits.max_member_bytes {
+            return Err("archive member exceeds size limit");
+        }
+        let next_total = self
+            .extracted_bytes
+            .checked_add(size)
+            .ok_or("archive exceeds expanded size limit")?;
+        if next_total > self.limits.max_expanded_bytes {
+            return Err("archive exceeds expanded size limit");
+        }
         if !self.allowed.contains(name) {
             return Err("unlisted member");
         }
@@ -310,14 +362,33 @@ impl Stage<'_> {
             .join(name.strip_prefix(self.prefix).ok_or("unlisted member")?);
         fs::create_dir_all(path.parent().ok_or(UNREADABLE)?).map_err(|_| UNREADABLE)?;
         let mut out = File::create_new(path).map_err(|_| UNREADABLE)?;
-        if io::copy(data, &mut out).map_err(|_| UNREADABLE)? != size {
+        let remaining_total = self.limits.max_expanded_bytes - self.extracted_bytes;
+        let allowed_copy = size
+            .min(self.limits.max_member_bytes)
+            .min(remaining_total);
+        let copied = io::copy(&mut data.take(allowed_copy.saturating_add(1)), &mut out)
+            .map_err(|_| UNREADABLE)?;
+        if copied > self.limits.max_member_bytes {
+            return Err("archive member exceeds size limit");
+        }
+        if copied > remaining_total {
+            return Err("archive exceeds expanded size limit");
+        }
+        if copied != size {
             return Err(UNREADABLE);
         }
+        self.extracted_bytes += copied;
         Ok(())
     }
 
     fn wheel(&mut self, raw: &[u8]) -> Result<()> {
+        if (raw.len() as u64) > self.limits.max_input_bytes {
+            return Err("input exceeds size limit");
+        }
         let mut archive = ZipArchive::new(Cursor::new(raw)).map_err(|_| UNREADABLE)?;
+        if archive.len() > self.limits.max_member_count {
+            return Err("archive exceeds member count limit");
+        }
         if archive.has_duplicate_names() {
             return Err("duplicate member");
         }
@@ -329,6 +400,7 @@ impl Stage<'_> {
         let mut next = dir_start;
         let mut spans = Vec::with_capacity(archive.len());
         let mut members = Vec::with_capacity(archive.len());
+        let mut declared_expanded = 0u64;
         for index in 0..archive.len() {
             let cd_start = next;
             let cd_pos = usize::try_from(cd_start).map_err(|_| UNREADABLE)?;
@@ -444,6 +516,15 @@ impl Stage<'_> {
             if file.data_start() != Some(data_start) {
                 return Err("invalid ZIP archive");
             }
+            if cd_uncomp > self.limits.max_member_bytes {
+                return Err("archive member exceeds size limit");
+            }
+            declared_expanded = declared_expanded
+                .checked_add(cd_uncomp)
+                .ok_or("archive exceeds expanded size limit")?;
+            if declared_expanded > self.limits.max_expanded_bytes {
+                return Err("archive exceeds expanded size limit");
+            }
             let span_end = data_start.checked_add(cd_comp).ok_or(UNREADABLE)?;
             spans.push((cd_offset, span_end));
             members.push((index, name.to_owned(), directory));
@@ -477,6 +558,9 @@ impl Stage<'_> {
     }
 
     fn sdist(&mut self, raw: &[u8]) -> Result<()> {
+        if (raw.len() as u64) > self.limits.max_input_bytes {
+            return Err("input exceeds size limit");
+        }
         if raw.len() < 10 || raw[0] != 0x1f || raw[1] != 0x8b || raw[2] != 0x08 {
             return Err(UNREADABLE);
         }
@@ -484,10 +568,11 @@ impl Stage<'_> {
             return Err("invalid gzip header");
         }
         let mut decoder = GzDecoder::new(Cursor::new(raw));
-        let mut tar_bytes = Vec::new();
-        decoder
-            .read_to_end(&mut tar_bytes)
-            .map_err(|_| UNREADABLE)?;
+        let tar_bytes = read_bounded(
+            &mut decoder,
+            self.limits.max_expanded_bytes,
+            "archive exceeds expanded size limit",
+        )?;
         if decoder.into_inner().position() != raw.len() as u64 {
             return Err("trailing tar data");
         }
@@ -568,9 +653,16 @@ fn check() -> Result<&'static str> {
         Some(SDIST_CURRENT) => ("sdist", PREFIX_CURRENT),
         _ => return Err("unexpected distribution name"),
     };
-    let raw = pinned(archive, archive_pin)?;
-    let list: Inventory = serde_json::from_slice(&pinned(Path::new(inventory), inventory_pin)?)
-        .map_err(|_| UNREADABLE)?;
+    let raw = pinned_with_limit(archive, archive_pin, ARCHIVE_LIMITS.max_input_bytes)?;
+    let list: Inventory = serde_json::from_slice(&pinned_with_limit(
+        Path::new(inventory),
+        inventory_pin,
+        MAX_INVENTORY_BYTES,
+    )?)
+    .map_err(|_| UNREADABLE)?;
+    if list.files.len() > ARCHIVE_LIMITS.max_member_count {
+        return Err("archive exceeds member count limit");
+    }
     let allowed = list
         .files
         .iter()
@@ -582,6 +674,9 @@ fn check() -> Result<&'static str> {
         prefix,
         allowed,
         seen: HashSet::new(),
+        limits: ARCHIVE_LIMITS,
+        extracted_bytes: 0,
+        member_count: 0,
     };
     if destination == "wheel" {
         stage.wheel(&raw)?;
@@ -779,5 +874,298 @@ mod tests {
         bad_total[84..86].copy_from_slice(&u16::MAX.to_le_bytes());
         bad_total[86..88].copy_from_slice(&4_u16.to_le_bytes());
         assert!(!check_end_records(&bad_total, 300, 200, 100, 3));
+    }
+
+    struct TempStageDir(PathBuf);
+
+    impl TempStageDir {
+        fn new(label: &str) -> Self {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "check-permissions-{label}-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempStageDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn build_test_wheel(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        use std::io::Write;
+        use zip::{ZipWriter, write::SimpleFileOptions};
+
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        let opts = SimpleFileOptions::default();
+        for &(name, data) in entries {
+            writer.start_file(name, opts).unwrap();
+            writer.write_all(data).unwrap();
+        }
+        writer.finish().unwrap().into_inner()
+    }
+
+    fn build_test_sdist(entries: &[(&str, &[u8])]) -> (Vec<u8>, usize) {
+        use flate2::{Compression, write::GzEncoder};
+        use std::io::Write;
+
+        let mut builder = tar::Builder::new(Vec::new());
+        for &(name, data) in entries {
+            let mut header = tar::Header::new_gnu();
+            header.set_path(name).unwrap();
+            header.set_size(data.len() as u64);
+            header.set_cksum();
+            builder.append(&header, data).unwrap();
+        }
+        let tar_bytes = builder.into_inner().unwrap();
+        let tar_len = tar_bytes.len();
+        let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+        gz.write_all(&tar_bytes).unwrap();
+        (gz.finish().unwrap(), tar_len)
+    }
+
+    fn make_stage<'a>(
+        root: &'a Path,
+        allowed: &[&str],
+        limits: ArchiveLimits,
+    ) -> Stage<'a> {
+        Stage {
+            root,
+            prefix: "",
+            allowed: allowed.iter().map(|s| (*s).to_owned()).collect(),
+            seen: HashSet::new(),
+            limits,
+            extracted_bytes: 0,
+            member_count: 0,
+        }
+    }
+
+    #[test]
+    fn pinned_and_bounded_reads_enforce_exact_size_boundaries() {
+        let dir = TempStageDir::new("pinned-bounds");
+        let path = dir.0.join("input.bin");
+        let payload = vec![b'a'; 128];
+        fs::write(&path, &payload).unwrap();
+        let pin = format!("{:x}", Sha256::digest(&payload));
+
+        // Exact cap succeeds; single-byte lower cap fails closed before hashing.
+        assert_eq!(
+            pinned_with_limit(&path, OsStr::new(&pin), 128).unwrap(),
+            payload
+        );
+        assert_eq!(
+            pinned_with_limit(&path, OsStr::new(&pin), 127).unwrap_err(),
+            "input exceeds size limit"
+        );
+        assert_eq!(
+            read_bounded(Cursor::new(&payload), 128, "overflow").unwrap(),
+            payload
+        );
+        assert_eq!(
+            read_bounded(Cursor::new(&payload), 127, "overflow").unwrap_err(),
+            "overflow"
+        );
+    }
+
+    #[test]
+    fn wheel_enforces_input_expanded_member_size_and_member_count_caps() {
+        let wheel_two = build_test_wheel(&[("a.txt", b"12345"), ("b.txt", b"67890")]);
+        let wheel_len = wheel_two.len() as u64;
+
+        // Positive exact-boundary control: input == len, expanded == 10, member == 5, count == 2.
+        let ok_dir = TempStageDir::new("wheel-ok");
+        let mut ok_stage = make_stage(
+            &ok_dir.0,
+            &["a.txt", "b.txt"],
+            ArchiveLimits {
+                max_input_bytes: wheel_len,
+                max_expanded_bytes: 10,
+                max_member_bytes: 5,
+                max_member_count: 2,
+            },
+        );
+        ok_stage.wheel(&wheel_two).unwrap();
+        assert_eq!(ok_stage.extracted_bytes, 10);
+        assert_eq!(ok_stage.member_count, 2);
+
+        // Negative control 1: compressed input cap breached by 1 byte.
+        let d1 = TempStageDir::new("wheel-over-input");
+        let mut s1 = make_stage(
+            &d1.0,
+            &["a.txt", "b.txt"],
+            ArchiveLimits {
+                max_input_bytes: wheel_len - 1,
+                max_expanded_bytes: 10,
+                max_member_bytes: 5,
+                max_member_count: 2,
+            },
+        );
+        assert_eq!(s1.wheel(&wheel_two).unwrap_err(), "input exceeds size limit");
+
+        // Negative control 2: cumulative expanded size cap breached by 1 byte (5 + 5 > 9).
+        let d2 = TempStageDir::new("wheel-over-expanded");
+        let mut s2 = make_stage(
+            &d2.0,
+            &["a.txt", "b.txt"],
+            ArchiveLimits {
+                max_input_bytes: wheel_len,
+                max_expanded_bytes: 9,
+                max_member_bytes: 5,
+                max_member_count: 2,
+            },
+        );
+        assert_eq!(
+            s2.wheel(&wheel_two).unwrap_err(),
+            "archive exceeds expanded size limit"
+        );
+
+        // Negative control 3: individual member size cap breached by 1 byte (5 > 4).
+        let d3 = TempStageDir::new("wheel-over-member");
+        let mut s3 = make_stage(
+            &d3.0,
+            &["a.txt", "b.txt"],
+            ArchiveLimits {
+                max_input_bytes: wheel_len,
+                max_expanded_bytes: 10,
+                max_member_bytes: 4,
+                max_member_count: 2,
+            },
+        );
+        assert_eq!(
+            s3.wheel(&wheel_two).unwrap_err(),
+            "archive member exceeds size limit"
+        );
+
+        // Negative control 4: member count cap breached by 1 member (2 > 1).
+        let d4 = TempStageDir::new("wheel-over-count");
+        let mut s4 = make_stage(
+            &d4.0,
+            &["a.txt", "b.txt"],
+            ArchiveLimits {
+                max_input_bytes: wheel_len,
+                max_expanded_bytes: 10,
+                max_member_bytes: 5,
+                max_member_count: 1,
+            },
+        );
+        assert_eq!(
+            s4.wheel(&wheel_two).unwrap_err(),
+            "archive exceeds member count limit"
+        );
+    }
+
+    #[test]
+    fn sdist_enforces_input_gzip_expanded_member_size_and_member_count_caps() {
+        let (sdist_two, tar_len) = build_test_sdist(&[("a.txt", b"12345"), ("b.txt", b"67890")]);
+        let gz_len = sdist_two.len() as u64;
+        let tar_len_u64 = tar_len as u64;
+
+        // Positive exact-boundary control.
+        let ok_dir = TempStageDir::new("sdist-ok");
+        let mut ok_stage = make_stage(
+            &ok_dir.0,
+            &["a.txt", "b.txt"],
+            ArchiveLimits {
+                max_input_bytes: gz_len,
+                max_expanded_bytes: tar_len_u64,
+                max_member_bytes: 5,
+                max_member_count: 2,
+            },
+        );
+        ok_stage.sdist(&sdist_two).unwrap();
+        assert_eq!(ok_stage.extracted_bytes, 10);
+        assert_eq!(ok_stage.member_count, 2);
+
+        // Negative control 1: compressed input cap breached by 1 byte.
+        let d1 = TempStageDir::new("sdist-over-input");
+        let mut s1 = make_stage(
+            &d1.0,
+            &["a.txt", "b.txt"],
+            ArchiveLimits {
+                max_input_bytes: gz_len - 1,
+                max_expanded_bytes: tar_len_u64,
+                max_member_bytes: 5,
+                max_member_count: 2,
+            },
+        );
+        assert_eq!(s1.sdist(&sdist_two).unwrap_err(), "input exceeds size limit");
+
+        // Negative control 2: gzip decompressed size cap breached by 1 byte.
+        let d2 = TempStageDir::new("sdist-over-expanded");
+        let mut s2 = make_stage(
+            &d2.0,
+            &["a.txt", "b.txt"],
+            ArchiveLimits {
+                max_input_bytes: gz_len,
+                max_expanded_bytes: tar_len_u64 - 1,
+                max_member_bytes: 5,
+                max_member_count: 2,
+            },
+        );
+        assert_eq!(
+            s2.sdist(&sdist_two).unwrap_err(),
+            "archive exceeds expanded size limit"
+        );
+
+        // Negative control 3: highly compressible payload (64 KiB of zeroes -> tiny gzip)
+        // is halted fail-closed at the bounded gzip expansion cap.
+        let zeroes = vec![0_u8; 64 * 1024];
+        let (bomb_gz, _) = build_test_sdist(&[("zeros.bin", &zeroes)]);
+        assert!((bomb_gz.len() as u64) < 1024);
+        let d_bomb = TempStageDir::new("sdist-gzip-bomb");
+        let mut s_bomb = make_stage(
+            &d_bomb.0,
+            &["zeros.bin"],
+            ArchiveLimits {
+                max_input_bytes: 4096,
+                max_expanded_bytes: 8192,
+                max_member_bytes: 8192,
+                max_member_count: 4,
+            },
+        );
+        assert_eq!(
+            s_bomb.sdist(&bomb_gz).unwrap_err(),
+            "archive exceeds expanded size limit"
+        );
+
+        // Negative control 4: individual member size cap breached by 1 byte.
+        let d3 = TempStageDir::new("sdist-over-member");
+        let mut s3 = make_stage(
+            &d3.0,
+            &["a.txt", "b.txt"],
+            ArchiveLimits {
+                max_input_bytes: gz_len,
+                max_expanded_bytes: tar_len_u64,
+                max_member_bytes: 4,
+                max_member_count: 2,
+            },
+        );
+        assert_eq!(
+            s3.sdist(&sdist_two).unwrap_err(),
+            "archive member exceeds size limit"
+        );
+
+        // Negative control 5: member count cap breached by 1 member.
+        let d4 = TempStageDir::new("sdist-over-count");
+        let mut s4 = make_stage(
+            &d4.0,
+            &["a.txt", "b.txt"],
+            ArchiveLimits {
+                max_input_bytes: gz_len,
+                max_expanded_bytes: tar_len_u64,
+                max_member_bytes: 5,
+                max_member_count: 1,
+            },
+        );
+        assert_eq!(
+            s4.sdist(&sdist_two).unwrap_err(),
+            "archive exceeds member count limit"
+        );
     }
 }

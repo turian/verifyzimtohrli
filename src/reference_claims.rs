@@ -4,10 +4,18 @@
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, ExitStatus, Output, Stdio};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::thread;
 use std::time::{Duration, Instant};
+
+/// Default per-stream capture limit (8 MiB) for `run_guarded`.
+pub const DEFAULT_GUARDED_MAX_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 
 /// Expected schema identifier for the pin-keyed reference characterization summary.
 pub const SUMMARY_SCHEMA: &str = "reference-characterization-summary-v1";
@@ -356,14 +364,71 @@ pub fn validate_reference_pair(
 }
 
 /// Outcome of running a child process under a virtual address-space cap
-/// (`RLIMIT_AS`) and wall-clock timeout.
+/// (`RLIMIT_AS`), wall-clock timeout, and bounded stdout/stderr capture.
 #[derive(Debug)]
 pub enum GuardedOutcome {
     Exited(Output),
     TimedOut,
+    OutputLimitExceeded {
+        stream: &'static str,
+        stdout: Vec<u8>,
+        stderr: Vec<u8>,
+        limit_bytes: usize,
+    },
 }
 
-/// Run an uninstrumented subprocess with a wall-clock timeout and (on Linux)
+struct FlagOnDrop(Arc<AtomicBool>);
+
+impl Drop for FlagOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+fn drain_bounded_pipe<R: Read>(
+    mut reader: R,
+    max_bytes: usize,
+    exceeded: Arc<AtomicBool>,
+    done: Arc<AtomicBool>,
+) -> Result<(Vec<u8>, bool), &'static str> {
+    let _done_guard = FlagOnDrop(done);
+    let mut buf = Vec::new();
+    let mut chunk = [0_u8; 8192];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => return Ok((buf, false)),
+            Ok(n) => {
+                let remaining = max_bytes.saturating_sub(buf.len());
+                if n <= remaining {
+                    buf.extend_from_slice(&chunk[..n]);
+                } else {
+                    buf.extend_from_slice(&chunk[..remaining]);
+                    exceeded.store(true, Ordering::Release);
+                    return Ok((buf, true));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err("failed to read guarded subprocess output"),
+        }
+    }
+}
+
+fn wait_for_readers_briefly(
+    stdout_done: &AtomicBool,
+    stderr_done: &AtomicBool,
+    grace: Duration,
+) {
+    let end = Instant::now() + grace;
+    while !(stdout_done.load(Ordering::Acquire) && stderr_done.load(Ordering::Acquire)) {
+        if Instant::now() >= end {
+            break;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Run an uninstrumented subprocess with a wall-clock timeout, bounded concurrent
+/// stdout/stderr capture (`DEFAULT_GUARDED_MAX_OUTPUT_BYTES` per stream), and (on Linux)
 /// a `prlimit --as=<bytes>` address-space cap, without `unsafe` code.
 pub fn run_guarded(
     program: &Path,
@@ -372,7 +437,28 @@ pub fn run_guarded(
     max_address_space_bytes: u64,
     timeout: Duration,
 ) -> Result<GuardedOutcome, &'static str> {
-    if max_address_space_bytes == 0 || timeout.is_zero() {
+    run_guarded_with_output_limit(
+        program,
+        args,
+        envs,
+        max_address_space_bytes,
+        timeout,
+        DEFAULT_GUARDED_MAX_OUTPUT_BYTES,
+    )
+}
+
+/// Run an uninstrumented subprocess with a wall-clock timeout, an explicit per-stream
+/// stdout/stderr byte cap drained concurrently under a single shared deadline, and
+/// (on Linux) a `prlimit --as=<bytes>` address-space cap, without `unsafe` code.
+pub fn run_guarded_with_output_limit(
+    program: &Path,
+    args: &[&str],
+    envs: &[(&str, &str)],
+    max_address_space_bytes: u64,
+    timeout: Duration,
+    max_output_bytes: usize,
+) -> Result<GuardedOutcome, &'static str> {
+    if max_address_space_bytes == 0 || timeout.is_zero() || max_output_bytes == 0 {
         return Err("guard limits must be positive");
     }
     let mut cmd = if cfg!(target_os = "linux") {
@@ -396,28 +482,166 @@ pub fn run_guarded(
         .stderr(Stdio::piped());
 
     let mut child = cmd.spawn().map_err(|_| "failed to spawn guarded subprocess")?;
-    let start = Instant::now();
+    let child_stdout = child
+        .stdout
+        .take()
+        .ok_or("missing guarded subprocess stdout pipe")?;
+    let child_stderr = child
+        .stderr
+        .take()
+        .ok_or("missing guarded subprocess stderr pipe")?;
+
+    let stdout_exceeded = Arc::new(AtomicBool::new(false));
+    let stderr_exceeded = Arc::new(AtomicBool::new(false));
+    let stdout_done = Arc::new(AtomicBool::new(false));
+    let stderr_done = Arc::new(AtomicBool::new(false));
+
+    let out_exceeded_bg = Arc::clone(&stdout_exceeded);
+    let out_done_bg = Arc::clone(&stdout_done);
+    let stdout_handle = thread::spawn(move || {
+        drain_bounded_pipe(child_stdout, max_output_bytes, out_exceeded_bg, out_done_bg)
+    });
+
+    let err_exceeded_bg = Arc::clone(&stderr_exceeded);
+    let err_done_bg = Arc::clone(&stderr_done);
+    let stderr_handle = thread::spawn(move || {
+        drain_bounded_pipe(child_stderr, max_output_bytes, err_exceeded_bg, err_done_bg)
+    });
+
+    let deadline = Instant::now() + timeout;
+    let mut exit_status: Option<ExitStatus> = None;
+
     loop {
-        match child.try_wait() {
-            Ok(Some(_status)) => {
-                let output = child
-                    .wait_with_output()
-                    .map_err(|_| "failed to collect guarded subprocess output")?;
-                return Ok(GuardedOutcome::Exited(output));
-            }
-            Ok(None) => {
-                if start.elapsed() >= timeout {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Ok(GuardedOutcome::TimedOut);
-                }
-                thread::sleep(Duration::from_millis(5));
-            }
-            Err(_) => {
+        let out_over = stdout_exceeded.load(Ordering::Acquire);
+        let err_over = stderr_exceeded.load(Ordering::Acquire);
+        if out_over || err_over {
+            if exit_status.is_none() {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err("failed while polling guarded subprocess");
+            }
+            wait_for_readers_briefly(&stdout_done, &stderr_done, Duration::from_millis(100));
+            let stdout = if stdout_done.load(Ordering::Acquire) {
+                stdout_handle
+                    .join()
+                    .ok()
+                    .and_then(|res| res.ok())
+                    .map_or_else(Vec::new, |(b, _)| b)
+            } else {
+                Vec::new()
+            };
+            let stderr = if stderr_done.load(Ordering::Acquire) {
+                stderr_handle
+                    .join()
+                    .ok()
+                    .and_then(|res| res.ok())
+                    .map_or_else(Vec::new, |(b, _)| b)
+            } else {
+                Vec::new()
+            };
+            let stream = if out_over { "stdout" } else { "stderr" };
+            return Ok(GuardedOutcome::OutputLimitExceeded {
+                stream,
+                stdout,
+                stderr,
+                limit_bytes: max_output_bytes,
+            });
+        }
+
+        if exit_status.is_none() {
+            match child.try_wait() {
+                Ok(Some(status)) => exit_status = Some(status),
+                Ok(None) => {}
+                Err(_) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("failed while polling guarded subprocess");
+                }
             }
         }
+
+        if let Some(status) = exit_status
+            && stdout_done.load(Ordering::Acquire)
+            && stderr_done.load(Ordering::Acquire)
+        {
+            let (stdout, out_exceeded) = stdout_handle
+                .join()
+                .map_err(|_| "guarded stdout reader thread panicked")??;
+            let (stderr, err_exceeded) = stderr_handle
+                .join()
+                .map_err(|_| "guarded stderr reader thread panicked")??;
+            if out_exceeded || err_exceeded {
+                let stream = if out_exceeded { "stdout" } else { "stderr" };
+                return Ok(GuardedOutcome::OutputLimitExceeded {
+                    stream,
+                    stdout,
+                    stderr,
+                    limit_bytes: max_output_bytes,
+                });
+            }
+            return Ok(GuardedOutcome::Exited(Output {
+                status,
+                stdout,
+                stderr,
+            }));
+        }
+
+        let now = Instant::now();
+        if now >= deadline {
+            if exit_status.is_none() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            wait_for_readers_briefly(&stdout_done, &stderr_done, Duration::from_millis(50));
+            if stdout_done.load(Ordering::Acquire) {
+                let _ = stdout_handle.join();
+            }
+            if stderr_done.load(Ordering::Acquire) {
+                let _ = stderr_handle.join();
+            }
+            return Ok(GuardedOutcome::TimedOut);
+        }
+
+        let remaining = deadline.saturating_duration_since(now);
+        thread::sleep(remaining.min(Duration::from_millis(2)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn drain_bounded_pipe_accepts_exact_cap_and_flags_single_byte_overage() {
+        let exact = vec![b'x'; 64];
+        let exceeded = Arc::new(AtomicBool::new(false));
+        let done = Arc::new(AtomicBool::new(false));
+        let (buf, over) = drain_bounded_pipe(
+            Cursor::new(&exact),
+            64,
+            Arc::clone(&exceeded),
+            Arc::clone(&done),
+        )
+        .unwrap();
+        assert_eq!(buf, exact);
+        assert!(!over);
+        assert!(!exceeded.load(Ordering::Acquire));
+        assert!(done.load(Ordering::Acquire));
+
+        let over_input = vec![b'y'; 65];
+        let exceeded_over = Arc::new(AtomicBool::new(false));
+        let done_over = Arc::new(AtomicBool::new(false));
+        let (buf_over, over_flag) = drain_bounded_pipe(
+            Cursor::new(&over_input),
+            64,
+            Arc::clone(&exceeded_over),
+            Arc::clone(&done_over),
+        )
+        .unwrap();
+        assert_eq!(buf_over.len(), 64);
+        assert!(buf_over.iter().all(|&b| b == b'y'));
+        assert!(over_flag);
+        assert!(exceeded_over.load(Ordering::Acquire));
+        assert!(done_over.load(Ordering::Acquire));
     }
 }

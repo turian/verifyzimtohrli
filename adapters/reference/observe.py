@@ -24,6 +24,22 @@ NATIVE_RLIMIT_AS_BYTES = 2 * 1024**3
 WORKER_RLIMIT_AS_BYTES = 4 * 1024**3
 NATIVE_TIMEOUT_SECS = 60
 WORKER_TIMEOUT_SECS = 120
+ODAQ_TIMEOUT_SECS = 600
+
+
+def apply_rlimit_as(limit_bytes):
+    if limit_bytes <= 0:
+        raise ValueError("RLIMIT_AS limit must be positive")
+    if sys.platform != "linux":
+        return
+    soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+    target_hard = limit_bytes if hard == resource.RLIM_INFINITY else min(limit_bytes, hard)
+    target_soft = (
+        min(target_hard, limit_bytes)
+        if soft == resource.RLIM_INFINITY
+        else min(target_hard, soft, limit_bytes)
+    )
+    resource.setrlimit(resource.RLIMIT_AS, (target_soft, target_hard))
 
 
 def rlimit_as_preexec(limit_bytes):
@@ -33,7 +49,7 @@ def rlimit_as_preexec(limit_bytes):
         return None
 
     def _apply():
-        resource.setrlimit(resource.RLIMIT_AS, (limit_bytes, limit_bytes))
+        apply_rlimit_as(limit_bytes)
 
     return _apply
 
@@ -243,6 +259,21 @@ def odaq_pairs(np, directory, expected):
 
 
 def measure_odaq(directory, expected):
+    cmd = [sys.executable, "-I", "-B", __file__, "--odaq-worker", str(directory), expected]
+    child = subprocess.run(
+        cmd,
+        stdout=subprocess.PIPE,
+        check=False,
+        timeout=ODAQ_TIMEOUT_SECS,
+        preexec_fn=rlimit_as_preexec(WORKER_RLIMIT_AS_BYTES),
+    )
+    if child.returncode:
+        raise RuntimeError(f"google_latest: ODAQ worker exited {child.returncode}")
+    return json.loads(child.stdout)
+
+
+def odaq_worker(directory, expected):
+    apply_rlimit_as(WORKER_RLIMIT_AS_BYTES)
     metric, _, np = load_metric("google_latest", verified_build())
     return score_odaq(metric, np, directory, expected)
 
@@ -362,7 +393,10 @@ if __name__ == "__main__":
         seal()
     elif sys.argv[1:2] == ["--odaq"]:
         print(json.dumps(measure_odaq(Path("/odaq"), sys.argv[2]), allow_nan=False))
+    elif sys.argv[1:2] == ["--odaq-worker"]:
+        print(json.dumps(odaq_worker(Path(sys.argv[2]), sys.argv[3]), allow_nan=False))
     elif sys.argv[1:2] == ["--worker"]:
+        apply_rlimit_as(WORKER_RLIMIT_AS_BYTES)
         print(
             json.dumps(
                 worker(sys.argv[2], Path(sys.argv[3]) if sys.argv[3:] else None), allow_nan=False

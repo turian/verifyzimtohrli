@@ -12,9 +12,14 @@ use std::time::{Duration, Instant};
 const PYTHON: &str = "/stage/python/bin/python3.13";
 const SOURCE: &str = "cpp/zimt/zimtohrli.cc";
 const PROBE_RLIMIT_AS_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const WORKER_RLIMIT_AS_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const CANARY_RLIMIT_AS_BYTES: u64 = 256 * 1024 * 1024;
 const PROBE_TIMEOUT_SECS: u64 = 60;
+const WORKER_TIMEOUT_SECS: u64 = 120;
 const CANARY_TIMEOUT_SECS: u64 = 15;
+const ALLOC_CANARY_EXIT_CODE: i32 = 42;
+const SIGABRT: i32 = 6;
+const SIGKILL: i32 = 9;
 
 // stage.py publishes only the line number and selected diagnostic labels.
 #[track_caller]
@@ -47,6 +52,30 @@ fn guarded_command(program: &str, rlimit_as_bytes: u64) -> Command {
         .arg("--")
         .arg(program);
     cmd
+}
+
+fn guarded_adapter_command(args: &[&str], rlimit_as_bytes: u64) -> Command {
+    let mut cmd = guarded_command(PYTHON, rlimit_as_bytes);
+    cmd.env("CC", "gcc")
+        .env("CXX", "g++")
+        .args(["-I", "-B"])
+        .args(args);
+    cmd
+}
+
+fn is_expected_alloc_canary_outcome(code: Option<i32>, signal: Option<i32>) -> bool {
+    matches!(code, Some(ALLOC_CANARY_EXIT_CODE)) || matches!(signal, Some(SIGKILL | SIGABRT))
+}
+
+fn alloc_canary_outcome_ok(status: process::ExitStatus) -> bool {
+    #[cfg(unix)]
+    let signal = {
+        use std::os::unix::process::ExitStatusExt;
+        status.signal()
+    };
+    #[cfg(not(unix))]
+    let signal = None;
+    is_expected_alloc_canary_outcome(status.code(), signal)
 }
 
 #[track_caller]
@@ -252,8 +281,13 @@ int main() {
         &mut guarded_command("/tmp/alloc-canary", CANARY_RLIMIT_AS_BYTES),
         Duration::from_secs(CANARY_TIMEOUT_SECS),
     );
-    if alloc_status.success() {
-        fail("RLIMIT_AS allocate-until-fail canary unexpectedly succeeded", 1);
+    if !alloc_canary_outcome_ok(alloc_status) {
+        fail(
+            format!(
+                "RLIMIT_AS allocate-until-fail canary returned unexpected status {alloc_status} (expected exit {ALLOC_CANARY_EXIT_CODE}, SIGKILL, or SIGABRT)"
+            ),
+            1,
+        );
     }
 
     run(compile().arg("/alignment/native.cc").args(&pristine).args([
@@ -296,7 +330,13 @@ int main() {
         .args(["/filter/native.cc", "/tmp/filter.cc"])
         .args(&common)
         .args(["-o", "/tmp/filter-observed"]));
-    adapter(&["/filter/trace.py", "--check", "/stage/v07-v08.json"]);
+    run_guarded(
+        &mut guarded_adapter_command(
+            &["/filter/trace.py", "--check", "/stage/v07-v08.json"],
+            WORKER_RLIMIT_AS_BYTES,
+        ),
+        Duration::from_secs(WORKER_TIMEOUT_SECS),
+    );
     must(env::set_current_dir("/stage"));
     adapter(&["/adapter/observe.py", "--seal"]);
     adapter(&["/adapter/dispatch.py", "--check", "/stage"]);
@@ -335,5 +375,62 @@ mod tests {
             args,
             [&format!("--as={PROBE_RLIMIT_AS_BYTES}"), "--", "/stage/native"]
         );
+
+        let filter_cmd = guarded_adapter_command(
+            &["/filter/trace.py", "--check", "/stage/v07-v08.json"],
+            WORKER_RLIMIT_AS_BYTES,
+        );
+        assert_eq!(filter_cmd.get_program(), "prlimit");
+        let filter_args: Vec<_> = filter_cmd.get_args().map(|a| a.to_str().unwrap()).collect();
+        assert_eq!(
+            filter_args,
+            [
+                &format!("--as={WORKER_RLIMIT_AS_BYTES}"),
+                "--",
+                PYTHON,
+                "-I",
+                "-B",
+                "/filter/trace.py",
+                "--check",
+                "/stage/v07-v08.json",
+            ]
+        );
+    }
+
+    #[test]
+    fn alloc_canary_requires_exact_oom_or_exit_42_outcome() {
+        // Positive controls: caught std::bad_alloc (42), OOM SIGKILL (9), or SIGABRT (6).
+        assert!(is_expected_alloc_canary_outcome(Some(42), None));
+        assert!(is_expected_alloc_canary_outcome(None, Some(SIGKILL)));
+        assert!(is_expected_alloc_canary_outcome(None, Some(SIGABRT)));
+
+        // Planted-mistake negative controls: exit 0, generic exit 1, usage exit 2,
+        // timeout 124, not-executable 126, missing binary 127, and unrelated signals must fail.
+        for bad_code in [0, 1, 2, 41, 43, 124, 126, 127] {
+            assert!(
+                !is_expected_alloc_canary_outcome(Some(bad_code), None),
+                "unexpectedly accepted exit code {bad_code}"
+            );
+        }
+        for bad_signal in [1, 2, 11, 15] {
+            assert!(
+                !is_expected_alloc_canary_outcome(None, Some(bad_signal)),
+                "unexpectedly accepted signal {bad_signal}"
+            );
+        }
+        assert!(!is_expected_alloc_canary_outcome(None, None));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+
+            assert!(alloc_canary_outcome_ok(process::ExitStatus::from_raw(42 << 8)));
+            assert!(alloc_canary_outcome_ok(process::ExitStatus::from_raw(SIGKILL)));
+            assert!(alloc_canary_outcome_ok(process::ExitStatus::from_raw(SIGABRT)));
+            assert!(!alloc_canary_outcome_ok(process::ExitStatus::from_raw(0)));
+            assert!(!alloc_canary_outcome_ok(process::ExitStatus::from_raw(1 << 8)));
+            assert!(!alloc_canary_outcome_ok(process::ExitStatus::from_raw(127 << 8)));
+            assert!(!alloc_canary_outcome_ok(process::ExitStatus::from_raw(11)));
+        }
     }
 }
