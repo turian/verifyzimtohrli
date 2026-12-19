@@ -643,6 +643,8 @@ fn ratio_split(num: f64, den: f64) -> f64 {
 fn norm2_scaled(d: &[f64]) -> f64 {
     let mut max_abs = 0.0_f64;
     for &x in d {
+        // A lone NaN among zeros would otherwise take the zero-norm shortcut.
+        assert!(x.is_finite(), "norm2_scaled requires finite components");
         max_abs = max_abs.max(x.abs());
     }
     if max_abs == 0.0 {
@@ -2252,6 +2254,14 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[should_panic(expected = "norm2_scaled requires finite components")]
+    fn scaled_norm_rejects_a_nan_hidden_by_maximum() {
+        assert_eq!(norm2_scaled(&[0.0, 0.0]), 0.0);
+        assert_eq!(0.0_f64.max(f64::NAN), 0.0);
+        norm2_scaled(&[0.0, f64::NAN]);
+    }
 
     #[test]
     fn autograd_edges_controls_pass_cleanly() {

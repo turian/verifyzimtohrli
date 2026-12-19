@@ -254,7 +254,8 @@ const STAGE_FILES: [&str; 7] = [
 ];
 
 // Each extra hypothesis narrows the claim while leaving the proof valid.
-const WEAKENINGS: [(&str, &str, &str); 6] = [
+const WEAKENINGS: [(&str, &str, &str); 7] = [
+    ("polarity_energy", "(signal : X)", " (_mono : re signal = im signal)"),
     ("diagonal_priority", THEOREM, " (_same : r = e)"),
     (
         "forward_walk_incomplete_and_suboptimal",
@@ -526,7 +527,7 @@ fn check(work: &Path) -> Result {
     }
     progress(&io_lock, start, TOTAL_PHASES, "verified");
     println!(
-        "Rejected six weaker claims, changed selector and fourth axiom, then rechecked the original."
+        "Rejected seven weaker claims, changed selector and fourth axiom, then rechecked the original."
     );
     Ok(())
 }

@@ -2,6 +2,20 @@ import Std
 
 namespace VerifyZimtohrli
 
+-- We need only the sign homogeneity of each linear analyzer component.
+-- Reals satisfy the three scalar identities. Floating point requires replay.
+theorem polarity_energy {X R : Type} [Neg X] [Neg R] [Add R] [Mul R]
+    (re im : X → R)
+    (hr : ∀ s, re (-s) = -(re s)) (hi : ∀ s, im (-s) = -(im s))
+    (left : ∀ a b : R, (-a) * b = -(a * b))
+    (right : ∀ a b : R, a * (-b) = -(a * b))
+    (inv : ∀ a : R, -(-a) = a) (signal : X) :
+    re (-signal) * re (-signal) + im (-signal) * im (-signal) =
+    re signal * re signal + im signal * im signal := by
+  simp only [hr, hi, left, right, inv]
+
+#print axioms polarity_energy
+
 -- These implications assume only the displayed laws of the scores.
 section Scores
 universe u v w
