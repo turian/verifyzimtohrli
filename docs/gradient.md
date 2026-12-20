@@ -283,59 +283,68 @@ the pinned derivative cases.
 
 ## Second-order and singular-edge oracles and live pinned replay
 
-Alongside first-order directional sweeps on interior waveforms, we check
-five singular and second-order autograd sites with independent Rust
-closed-form float64 oracles and planted-mistake negative controls in
-[the autograd-edges claim verifier](../verification/autograd_edges.rs)
-and [its fast offline test suite](../tests/autograd_edges.rs):
+We run [the pinned CPU replay](../.github/workflows/pinned-claims.yml)
+against the published `torchzimtohrli==0.9.4` wheel. We pin its SHA-256
+separately from the [unpackaged observer](https://github.com/turian/torchzimtohrli/blob/76d563b4fe0d0ee08bfaef938b88613383a53fdf/tools/autograd_edges.py)
+and its installation checker. The [Rust verifier](../verification/autograd_edges.rs)
+sends only the 28 recipe inputs, then checks the ordered observations
+against independent formulas. We check exact binary64 words against
+each reported value before numerical comparison. The
+[offline controls](../tests/autograd_edges.rs) include mismatched and
+jointly substituted digests. The live replay also substitutes an unrelated
+observer and requires rejection.
 
-- **Alignment local cost `‖a_i − b_j‖₂^(2p)`** (`2p ≈ 0.645 < 1`):
-  exact first-order `r^(2p−1)` and second-order `r^(2p−2)` radial and
-  tangential blow-up laws with exponent splitting down to `r = 10⁻¹²⁰`,
-  the smoothed `eps`-guarded Hessian at identical frames, and
-  `torchzimtohrli`'s detached-route defense (`align` under
-  `@torch.no_grad()`), which keeps identical frames at zero gradient and
-  zero Hessian-vector product.
-- **NSIM masked square roots `_sqrt(mean_a * mean_b)` and
-  `_sqrt(var_a) * _sqrt(var_b)`**: exact first- and second-order
-  derivatives on normal, subnormal, negative, and zero luminance or
-  variance inputs, verifying that nonpositive arguments map to zero value,
-  first derivative, and second derivative without `0 · ∞ = NaN`.
-- **NSIM structure floor kink `clamp_min(C_8).pow(P_1)`**: exact left
-  and right derivative jump at `STRUCTURE_FLOOR`, Clarke subdifferential
-  containment at the kink, and smooth second-order derivatives on both
-  sides away from the floor.
-- **`_TrailingSum` custom `autograd.Function`**: exact banded Jacobian,
-  leading-window VJP, trailing-window JVP, causal isolation under
-  nonfinite or large upstream gradients, zero-Hessian linearity, and
-  exact quadratic Hessian-vector products `2 Jᵀ J v` across reverse-over-reverse,
-  `hvp`, `vhp`, and `jvp(grad)`.
-- **Pair energy rescaling and approximate MOS mapping**: exponent-split
-  first- and second-order derivatives and Euler homogeneity identities for
-  `(other / own)^p` at tiny and subnormal peaks, inactive zero-peak
-  guarding, peak-tie Clarke subdifferential bounds, and overflow-safe
-  `zimtohrli_to_mos` derivatives at `d = 0`, interior distances, and
-  `d > 1.37` (past the binary32 `exp(c d)` overflow threshold), plus
-  rejection of negative distances.
-
-We also run [the path-filtered pinned replay workflow](../.github/workflows/pinned-claims.yml)
-on hosted Ubuntu CPU runners against the published PyPI
-`torchzimtohrli==0.9.3` wheel (pinned by exact SHA-256) and separately
-pinned unpackaged observers from `torchzimtohrli`. The workflow verifies
-both claim binaries' planted negative controls, replays the
-[metric-state verifier](../verification/metric_state.rs) live through
-`tools/verification/verify_wheel.py` and `tools/observe_metric_state.py`,
-and checks that a tampered installation helper or mutated wheel digest is
-rejected. Live replay of `autograd-edges-claims` against an installed
-wheel waits for a companion unpackaged observer in `torchzimtohrli`.
-It will use the same `inputs | observer | check` contract and will cover
-`zimtohrli_to_mos` once that is released on PyPI.
+- **Alignment.** We read the `torch.no_grad()` decorators on
+  [`_rolling`, `_delta_pass` and `_cuda_walk`](https://github.com/turian/torchzimtohrli/blob/3220feb28aa70f104ad23620723c70c95be29ca6/src/torchzimtohrli/_alignment.py)
+  and the [caller’s context](https://github.com/turian/torchzimtohrli/blob/3220feb28aa70f104ad23620723c70c95be29ca6/src/torchzimtohrli/_api.py#L112)
+  in source. In the live `detached_route` case we query the interior local
+  cost from `alignment_trace` for identical frames. We check that the
+  cost has no gradient graph. `detached_grad_norm` measures the norm of
+  its derivative with respect to the frame difference, adding a zero
+  multiple of the squared norm so autograd can differentiate disconnected
+  outputs. The `raw` and `eps_smoothed` rows are analytical references
+  for `(‖d‖² + ε²)^p` at ε = 0 and ε > 0. We compare radial and
+  tangential Hessian-vector products and separately check the
+  `r^(2p−1)` and `r^(2p−2)` scaling laws offline down to `r = 10⁻¹²⁰`.
+- **NSIM terms.** We reconstruct intensity and the structure ratio on
+  prescribed operands using the installed masked square root. We check
+  the reconstructed structure power on either side of the floor, the
+  Clarke interval at the kink and finiteness of the second derivative
+  selected there. The luminance product `4e-40` is normal in binary64.
+  Separate direct root calls cover −1 and the least positive binary64
+  subnormal. We check their values and first derivatives with zero
+  absolute tolerance. The positive root’s second derivative exceeds
+  binary64 range. These probes isolate operations and leave reachability
+  through complete spectrograms unmeasured.
+- **Final similarity clamp.** We replay the inline binary32
+  `clamp(0, 1)` primitive at both endpoints and their adjacent words.
+  We require reverse-mode, JVP and `jacfwd` slopes to be exactly one
+  inside and zero outside. At the endpoints we expect one before Torch
+  2.14 and zero from Torch 2.14 onward. The locked verifier replay uses
+  Torch 2.14.1. We exercise the earlier convention here with a synthetic
+  observation. The [companion CPU tests](https://github.com/turian/torchzimtohrli/pull/387)
+  run the observer on Torch 2.13 and 2.15.
+- **Trailing sum.** For the installed window operator `T` we check its
+  banded Jacobian `J`, the VJP, the JVP and isolation of an early prefix
+  from a later NaN. `linear_hvp` differentiates `T(x) · g_out` twice
+  along the supplied direction. For `‖T(x)‖²` we compare `2 Jᵀ J v` with
+  reverse-over-reverse, `hvp`, `vhp` and `jvp(grad)`.
+- **Energy rescaling and MOS.** We check the installed `_factors` outputs
+  after binary32 rounding and differentiate the first factor with respect
+  to both binary64 peaks. At a tie, `rest_sum` is the fixed sum of
+  nonwinning samples. `tie_grad_peak` differentiates its product with the
+  first factor with respect to the first peak. We check Clarke interval
+  membership, inactive zero peaks and tiny active peaks. For the public
+  `zimtohrli_to_mos` function we require rejection of negative distances
+  and compare first and second derivatives with relative tolerance
+  `1e-11` and zero absolute tolerance at 0, 1.37, 10 and 100. This
+  distinguishes tiny nonzero derivatives from true binary64 underflow.
 
 ### How do we check the two metric-state contracts?
 
 We build a second wheel from [the metric fix](https://github.com/turian/torchzimtohrli/commit/4e4e7d5d34adea8c18e7682c47eb273ef3b3858d)
 and run [a separate observer](https://github.com/turian/torchzimtohrli/blob/5ab9af9f84181925a324f1ce063a38c4cfae92db/tools/observe_metric_state_v2.py).
-Both wheels identify themselves as 0.9.3. We pin their distinct SHA-256
+The development wheel and the [original published wheel’s source](https://github.com/turian/torchzimtohrli/commit/3bfe4d3f4282052256942e57eb884c85b37d80ca) both identify themselves as 0.9.3. We pin their distinct SHA-256
 digests in [the workflow](../.github/workflows/pinned-claims.yml) and check
 that the release digest fails on the candidate. We use candidate mode for
 this v2 observation.
