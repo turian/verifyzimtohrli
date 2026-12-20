@@ -46,7 +46,7 @@ fn autograd_edges_and_metric_state_controls_pass_fast() {
     assert!(out_ag.stderr.is_empty());
     let ag_stdout = String::from_utf8_lossy(&out_ag.stdout);
     assert!(
-        ag_stdout.contains("8 positive controls, 16 planted negative controls"),
+        ag_stdout.contains("8 positive controls, 35 planted negative controls"),
         "unexpected stdout: {ag_stdout}"
     );
 
@@ -78,7 +78,7 @@ fn inputs_subcommands_emit_canonical_unique_key_recipes() {
     let ag_recipe = parse_unique_str(std::str::from_utf8(&ag_out.stdout).unwrap())
         .expect("autograd recipe must be valid unique-key JSON");
     assert_eq!(ag_recipe["schema"], "autograd-edges-recipe-v1");
-    assert_eq!(ag_recipe["cases"].as_array().unwrap().len(), 20);
+    assert_eq!(ag_recipe["cases"].as_array().unwrap().len(), 28);
 
     let ms_out = Command::new(METRIC_STATE_BIN)
         .arg("inputs")
@@ -115,7 +115,10 @@ fn inputs_subcommands_emit_canonical_unique_key_recipes() {
         acc["inconsistent_positive_sum_zero_total"]["compute_order"],
         "fresh_instance_per_operation_snapshot_before_compute"
     );
-    assert_eq!(ms_v2_recipe["metric_collection_grouping"]["grouped_control"], true);
+    assert_eq!(
+        ms_v2_recipe["metric_collection_grouping"]["grouped_control"],
+        true
+    );
     assert!(ms_v2_recipe["strict_load_atomicity"].is_object());
     assert_eq!(
         ms_v2_recipe["metric_collection_grouping"]["compute_groups"],
@@ -175,14 +178,14 @@ fn check_cli_rejects_tampered_installation_helper_and_missing_provenance() {
         format!("{:x}", Sha256::digest(&ag_recipe_out.stdout))
     };
     let ag_obs = format!(
-        r#"{{"schema":"autograd-edges-observation-v1","recipe_sha256":"{ag_recipe_sha}","python":"3.13.18","torch":"2.14.1+cpu","torchzimtohrli_version":"0.9.3","results":[]}}"#
+        r#"{{"schema":"autograd-edges-observation-v1","recipe_sha256":"{ag_recipe_sha}","python":"3.13.18","torch":"2.14.1+cpu","torchzimtohrli_version":"0.9.4","results":[]}}"#
     );
     let res_ag = run_with_stdin(
         AUTOGRAD_BIN,
         &[
             "check",
             "--wheel-sha256",
-            "534aa7d8aeaeac8fae4766728e0e51cc10c85c2c3c3a1f3fb25385c9690f5a7c",
+            "3b2d98b407a057cbdade2dfde1fb3719484bd83d6afc34a3d22853cfa9d70cd1",
             "--observer",
             observer.to_str().unwrap(),
         ],
