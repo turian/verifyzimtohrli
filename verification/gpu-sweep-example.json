@@ -1,0 +1,9 @@
+{
+  "schema": "gpu-architectures-v1",
+  "product": "torchzimtohrli",
+  "wheel_sha256": "3b2d98b407a057cbdade2dfde1fb3719484bd83d6afc34a3d22853cfa9d70cd1",
+  "observer_commit": "5a8a4be76c7bc45a12b2fd98e329900812f220d1",
+  "files": {
+    "A100-40GB.json": "370280cc469ce21546b3fd680e73455953dd200912f78c80f03d07b50bf69c05"
+  }
+}

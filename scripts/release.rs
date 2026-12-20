@@ -836,8 +836,13 @@ fn cli(argv: &[&str], run: &mut Runner) -> (u8, String) {
     )
 }
 
+mod gpu_sweep;
+
 fn main() -> ExitCode {
     let argv: Vec<_> = std::env::args().skip(1).collect();
+    if let Some(code) = gpu_sweep::cli(&argv) {
+        return code;
+    }
     let (code, line) = cli(
         &argv.iter().map(String::as_str).collect::<Vec<_>>(),
         &mut command,
