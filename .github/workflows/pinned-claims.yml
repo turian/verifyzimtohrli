@@ -126,7 +126,7 @@ jobs:
           env/bin/python -IB "$helper" "$observer" < metric-v2-recipe.json |
           "$claims" check --allow-candidate-pins --wheel "$wheel" --observer "$observer" --installation-helper "$helper" &&
           rm "$wheel"
-      - name: Replay metric-state v2 on the pinned 0.9.4 wheel
+      - name: Fetch, verify and install the pinned 0.9.4 wheel
         working-directory: ${{ runner.temp }}
         env:
           VIRTUAL_ENV: ${{ runner.temp }}/env
@@ -136,7 +136,15 @@ jobs:
           wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.4-py3-none-any.whl" &&
           curl --proto '=https' -fsS --retry 2 -o "$wheel" https://files.pythonhosted.org/packages/ec/3a/0fe35685204c3163e1f65174d89fea6206896be5290f7772fadd7846c7a2/torchzimtohrli-0.9.4-py3-none-any.whl &&
           echo "$ZIMT_WHEEL_SHA256  $wheel" | sha256sum --strict --check &&
-          uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel" &&
+          uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel"
+      - name: Replay metric-state v2 on the pinned 0.9.4 wheel
+        working-directory: ${{ runner.temp }}
+        env:
+          VIRTUAL_ENV: ${{ runner.temp }}/env
+          ZIMT_WHEEL_SHA256: 3b2d98b407a057cbdade2dfde1fb3719484bd83d6afc34a3d22853cfa9d70cd1
+        run: >-
+          set -o pipefail &&
+          wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.4-py3-none-any.whl" &&
           observer="$GITHUB_WORKSPACE/metric-observer/tools/observe_metric_state_v2.py" &&
           helper="$GITHUB_WORKSPACE/metric-observer/tools/verification/verify_wheel.py" &&
           claims="$GITHUB_WORKSPACE/verifier/target/debug/metric-state-claims" &&
@@ -144,8 +152,10 @@ jobs:
           tee metric-v2-obs.json |
           "$claims" check --wheel "$wheel" --observer "$observer" --installation-helper "$helper" &&
           (! "$claims" check --wheel "$wheel" --observer "$GITHUB_WORKSPACE/observers/tools/observe_metric_state.py" --installation-helper "$helper" < metric-v2-obs.json 2> wrong-observer.txt) &&
-          grep -F 'observer_sha256 mismatch' wrong-observer.txt &&
-          rm "$wheel"
+          grep -F 'observer_sha256 mismatch' wrong-observer.txt
+      - name: Remove the 0.9.4 wheel archive
+        working-directory: ${{ runner.temp }}
+        run: rm env/torchzimtohrli-0.9.4-py3-none-any.whl
       - name: Fetch, verify and install the pinned torchzimtohrli 0.9.3 wheel
         working-directory: ${{ runner.temp }}
         env:
