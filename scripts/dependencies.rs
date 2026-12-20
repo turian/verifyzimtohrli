@@ -763,17 +763,38 @@ fn report(rows: &[Package], response: &Value) -> Result<Value> {
     Ok(json!({"versions": rows.len(), "matches": findings}))
 }
 
-fn audit(mut inv: Inventory) -> Result<ExitCode> {
-    let token = github_token();
+fn audit_queries(
+    mut inv: Inventory,
+    tags: impl Fn(&str) -> Result<Value>,
+) -> Result<(Vec<Package>, Vec<Value>)> {
     for (repo, sha) in inv.actions {
-        let tags = fetch_tags(&repo, |url| github_get(url, token.as_deref()))?;
-        let version = release(&tags, &sha).map_err(|e| format!("{repo}: {e}"))?;
+        // The shared checker follows a source commit independently of verifier releases.
+        if repo == "turian/verify2fmodel" {
+            inv.packages.insert(("Git commit", repo, sha));
+            continue;
+        }
+        let version = release(&tags(&repo)?, &sha).map_err(|e| format!("{repo}: {e}"))?;
         inv.packages.insert(("GitHub Actions", repo, version));
     }
     let rows: Vec<_> = inv.packages.into_iter().collect();
-    let queries: Vec<_> = rows.iter().map(|(ecosystem, name, version)| {
-        json!({"package": {"ecosystem": ecosystem, "name": name}, "version": version})
-    }).collect();
+    let queries = rows
+        .iter()
+        .map(|(ecosystem, name, version)| {
+            if *ecosystem == "Git commit" {
+                json!({"commit": version})
+            } else {
+                json!({"package": {"ecosystem": ecosystem, "name": name}, "version": version})
+            }
+        })
+        .collect();
+    Ok((rows, queries))
+}
+
+fn audit(inv: Inventory) -> Result<ExitCode> {
+    let token = github_token();
+    let (rows, queries) = audit_queries(inv, |repo| {
+        fetch_tags(repo, |url| github_get(url, token.as_deref()))
+    })?;
     let body = serde_json::to_vec(&json!({"queries": queries}))?;
     eprintln!("OSV request SHA-256: {:x}", Sha256::digest(&body));
     let response = request("https://api.osv.dev/v1/querybatch", &body)?;
@@ -816,6 +837,16 @@ mod tests {
     const SHA: &str = "3d3c42e5aac5ba805825da76410c181273ba90b1";
     const HEX64_A: &str = "bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c";
     const HEX64_B: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn link_checker_uses_the_exact_commit_in_osv() {
+        let mut inv = Inventory::default();
+        let repo = "turian/verify2fmodel";
+        inv.actions.insert(repo.into(), SHA.into());
+        let (rows, queries) = audit_queries(inv, |_| panic!("unexpected tag lookup")).unwrap();
+        assert_eq!(rows, vec![("Git commit", repo.into(), SHA.into())]);
+        assert_eq!(queries, vec![json!({"commit": SHA})]);
+    }
 
     #[test]
     fn pull_requests_test_the_merge_commit() {
