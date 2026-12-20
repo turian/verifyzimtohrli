@@ -1,6 +1,9 @@
 //! Check a private distribution handoff without installing or importing the candidate.
 #![forbid(unsafe_code)]
 
+#[path = "../../scripts/archive_requirements.rs"]
+mod archive_requirements;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -18,7 +21,7 @@ struct Release {
     requires_python: [&'static str; 2],
 }
 
-const RELEASES: [Release; 5] = [
+const RELEASES: [Release; 6] = [
     Release {
         version: "0.9.0",
         uv_build: "0.13.8",
@@ -55,6 +58,16 @@ const RELEASES: [Release; 5] = [
         sdist: "torchzimtohrli-0.9.3.tar.gz",
         wheel: "torchzimtohrli-0.9.3-py3-none-any.whl",
         dist_info: "torchzimtohrli-0.9.3.dist-info",
+        require_optional_metrics: true,
+        torch_requirement: "torch>=2.4.0",
+        requires_python: ["<3.16,>=3.11", ">=3.11,<3.16"],
+    },
+    Release {
+        version: "0.9.4",
+        uv_build: "0.13.10",
+        sdist: "torchzimtohrli-0.9.4.tar.gz",
+        wheel: "torchzimtohrli-0.9.4-py3-none-any.whl",
+        dist_info: "torchzimtohrli-0.9.4.dist-info",
         require_optional_metrics: true,
         torch_requirement: "torch>=2.4.0",
         requires_python: ["<3.16,>=3.11", ">=3.11,<3.16"],
@@ -159,7 +172,7 @@ fn is_metrics_extra_requirement(req: &str) -> bool {
 // The producer writes sorted strings from packaging.Requirement, so 2.15
 // precedes 2.4.0 in the manifest even though it applies to newer interpreters.
 fn split_torch(release: Release, metadata: &Metadata) -> bool {
-    release.version == env!("CARGO_PKG_VERSION")
+    matches!(release.version, "0.9.4" | env!("CARGO_PKG_VERSION"))
         && metadata.requires_dist
             == [
                 r#"torch>=2.15; python_full_version >= "3.15""#,
@@ -418,12 +431,15 @@ fn run() -> Result<Value, String> {
     {
         return Err("expected the reviewed Linux CPU build matrix".into());
     }
-    // Select one complete inventory for both declarations from the independently
-    // pinned receipt. The split-Torch rehearsal predates the GPU manifest.
-    let capabilities = wheel
-        .files
-        .iter()
-        .any(|p| p == "torchzimtohrli/gpu-capabilities.json");
+    // Only 0.9.4 has rehearsals with and without the capability file.
+    // A missing declaration in the new candidate cannot select an older profile.
+    let current = release.version == env!("CARGO_PKG_VERSION");
+    let capabilities = current
+        || (release.version == "0.9.4"
+            && wheel
+                .files
+                .iter()
+                .any(|p| p == "torchzimtohrli/gpu-capabilities.json"));
     let sdist_typed = validate(sdist, release, false, sdist_pin, capabilities)?;
     let wheel_typed = validate(wheel, release, true, wheel_pin, capabilities)?;
     if sdist.metadata != wheel.metadata
@@ -435,8 +451,16 @@ fn run() -> Result<Value, String> {
     if sdist_pin == wheel_pin {
         return Err("wheel and source archive must have distinct digests".into());
     }
-    pinned(root, release.sdist, sdist_pin)?;
-    pinned(root, release.wheel, wheel_pin)?;
+    for (name, pin, wheel) in [
+        (release.sdist, sdist_pin, false),
+        (release.wheel, wheel_pin, true),
+    ] {
+        let bytes = pinned(root, name, pin)?;
+        if current {
+            archive_requirements::check(&bytes, wheel)
+                .map_err(|error| format!("{name}: {error}"))?;
+        }
+    }
     let mut result = json!({
         "schema": "candidate-identity-v1", "identity": "MATCH", "qualification": "UNMEASURED",
         "manifest_sha256": manifest_pin, "commit": commit, "uv_lock_sha256": lock,

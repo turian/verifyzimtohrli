@@ -1,0 +1,63 @@
+//! Minimal ZIP and gzip/tar fixtures. Only include the members whose
+//! contents the candidate and release readers check.
+use sha2::{Digest, Sha256};
+use std::{
+    io::{Cursor, Write},
+    path::Path,
+};
+
+pub fn write(
+    root: &Path,
+    name: &str,
+    edit: impl FnOnce(&mut String, &mut Option<String>),
+) -> String {
+    let mut metadata = "Metadata-Version: 2.4
+Name: torchzimtohrli
+Version: 0.9.5
+Requires-Dist: torch>=2.4.0 ; python_full_version < '3.15'
+Requires-Dist: torch>=2.15 ; python_full_version >= '3.15'
+Requires-Dist: torchmetrics>=1.9 ; extra == 'metrics'
+Requires-Python: >=3.11, <3.16
+Provides-Extra: metrics
+
+# torchzimtohrli
+"
+    .to_owned();
+    let mut gpu = Some(include_str!("../../scripts/gpu_sweep/manifest.json").to_owned());
+    edit(&mut metadata, &mut gpu);
+    let bytes = if name.ends_with(".whl") {
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("torchzimtohrli-0.9.5.dist-info/METADATA", options)
+            .unwrap();
+        zip.write_all(metadata.as_bytes()).unwrap();
+        if let Some(text) = gpu {
+            zip.start_file("torchzimtohrli/gpu-capabilities.json", options)
+                .unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    } else {
+        let gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        let mut tar = tar::Builder::new(gzip);
+        for (file, text) in [
+            ("PKG-INFO", Some(metadata)),
+            ("src/torchzimtohrli/gpu-capabilities.json", gpu),
+        ] {
+            if let Some(text) = text {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(text.len() as u64);
+                header.set_mode(0o644);
+                tar.append_data(
+                    &mut header,
+                    format!("torchzimtohrli-0.9.5/{file}"),
+                    text.as_bytes(),
+                )
+                .unwrap();
+            }
+        }
+        tar.into_inner().unwrap().finish().unwrap()
+    };
+    std::fs::write(root.join(name), &bytes).unwrap();
+    format!("{:x}", Sha256::digest(bytes))
+}

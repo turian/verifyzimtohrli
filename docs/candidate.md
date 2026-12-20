@@ -8,7 +8,7 @@ SHA-256 digests for `uv.lock`, the sdist and the wheel. We use lowercase
 hexadecimal. A checksum supplied with a replacement archive cannot authorize
 a change to any of these values.
 
-We stage `manifest.json` alongside the matching `0.9.0`, `0.9.1`, `0.9.2`, `0.9.3` or `0.9.4` archives
+We stage `manifest.json` alongside the matching `0.9.0`, `0.9.1`, `0.9.2`, `0.9.3`, `0.9.4` or `0.9.5` archives
 (`torchzimtohrli-<version>.tar.gz` and
 `torchzimtohrli-<version>-py3-none-any.whl`) as regular files in a private,
 immutable directory outside both checkouts. We take `SOURCE_COMMIT` from
@@ -54,9 +54,9 @@ metadata and inventory profiles.
   the public floors to `>=3.11,<3.16` and `torch>=2.4.0` while keeping the same
   optional `metrics` extra and `py.typed` inventory.
 
-For a [development build with split Torch requirements](https://github.com/turian/torchzimtohrli/pull/389)
-at the current package version, we check the exact sorted declarations from
-both archives. We require `torch>=2.4.0` below Python 3.15 and `torch>=2.15`
+For [0.9.5](https://github.com/turian/verifyzimtohrli/issues/481), we require
+[split Torch requirements](https://github.com/turian/torchzimtohrli/pull/389)
+in both archive declarations. We require `torch>=2.4.0` below Python 3.15 and `torch>=2.15`
 from Python 3.15 onward, using `python_full_version` for both markers.
 The optional metrics requirement stays at `torchmetrics>=1.9`.
 In this profile we expect Torch 2.15.0+cpu on Python 3.15.2 and
@@ -65,15 +65,20 @@ matrix for the published archives. The manifest and archive pins identify
 the build even when the versions coincide. A match leaves qualification
 unmeasured.
 
-For new split-Torch builds, we require `gpu-capabilities.json` in both
-declared inventories and compare its source bytes with the verifier's
-[independent declaration](../scripts/gpu_sweep/manifest.json). We retain
-the earlier split-Torch rehearsal profile without that file. Only the
-[GPU wheel scan](gpu-sweep.md) inspects the actual wheel for custom
-kernels. An identity match alone cannot establish GPU capabilities.
+We require `gpu-capabilities.json` in both 0.9.5 inventories and compare
+its source bytes with the [independent declaration](../scripts/gpu_sweep/manifest.json).
+After authenticating each archive, the candidate and release readers
+[inspect the embedded bytes](../scripts/archive_requirements.rs). We check
+`PKG-INFO` in the sdist and `METADATA` in the wheel for the pinned version,
+Python range, extra and three requirements in the producer's header format.
+We compare each embedded GPU declaration byte for byte. Neither archive can
+supply evidence for the other. The [GPU wheel scan](gpu-sweep.md) separately
+checks the custom kernels. We retain the 0.9.4 rehearsals with split Torch
+requirements, including the one without the GPU declaration. Neither
+rehearsal qualifies 0.9.5.
 
 We require `uv-build==0.13.8` for 0.9.0 through 0.9.3 and
-`uv-build==0.13.10` for 0.9.4. We check the Linux CPU
+`uv-build==0.13.10` for 0.9.4 and 0.9.5. We check the Linux CPU
 build matrix, the exact file inventories including `_cuda_fused.py` and
 positive API, metric and WAV test counts for both formats. We require
 identical release metadata, module hashes and license hashes across formats.
@@ -87,13 +92,14 @@ marker. We require `source_modules_checked: 11` for release. The
 historical six-argument mode omits this field and can accept two matching
 declarations of the same wrong digest.
 
-The [controls](../tests/candidate.rs) use opaque byte strings, swap and restore
-them, change the manifest and test inconsistent disclosures even under a new
-manifest digest.
+The [controls](../tests/candidate.rs) use opaque bytes for historical versions.
+For 0.9.5 we change one archive at a time, recalculate the archive and
+manifest digests and require rejection of altered headers and missing or
+changed GPU declarations. We then restore the original bytes.
 
 For the release comparison we trust the freeze record and the stability of
-both the stage and the independent snapshot. The reader inspects the
-producer’s declarations without extracting the archives, checking out the source or rerunning its tests.
+both the stage and the independent snapshot. We inspect archive members in memory without extracting them to disk,
+checking out the source or rerunning producer tests.
 We still need [permission and content review](permissions.md), a clean
 installation of these same wheel bytes and [independent numerical evidence](comparison.md).
 We keep the files and results private.

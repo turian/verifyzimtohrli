@@ -1,4 +1,8 @@
 //! Read exact-main CI receipts or a hash-pinned devbox receipt from the repository root. This never publishes.
+mod archive_requirements;
+#[cfg(test)]
+#[path = "../tests/support/candidate_archives.rs"]
+mod candidate_archives;
 #[allow(dead_code)]
 mod devbox_receipt;
 mod gpu_loader;
@@ -957,7 +961,7 @@ mod tests {
             json!({"schema":"torchzimtohrli-distributions-v1","commit":SOURCE,"artifacts":[]});
         for suffix in [".tar.gz", "-py3-none-any.whl"] {
             let name = format!("torchzimtohrli-{}{suffix}", env!("CARGO_PKG_VERSION"));
-            let digest = write(dir, &name, &json!(suffix));
+            let digest = crate::candidate_archives::write(dir, &name, |_, _| {});
             review["files"][&name] = json!(digest);
             manifest["artifacts"]
                 .as_array_mut()
@@ -1017,6 +1021,28 @@ mod tests {
         };
         set_probe(&mut review, &probe);
         assert_eq!(run(&mut review, &report, wheel), 0);
+        // A matching review envelope cannot substitute for the embedded
+        // requirements in the exact source archive.
+        let name = manifest["artifacts"][0]["filename"].as_str().unwrap();
+        let source = fs::read(dir.join(name)).unwrap();
+        let wrong = crate::candidate_archives::write(dir, name, |metadata, _| {
+            *metadata = metadata.replace("2.15 ;", "2.14 ;");
+        });
+        let mut altered = manifest.clone();
+        altered["artifacts"][0]["sha256"] = json!(wrong);
+        let bad_dist = write(dir, "manifest.json", &altered);
+        let mut bad_review = review.clone();
+        bad_review["files"][name] = json!(wrong);
+        bad_review["files"]["manifest.json"] = json!(bad_dist);
+        let mut bad_report = report.clone();
+        bad_report["archive"]["sdist_sha256"] = json!(wrong);
+        bad_report["archive"]["manifest_sha256"] = json!(bad_dist);
+        bad_report["pins"]["distribution"] = json!(bad_dist);
+        assert_eq!(run(&mut bad_review, &bad_report, wheel), 2);
+        fs::write(dir.join(name), source).unwrap();
+        assert_eq!(write(dir, "manifest.json", &manifest), dist);
+        assert_eq!(run(&mut review, &report, wheel), 0);
+
         // Re-pin altered evidence so the semantic gate must detect the defect.
         for (field, replacement, expected) in [
             ("/nvrtc_version", Value::Null, 2),

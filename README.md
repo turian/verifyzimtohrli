@@ -469,8 +469,8 @@ from the clean checkout used in the study.
 @software{turian_verifyzimtohrli,
   author = {Turian, Joseph},
   title = {{verifyzimtohrli}},
-  version = {0.9.4},
-  year = {2026},
+  version = {0.9.5},
+  note = {Development snapshot},
   url = {https://github.com/turian/verifyzimtohrli}
 }
 ```
