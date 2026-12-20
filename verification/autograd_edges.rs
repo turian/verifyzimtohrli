@@ -2,12 +2,11 @@
 //! Independent Rust closed-form 1st- and 2nd-order autograd oracles, JSON observer
 //! verifier CLI, and planted-mistake negative controls for `torchzimtohrli`'s five
 //! singular and second-order autograd sites:
-//! 1. DTW local cost `||a_i - b_j||_2^(2p)` (`2p ~= 0.645 < 1`) blow-up as `r^(2p-1)`
-//!    and `r^(2p-2)` near identical frames `a_i == b_j`, smoothed-eps Hessian, and
-//!    `torchzimtohrli`'s detached-route defense (`_alignment.py` `@torch.no_grad()`).
-//! 2. NSIM `_sqrt(mean_a * mean_b)` and `_sqrt(var_a) * _sqrt(var_b)` at zero,
-//!    negative, subnormal, and normal luminance/variance (`_nsim.py`).
-//! 3. NSIM `clamp_min(C_8).pow(P_1)` kink at `C_8 = STRUCTURE_FLOOR` (`_nsim.py`).
+//! 1. Analytical DTW local cost derivatives and observed detachment
+//!    of an interior cost in the installed alignment trace.
+//! 2. Reconstructed NSIM terms using the installed masked square root.
+//!    Direct probes cover negative and binary64 subnormal arguments.
+//! 3. Reconstructed NSIM floor kink and binary32 final clamp endpoints and neighbors.
 //! 4. `_TrailingSum` custom `autograd.Function` (`torchzimtohrli#337`) exact Jacobian,
 //!    VJP, JVP, causal isolation under non-finite upstream gradients, zero-Hessian
 //!    linearity, and quadratic HVP / `jvp(grad)` symmetry (`_nsim.py`).
@@ -15,23 +14,28 @@
 //!    subnormal, zero, and tied peaks (`_perceptual.py`), plus `zimtohrli_to_mos` at
 //!    `d = 0`, interior, and `d > 1.37` (`functional.py`).
 //!
-//! Tracked in <https://github.com/turian/verifyzimtohrli/issues/398>.
+//! Live replay in <https://github.com/turian/verifyzimtohrli/issues/411>.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-use std::fs;
 use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use verifyzimtohrli::claim_provenance::{
+    PinPolicy, ProvenanceInput, is_lower_hex_64, parse_check_args, resolve_cli_provenance,
+    sha256_hex,
+};
 use verifyzimtohrli::json::parse_unique_str;
 
 const RECIPE_SCHEMA: &str = "autograd-edges-recipe-v1";
 const OBSERVATION_SCHEMA: &str = "autograd-edges-observation-v1";
 
-const PINNED_VERSION: &str = "0.9.3";
+const PINNED_VERSION: &str = "0.9.4";
 const PINNED_WHEEL_SHA256: &str =
-    "534aa7d8aeaeac8fae4766728e0e51cc10c85c2c3c3a1f3fb25385c9690f5a7c";
+    "3b2d98b407a057cbdade2dfde1fb3719484bd83d6afc34a3d22853cfa9d70cd1";
+const PINNED_OBSERVER_SHA256: &str =
+    "d8352fcf536770f491502085d8331cbc39bdd0130664198de9a2f7b037605394";
+#[cfg(test)]
+const PINNED_OBSERVER_COMMIT: &str = "76d563b4fe0d0ee08bfaef938b88613383a53fdf";
 const PINNED_INSTALLATION_HELPER_SHA256: &str =
     "37378fab58afa182f42a425715e311781dd1d1f54ebcf235986147abe05658bd";
 
@@ -61,206 +65,6 @@ const MOS_ZCR: f64 = 1.0 + MOS_B;
 // Provenance and CLI options
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PinPolicy {
-    PinnedRelease,
-    CandidateFormat,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct ProvenanceInput {
-    wheel_sha256: Option<String>,
-    observer_sha256: Option<String>,
-    installation_helper_sha256: Option<String>,
-}
-
-#[derive(Clone, Debug)]
-struct CheckCliOptions {
-    wheel_path: Option<PathBuf>,
-    wheel_sha256: Option<String>,
-    observer_path: Option<PathBuf>,
-    observer_sha256: Option<String>,
-    installation_helper_path: Option<PathBuf>,
-    installation_sha256: Option<String>,
-    pin_policy: PinPolicy,
-}
-
-fn is_lower_hex_64(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
-}
-
-fn sha256_file(path: &Path) -> Result<String, String> {
-    let bytes = fs::read(path).map_err(|err| format!("read {}: {err}", path.display()))?;
-    Ok(sha256_hex(&bytes))
-}
-
-fn discover_installation_helper(observer_path: &Path) -> Option<PathBuf> {
-    let parent = observer_path
-        .parent()
-        .filter(|d| !d.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    for candidate in [
-        parent.join("installation.py"),
-        parent.join("verify_wheel.py"),
-        parent.join("verification/verify_wheel.py"),
-    ] {
-        if candidate.exists() {
-            return Some(candidate);
-        }
-    }
-    None
-}
-
-fn parse_check_args(args: &[&str]) -> Result<CheckCliOptions, String> {
-    let mut wheel_path: Option<PathBuf> = None;
-    let mut wheel_sha256: Option<String> = None;
-    let mut observer_path: Option<PathBuf> = None;
-    let mut observer_sha256: Option<String> = None;
-    let mut installation_helper_path: Option<PathBuf> = None;
-    let mut installation_sha256: Option<String> = None;
-    let mut allow_candidate_pins = false;
-
-    let mut i = 0;
-    while i < args.len() {
-        match args[i] {
-            "--wheel" => {
-                i += 1;
-                let Some(val) = args.get(i) else {
-                    return Err("missing path after --wheel".into());
-                };
-                if wheel_path.is_some() || wheel_sha256.is_some() {
-                    return Err("duplicate --wheel / --wheel-sha256 option".into());
-                }
-                wheel_path = Some(PathBuf::from(val));
-            }
-            "--wheel-sha256" => {
-                i += 1;
-                let Some(val) = args.get(i) else {
-                    return Err("missing hex digest after --wheel-sha256".into());
-                };
-                if wheel_path.is_some() || wheel_sha256.is_some() {
-                    return Err("duplicate --wheel / --wheel-sha256 option".into());
-                }
-                wheel_sha256 = Some((*val).to_owned());
-            }
-            "--observer" => {
-                i += 1;
-                let Some(val) = args.get(i) else {
-                    return Err("missing path after --observer".into());
-                };
-                if observer_path.is_some() || observer_sha256.is_some() {
-                    return Err("duplicate --observer / --observer-sha256 option".into());
-                }
-                observer_path = Some(PathBuf::from(val));
-            }
-            "--observer-sha256" => {
-                i += 1;
-                let Some(val) = args.get(i) else {
-                    return Err("missing hex digest after --observer-sha256".into());
-                };
-                if observer_path.is_some() || observer_sha256.is_some() {
-                    return Err("duplicate --observer / --observer-sha256 option".into());
-                }
-                observer_sha256 = Some((*val).to_owned());
-            }
-            "--installation-helper" => {
-                i += 1;
-                let Some(val) = args.get(i) else {
-                    return Err("missing path after --installation-helper".into());
-                };
-                if installation_helper_path.is_some() || installation_sha256.is_some() {
-                    return Err("duplicate --installation-helper / --installation-sha256 option".into());
-                }
-                installation_helper_path = Some(PathBuf::from(val));
-            }
-            "--installation-sha256" => {
-                i += 1;
-                let Some(val) = args.get(i) else {
-                    return Err("missing hex digest after --installation-sha256".into());
-                };
-                if installation_helper_path.is_some() || installation_sha256.is_some() {
-                    return Err("duplicate --installation-helper / --installation-sha256 option".into());
-                }
-                installation_sha256 = Some((*val).to_owned());
-            }
-            "--allow-candidate-pins" => {
-                allow_candidate_pins = true;
-            }
-            other => {
-                return Err(format!(
-                    "unsupported check option {other:?}; usage: autograd-edges-claims check [--wheel <path>|--wheel-sha256 <hex>] [--observer <path>|--observer-sha256 <hex>] [--installation-helper <path>|--installation-sha256 <hex>] [--allow-candidate-pins]"
-                ));
-            }
-        }
-        i += 1;
-    }
-
-    Ok(CheckCliOptions {
-        wheel_path,
-        wheel_sha256,
-        observer_path,
-        observer_sha256,
-        installation_helper_path,
-        installation_sha256,
-        pin_policy: if allow_candidate_pins {
-            PinPolicy::CandidateFormat
-        } else {
-            PinPolicy::PinnedRelease
-        },
-    })
-}
-
-fn resolve_cli_provenance(opts: &CheckCliOptions) -> Result<ProvenanceInput, String> {
-    let wheel_sha256 = match (&opts.wheel_path, &opts.wheel_sha256) {
-        (Some(path), None) => Some(sha256_file(path)?),
-        (None, Some(hex)) => Some(hex.clone()),
-        (None, None) => None,
-        (Some(_), Some(_)) => return Err("duplicate --wheel / --wheel-sha256 option".into()),
-    };
-
-    let observer_sha256 = match (&opts.observer_path, &opts.observer_sha256) {
-        (Some(path), None) => Some(sha256_file(path)?),
-        (None, Some(hex)) => Some(hex.clone()),
-        (None, None) => None,
-        (Some(_), Some(_)) => return Err("duplicate --observer / --observer-sha256 option".into()),
-    };
-
-    let installation_helper_sha256 = match (
-        &opts.installation_helper_path,
-        &opts.installation_sha256,
-        &opts.observer_path,
-    ) {
-        (Some(path), None, _) => Some(sha256_file(path)?),
-        (None, Some(hex), _) => Some(hex.clone()),
-        (None, None, Some(obs_path)) => {
-            if let Some(helper) = discover_installation_helper(obs_path) {
-                Some(sha256_file(&helper)?)
-            } else if opts.pin_policy == PinPolicy::PinnedRelease {
-                return Err(format!(
-                    "missing sibling installation helper (installation.py or verify_wheel.py) beside observer {}",
-                    obs_path.display()
-                ));
-            } else {
-                None
-            }
-        }
-        (None, None, None) => None,
-        (Some(_), Some(_), _) => {
-            return Err("duplicate --installation-helper / --installation-sha256 option".into());
-        }
-    };
-
-    Ok(ProvenanceInput {
-        wheel_sha256,
-        observer_sha256,
-        installation_helper_sha256,
-    })
-}
-
 fn check_digest_pair(
     label: &str,
     cli: Option<&str>,
@@ -270,7 +74,9 @@ fn check_digest_pair(
     if let Some(c) = cli
         && !is_lower_hex_64(c)
     {
-        return Err(format!("invalid {label} (expected 64 lowercase hex): {c:?}"));
+        return Err(format!(
+            "invalid {label} (expected 64 lowercase hex): {c:?}"
+        ));
     }
     if let Some(o) = obs
         && !is_lower_hex_64(o)
@@ -317,7 +123,7 @@ fn verify_provenance(
         obs_wheel_sha256,
         require_cli,
     )?;
-    let _observer_sha256 = check_digest_pair(
+    let observer_sha256 = check_digest_pair(
         "observer_sha256",
         cli.observer_sha256.as_deref(),
         obs_observer_sha256,
@@ -354,6 +160,14 @@ fn verify_provenance(
         if helper != PINNED_INSTALLATION_HELPER_SHA256 {
             return Err(format!(
                 "installation helper sha256 mismatch: expected pinned {PINNED_INSTALLATION_HELPER_SHA256}, observed {helper}"
+            ));
+        }
+        if obs_wheel_sha256.is_none() || obs_observer_sha256.is_none() {
+            return Err("missing observation wheel_sha256 or observer_sha256".into());
+        }
+        if observer_sha256.as_deref() != Some(PINNED_OBSERVER_SHA256) {
+            return Err(format!(
+                "observer_sha256 mismatch: expected pinned {PINNED_OBSERVER_SHA256}, observed {observer_sha256:?}"
             ));
         }
     }
@@ -407,7 +221,10 @@ impl F64Obs {
                 .bytes()
                 .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
         {
-            return Err(format!("{label}: invalid IEEE-754 hex bits {:?}", self.bits));
+            return Err(format!(
+                "{label}: invalid IEEE-754 hex bits {:?}",
+                self.bits
+            ));
         }
         let raw = u64::from_str_radix(&self.bits, 16)
             .map_err(|_| format!("{label}: unparseable hex bits {:?}", self.bits))?;
@@ -458,6 +275,7 @@ struct DtwLocalObs {
     hvp_radial: Vec<F64Obs>,
     hvp_tangent: Vec<F64Obs>,
     detached_grad_norm: Option<F64Obs>,
+    cost_requires_grad: Option<bool>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -480,6 +298,24 @@ struct NsimClampObs {
     forward: F64Obs,
     grad1: F64Obs,
     grad2: F64Obs,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct MaskedRootObs {
+    id: String,
+    forward: F64Obs,
+    grad1: F64Obs,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct FinalClampObs {
+    id: String,
+    forward: F64Obs,
+    grad1: F64Obs,
+    jvp: F64Obs,
+    jacfwd: F64Obs,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -531,6 +367,10 @@ enum CaseObs {
     NsimSqrt(NsimSqrtObs),
     #[serde(rename = "nsim_clamp_kink")]
     NsimClamp(NsimClampObs),
+    #[serde(rename = "nsim_masked_root")]
+    MaskedRoot(MaskedRootObs),
+    #[serde(rename = "nsim_final_clamp")]
+    FinalClamp(FinalClampObs),
     #[serde(rename = "trailing_sum_second_order")]
     TrailingSum(TrailingSumObs),
     #[serde(rename = "rescale_energy_peaks")]
@@ -545,6 +385,8 @@ impl CaseObs {
             Self::DtwLocal(x) => &x.id,
             Self::NsimSqrt(x) => &x.id,
             Self::NsimClamp(x) => &x.id,
+            Self::MaskedRoot(x) => &x.id,
+            Self::FinalClamp(x) => &x.id,
             Self::TrailingSum(x) => &x.id,
             Self::Rescale(x) => &x.id,
             Self::Mos(x) => &x.id,
@@ -587,7 +429,10 @@ fn frexp_f64(x: f64) -> (f64, i32) {
         let sexp = ((sbits >> 52) & 0x7ff) as i32 - 1022 - 54;
         ((sbits & 0x000f_ffff_ffff_ffff) | (1022u64 << 52), sexp)
     } else {
-        ((bits & 0x000f_ffff_ffff_ffff) | (1022u64 << 52), raw_exp - 1022)
+        (
+            (bits & 0x000f_ffff_ffff_ffff) | (1022u64 << 52),
+            raw_exp - 1022,
+        )
     };
     let m = f64::from_bits(mant_bits);
     (if sign { -m } else { m }, exp)
@@ -605,11 +450,6 @@ fn ldexp_f64(mut x: f64, mut exp: i32) -> f64 {
     while exp < -1000 {
         x *= f64::from_bits((1023u64 - 1000) << 52);
         exp += 1000;
-    }
-    if exp < -1022 {
-        // Split once more so the power-of-two multiplier itself stays normal.
-        x *= f64::from_bits((1023u64 - 512) << 52);
-        exp += 512;
     }
     let factor = f64::from_bits(((1023 + exp) as u64) << 52);
     x * factor
@@ -745,7 +585,15 @@ fn nsim_intensity_derivs(a: f64, b: f64) -> (f64, [f64; 2], [[f64; 2]; 2]) {
     let nbb = 2.0 * spp * a * a;
 
     // 1st derivatives of D = |a| + |b| + C1 (PyTorch abs subgrad at 0 is 0):
-    let sgn = |x: f64| if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { 0.0 };
+    let sgn = |x: f64| {
+        if x > 0.0 {
+            1.0
+        } else if x < 0.0 {
+            -1.0
+        } else {
+            0.0
+        }
+    };
     let da = sgn(a);
     let db = sgn(b);
 
@@ -908,7 +756,11 @@ fn trailing_sum_quad_hessian(n: usize, width: usize) -> Vec<Vec<f64>> {
         for (j, cell) in row.iter_mut().enumerate() {
             let lo = i.max(j);
             let hi = (i.min(j) + width).min(n);
-            *cell = if lo < hi { 2.0 * ((hi - lo) as f64) } else { 0.0 };
+            *cell = if lo < hi {
+                2.0 * ((hi - lo) as f64)
+            } else {
+                0.0
+            };
         }
     }
     h
@@ -968,8 +820,16 @@ fn mos_derivs(d: f64) -> Result<(f64, f64, f64), String> {
 // Canonical recipe & verifier
 // ---------------------------------------------------------------------------
 
+const CLAMP_WORDS: [&str; 6] = [
+    "80000001", "00000000", "00000001", "3f7fffff", "3f800000", "3f800001",
+];
+const ROOT_CASES: [(&str, f64); 2] = [
+    ("root-least-subnormal", f64::from_bits(1)),
+    ("root-negative", -1.0),
+];
+
 fn canonical_recipe_value() -> Value {
-    json!({
+    let mut recipe = json!({
         "schema": RECIPE_SCHEMA,
         "cases": [
             {
@@ -1118,7 +978,15 @@ fn canonical_recipe_value() -> Value {
                 "d": -1.0e-6
             }
         ]
-    })
+    });
+    let cases = recipe["cases"].as_array_mut().unwrap();
+    for (id, x) in ROOT_CASES {
+        cases.push(json!({"kind":"nsim_masked_root","id":id,"x":x}));
+    }
+    for word in CLAMP_WORDS {
+        cases.push(json!({"kind":"nsim_final_clamp","id":format!("clamp-{word}"),"word":word}));
+    }
+    recipe
 }
 
 fn canonical_recipe_bytes() -> Vec<u8> {
@@ -1131,7 +999,13 @@ fn canonical_recipe_sha256() -> String {
     sha256_hex(&canonical_recipe_bytes())
 }
 
-fn check_close(label: &str, actual: f64, expected: f64, rtol: f64, atol: f64) -> Result<(), String> {
+fn check_close(
+    label: &str,
+    actual: f64,
+    expected: f64,
+    rtol: f64,
+    atol: f64,
+) -> Result<(), String> {
     if !actual.is_finite() || !expected.is_finite() {
         return Err(format!(
             "{label}: expected finite {expected:e}, observed {actual:e}"
@@ -1183,292 +1057,245 @@ fn mat_vec_3(m: &[[f64; 3]; 3], v: &[f64; 3]) -> [f64; 3] {
     ]
 }
 
-fn verify_case(case: &CaseObs) -> Result<(), String> {
-    match case {
-        CaseObs::DtwLocal(obs) => match (obs.id.as_str(), obs.mode.as_str()) {
-            ("dtw-interior-r1", "raw") => {
-                let d = [0.6, 0.8];
-                let vr = [0.6, 0.8];
-                let vt = [-0.8, 0.6];
-                let (f, g, hr) = dtw_local_cost_derivs(&d, &vr);
-                let (_, _, ht) = dtw_local_cost_derivs(&d, &vt);
-                check_close("dtw-interior-r1.forward", obs.forward.decode("fwd")?, f, 1e-11, 1e-14)?;
-                check_vec_close("dtw-interior-r1.grad1", &obs.grad1, &g, 1e-11, 1e-14)?;
-                check_vec_close("dtw-interior-r1.hvp_radial", &obs.hvp_radial, &hr, 1e-10, 1e-14)?;
-                check_vec_close("dtw-interior-r1.hvp_tangent", &obs.hvp_tangent, &ht, 1e-10, 1e-14)?;
-                Ok(())
+// Read the verifier's recipe, never parameters supplied by the observed implementation.
+fn operand<T: serde::de::DeserializeOwned>(spec: &Value, key: &str) -> T {
+    serde_json::from_value(spec[key].clone()).expect("typed canonical recipe operand")
+}
+
+fn verify_case(case: &CaseObs, spec: &Value, torch: &str) -> Result<(), String> {
+    let id = case.id();
+    let scalar = |key| operand::<f64>(spec, key);
+    let vector = |key| operand::<Vec<f64>>(spec, key);
+    let check = |field: &str, value: &F64Obs, expected: f64, rel: f64, abs: f64| {
+        let key = format!("{id}.{field}");
+        check_close(&key, value.decode(&key)?, expected, rel, abs)
+    };
+    let check_vec = |field: &str, values: &[F64Obs], expected: &[f64], rel: f64, abs: f64| {
+        check_vec_close(&format!("{id}.{field}"), values, expected, rel, abs)
+    };
+    match (spec["kind"].as_str().unwrap(), case) {
+        ("dtw_local_cost", CaseObs::DtwLocal(obs)) if spec["mode"] == obs.mode => {
+            let d = vector("diff");
+            let detached = obs.mode == "detached_route";
+            if detached {
+                if obs.cost_requires_grad != Some(false) {
+                    return Err(format!("{id}: expected cost_requires_grad=false"));
+                }
+                let g = obs
+                    .detached_grad_norm
+                    .as_ref()
+                    .ok_or_else(|| format!("{id}: missing detached_grad_norm"))?;
+                check("detached_grad_norm", g, 0., 0., 0.)?;
+            } else if obs.cost_requires_grad.is_some() || obs.detached_grad_norm.is_some() {
+                return Err(format!(
+                    "{id}: analytical references have no route observations"
+                ));
             }
-            ("dtw-near-zero-r1e-6", "raw") => {
-                let d = [6.0e-7, 8.0e-7];
-                let vr = [0.6, 0.8];
-                let vt = [-0.8, 0.6];
-                let (f, g, hr) = dtw_local_cost_derivs(&d, &vr);
-                let (_, _, ht) = dtw_local_cost_derivs(&d, &vt);
-                check_close("dtw-near-zero.forward", obs.forward.decode("fwd")?, f, 1e-10, 1e-14)?;
-                check_vec_close("dtw-near-zero.grad1", &obs.grad1, &g, 1e-10, 1e-14)?;
-                check_vec_close("dtw-near-zero.hvp_radial", &obs.hvp_radial, &hr, 1e-10, 1e-14)?;
-                check_vec_close("dtw-near-zero.hvp_tangent", &obs.hvp_tangent, &ht, 1e-10, 1e-14)?;
-                Ok(())
-            }
-            ("dtw-smoothed-eps-zero", "eps_smoothed") => {
-                let d = [0.0, 0.0];
-                let vr = [1.0, 0.0];
-                let vt = [0.0, 1.0];
-                let (f, g, hr) = dtw_eps_cost_derivs(&d, 1.0e-6, &vr);
-                let (_, _, ht) = dtw_eps_cost_derivs(&d, 1.0e-6, &vt);
-                check_close("dtw-eps.forward", obs.forward.decode("fwd")?, f, 1e-10, 1e-14)?;
-                check_vec_close("dtw-eps.grad1", &obs.grad1, &g, 1e-12, 1e-15)?;
-                check_vec_close("dtw-eps.hvp_radial", &obs.hvp_radial, &hr, 1e-10, 1e-12)?;
-                check_vec_close("dtw-eps.hvp_tangent", &obs.hvp_tangent, &ht, 1e-10, 1e-12)?;
-                Ok(())
-            }
-            ("dtw-detached-identical-frames", "detached_route") => {
-                check_close("dtw-detached.forward", obs.forward.decode("fwd")?, 0.0, 0.0, 0.0)?;
-                check_vec_close("dtw-detached.grad1", &obs.grad1, &[0.0, 0.0], 0.0, 0.0)?;
-                check_vec_close("dtw-detached.hvp_radial", &obs.hvp_radial, &[0.0, 0.0], 0.0, 0.0)?;
-                check_vec_close("dtw-detached.hvp_tangent", &obs.hvp_tangent, &[0.0, 0.0], 0.0, 0.0)?;
-                let Some(norm_obs) = &obs.detached_grad_norm else {
-                    return Err("dtw-detached-identical-frames: missing detached_grad_norm".into());
-                };
-                check_close(
-                    "dtw-detached.grad_norm",
-                    norm_obs.decode("detached_grad_norm")?,
-                    0.0,
-                    0.0,
-                    0.0,
-                )?;
-                Ok(())
-            }
-            (other_id, other_mode) => {
-                Err(format!("unexpected DTW case id/mode ({other_id:?}, {other_mode:?})"))
-            }
-        },
-        CaseObs::NsimSqrt(obs) => match (obs.id.as_str(), obs.mode.as_str()) {
-            ("nsim-sqrt-zero-luminance", "intensity") => {
-                let (val, g, h) = nsim_intensity_derivs(0.0, 2.5);
-                let hv = mat_vec_2(&h, &[1.0, 1.0]);
-                check_close("nsim-zero-lum.forward", obs.forward.decode("fwd")?, val, 1e-12, 1e-15)?;
-                check_vec_close("nsim-zero-lum.grad1", &obs.grad1, &g, 1e-12, 1e-15)?;
-                check_vec_close("nsim-zero-lum.rev2", &obs.rev_over_rev, &hv, 1e-11, 1e-15)?;
-                check_vec_close("nsim-zero-lum.hvp", &obs.functional_hvp, &hv, 1e-11, 1e-15)?;
-                check_vec_close("nsim-zero-lum.jvp_grad", &obs.jvp_of_grad, &hv, 1e-11, 1e-15)?;
-                Ok(())
-            }
-            ("nsim-sqrt-subnormal-luminance", "intensity") => {
-                let (val, g, h) = nsim_intensity_derivs(1.0e-20, 4.0e-20);
-                let hv = mat_vec_2(&h, &[1.0, -0.5]);
-                check_close("nsim-sub-lum.forward", obs.forward.decode("fwd")?, val, 1e-12, 1e-15)?;
-                check_vec_close("nsim-sub-lum.grad1", &obs.grad1, &g, 1e-10, 1e-14)?;
-                check_vec_close("nsim-sub-lum.rev2", &obs.rev_over_rev, &hv, 1e-10, 1e-14)?;
-                check_vec_close("nsim-sub-lum.hvp", &obs.functional_hvp, &hv, 1e-10, 1e-14)?;
-                check_vec_close("nsim-sub-lum.jvp_grad", &obs.jvp_of_grad, &hv, 1e-10, 1e-14)?;
-                Ok(())
-            }
-            ("nsim-sqrt-zero-variance", "structure_base") => {
-                let (val, g, h) = nsim_structure_base_derivs(0.0, 2.5, 0.0);
-                let hv = mat_vec_3(&h, &[1.0, 1.0, 1.0]);
-                check_close("nsim-zero-var.forward", obs.forward.decode("fwd")?, val, 1e-12, 1e-15)?;
-                check_vec_close("nsim-zero-var.grad1", &obs.grad1, &g, 1e-12, 1e-15)?;
-                check_vec_close("nsim-zero-var.rev2", &obs.rev_over_rev, &hv, 1e-12, 1e-15)?;
-                check_vec_close("nsim-zero-var.hvp", &obs.functional_hvp, &hv, 1e-12, 1e-15)?;
-                check_vec_close("nsim-zero-var.jvp_grad", &obs.jvp_of_grad, &hv, 1e-12, 1e-15)?;
-                Ok(())
-            }
-            ("nsim-sqrt-normal-variance", "structure_base") => {
-                let (val, g, h) = nsim_structure_base_derivs(1.5, 2.5, 1.2);
-                let hv = mat_vec_3(&h, &[0.5, -0.25, 1.0]);
-                check_close("nsim-norm-var.forward", obs.forward.decode("fwd")?, val, 1e-12, 1e-15)?;
-                check_vec_close("nsim-norm-var.grad1", &obs.grad1, &g, 1e-11, 1e-14)?;
-                check_vec_close("nsim-norm-var.rev2", &obs.rev_over_rev, &hv, 1e-11, 1e-14)?;
-                check_vec_close("nsim-norm-var.hvp", &obs.functional_hvp, &hv, 1e-11, 1e-14)?;
-                check_vec_close("nsim-norm-var.jvp_grad", &obs.jvp_of_grad, &hv, 1e-11, 1e-14)?;
-                Ok(())
-            }
-            (other_id, other_mode) => {
-                Err(format!("unexpected NSIM sqrt case id/mode ({other_id:?}, {other_mode:?})"))
-            }
-        },
-        CaseObs::NsimClamp(obs) => match (obs.id.as_str(), obs.region.as_str()) {
-            ("nsim-clamp-left", "left") => {
-                let (val, d1_l, _, d2_l, _) = nsim_clamp_pow_derivs(NSIM_STRUCTURE_FLOOR - 1.0e-4);
-                check_close("nsim-clamp-left.forward", obs.forward.decode("fwd")?, val, 1e-12, 1e-15)?;
-                check_close("nsim-clamp-left.grad1", obs.grad1.decode("g1")?, d1_l, 0.0, 0.0)?;
-                check_close("nsim-clamp-left.grad2", obs.grad2.decode("g2")?, d2_l, 0.0, 0.0)?;
-                Ok(())
-            }
-            ("nsim-clamp-kink", "kink") => {
-                let (val, d1_l, d1_r, _, _) = nsim_clamp_pow_derivs(NSIM_STRUCTURE_FLOOR);
-                check_close("nsim-clamp-kink.forward", obs.forward.decode("fwd")?, val, 1e-12, 1e-15)?;
-                let g1 = obs.grad1.decode("g1")?;
-                if !g1.is_finite() || g1 < d1_l - 1e-12 || g1 > d1_r + 1e-12 {
+            let predict = |v: &[f64]| match obs.mode.as_str() {
+                "raw" => dtw_local_cost_derivs(&d, v),
+                "eps_smoothed" => dtw_eps_cost_derivs(&d, scalar("eps"), v),
+                "detached_route" => (
+                    norm2_scaled(&d).powf(DTW_TWO_P),
+                    vec![0.; d.len()],
+                    vec![0.; d.len()],
+                ),
+                _ => unreachable!(),
+            };
+            let (f, g, r) = predict(&vector("v_radial"));
+            let (_, _, t) = predict(&vector("v_tangent"));
+            let rel = if id == "dtw-interior-r1" {
+                1e-11
+            } else {
+                1e-10
+            };
+            check("forward", &obs.forward, f, rel, 0.)?;
+            check_vec("grad1", &obs.grad1, &g, rel, 0.)?;
+            check_vec("hvp_radial", &obs.hvp_radial, &r, 1e-10, 0.)?;
+            check_vec("hvp_tangent", &obs.hvp_tangent, &t, 1e-10, 0.)
+        }
+        ("nsim_sqrt_edge", CaseObs::NsimSqrt(obs)) if spec["mode"] == obs.mode => {
+            let (f, g, hv) = match obs.mode.as_str() {
+                "intensity" => {
+                    let (f, g, h) = nsim_intensity_derivs(scalar("a"), scalar("b"));
+                    (
+                        f,
+                        g.to_vec(),
+                        mat_vec_2(&h, &operand(spec, "tangent")).to_vec(),
+                    )
+                }
+                "structure_base" => {
+                    let (f, g, h) =
+                        nsim_structure_base_derivs(scalar("var_a"), scalar("var_b"), scalar("cov"));
+                    (
+                        f,
+                        g.to_vec(),
+                        mat_vec_3(&h, &operand(spec, "tangent")).to_vec(),
+                    )
+                }
+                _ => unreachable!(),
+            };
+            check("forward", &obs.forward, f, 1e-12, 1e-15)?;
+            let (g_tol, h_tol, abs) = match id {
+                "nsim-sqrt-subnormal-luminance" => (1e-10, 1e-10, 1e-14),
+                "nsim-sqrt-normal-variance" => (1e-11, 1e-11, 1e-14),
+                "nsim-sqrt-zero-luminance" => (1e-12, 1e-11, 1e-15),
+                _ => (1e-12, 1e-12, 1e-15),
+            };
+            check_vec("grad1", &obs.grad1, &g, g_tol, abs)?;
+            check_vec("rev_over_rev", &obs.rev_over_rev, &hv, h_tol, abs)?;
+            check_vec("functional_hvp", &obs.functional_hvp, &hv, h_tol, abs)?;
+            check_vec("jvp_of_grad", &obs.jvp_of_grad, &hv, h_tol, abs)
+        }
+        ("nsim_masked_root", CaseObs::MaskedRoot(obs)) => {
+            let (f, g, _) = safe_sqrt_derivs(scalar("x"));
+            check("forward", &obs.forward, f, 1e-14, 0.)?;
+            check("grad1", &obs.grad1, g, 1e-14, 0.)
+        }
+        ("nsim_clamp_kink", CaseObs::NsimClamp(obs)) if spec["region"] == obs.region => {
+            let s = scalar("s");
+            let (val, lo, hi, d2, _) = nsim_clamp_pow_derivs(s);
+            check("forward", &obs.forward, val, 1e-12, 1e-15)?;
+            if s == NSIM_STRUCTURE_FLOOR {
+                let g = obs.grad1.decode("grad1")?;
+                if !(lo - 1e-12..=hi + 1e-12).contains(&g) {
                     return Err(format!(
-                        "nsim-clamp-kink.grad1: {g1} outside Clarke subdifferential [{d1_l}, {d1_r}]"
+                        "{id}.grad1: {g} outside Clarke subdifferential [{lo}, {hi}]"
                     ));
                 }
-                let g2 = obs.grad2.decode("g2")?;
-                if !g2.is_finite() {
-                    return Err(format!("nsim-clamp-kink.grad2: expected finite, got {g2}"));
+                if !obs.grad2.decode("grad2")?.is_finite() {
+                    return Err(format!("{id}.grad2: expected finite"));
                 }
                 Ok(())
+            } else {
+                check("grad1", &obs.grad1, lo, 1e-11, 0.)?;
+                check("grad2", &obs.grad2, d2, 1e-11, 0.)
             }
-            ("nsim-clamp-right", "right") => {
-                let (val, _, d1_r, _, d2_r) = nsim_clamp_pow_derivs(NSIM_STRUCTURE_FLOOR + 1.0e-4);
-                check_close("nsim-clamp-right.forward", obs.forward.decode("fwd")?, val, 1e-12, 1e-15)?;
-                check_close("nsim-clamp-right.grad1", obs.grad1.decode("g1")?, d1_r, 1e-11, 1e-14)?;
-                check_close("nsim-clamp-right.grad2", obs.grad2.decode("g2")?, d2_r, 1e-11, 1e-14)?;
-                Ok(())
+        }
+        ("nsim_final_clamp", CaseObs::FinalClamp(obs)) => {
+            let word = spec["word"].as_str().unwrap();
+            let x = f32::from_bits(u32::from_str_radix(word, 16).unwrap()) as f64;
+            let mut version = torch.split('.');
+            let major = version.next().and_then(|part| part.parse::<u32>().ok());
+            let minor = version.next().and_then(|part| part.parse::<u32>().ok());
+            let Some(version) = major.zip(minor) else {
+                return Err(format!("{id}: invalid Torch version {torch}"));
+            };
+            let active = if version < (2, 14) {
+                (0.0..=1.0).contains(&x)
+            } else {
+                x > 0.0 && x < 1.0
+            };
+            check("forward", &obs.forward, x.clamp(0., 1.), 0., 0.)?;
+            for (key, value) in [
+                ("grad1", &obs.grad1),
+                ("jvp", &obs.jvp),
+                ("jacfwd", &obs.jacfwd),
+            ] {
+                check(key, value, if active { 1.0 } else { 0.0 }, 0., 0.)?;
             }
-            (other_id, other_region) => {
-                Err(format!("unexpected NSIM clamp case id/region ({other_id:?}, {other_region:?})"))
-            }
-        },
-        CaseObs::TrailingSum(obs) => {
-            if obs.id != "trailing-sum-w8-n20" {
-                return Err(format!("unexpected trailing_sum case id {:?}", obs.id));
-            }
-            let x = [
-                0.5, -0.25, 1.0, 0.125, -0.5, 0.75, 0.25, -0.125, 0.5, 0.25, -0.75, 0.125, 0.5,
-                -0.25, 1.0, 0.25, -0.5, 0.125, 0.75, -0.25,
-            ];
-            let g_out = [
-                1.0, 0.5, -0.5, 0.25, 0.0, 0.75, -0.25, 0.5, 0.25, -0.5, 1.0, 0.0, -0.25, 0.5,
-                0.25, 0.125, -0.5, 0.25, 0.5, -0.25,
-            ];
-            let v = [
-                0.25, -0.5, 0.75, 0.125, -0.25, 0.5, -0.75, 0.25, 0.5, -0.125, 0.25, -0.5, 0.75,
-                0.25, -0.5, 0.125, 0.5, -0.25, 0.25, -0.5,
-            ];
-            let w = 8;
+            Ok(())
+        }
+        ("trailing_sum_second_order", CaseObs::TrailingSum(obs)) => {
+            let x = vector("x");
+            let g_out = vector("g_out");
+            let v = vector("v");
+            let w = operand(spec, "width");
+            let prefix: usize = operand(spec, "prefix_len");
+            assert!(prefix + w - 1 <= operand::<usize>(spec, "poison_index"));
             let fwd = trailing_sum_forward(&x, w);
             let vjp = trailing_sum_vjp(&g_out, w);
             let jvp = trailing_sum_jvp(&v, w);
-            let zeros = vec![0.0; x.len()];
-            let quad_hvp = trailing_sum_quad_hvp(&v, w);
-
-            check_vec_close("trailing-sum.forward", &obs.forward, &fwd, 1e-12, 1e-14)?;
-            check_vec_close("trailing-sum.vjp", &obs.vjp, &vjp, 1e-12, 1e-14)?;
-            check_vec_close("trailing-sum.jvp", &obs.jvp, &jvp, 1e-12, 1e-14)?;
-            check_vec_close(
-                "trailing-sum.isolated_vjp_prefix",
+            let quad = trailing_sum_quad_hvp(&v, w);
+            check_vec("forward", &obs.forward, &fwd, 1e-12, 1e-14)?;
+            check_vec("vjp", &obs.vjp, &vjp, 1e-12, 1e-14)?;
+            check_vec("jvp", &obs.jvp, &jvp, 1e-12, 1e-14)?;
+            check_vec(
+                "isolated_vjp_prefix",
                 &obs.isolated_vjp_prefix,
-                &vjp[..8],
+                &vjp[..prefix],
                 1e-12,
                 1e-14,
             )?;
-            check_vec_close("trailing-sum.linear_hvp", &obs.linear_hvp, &zeros, 0.0, 1e-15)?;
-            check_vec_close("trailing-sum.quad_rev2", &obs.quad_rev_over_rev, &quad_hvp, 1e-12, 1e-14)?;
-            check_vec_close("trailing-sum.quad_hvp", &obs.quad_hvp, &quad_hvp, 1e-12, 1e-14)?;
-            check_vec_close("trailing-sum.quad_vhp", &obs.quad_vhp, &quad_hvp, 1e-12, 1e-14)?;
-            check_vec_close("trailing-sum.quad_jvp_grad", &obs.quad_jvp_of_grad, &quad_hvp, 1e-12, 1e-14)?;
+            check_vec("linear_hvp", &obs.linear_hvp, &vec![0.; x.len()], 0., 1e-15)?;
+            for (name, values) in [
+                ("quad_rev_over_rev", &obs.quad_rev_over_rev),
+                ("quad_hvp", &obs.quad_hvp),
+                ("quad_vhp", &obs.quad_vhp),
+                ("quad_jvp_of_grad", &obs.quad_jvp_of_grad),
+            ] {
+                check_vec(name, values, &quad, 1e-12, 1e-14)?;
+            }
             Ok(())
         }
-        CaseObs::Rescale(obs) => match (obs.id.as_str(), obs.mode.as_str()) {
-            ("rescale-tiny-peaks", "tiny") => {
-                let (fa, fb, g, h) = rescale_factor_derivs(1.0e-38, 2.0e-38);
-                let hv = mat_vec_2(&h, &[1.0e-38, -0.5e-38]);
-                check_close("rescale-tiny.fa", obs.factor_a.decode("fa")?, fa, 1e-11, 1e-15)?;
-                check_close("rescale-tiny.fb", obs.factor_b.decode("fb")?, fb, 1e-11, 1e-15)?;
-                check_vec_close("rescale-tiny.grad_a", &obs.grad_a, &g, 1e-10, 1e-15)?;
-                check_vec_close("rescale-tiny.hvp_a", &obs.hvp_a, &hv, 1e-10, 1e-15)?;
-                Ok(())
+        ("rescale_energy_peaks", CaseObs::Rescale(obs)) if spec["mode"] == obs.mode => {
+            let a = scalar("a");
+            let (fa, fb, g, h) = rescale_factor_derivs(a, scalar("b"));
+            let hv = mat_vec_2(&h, &operand(spec, "tangent"));
+            // _factors returns binary32, but differentiates through the double-precision power.
+            check("factor_a", &obs.factor_a, fa as f32 as f64, 0., 0.)?;
+            check("factor_b", &obs.factor_b, fb as f32 as f64, 0., 0.)?;
+            let rel = if obs.mode == "tiny" { 1e-10 } else { 1e-11 };
+            check_vec("grad_a", &obs.grad_a, &g, rel, 0.)?;
+            check_vec("hvp_a", &obs.hvp_a, &hv, rel, 0.)?;
+            if obs.mode == "tie" {
+                let tie = obs
+                    .tie_grad_peak
+                    .as_ref()
+                    .ok_or_else(|| format!("{id}: missing tie_grad_peak"))?
+                    .decode("tie_grad_peak")?;
+                let scale = scalar("rest_sum") / a;
+                let (lo, hi) = (-scale * SCALE_UP, -scale * SCALE_DOWN);
+                if !(lo - 1e-6..=hi + 1e-6).contains(&tie) {
+                    return Err(format!("{id}: {tie} outside Clarke interval [{lo}, {hi}]"));
+                }
+            } else if obs.tie_grad_peak.is_some() {
+                return Err(format!("{id}: unexpected tie gradient"));
             }
-            ("rescale-zero-peak-inactive", "inactive_zero") => {
-                check_close("rescale-zero.fa", obs.factor_a.decode("fa")?, 1.0, 0.0, 0.0)?;
-                check_close("rescale-zero.fb", obs.factor_b.decode("fb")?, 1.0, 0.0, 0.0)?;
-                check_vec_close("rescale-zero.grad_a", &obs.grad_a, &[0.0, 0.0], 0.0, 0.0)?;
-                check_vec_close("rescale-zero.hvp_a", &obs.hvp_a, &[0.0, 0.0], 0.0, 0.0)?;
-                Ok(())
-            }
-            ("rescale-peak-tie-clarke", "tie") => {
-                let (fa, fb, g, h) = rescale_factor_derivs(1.0, 1.0);
-                let hv = mat_vec_2(&h, &[1.0, -1.0]);
-                check_close("rescale-tie.fa", obs.factor_a.decode("fa")?, fa, 1e-12, 1e-15)?;
-                check_close("rescale-tie.fb", obs.factor_b.decode("fb")?, fb, 1e-12, 1e-15)?;
-                check_vec_close("rescale-tie.grad_a", &obs.grad_a, &g, 1e-11, 1e-14)?;
-                check_vec_close("rescale-tie.hvp_a", &obs.hvp_a, &hv, 1e-11, 1e-14)?;
-                let Some(tie_obs) = &obs.tie_grad_peak else {
-                    return Err("rescale-peak-tie-clarke: missing tie_grad_peak".into());
-                };
-                let tie_g = tie_obs.decode("tie_grad_peak")?;
-                let lo = -5.6 * SCALE_UP;
-                let hi = -5.6 * SCALE_DOWN;
-                if !tie_g.is_finite() || tie_g < lo - 1e-6 || tie_g > hi + 1e-6 {
+            Ok(())
+        }
+        ("zimtohrli_to_mos_edge", CaseObs::Mos(obs)) => {
+            let d = scalar("d");
+            if d < 0. {
+                if !obs.rejected
+                    || obs.error_type.as_deref() != Some("ValueError")
+                    || obs.forward.is_some()
+                    || obs.grad1.is_some()
+                    || obs.rev_over_rev.is_some()
+                    || obs.functional_hvp.is_some()
+                    || obs.jvp_of_grad.is_some()
+                {
                     return Err(format!(
-                        "rescale-peak-tie-clarke.tie_grad_peak: {tie_g} outside Clarke interval [{lo}, {hi}]"
+                        "{id}: expected rejection with ValueError and no numerical outputs"
                     ));
                 }
-                Ok(())
+                return Ok(());
             }
-            (other_id, other_mode) => {
-                Err(format!("unexpected rescale case id/mode ({other_id:?}, {other_mode:?})"))
+            if obs.rejected || obs.error_type.is_some() {
+                return Err(format!("{id}: unexpectedly rejected"));
             }
-        },
-        CaseObs::Mos(obs) => match obs.id.as_str() {
-            "mos-reject-negative" => {
-                if !obs.rejected {
-                    return Err("mos-reject-negative: expected negative distance to be rejected".into());
-                }
-                if obs.error_type.as_deref() != Some("ValueError") {
-                    return Err(format!(
-                        "mos-reject-negative: expected ValueError, got {:?}",
-                        obs.error_type
-                    ));
-                }
-                Ok(())
+            let (f, g, h) = mos_derivs(d)?;
+            for (key, value, expected) in [
+                ("forward", &obs.forward, f),
+                ("grad1", &obs.grad1, g),
+                ("rev_over_rev", &obs.rev_over_rev, h),
+                ("functional_hvp", &obs.functional_hvp, h),
+                ("jvp_of_grad", &obs.jvp_of_grad, h),
+            ] {
+                // Tiny nonzero tail derivatives must not silently round to zero.
+                check(
+                    key,
+                    value
+                        .as_ref()
+                        .ok_or_else(|| format!("{id}: missing {key}"))?,
+                    expected,
+                    if key == "forward" { 1e-12 } else { 1e-11 },
+                    0.,
+                )?;
             }
-            id @ ("mos-at-zero" | "mos-past-f32-overflow" | "mos-far-tail-10" | "mos-far-tail-100") => {
-                if obs.rejected {
-                    return Err(format!("{id}: unexpectedly rejected"));
-                }
-                let d = match id {
-                    "mos-at-zero" => 0.0,
-                    "mos-past-f32-overflow" => 1.37,
-                    "mos-far-tail-10" => 10.0,
-                    "mos-far-tail-100" => 100.0,
-                    _ => unreachable!(),
-                };
-                let (val, d1, d2) = mos_derivs(d)?;
-                let fwd = obs.forward.as_ref().ok_or_else(|| format!("{id}: missing forward"))?.decode("fwd")?;
-                let g1 = obs.grad1.as_ref().ok_or_else(|| format!("{id}: missing grad1"))?.decode("g1")?;
-                let r2 = obs.rev_over_rev.as_ref().ok_or_else(|| format!("{id}: missing rev2"))?.decode("rev2")?;
-                let hvp = obs.functional_hvp.as_ref().ok_or_else(|| format!("{id}: missing hvp"))?.decode("hvp")?;
-                let jg = obs.jvp_of_grad.as_ref().ok_or_else(|| format!("{id}: missing jvp_grad"))?.decode("jg")?;
-
-                check_close(&format!("{id}.forward"), fwd, val, 1e-12, 1e-15)?;
-                check_close(&format!("{id}.grad1"), g1, d1, 1e-11, 1e-15)?;
-                check_close(&format!("{id}.rev2"), r2, d2, 1e-11, 1e-15)?;
-                check_close(&format!("{id}.hvp"), hvp, d2, 1e-11, 1e-15)?;
-                check_close(&format!("{id}.jvp_grad"), jg, d2, 1e-11, 1e-15)?;
-                Ok(())
-            }
-            other => Err(format!("unexpected MOS case id {other:?}")),
-        },
+            Ok(())
+        }
+        _ => Err(format!("{id}: wrong result kind, region or mode")),
     }
-}
-
-fn expected_case_ids() -> [&'static str; 20] {
-    [
-        "dtw-interior-r1",
-        "dtw-near-zero-r1e-6",
-        "dtw-smoothed-eps-zero",
-        "dtw-detached-identical-frames",
-        "nsim-sqrt-zero-luminance",
-        "nsim-sqrt-subnormal-luminance",
-        "nsim-sqrt-zero-variance",
-        "nsim-sqrt-normal-variance",
-        "nsim-clamp-left",
-        "nsim-clamp-kink",
-        "nsim-clamp-right",
-        "trailing-sum-w8-n20",
-        "rescale-tiny-peaks",
-        "rescale-zero-peak-inactive",
-        "rescale-peak-tie-clarke",
-        "mos-at-zero",
-        "mos-past-f32-overflow",
-        "mos-far-tail-10",
-        "mos-far-tail-100",
-        "mos-reject-negative",
-    ]
 }
 
 fn verify_observation_json(
@@ -1476,7 +1303,8 @@ fn verify_observation_json(
     cli: &ProvenanceInput,
     pin_policy: PinPolicy,
 ) -> Result<(), String> {
-    let parsed = parse_unique_str(raw_json).map_err(|e| format!("invalid observation JSON: {e}"))?;
+    let parsed =
+        parse_unique_str(raw_json).map_err(|e| format!("invalid observation JSON: {e}"))?;
     let obs: AutogradEdgesObservation =
         serde_json::from_value(parsed).map_err(|e| format!("schema decode failed: {e}"))?;
 
@@ -1494,7 +1322,9 @@ fn verify_observation_json(
         ));
     }
     if obs.python.is_empty() || obs.torch.is_empty() || obs.torchzimtohrli_version.is_empty() {
-        return Err("missing runtime provenance field (python / torch / torchzimtohrli_version)".into());
+        return Err(
+            "missing runtime provenance field (python / torch / torchzimtohrli_version)".into(),
+        );
     }
 
     verify_provenance(
@@ -1505,22 +1335,24 @@ fn verify_observation_json(
         pin_policy,
     )?;
 
-    let expected_ids = expected_case_ids();
-    if obs.results.len() != expected_ids.len() {
+    let recipe = canonical_recipe_value();
+    let cases = recipe["cases"].as_array().unwrap();
+    if obs.results.len() != cases.len() {
         return Err(format!(
             "results count mismatch: expected {}, observed {}",
-            expected_ids.len(),
+            cases.len(),
             obs.results.len()
         ));
     }
-    for (idx, (case, expected_id)) in obs.results.iter().zip(expected_ids).enumerate() {
+    for (idx, (case, spec)) in obs.results.iter().zip(cases).enumerate() {
+        let expected_id = spec["id"].as_str().unwrap();
         if case.id() != expected_id {
             return Err(format!(
                 "results[{idx}]: expected case id {expected_id:?}, observed {:?}",
                 case.id()
             ));
         }
-        verify_case(case)?;
+        verify_case(case, spec, &obs.torch)?;
     }
     Ok(())
 }
@@ -1564,12 +1396,12 @@ fn synthetic_valid_observation(observer_sha256: &str) -> AutogradEdgesObservatio
     let (cr_f, _, cr_g1, _, cr_g2) = nsim_clamp_pow_derivs(NSIM_STRUCTURE_FLOOR + 1.0e-4);
 
     let x = [
-        0.5, -0.25, 1.0, 0.125, -0.5, 0.75, 0.25, -0.125, 0.5, 0.25, -0.75, 0.125, 0.5, -0.25,
-        1.0, 0.25, -0.5, 0.125, 0.75, -0.25,
+        0.5, -0.25, 1.0, 0.125, -0.5, 0.75, 0.25, -0.125, 0.5, 0.25, -0.75, 0.125, 0.5, -0.25, 1.0,
+        0.25, -0.5, 0.125, 0.75, -0.25,
     ];
     let g_out = [
-        1.0, 0.5, -0.5, 0.25, 0.0, 0.75, -0.25, 0.5, 0.25, -0.5, 1.0, 0.0, -0.25, 0.5, 0.25,
-        0.125, -0.5, 0.25, 0.5, -0.25,
+        1.0, 0.5, -0.5, 0.25, 0.0, 0.75, -0.25, 0.5, 0.25, -0.5, 1.0, 0.0, -0.25, 0.5, 0.25, 0.125,
+        -0.5, 0.25, 0.5, -0.25,
     ];
     let v = [
         0.25, -0.5, 0.75, 0.125, -0.25, 0.5, -0.75, 0.25, 0.5, -0.125, 0.25, -0.5, 0.75, 0.25,
@@ -1599,7 +1431,7 @@ fn synthetic_valid_observation(observer_sha256: &str) -> AutogradEdgesObservatio
         })
     };
 
-    AutogradEdgesObservation {
+    let mut baseline = AutogradEdgesObservation {
         schema: OBSERVATION_SCHEMA.into(),
         recipe_sha256: canonical_recipe_sha256(),
         python: "3.13.18".into(),
@@ -1616,6 +1448,7 @@ fn synthetic_valid_observation(observer_sha256: &str) -> AutogradEdgesObservatio
                 hvp_radial: enc_vec(&dtw1_hr),
                 hvp_tangent: enc_vec(&dtw1_ht),
                 detached_grad_norm: None,
+                cost_requires_grad: None,
             }),
             CaseObs::DtwLocal(DtwLocalObs {
                 id: "dtw-near-zero-r1e-6".into(),
@@ -1625,6 +1458,7 @@ fn synthetic_valid_observation(observer_sha256: &str) -> AutogradEdgesObservatio
                 hvp_radial: enc_vec(&dtw2_hr),
                 hvp_tangent: enc_vec(&dtw2_ht),
                 detached_grad_norm: None,
+                cost_requires_grad: None,
             }),
             CaseObs::DtwLocal(DtwLocalObs {
                 id: "dtw-smoothed-eps-zero".into(),
@@ -1634,6 +1468,7 @@ fn synthetic_valid_observation(observer_sha256: &str) -> AutogradEdgesObservatio
                 hvp_radial: enc_vec(&dtw3_hr),
                 hvp_tangent: enc_vec(&dtw3_ht),
                 detached_grad_norm: None,
+                cost_requires_grad: None,
             }),
             CaseObs::DtwLocal(DtwLocalObs {
                 id: "dtw-detached-identical-frames".into(),
@@ -1643,6 +1478,7 @@ fn synthetic_valid_observation(observer_sha256: &str) -> AutogradEdgesObservatio
                 hvp_radial: enc_vec(&[0.0, 0.0]),
                 hvp_tangent: enc_vec(&[0.0, 0.0]),
                 detached_grad_norm: Some(F64Obs::from_f64(0.0)),
+                cost_requires_grad: Some(false),
             }),
             CaseObs::NsimSqrt(NsimSqrtObs {
                 id: "nsim-sqrt-zero-luminance".into(),
@@ -1716,8 +1552,8 @@ fn synthetic_valid_observation(observer_sha256: &str) -> AutogradEdgesObservatio
             CaseObs::Rescale(RescaleObs {
                 id: "rescale-tiny-peaks".into(),
                 mode: "tiny".into(),
-                factor_a: F64Obs::from_f64(rt_fa),
-                factor_b: F64Obs::from_f64(rt_fb),
+                factor_a: F64Obs::from_f64(rt_fa as f32 as f64),
+                factor_b: F64Obs::from_f64(rt_fb as f32 as f64),
                 grad_a: enc_vec(&rt_g),
                 hvp_a: enc_vec(&rt_hv),
                 tie_grad_peak: None,
@@ -1755,7 +1591,26 @@ fn synthetic_valid_observation(observer_sha256: &str) -> AutogradEdgesObservatio
                 jvp_of_grad: None,
             }),
         ],
+    };
+    for (id, x) in ROOT_CASES {
+        let y = x.max(0.0).sqrt();
+        baseline.results.push(CaseObs::MaskedRoot(MaskedRootObs {
+            id: id.into(),
+            forward: F64Obs::from_f64(y),
+            grad1: F64Obs::from_f64(if x > 0.0 { 0.5 / y } else { 0.0 }),
+        }));
     }
+    for (word, slope) in CLAMP_WORDS.into_iter().zip([0., 0., 1., 1., 0., 0.]) {
+        let x = f32::from_bits(u32::from_str_radix(word, 16).unwrap());
+        baseline.results.push(CaseObs::FinalClamp(FinalClampObs {
+            id: format!("clamp-{word}"),
+            forward: F64Obs::from_f64(x.clamp(0., 1.) as f64),
+            grad1: F64Obs::from_f64(slope),
+            jvp: F64Obs::from_f64(slope),
+            jacfwd: F64Obs::from_f64(slope),
+        }));
+    }
+    baseline
 }
 
 /// Independent central finite-difference verification of all 5 closed-form oracles,
@@ -1821,7 +1676,8 @@ fn run_controls() -> Result<(usize, usize), String> {
         let (_, _, hvp_eps) = dtw_eps_cost_derivs(&[0.0, 0.0], eps, &v_eps);
         let h_eps = 1.0e-8;
         let (_, gp_e, _) = dtw_eps_cost_derivs(&[h_eps * v_eps[0], h_eps * v_eps[1]], eps, &v_eps);
-        let (_, gm_e, _) = dtw_eps_cost_derivs(&[-h_eps * v_eps[0], -h_eps * v_eps[1]], eps, &v_eps);
+        let (_, gm_e, _) =
+            dtw_eps_cost_derivs(&[-h_eps * v_eps[0], -h_eps * v_eps[1]], eps, &v_eps);
         for k in 0..2 {
             check_close(
                 &format!("dtw_eps.fd_hvp[{k}]"),
@@ -1848,12 +1704,19 @@ fn run_controls() -> Result<(usize, usize), String> {
         // while d2 overflows binary32 (|d2| > f32::MAX).
         let f32_sub = f64::from(f32::from_bits(1));
         let (sv, sd1, sd2) = safe_sqrt_derivs(f32_sub);
-        if !(sv.is_finite() && sv > 0.0 && sd1.is_finite() && sd1 > 0.0 && sd2.is_finite() && sd2 < 0.0)
+        if !(sv.is_finite()
+            && sv > 0.0
+            && sd1.is_finite()
+            && sd1 > 0.0
+            && sd2.is_finite()
+            && sd2 < 0.0)
         {
             return Err("safe_sqrt_derivs failed on binary32 smallest subnormal".into());
         }
         if sd2.abs() <= f64::from(f32::MAX) {
-            return Err("expected 2nd derivative of sqrt at f32::from_bits(1) to exceed f32::MAX".into());
+            return Err(
+                "expected 2nd derivative of sqrt at f32::from_bits(1) to exceed f32::MAX".into(),
+            );
         }
         // Binary64 central finite-difference check for intensity and structure_base.
         let h = 1.0e-5;
@@ -1862,17 +1725,31 @@ fn run_controls() -> Result<(usize, usize), String> {
         let va = [0.7, -0.4];
         let (ip, igp, _) = nsim_intensity_derivs(a0 + h * va[0], b0 + h * va[1]);
         let (im, igm, _) = nsim_intensity_derivs(a0 - h * va[0], b0 - h * va[1]);
-        check_close("nsim_int.fd_1st", ig[0] * va[0] + ig[1] * va[1], (ip - im) / (2.0 * h), 1e-7, 1e-10)?;
+        check_close(
+            "nsim_int.fd_1st",
+            ig[0] * va[0] + ig[1] * va[1],
+            (ip - im) / (2.0 * h),
+            1e-7,
+            1e-10,
+        )?;
         let ihv = mat_vec_2(&ih, &va);
         for k in 0..2 {
-            check_close(&format!("nsim_int.fd_hvp[{k}]"), ihv[k], (igp[k] - igm[k]) / (2.0 * h), 1e-7, 1e-10)?;
+            check_close(
+                &format!("nsim_int.fd_hvp[{k}]"),
+                ihv[k],
+                (igp[k] - igm[k]) / (2.0 * h),
+                1e-7,
+                1e-10,
+            )?;
         }
 
         let (va0, vb0, cov0) = (1.5, 2.5, 1.2);
         let (_, sg, sh) = nsim_structure_base_derivs(va0, vb0, cov0);
         let vs = [0.5, -0.25, 0.8];
-        let (sp, sgp, _) = nsim_structure_base_derivs(va0 + h * vs[0], vb0 + h * vs[1], cov0 + h * vs[2]);
-        let (sm, sgm, _) = nsim_structure_base_derivs(va0 - h * vs[0], vb0 - h * vs[1], cov0 - h * vs[2]);
+        let (sp, sgp, _) =
+            nsim_structure_base_derivs(va0 + h * vs[0], vb0 + h * vs[1], cov0 + h * vs[2]);
+        let (sm, sgm, _) =
+            nsim_structure_base_derivs(va0 - h * vs[0], vb0 - h * vs[1], cov0 - h * vs[2]);
         check_close(
             "nsim_struct.fd_1st",
             sg[0] * vs[0] + sg[1] * vs[1] + sg[2] * vs[2],
@@ -1882,7 +1759,13 @@ fn run_controls() -> Result<(usize, usize), String> {
         )?;
         let shv = mat_vec_3(&sh, &vs);
         for k in 0..3 {
-            check_close(&format!("nsim_struct.fd_hvp[{k}]"), shv[k], (sgp[k] - sgm[k]) / (2.0 * h), 1e-7, 1e-10)?;
+            check_close(
+                &format!("nsim_struct.fd_hvp[{k}]"),
+                shv[k],
+                (sgp[k] - sgm[k]) / (2.0 * h),
+                1e-7,
+                1e-10,
+            )?;
         }
         positive += 1;
     }
@@ -1900,8 +1783,20 @@ fn run_controls() -> Result<(usize, usize), String> {
         let (fr, d1r, _, d2r, _) = nsim_clamp_pow_derivs(s_r);
         let (frp, d1rp, _, _, _) = nsim_clamp_pow_derivs(s_r + h);
         let (frm, d1rm, _, _, _) = nsim_clamp_pow_derivs(s_r - h);
-        check_close("nsim_clamp.right_d1_fd", d1r, (frp - frm) / (2.0 * h), 1e-7, 1e-10)?;
-        check_close("nsim_clamp.right_d2_fd", d2r, (d1rp - d1rm) / (2.0 * h), 1e-7, 1e-10)?;
+        check_close(
+            "nsim_clamp.right_d1_fd",
+            d1r,
+            (frp - frm) / (2.0 * h),
+            1e-7,
+            1e-10,
+        )?;
+        check_close(
+            "nsim_clamp.right_d2_fd",
+            d2r,
+            (d1rp - d1rm) / (2.0 * h),
+            1e-7,
+            1e-10,
+        )?;
         if !(fr > NSIM_STRUCTURE_FLOOR.powf(NSIM_STRUCTURE_POWER) && d2r < 0.0) {
             return Err("nsim clamp right concavity/value check failed".into());
         }
@@ -1936,7 +1831,13 @@ fn run_controls() -> Result<(usize, usize), String> {
                 check_close("trailing_sum.H_sym", h_quad[i][k], h_quad[k][i], 0.0, 0.0)?;
                 explicit_hv += h_quad[i][k] * v[k];
             }
-            check_close(&format!("trailing_sum.hvp[{i}]"), hvp_fn[i], explicit_hv, 1e-13, 1e-15)?;
+            check_close(
+                &format!("trailing_sum.hvp[{i}]"),
+                hvp_fn[i],
+                explicit_hv,
+                1e-13,
+                1e-15,
+            )?;
         }
 
         // Causal isolation: poisoning g_out[15] with NaN/Inf/1e8 leaves vjp[0..8] unchanged.
@@ -1946,7 +1847,9 @@ fn run_controls() -> Result<(usize, usize), String> {
             let vjp_poisoned = trailing_sum_vjp(&g_poisoned, w);
             for s in 0..8 {
                 if vjp_poisoned[s].to_bits() != jtg[s].to_bits() {
-                    return Err(format!("trailing_sum causal isolation failed at s={s} for {poison}"));
+                    return Err(format!(
+                        "trailing_sum causal isolation failed at s={s} for {poison}"
+                    ));
                 }
             }
         }
@@ -1957,7 +1860,12 @@ fn run_controls() -> Result<(usize, usize), String> {
     // 5a. RescaleToMatchEnergy: Euler homogeneity, subnormal peaks, finite diffs
     // -----------------------------------------------------------------------
     {
-        for (a, b) in [(2.0, 1.0), (1.0, 3.0), (1.0e-38, 2.0e-38), (1.0e-140, 3.0e-140)] {
+        for (a, b) in [
+            (2.0, 1.0),
+            (1.0, 3.0),
+            (1.0e-38, 2.0e-38),
+            (1.0e-140, 3.0e-140),
+        ] {
             let (fa, fb, g, h) = rescale_factor_derivs(a, b);
             if !(fa.is_finite() && fb.is_finite() && g.iter().all(|x| x.is_finite())) {
                 return Err(format!("nonfinite rescale oracle at ({a:e}, {b:e})"));
@@ -1988,10 +1896,22 @@ fn run_controls() -> Result<(usize, usize), String> {
         let h = 1.0e-6;
         let (fp, _, gp, _) = rescale_factor_derivs(a0 + h * v[0], b0 + h * v[1]);
         let (fm, _, gm, _) = rescale_factor_derivs(a0 - h * v[0], b0 - h * v[1]);
-        check_close("rescale.fd_1st", g[0] * v[0] + g[1] * v[1], (fp - fm) / (2.0 * h), 1e-8, 1e-12)?;
+        check_close(
+            "rescale.fd_1st",
+            g[0] * v[0] + g[1] * v[1],
+            (fp - fm) / (2.0 * h),
+            1e-8,
+            1e-12,
+        )?;
         let hv = mat_vec_2(&hmat, &v);
         for k in 0..2 {
-            check_close(&format!("rescale.fd_hvp[{k}]"), hv[k], (gp[k] - gm[k]) / (2.0 * h), 1e-7, 1e-12)?;
+            check_close(
+                &format!("rescale.fd_hvp[{k}]"),
+                hv[k],
+                (gp[k] - gm[k]) / (2.0 * h),
+                1e-7,
+                1e-12,
+            )?;
         }
         positive += 1;
     }
@@ -2023,10 +1943,18 @@ fn run_controls() -> Result<(usize, usize), String> {
             return Err("expected binary32 exp(64.87 * 1.37) to overflow".into());
         }
         let (m137, d1_137, d2_137) = mos_derivs(1.37)?;
-        if !(m137.is_finite() && d1_137.is_finite() && d1_137 < 0.0 && d2_137.is_finite() && d2_137 > 0.0) {
+        if !(m137.is_finite()
+            && d1_137.is_finite()
+            && d1_137 < 0.0
+            && d2_137.is_finite()
+            && d2_137 > 0.0)
+        {
             return Err("mos_derivs(1.37) expected finite negative d1 and positive d2".into());
         }
-        if mos_derivs(-1.0e-6).is_ok() || mos_derivs(f64::NAN).is_ok() || mos_derivs(f64::INFINITY).is_ok() {
+        if mos_derivs(-1.0e-6).is_ok()
+            || mos_derivs(f64::NAN).is_ok()
+            || mos_derivs(f64::INFINITY).is_ok()
+        {
             return Err("mos_derivs must reject negative and nonfinite distances".into());
         }
         positive += 1;
@@ -2035,7 +1963,7 @@ fn run_controls() -> Result<(usize, usize), String> {
     // -----------------------------------------------------------------------
     // 6. Full JSON schema round-trip + planted-mistake negative controls
     // -----------------------------------------------------------------------
-    let synth_obs_sha = "a".repeat(64);
+    let synth_obs_sha = PINNED_OBSERVER_SHA256.to_owned();
     let baseline = synthetic_valid_observation(&synth_obs_sha);
     let baseline_json = serde_json::to_string(&baseline).expect("serialize baseline");
     let prov = ProvenanceInput {
@@ -2044,12 +1972,23 @@ fn run_controls() -> Result<(usize, usize), String> {
         installation_helper_sha256: Some(PINNED_INSTALLATION_HELPER_SHA256.into()),
     };
     verify_observation_json(&baseline_json, &prov, PinPolicy::PinnedRelease)?;
-    verify_observation_json(&baseline_json, &ProvenanceInput::default(), PinPolicy::CandidateFormat)?;
+    verify_observation_json(
+        &baseline_json,
+        &ProvenanceInput::default(),
+        PinPolicy::CandidateFormat,
+    )?;
     positive += 1;
 
-    let mut expect_reject = |label: &str, raw: &str, cli: &ProvenanceInput, policy: PinPolicy, needle: &str| -> Result<(), String> {
+    let mut expect_reject = |label: &str,
+                             raw: &str,
+                             cli: &ProvenanceInput,
+                             policy: PinPolicy,
+                             needle: &str|
+     -> Result<(), String> {
         match verify_observation_json(raw, cli, policy) {
-            Ok(()) => Err(format!("planted negative control '{label}' unexpectedly passed")),
+            Ok(()) => Err(format!(
+                "planted negative control '{label}' unexpectedly passed"
+            )),
             Err(err) => {
                 if !needle.is_empty() && !err.contains(needle) {
                     return Err(format!(
@@ -2067,91 +2006,169 @@ fn run_controls() -> Result<(usize, usize), String> {
     if let CaseObs::DtwLocal(ref mut x) = bad.results[0] {
         x.hvp_radial[0] = F64Obs::from_f64(-x.hvp_radial[0].decode("x").unwrap());
     }
-    expect_reject("dtw_radial_sign_flip", &serde_json::to_string(&bad).unwrap(), &prov, PinPolicy::PinnedRelease, "dtw-interior-r1.hvp_radial")?;
+    expect_reject(
+        "dtw_radial_sign_flip",
+        &serde_json::to_string(&bad).unwrap(),
+        &prov,
+        PinPolicy::PinnedRelease,
+        "dtw-interior-r1.hvp_radial",
+    )?;
 
     // Neg 2: DTW detached identical frames leaking nonzero gradient.
     let mut bad = baseline.clone();
     if let CaseObs::DtwLocal(ref mut x) = bad.results[3] {
         x.detached_grad_norm = Some(F64Obs::from_f64(1.0e-6));
     }
-    expect_reject("dtw_detached_leak", &serde_json::to_string(&bad).unwrap(), &prov, PinPolicy::PinnedRelease, "dtw-detached.grad_norm")?;
+    expect_reject(
+        "dtw_detached_leak",
+        &serde_json::to_string(&bad).unwrap(),
+        &prov,
+        PinPolicy::PinnedRelease,
+        "dtw-detached-identical-frames.detached_grad_norm",
+    )?;
 
     // Neg 3: NSIM zero luminance producing NaN in HVP (unmasked 0 * inf).
     let mut bad = baseline.clone();
     if let CaseObs::NsimSqrt(ref mut x) = bad.results[4] {
         x.functional_hvp[0] = F64Obs::from_f64(f64::NAN);
     }
-    expect_reject("nsim_zero_lum_nan", &serde_json::to_string(&bad).unwrap(), &prov, PinPolicy::PinnedRelease, "nsim-zero-lum.hvp")?;
+    expect_reject(
+        "nsim_zero_lum_nan",
+        &serde_json::to_string(&bad).unwrap(),
+        &prov,
+        PinPolicy::PinnedRelease,
+        "nsim-sqrt-zero-luminance.functional_hvp",
+    )?;
 
     // Neg 4: NSIM zero variance leaking nonzero variance gradient.
     let mut bad = baseline.clone();
     if let CaseObs::NsimSqrt(ref mut x) = bad.results[6] {
         x.grad1[0] = F64Obs::from_f64(1.0e-3);
     }
-    expect_reject("nsim_zero_var_grad", &serde_json::to_string(&bad).unwrap(), &prov, PinPolicy::PinnedRelease, "nsim-zero-var.grad1")?;
+    expect_reject(
+        "nsim_zero_var_grad",
+        &serde_json::to_string(&bad).unwrap(),
+        &prov,
+        PinPolicy::PinnedRelease,
+        "nsim-sqrt-zero-variance.grad1",
+    )?;
 
     // Neg 5: NSIM clamp kink subgradient outside [0, P_1 * C_8^(P_1 - 1)].
     let mut bad = baseline.clone();
     if let CaseObs::NsimClamp(ref mut x) = bad.results[9] {
         x.grad1 = F64Obs::from_f64(0.5);
     }
-    expect_reject("nsim_clamp_kink_oob", &serde_json::to_string(&bad).unwrap(), &prov, PinPolicy::PinnedRelease, "Clarke subdifferential")?;
+    expect_reject(
+        "nsim_clamp_kink_oob",
+        &serde_json::to_string(&bad).unwrap(),
+        &prov,
+        PinPolicy::PinnedRelease,
+        "Clarke subdifferential",
+    )?;
 
     // Neg 6: NSIM clamp left region leaking nonzero 2nd derivative.
     let mut bad = baseline.clone();
     if let CaseObs::NsimClamp(ref mut x) = bad.results[8] {
         x.grad2 = F64Obs::from_f64(-1.0e-5);
     }
-    expect_reject("nsim_clamp_left_nonzero_d2", &serde_json::to_string(&bad).unwrap(), &prov, PinPolicy::PinnedRelease, "nsim-clamp-left.grad2")?;
+    expect_reject(
+        "nsim_clamp_left_nonzero_d2",
+        &serde_json::to_string(&bad).unwrap(),
+        &prov,
+        PinPolicy::PinnedRelease,
+        "nsim-clamp-left.grad2",
+    )?;
 
     // Neg 7: _TrailingSum linear HVP violating zero-Hessian property.
     let mut bad = baseline.clone();
     if let CaseObs::TrailingSum(ref mut x) = bad.results[11] {
         x.linear_hvp[0] = F64Obs::from_f64(1.0e-6);
     }
-    expect_reject("trailing_sum_nonzero_lin_hvp", &serde_json::to_string(&bad).unwrap(), &prov, PinPolicy::PinnedRelease, "trailing-sum.linear_hvp")?;
+    expect_reject(
+        "trailing_sum_nonzero_lin_hvp",
+        &serde_json::to_string(&bad).unwrap(),
+        &prov,
+        PinPolicy::PinnedRelease,
+        "trailing-sum-w8-n20.linear_hvp",
+    )?;
 
     // Neg 8: _TrailingSum causal isolation poisoned by NaN at t = 15.
     let mut bad = baseline.clone();
     if let CaseObs::TrailingSum(ref mut x) = bad.results[11] {
         x.isolated_vjp_prefix[0] = F64Obs::from_f64(f64::NAN);
     }
-    expect_reject("trailing_sum_poisoned_vjp", &serde_json::to_string(&bad).unwrap(), &prov, PinPolicy::PinnedRelease, "trailing-sum.isolated_vjp_prefix")?;
+    expect_reject(
+        "trailing_sum_poisoned_vjp",
+        &serde_json::to_string(&bad).unwrap(),
+        &prov,
+        PinPolicy::PinnedRelease,
+        "trailing-sum-w8-n20.isolated_vjp_prefix",
+    )?;
 
     // Neg 9: _TrailingSum jvp(grad) disagreeing with rev-over-rev on quadratic loss.
     let mut bad = baseline.clone();
     if let CaseObs::TrailingSum(ref mut x) = bad.results[11] {
         x.quad_jvp_of_grad[3] = F64Obs::from_f64(x.quad_jvp_of_grad[3].decode("q").unwrap() + 0.01);
     }
-    expect_reject("trailing_sum_quad_jvp_mismatch", &serde_json::to_string(&bad).unwrap(), &prov, PinPolicy::PinnedRelease, "trailing-sum.quad_jvp_grad")?;
+    expect_reject(
+        "trailing_sum_quad_jvp_mismatch",
+        &serde_json::to_string(&bad).unwrap(),
+        &prov,
+        PinPolicy::PinnedRelease,
+        "trailing-sum-w8-n20.quad_jvp_of_grad",
+    )?;
 
     // Neg 10: Rescale peak tie outside Clarke generalized Jacobian.
     let mut bad = baseline.clone();
     if let CaseObs::Rescale(ref mut x) = bad.results[14] {
         x.tie_grad_peak = Some(F64Obs::from_f64(0.0));
     }
-    expect_reject("rescale_tie_outside_clarke", &serde_json::to_string(&bad).unwrap(), &prov, PinPolicy::PinnedRelease, "Clarke interval")?;
+    expect_reject(
+        "rescale_tie_outside_clarke",
+        &serde_json::to_string(&bad).unwrap(),
+        &prov,
+        PinPolicy::PinnedRelease,
+        "Clarke interval",
+    )?;
 
     // Neg 11: Rescale inactive zero peak producing NaN gradient.
     let mut bad = baseline.clone();
     if let CaseObs::Rescale(ref mut x) = bad.results[13] {
         x.grad_a[0] = F64Obs::from_f64(f64::NAN);
     }
-    expect_reject("rescale_zero_nan", &serde_json::to_string(&bad).unwrap(), &prov, PinPolicy::PinnedRelease, "rescale-zero.grad_a")?;
+    expect_reject(
+        "rescale_zero_nan",
+        &serde_json::to_string(&bad).unwrap(),
+        &prov,
+        PinPolicy::PinnedRelease,
+        "rescale-zero-peak-inactive.grad_a",
+    )?;
 
     // Neg 12: zimtohrli_to_mos at d = 1.37 producing NaN backward (naive exp(+c d) overflow).
     let mut bad = baseline.clone();
     if let CaseObs::Mos(ref mut x) = bad.results[16] {
         x.grad1 = Some(F64Obs::from_f64(f64::NAN));
     }
-    expect_reject("mos_137_nan_grad", &serde_json::to_string(&bad).unwrap(), &prov, PinPolicy::PinnedRelease, "mos-past-f32-overflow.grad1")?;
+    expect_reject(
+        "mos_137_nan_grad",
+        &serde_json::to_string(&bad).unwrap(),
+        &prov,
+        PinPolicy::PinnedRelease,
+        "mos-past-f32-overflow.grad1",
+    )?;
 
     // Neg 13: zimtohrli_to_mos silently accepting negative distance.
     let mut bad = baseline.clone();
     if let CaseObs::Mos(ref mut x) = bad.results[19] {
         x.rejected = false;
     }
-    expect_reject("mos_accept_negative", &serde_json::to_string(&bad).unwrap(), &prov, PinPolicy::PinnedRelease, "mos-reject-negative")?;
+    expect_reject(
+        "mos_accept_negative",
+        &serde_json::to_string(&bad).unwrap(),
+        &prov,
+        PinPolicy::PinnedRelease,
+        "mos-reject-negative",
+    )?;
 
     // Neg 14: Tampered installation helper sha256 rejected under PinnedRelease.
     let mut bad_prov = prov.clone();
@@ -2167,7 +2184,13 @@ fn run_controls() -> Result<(usize, usize), String> {
     // Neg 15: Tampered wheel_sha256 rejected under PinnedRelease.
     let mut bad_prov = prov.clone();
     bad_prov.wheel_sha256 = Some("0".repeat(64));
-    expect_reject("tampered_wheel_sha", &baseline_json, &bad_prov, PinPolicy::PinnedRelease, "wheel_sha256 mismatch")?;
+    expect_reject(
+        "tampered_wheel_sha",
+        &baseline_json,
+        &bad_prov,
+        PinPolicy::PinnedRelease,
+        "wheel_sha256 mismatch",
+    )?;
 
     // Neg 16: Duplicate JSON key rejected.
     let dup = baseline_json.replacen(
@@ -2175,7 +2198,147 @@ fn run_controls() -> Result<(usize, usize), String> {
         r#""schema":"autograd-edges-observation-v1","schema":"#,
         1,
     );
-    expect_reject("duplicate_json_key", &dup, &prov, PinPolicy::PinnedRelease, "duplicate JSON key")?;
+    expect_reject(
+        "duplicate_json_key",
+        &dup,
+        &prov,
+        PinPolicy::PinnedRelease,
+        "duplicate JSON key",
+    )?;
+
+    // Distinguish disagreement from matching CLI + JSON for the wrong release.
+    let policy = PinPolicy::PinnedRelease;
+    let mut bad = baseline.clone();
+    bad.wheel_sha256 = bad_prov.wheel_sha256.clone();
+    expect_reject(
+        "wrong_release_wheel",
+        &serde_json::to_string(&bad).unwrap(),
+        &bad_prov,
+        policy,
+        "wheel_sha256 mismatch: expected pinned",
+    )?;
+    let mut bad_prov = prov.clone();
+    bad_prov.observer_sha256 = Some("0".repeat(64));
+    expect_reject(
+        "observer_disagreement",
+        &baseline_json,
+        &bad_prov,
+        policy,
+        "observer_sha256 mismatch between CLI",
+    )?;
+    let mut bad = baseline.clone();
+    bad.observer_sha256 = bad_prov.observer_sha256.clone();
+    expect_reject(
+        "wrong_observer",
+        &serde_json::to_string(&bad).unwrap(),
+        &bad_prov,
+        policy,
+        "observer_sha256 mismatch: expected pinned",
+    )?;
+
+    let baseline_value = serde_json::to_value(&baseline).unwrap();
+    for (field, replacement, needle) in [
+        (
+            "torchzimtohrli_version",
+            "0.9.3",
+            "torchzimtohrli_version mismatch",
+        ),
+        (
+            "recipe_sha256",
+            PINNED_WHEEL_SHA256,
+            "recipe_sha256 mismatch",
+        ),
+        ("schema", RECIPE_SCHEMA, "schema mismatch"),
+    ] {
+        let mut bad = baseline_value.clone();
+        bad[field] = json!(replacement);
+        expect_reject(field, &bad.to_string(), &prov, policy, needle)?;
+    }
+    for field in ["wheel_sha256", "observer_sha256"] {
+        let mut bad = baseline_value.clone();
+        bad.as_object_mut().unwrap().remove(field);
+        expect_reject(
+            field,
+            &bad.to_string(),
+            &prov,
+            policy,
+            "missing observation",
+        )?;
+    }
+    let mut bad = baseline.clone();
+    bad.results.swap(0, 1);
+    expect_reject(
+        "wrong_order",
+        &serde_json::to_string(&bad).unwrap(),
+        &prov,
+        policy,
+        "results[0]: expected case id",
+    )?;
+
+    let number = |v| serde_json::to_value(F64Obs::from_f64(v)).unwrap();
+    let (unrounded, ..) = rescale_factor_derivs(1e-38, 2e-38);
+    for (id, field, replacement, needle) in [
+        (
+            "dtw-detached-identical-frames",
+            "cost_requires_grad",
+            json!(true),
+            "cost_requires_grad=false",
+        ),
+        (
+            "rescale-tiny-peaks",
+            "factor_a",
+            number(unrounded),
+            "rescale-tiny-peaks.factor_a",
+        ),
+        (
+            "mos-past-f32-overflow",
+            "grad1",
+            number(0.),
+            "mos-past-f32-overflow.grad1",
+        ),
+        (
+            "mos-far-tail-10",
+            "functional_hvp",
+            number(0.),
+            "mos-far-tail-10.functional_hvp",
+        ),
+        (
+            "mos-far-tail-100",
+            "rev_over_rev",
+            number(f64::from_bits(1)),
+            "mos-far-tail-100.rev_over_rev",
+        ),
+        (
+            "root-least-subnormal",
+            "forward",
+            number(0.),
+            "root-least-subnormal.forward",
+        ),
+        ("root-negative", "grad1", number(1.), "root-negative.grad1"),
+        (
+            "clamp-00000000",
+            "grad1",
+            number(1.),
+            "clamp-00000000.grad1",
+        ),
+        ("clamp-3f800000", "jvp", number(1.), "clamp-3f800000.jvp"),
+        (
+            "clamp-00000001",
+            "jacfwd",
+            number(0.),
+            "clamp-00000001.jacfwd",
+        ),
+    ] {
+        let mut bad = baseline_value.clone();
+        let row = bad["results"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["id"] == id)
+            .unwrap();
+        row[field] = replacement;
+        expect_reject(id, &bad.to_string(), &prov, policy, needle)?;
+    }
 
     // Positive 8: Restoring baseline passes cleanly.
     verify_observation_json(&baseline_json, &prov, PinPolicy::PinnedRelease)?;
@@ -2208,7 +2371,7 @@ fn main() -> ExitCode {
             }
         },
         ["check", rest @ ..] => {
-            let opts = match parse_check_args(rest) {
+            let opts = match parse_check_args("autograd-edges-claims", rest) {
                 Ok(o) => o,
                 Err(err) => {
                     eprintln!("{err}");
@@ -2231,7 +2394,7 @@ fn main() -> ExitCode {
                 Ok(()) => {
                     println!(
                         "Verified autograd-edges-observation-v1 ({} cases, policy={:?}).",
-                        expected_case_ids().len(),
+                        canonical_recipe_value()["cases"].as_array().unwrap().len(),
                         opts.pin_policy
                     );
                     ExitCode::SUCCESS
@@ -2267,14 +2430,55 @@ mod tests {
     fn autograd_edges_controls_pass_cleanly() {
         let (pos, neg) = run_controls().expect("autograd-edges controls must pass");
         assert_eq!(pos, 8);
-        assert_eq!(neg, 16);
+        assert_eq!(neg, 35);
     }
 
     #[test]
-    fn recipe_is_valid_unique_key_json_with_twenty_cases() {
+    fn workflow_uses_the_pinned_observer_checkout_and_files() {
+        let workflow = include_str!("../.github/workflows/pinned-claims.yml");
+        assert!(workflow.contains(&format!("ref: {PINNED_OBSERVER_COMMIT}")));
+        assert!(workflow.contains(&format!(
+            "{PINNED_OBSERVER_SHA256}  edge-observer/tools/autograd_edges.py"
+        )));
+        assert!(workflow.contains(&format!(
+            "{PINNED_INSTALLATION_HELPER_SHA256}  edge-observer/tools/verification/verify_wheel.py"
+        )));
+    }
+
+    #[test]
+    fn minimum_subnormal_survives_exponent_splitting() {
+        let x = f64::from_bits(1);
+        let (m, e) = frexp_f64(x);
+        assert_eq!((m, e), (0.5, -1073));
+        assert_eq!(ldexp_f64(m, e).to_bits(), 1);
+    }
+
+    #[test]
+    fn both_clamp_boundaries_were_inclusive_before_torch_2_14() {
+        let mut old = synthetic_valid_observation(PINNED_OBSERVER_SHA256);
+        old.torch = "2.13.0+cpu".into();
+        for row in &mut old.results {
+            if let CaseObs::FinalClamp(clamp) = row
+                && matches!(clamp.id.as_str(), "clamp-00000000" | "clamp-3f800000")
+            {
+                clamp.grad1 = F64Obs::from_f64(1.);
+                clamp.jvp = clamp.grad1.clone();
+                clamp.jacfwd = clamp.grad1.clone();
+            }
+        }
+        verify_observation_json(
+            &serde_json::to_string(&old).unwrap(),
+            &ProvenanceInput::default(),
+            PinPolicy::CandidateFormat,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn recipe_is_valid_unique_key_json_with_all_cases() {
         let raw = String::from_utf8(canonical_recipe_bytes()).unwrap();
         let parsed = parse_unique_str(&raw).unwrap();
         assert_eq!(parsed["schema"], RECIPE_SCHEMA);
-        assert_eq!(parsed["cases"].as_array().unwrap().len(), 20);
+        assert_eq!(parsed["cases"].as_array().unwrap().len(), 28);
     }
 }

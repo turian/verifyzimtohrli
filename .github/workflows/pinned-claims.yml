@@ -7,6 +7,10 @@ on:
       - Cargo.toml
       - Cargo.lock
       - rust-toolchain.toml
+      - src/lib.rs
+      - src/claim_provenance.rs
+      - src/json.rs
+      - src/metric_state.rs
       - verification/autograd_edges.rs
       - verification/metric_state.rs
       - tests/autograd_edges.rs
@@ -38,7 +42,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: turian/torchzimtohrli
-          ref: d8020826da8e4003428260d2aee64d869eaf7151
+          ref: 3bfe4d3f4282052256942e57eb884c85b37d80ca
           path: observers
           sparse-checkout-cone-mode: false
           sparse-checkout: |
@@ -48,7 +52,7 @@ jobs:
             /tools/observe_metric_state.py
             /tools/verification/verify_wheel.py
           persist-credentials: false
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
         with:
           version: "0.13.10"
           checksum: bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c
@@ -97,6 +101,23 @@ jobs:
             /tools/observe_metric_state_v2.py
             /tools/verification/verify_wheel.py
           persist-credentials: false
+      - name: Get the separately pinned autograd observer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torchzimtohrli
+          ref: 76d563b4fe0d0ee08bfaef938b88613383a53fdf
+          path: edge-observer
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tools/autograd_edges.py
+            /tools/verification/verify_wheel.py
+          persist-credentials: false
+      - name: Verify the autograd observer and its installation helper
+        run: >-
+          printf '%s\n'
+          'd8352fcf536770f491502085d8331cbc39bdd0130664198de9a2f7b037605394  edge-observer/tools/autograd_edges.py'
+          '37378fab58afa182f42a425715e311781dd1d1f54ebcf235986147abe05658bd  edge-observer/tools/verification/verify_wheel.py' |
+          sha256sum --strict --check
       - name: Check the v2 observer and build the development wheel
         run: >-
           printf '%s\n'
@@ -153,6 +174,23 @@ jobs:
           "$claims" check --wheel "$wheel" --observer "$observer" --installation-helper "$helper" &&
           (! "$claims" check --wheel "$wheel" --observer "$GITHUB_WORKSPACE/observers/tools/observe_metric_state.py" --installation-helper "$helper" < metric-v2-obs.json 2> wrong-observer.txt) &&
           grep -F 'observer_sha256 mismatch' wrong-observer.txt
+      - name: Replay the autograd edge cases on the pinned 0.9.4 wheel
+        working-directory: ${{ runner.temp }}
+        env:
+          VIRTUAL_ENV: ${{ runner.temp }}/env
+          ZIMT_WHEEL_SHA256: 3b2d98b407a057cbdade2dfde1fb3719484bd83d6afc34a3d22853cfa9d70cd1
+        run: >-
+          set -o pipefail &&
+          wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.4-py3-none-any.whl" &&
+          observer="$GITHUB_WORKSPACE/edge-observer/tools/autograd_edges.py" &&
+          helper="$GITHUB_WORKSPACE/edge-observer/tools/verification/verify_wheel.py" &&
+          claims="$GITHUB_WORKSPACE/verifier/target/debug/autograd-edges-claims" &&
+          "$claims" inputs |
+          env/bin/python -IB "$helper" "$observer" |
+          tee edges.json |
+          "$claims" check --wheel "$wheel" --observer "$observer" --installation-helper "$helper" &&
+          (! "$claims" check --wheel "$wheel" --observer "$GITHUB_WORKSPACE/metric-observer/tools/observe_metric_state_v2.py" --installation-helper "$helper" < edges.json 2> wrong-edge-observer.txt) &&
+          grep -F 'observer_sha256 mismatch between CLI' wrong-edge-observer.txt
       - name: Remove the 0.9.4 wheel archive
         working-directory: ${{ runner.temp }}
         run: rm env/torchzimtohrli-0.9.4-py3-none-any.whl
