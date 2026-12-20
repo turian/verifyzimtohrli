@@ -3,6 +3,10 @@ on:
   workflow_dispatch:
   pull_request:
     paths: &inputs
+      - src/bin/score-laws.rs
+      - tests/triangle.rs
+      - verification/score_law_inputs.rs
+      - verification/wheel_control.rs
       - .github/workflows/pinned-claims.yml
       - Cargo.toml
       - Cargo.lock
@@ -38,6 +42,17 @@ jobs:
         with:
           path: verifier
           persist-credentials: false
+      - name: Get the independently pinned score observer and installation helper
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torchzimtohrli
+          ref: 083a99e8d6774a49afa0bac60cd985487a77fba0
+          path: law-observer
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tools/verification/observe_score_laws.py
+            /tools/verification/verify_wheel.py
+          persist-credentials: false
       - name: Get the separately pinned torchzimtohrli 0.9.3 observers and lockfile
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -70,9 +85,9 @@ jobs:
           [[ "$rust" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]] &&
           rustup toolchain install "$rust" --profile minimal --no-self-update &&
           rustc --version --verbose | grep -Fx "release: $rust"
-      - name: Build autograd-edges-claims and metric-state-claims
+      - name: Build the pinned claims and score replay
         working-directory: verifier
-        run: cargo build --locked --bin autograd-edges-claims --bin metric-state-claims
+        run: cargo build --locked --bin autograd-edges-claims --bin metric-state-claims --bin score-laws
       - name: Run planted negative controls for both claim binaries
         working-directory: verifier
         run: >-
@@ -158,6 +173,15 @@ jobs:
           curl --proto '=https' -fsS --retry 2 -o "$wheel" https://files.pythonhosted.org/packages/ec/3a/0fe35685204c3163e1f65174d89fea6206896be5290f7772fadd7846c7a2/torchzimtohrli-0.9.4-py3-none-any.whl &&
           echo "$ZIMT_WHEEL_SHA256  $wheel" | sha256sum --strict --check &&
           uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel"
+      - name: Replay score laws, reject four installed faults and restore the 0.9.4 wheel
+        working-directory: ${{ runner.temp }}
+        env:
+          VIRTUAL_ENV: ${{ runner.temp }}/env
+          OMP_NUM_THREADS: "1"
+          MKL_NUM_THREADS: "1"
+        run: >-
+          "$GITHUB_WORKSPACE/verifier/target/debug/score-laws"
+          "$GITHUB_WORKSPACE/law-observer/tools/verification"
       - name: Replay metric-state v2 on the pinned 0.9.4 wheel
         working-directory: ${{ runner.temp }}
         env:

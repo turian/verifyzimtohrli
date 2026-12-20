@@ -295,8 +295,8 @@ jointly substituted digests. The live replay also substitutes an unrelated
 observer and requires rejection.
 
 - **Alignment.** We read the `torch.no_grad()` decorators on
-  [`_rolling`, `_delta_pass` and `_cuda_walk`](https://github.com/turian/torchzimtohrli/blob/v0.9.4/src/torchzimtohrli/_alignment.py)
-  and the [caller’s context](https://github.com/turian/torchzimtohrli/blob/v0.9.4/src/torchzimtohrli/_api.py#L112)
+  [`_rolling`, `_delta_pass` and `_cuda_walk`](https://github.com/turian/torchzimtohrli/blob/3220feb28aa70f104ad23620723c70c95be29ca6/src/torchzimtohrli/_alignment.py)
+  and the [caller’s context](https://github.com/turian/torchzimtohrli/blob/3220feb28aa70f104ad23620723c70c95be29ca6/src/torchzimtohrli/_api.py#L112)
   in source. In the live `detached_route` case we query the interior local
   cost from `alignment_trace` for identical frames. We check that the
   cost has no gradient graph. `detached_grad_norm` measures the norm of
@@ -321,8 +321,9 @@ observer and requires rejection.
   We require reverse-mode, JVP and `jacfwd` slopes to be exactly one
   inside and zero outside. At the endpoints we expect one before Torch
   2.14 and zero from Torch 2.14 onward. The locked verifier replay uses
-  Torch 2.14.1. The [companion CPU tests](https://github.com/turian/torchzimtohrli/pull/387)
-  also exercise 2.13 and 2.15.
+  Torch 2.14.1. We exercise the earlier convention here with a synthetic
+  observation. The [companion CPU tests](https://github.com/turian/torchzimtohrli/pull/387)
+  run the observer on Torch 2.13 and 2.15.
 - **Trailing sum.** For the installed window operator `T` we check its
   banded Jacobian `J`, the VJP, the JVP and isolation of an early prefix
   from a later NaN. `linear_hvp` differentiates `T(x) · g_out` twice
