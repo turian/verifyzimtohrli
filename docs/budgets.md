@@ -1,11 +1,36 @@
 # Freeze forward score budgets before the ODAQ replay
 
-We have **no approved release tolerances**. The [CPU dispatch observations](https://github.com/turian/verifyzimtohrli/issues/17#issuecomment-7734300558)
-concern development controls. The [cross-device smoke proposal](https://github.com/turian/verifyzimtohrli/issues/17#issuecomment-7733235755)
-uses CPU as the baseline. We need separate decisions for CPU and CUDA
-against the same pinned Google build. We never infer an allowance from a
-candidate’s errors on [ODAQ](odaq.md). We have already used this benchmark
-for development. The independent holdout remains follow-up research.
+## Which limits apply?
+
+For the [1.x compatibility contract](https://github.com/turian/torchzimtohrli/blob/main/COMPATIBILITY.md)
+we compare the installed wheel with pinned Google `bca3c9cd` on each
+registered execution profile. The [0.9.4 registration](https://github.com/turian/verifyzimtohrli/issues/17#issuecomment-7877575915)
+sets the ODAQ baseline. We require a fresh registration and replay for
+each candidate. The [0.9.4 result](https://github.com/turian/verifyzimtohrli/issues/9#issuecomment-7878203306)
+covers one AVX512 CPU thread and an A100 with the specified deterministic
+settings. We have no universal error bound for arbitrary waveforms or hardware.
+
+| Quantity | Required result on each registered device |
+| --- | --- |
+| 420 channel distances | Absolute error at most `2^-24`, zero relative error |
+| 210 stereo RMS distances | Absolute error at most `2^-24`, zero relative error |
+| Repeatability | Two fresh processes agree exactly on each device and two reference runs agree exactly |
+| Reference separation | Minimum positive RMS gap greater than `1.48e-7` |
+| All 21,945 trial pairs | Zero reversals, new ties, split ties or changed midranks |
+
+The two error allowances together consume at most `2^-23` of a positive
+gap. With the registered separation, more than `2.87e-8` remains.
+This argument only covers distinct scores. We check ties directly. The
+[comparison](../src/bin/odaq.rs) reports changes in rank even when all
+residuals pass. The [release reader](../scripts/reviewed.rs) requires
+zero changes. A diagnostic run without the approved policy cannot
+qualify an archive.
+
+We use the [CPU dispatch observations](https://github.com/turian/verifyzimtohrli/issues/17#issuecomment-7734300558)
+and the [cross-device smoke proposal](https://github.com/turian/verifyzimtohrli/issues/17#issuecomment-7733235755)
+as development evidence. We never infer an allowance from a candidate’s
+errors on [ODAQ](odaq.md). We have used this benchmark for development.
+An independent holdout remains follow-up research.
 
 ## What we register
 
