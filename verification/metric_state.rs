@@ -1422,9 +1422,30 @@ fn run_controls() -> Result<(usize, usize), String> {
         expect_v2_err(label, &bad.to_string(), &v2_prov, PinPolicy::PinnedRelease, field)?;
     }
     for (label, bad, needle) in [
-        ("v1_wheel", ProvenanceInput { wheel_sha256: Some(V1_RELEASE.wheel.into()), ..v2_prov.clone() }, "wheel_sha256 mismatch"),
-        ("v1_observer", ProvenanceInput { observer_sha256: Some(V1_RELEASE.observer.into()), ..v2_prov.clone() }, "observer_sha256 mismatch"),
-        ("missing_helper", ProvenanceInput { installation_helper_sha256: None, ..v2_prov.clone() }, "missing CLI installation helper"),
+        (
+            "v1_wheel",
+            ProvenanceInput {
+                wheel_sha256: Some(V1_RELEASE.wheel.into()),
+                ..v2_prov.clone()
+            },
+            "wheel_sha256 mismatch",
+        ),
+        (
+            "v1_observer",
+            ProvenanceInput {
+                observer_sha256: Some(V1_RELEASE.observer.into()),
+                ..v2_prov.clone()
+            },
+            "observer_sha256 mismatch",
+        ),
+        (
+            "missing_helper",
+            ProvenanceInput {
+                installation_helper_sha256: None,
+                ..v2_prov.clone()
+            },
+            "missing CLI installation helper",
+        ),
     ] {
         expect_v2_err(label, &published_raw, &bad, PinPolicy::PinnedRelease, needle)?;
     }
@@ -2760,8 +2781,8 @@ mod tests {
     #[test]
     fn metric_state_controls_pass_cleanly() {
         let (pos, neg) = run_controls().expect("metric-state controls must pass");
-        assert_eq!(pos, 6);
-        assert_eq!(neg, 47);
+        assert_eq!(pos, 7);
+        assert_eq!(neg, 52);
     }
 
     #[test]

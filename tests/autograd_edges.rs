@@ -62,7 +62,7 @@ fn autograd_edges_and_metric_state_controls_pass_fast() {
     assert!(out_ms.stderr.is_empty());
     let ms_stdout = String::from_utf8_lossy(&out_ms.stdout);
     assert!(
-        ms_stdout.contains("6 positive controls, 47 planted negative controls"),
+        ms_stdout.contains("7 positive controls, 52 planted negative controls"),
         "unexpected stdout: {ms_stdout}"
     );
 }
