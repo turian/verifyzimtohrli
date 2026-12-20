@@ -89,10 +89,10 @@ fn required(workflow: &str) -> (&'static str, &'static [&'static str]) {
         "ci" => (
             "Offline Rust tests and Lean model",
             &[
-                "Check all tracked Markdown links",
                 "Run the checked-in fixtures without dependency downloads",
                 "Check Lake package metadata and independent consumer import",
                 "Replay the model and reject a weaker theorem in a clean sandbox",
+                "Check all tracked Markdown links",
             ],
         ),
         "Native references" => (
