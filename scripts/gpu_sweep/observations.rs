@@ -63,13 +63,11 @@ mod tests {
     #[test]
     fn real_loader_observation_does_not_cover_the_matrix() {
         let mut bundle = Bundle::new();
-        bundle.index.observer_commit = Some(gpu_loader::OBSERVER.into());
-        bundle.index.wheel_sha256 =
-            "3b2d98b407a057cbdade2dfde1fb3719484bd83d6afc34a3d22853cfa9d70cd1".into();
         bundle.add(
             "A100-40GB.json",
             include_bytes!("../../verification/gpu-loader-0.9.4-a100.json"),
         );
+        bundle.use_documented_index();
         let mut coverage = Coverage::new();
         replay(&bundle.dir, &bundle.index, &mut coverage).unwrap();
         assert_eq!(coverage.warnings.len(), 1);
