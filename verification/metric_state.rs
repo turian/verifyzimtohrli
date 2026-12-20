@@ -484,7 +484,29 @@ fn resolve_cli_provenance(opts: &CheckCliOptions) -> Result<ProvenanceInput, Str
     })
 }
 
+struct ReleasePins {
+    version: &'static str,
+    wheel: &'static str,
+    observer: &'static str,
+    module: &'static str,
+}
+
+const V1_RELEASE: ReleasePins = ReleasePins {
+    version: PINNED_VERSION,
+    wheel: PINNED_WHEEL_SHA256,
+    observer: PINNED_OBSERVER_SHA256,
+    module: PINNED_METRIC_MODULE_SHA256,
+};
+
+const V2_RELEASE: ReleasePins = ReleasePins {
+    version: "0.9.4",
+    wheel: "3b2d98b407a057cbdade2dfde1fb3719484bd83d6afc34a3d22853cfa9d70cd1",
+    observer: "061f4ae20857ed2b9babcb03a3dbd04c27e0476a53c179e7fd3fb0f7d78c1f79",
+    module: "04876d3d3d6196ea8c272170244ec5d50dd34184a479ad47442a0d6d76a62f03",
+};
+
 fn verify_provenance(
+    pins: &ReleasePins,
     obs_version: &str,
     obs_metric_module_sha256: &str,
     cli: &ProvenanceInput,
@@ -506,14 +528,14 @@ fn verify_provenance(
     }
 
     if pin_policy == PinPolicy::PinnedRelease {
-        if obs_version != PINNED_VERSION {
+        if obs_version != pins.version {
             return Err(format!(
-                "torchzimtohrli_version mismatch: expected pinned {PINNED_VERSION:?}, observed {obs_version:?}"
+                "torchzimtohrli_version mismatch: expected pinned {:?}, observed {obs_version:?}", pins.version
             ));
         }
-        if obs_metric_module_sha256 != PINNED_METRIC_MODULE_SHA256 {
+        if obs_metric_module_sha256 != pins.module {
             return Err(format!(
-                "metric_module_sha256 mismatch: expected pinned {PINNED_METRIC_MODULE_SHA256}, observed {obs_metric_module_sha256}"
+                "metric_module_sha256 mismatch: expected pinned {}, observed {obs_metric_module_sha256}", pins.module
             ));
         }
         let Some(wheel) = cli.wheel_sha256.as_deref() else {
@@ -522,9 +544,9 @@ fn verify_provenance(
                     .into(),
             );
         };
-        if wheel != PINNED_WHEEL_SHA256 {
+        if wheel != pins.wheel {
             return Err(format!(
-                "wheel_sha256 mismatch: expected pinned {PINNED_WHEEL_SHA256}, observed {wheel}"
+                "wheel_sha256 mismatch: expected pinned {}, observed {wheel}", pins.wheel
             ));
         }
         let Some(observer) = cli.observer_sha256.as_deref() else {
@@ -533,9 +555,9 @@ fn verify_provenance(
                     .into(),
             );
         };
-        if observer != PINNED_OBSERVER_SHA256 {
+        if observer != pins.observer {
             return Err(format!(
-                "observer_sha256 mismatch: expected pinned {PINNED_OBSERVER_SHA256}, observed {observer}"
+                "observer_sha256 mismatch: expected pinned {}, observed {observer}", pins.observer
             ));
         }
         let Some(helper) = cli.installation_helper_sha256.as_deref() else {
@@ -990,7 +1012,7 @@ fn verify_metric_state_observation(
         ));
     }
 
-    verify_provenance(obs_version, module_sha, cli, pin_policy)?;
+    verify_provenance(&V1_RELEASE, obs_version, module_sha, cli, pin_policy)?;
 
     let cases = field(&root, "cases", "observation")?
         .as_array()
@@ -1379,13 +1401,60 @@ fn run_controls() -> Result<(usize, usize), String> {
             }
         };
 
-    // Negative 16: v2 rejected under PinnedRelease until next release wheel pins are frozen.
+    // Keep the two historical release identities separate even with a valid v2 observation.
+    let v2_prov = ProvenanceInput {
+        wheel_sha256: Some(V2_RELEASE.wheel.into()),
+        observer_sha256: Some(V2_RELEASE.observer.into()),
+        installation_helper_sha256: Some(PINNED_INSTALLATION_HELPER_SHA256.into()),
+    };
+    let mut published = v2_baseline.clone();
+    published["torchzimtohrli_version"] = json!(V2_RELEASE.version);
+    published["metric_module_sha256"] = json!(V2_RELEASE.module);
+    let published_raw = published.to_string();
+    verify_metric_state_contract_v2_observation(&published_raw, &v2_prov, PinPolicy::PinnedRelease)?;
+    positive += 1;
+    for (label, field, value) in [
+        ("wrong_version", "torchzimtohrli_version", V1_RELEASE.version),
+        ("wrong_module", "metric_module_sha256", V1_RELEASE.module),
+    ] {
+        let mut bad = published.clone();
+        bad[field] = json!(value);
+        expect_v2_err(label, &bad.to_string(), &v2_prov, PinPolicy::PinnedRelease, field)?;
+    }
+    for (label, bad, needle) in [
+        (
+            "v1_wheel",
+            ProvenanceInput {
+                wheel_sha256: Some(V1_RELEASE.wheel.into()),
+                ..v2_prov.clone()
+            },
+            "wheel_sha256 mismatch",
+        ),
+        (
+            "v1_observer",
+            ProvenanceInput {
+                observer_sha256: Some(V1_RELEASE.observer.into()),
+                ..v2_prov.clone()
+            },
+            "observer_sha256 mismatch",
+        ),
+        (
+            "missing_helper",
+            ProvenanceInput {
+                installation_helper_sha256: None,
+                ..v2_prov.clone()
+            },
+            "missing CLI installation helper",
+        ),
+    ] {
+        expect_v2_err(label, &published_raw, &bad, PinPolicy::PinnedRelease, needle)?;
+    }
     expect_v2_err(
-        "v2_pinned_release_unfrozen",
+        "v2_development_version",
         &v2_baseline_str,
-        &prov,
+        &v2_prov,
         PinPolicy::PinnedRelease,
-        "not yet frozen",
+        "torchzimtohrli_version mismatch",
     )?;
 
     // Negative 17: merge_state silently accepts NaN.
@@ -2369,27 +2438,13 @@ fn verify_metric_state_contract_v2_observation(
         ));
     }
 
-    for (label, digest) in [
-        ("wheel_sha256", cli.wheel_sha256.as_deref()),
-        ("observer_sha256", cli.observer_sha256.as_deref()),
-        (
-            "installation helper sha256",
-            cli.installation_helper_sha256.as_deref(),
-        ),
-    ] {
-        if let Some(hex) = digest
-            && !is_lower_hex_64(hex)
-        {
-            return Err(format!("invalid {label} (expected 64 lowercase hex): {hex:?}"));
-        }
-    }
-
-    if pin_policy == PinPolicy::PinnedRelease {
-        return Err(
-            "metric-state-observation-v2 live release pins are not yet frozen (pending next torchzimtohrli release after 0.9.3); pass --allow-candidate-pins for pre-release replay"
-                .into(),
-        );
-    }
+    verify_provenance(
+        &V2_RELEASE,
+        req_str(&root, "torchzimtohrli_version", "observation")?,
+        module_sha,
+        cli,
+        pin_policy,
+    )?;
 
     verify_v2_merge_state_validation(&root)?;
     verify_v2_checked_accumulation(&root)?;
@@ -2726,8 +2781,8 @@ mod tests {
     #[test]
     fn metric_state_controls_pass_cleanly() {
         let (pos, neg) = run_controls().expect("metric-state controls must pass");
-        assert_eq!(pos, 6);
-        assert_eq!(neg, 47);
+        assert_eq!(pos, 7);
+        assert_eq!(neg, 52);
     }
 
     #[test]
