@@ -58,6 +58,28 @@ We still compare the listed operands before interpreting final distances.
 | [Channel reduction](publication/specification.md#comparison-and-output) · command-line L2 | [Distance](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L659-L669) is $1-s$ | Same orientation | For similarity 0.75 the library returns 0.25. For supplied distances 0.3 and 0.4 we get L2 0.5, CLI RMS about 0.353553 before MOS mapping, and [application mean](source-audit.md#what-the-application-calls) 0.35. Keep per-channel values first. |
 | [Experiments and listener correlations](publication/specification.md#what-the-experiments-establish) · optimization and listener correlations | No reproduction claim | No reproduction claim | The distributional operand in the optimization clause remains unspecified. The ranks of $[1,2,3]$ and $[1,4,9]$ agree even though their gaps differ. |
 
+## How can we distinguish the six entry points?
+
+A distance disagreement can begin at decoding, framing, level adjustment or
+channel reduction. We use [synthetic pairs](synthetic.md#recipes-and-distinctions),
+streaming impulses and a separate stride calculation at 48 kHz to locate the first difference. We compare raw channel distances
+before averaging or mapping to MOS. We keep the input hashes and build
+profile with each result. The Google rows use `bca3c9cd`.
+
+| Entry point | First comparison and its status | Evidence and limits |
+| --- | --- | --- |
+| Google C++ `Analyze` and `Distance` | **Proposed.** On `gain` and `louder`, we analyze fresh copies for each comparison. We record both peaks before and after adjustment, then the path and distance. | [Source and peak probes](#peak-and-path-probes) show why a second call with an already adjusted spectrogram can answer a different question. We have no peak trace for these pairs. |
+| Google C++ `ChunkedAnalyzer` | **Measured.** We count the rows after the final flush and compare their bytes with batch analysis. We include 564 and 565 samples as controls. | [Measured](#does-streaming-give-the-same-frames) counts agree at both controls. At 16,777,309 samples the stream emits one extra row. At 25,233,924 it emits one fewer. Both lengths exceed the torchzimtohrli limit. |
+| Google C++ `compare.cc` | **Proposed.** We compare `gain` and `louder` separately and in both orders with one shared reference. We hold the full-scale setting fixed and compare resampled samples and peaks first. | The [source audit](source-audit.md#distinguishing-the-builds) identifies reference reuse. Its effect on the [command output](https://github.com/turian/verifyzimtohrli/issues/185) remains unmeasured here. |
+| Google Go `compare.go` | **Proposed.** We use `asymmetric` and `permuted` and compare the decoded channels with their 16-bit PCM round trip. Joint permutation should exchange the channel distances and preserve RMS. | The [source specifies PCM conversion](source-audit.md#distinguishing-the-builds). We have no paired execution of the Go and C++ commands for this test. |
+| Google `Pyohrli.distance` | **Proposed.** We split stereo before calling the wrapper. On `dual`, we compare each channel with the mono `gain` call. A flattened stereo call would change the input length. | The [binding](source-audit.md#the-pinned-google-signal-path) takes fresh spectrograms. We measured [repeatability](repeatability.md) on 154 channels. This leaves the `dual` comparison unmeasured. |
+| `zimtohrli==0.2.1.post1` | **Source prediction.** For a separate 384,000-sample input we predict a stride of 563 versus Google’s 564. | The [repeatability check](repeatability.md) scores 88 channels and excludes 66 short ones. The [stride prediction](#clock-and-tail-probes) does not establish how the wheel was built. |
+
+For example, if two commands agree on both channel distances but disagree
+on the displayed score, we check the reduction and MOS settings next.
+If the decoded channels already differ, the final scores alone cannot
+tell us whether the alignment implementations agree.
+
 ## Clock and tail probes
 
 An exact 85 Hz clock spans 9,600 samples in 17 periods. G starts the
