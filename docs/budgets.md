@@ -24,8 +24,8 @@ This argument only covers distinct scores. We check ties directly. The
 [comparison](../src/bin/odaq.rs) reports changes in rank even when all
 residuals pass. The [release reader](../scripts/reviewed.rs) requires
 zero changes and checks the recorded scaling branches, guards, peak
-indices and shape pairs. We review repeatability and the minimum gap
-separately. A diagnostic run without the approved policy cannot
+indices, shape pairs and Torch repeat flags. We review the reference
+repeats and minimum gap separately. A diagnostic run without the approved policy cannot
 qualify an archive.
 
 We use the [CPU dispatch observations](https://github.com/turian/verifyzimtohrli/issues/17#issuecomment-7734300558)
