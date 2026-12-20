@@ -807,7 +807,8 @@ fn control_version(
     json!({
         "schema": "torchzimtohrli-distributions-v1", "commit": COMMIT, "uv_lock_sha256": hash(b"lock"),
         "build": {"python": "3.13.18", "system": "Linux", "machine": "x86_64",
-            "packages": {"torch": "2.14.1+cpu", "torchmetrics": "1.9.0", "uv-build": "0.13.8"}},
+            "packages": {"torch": "2.14.1+cpu", "torchmetrics": "1.9.0",
+                "uv-build": if version == "0.9.4" { "0.13.10" } else { "0.13.8" }}},
         "artifacts": rows
     })
 }
@@ -886,6 +887,19 @@ fn accept_0_9_1_through_0_9_4_optional_metrics_and_reject_legacy_or_mixed_versio
         );
         let pin = save(root, &original);
         let expected = probe_versioned(root, &pin, Some(&source), &sdist, &wheel, None);
+
+        // A fresh manifest digest cannot authorize a different release's backend.
+        let mut wrong_backend = original.clone();
+        wrong_backend["build"]["packages"]["uv-build"] =
+            json!(if version == "0.9.4" { "0.13.8" } else { "0.13.10" });
+        probe_versioned(
+            root,
+            &save(root, &wrong_backend),
+            None,
+            &sdist,
+            &wheel,
+            Some("expected the reviewed Linux CPU build matrix"),
+        );
 
         // Cross-release Python/Torch floors (both producer `<3.16,>=X` and
         // `>=X,<3.16` orderings), uncapped Python, and capped Torch must block.

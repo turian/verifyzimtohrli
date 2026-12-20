@@ -54,7 +54,8 @@ metadata and inventory profiles.
   the public floors to `>=3.11,<3.16` and `torch>=2.4.0` while keeping the same
   optional `metrics` extra and `py.typed` inventory.
 
-We check the Linux CPU
+We require `uv-build==0.13.8` for 0.9.0 through 0.9.3 and
+`uv-build==0.13.10` for 0.9.4. We check the Linux CPU
 build matrix, the exact file inventories including `_cuda_fused.py` and
 positive API, metric and WAV test counts for both formats. We require
 identical release metadata, module hashes and license hashes across formats.
