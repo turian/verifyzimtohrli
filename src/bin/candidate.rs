@@ -9,6 +9,7 @@ use std::{collections::BTreeMap, env, fs, path::Path, process::ExitCode};
 #[derive(Clone, Copy)]
 struct Release {
     version: &'static str,
+    uv_build: &'static str,
     sdist: &'static str,
     wheel: &'static str,
     dist_info: &'static str,
@@ -20,6 +21,7 @@ struct Release {
 const RELEASES: [Release; 5] = [
     Release {
         version: "0.9.0",
+        uv_build: "0.13.8",
         sdist: "torchzimtohrli-0.9.0.tar.gz",
         wheel: "torchzimtohrli-0.9.0-py3-none-any.whl",
         dist_info: "torchzimtohrli-0.9.0.dist-info",
@@ -29,6 +31,7 @@ const RELEASES: [Release; 5] = [
     },
     Release {
         version: "0.9.1",
+        uv_build: "0.13.8",
         sdist: "torchzimtohrli-0.9.1.tar.gz",
         wheel: "torchzimtohrli-0.9.1-py3-none-any.whl",
         dist_info: "torchzimtohrli-0.9.1.dist-info",
@@ -38,6 +41,7 @@ const RELEASES: [Release; 5] = [
     },
     Release {
         version: "0.9.2",
+        uv_build: "0.13.8",
         sdist: "torchzimtohrli-0.9.2.tar.gz",
         wheel: "torchzimtohrli-0.9.2-py3-none-any.whl",
         dist_info: "torchzimtohrli-0.9.2.dist-info",
@@ -47,6 +51,7 @@ const RELEASES: [Release; 5] = [
     },
     Release {
         version: "0.9.3",
+        uv_build: "0.13.8",
         sdist: "torchzimtohrli-0.9.3.tar.gz",
         wheel: "torchzimtohrli-0.9.3-py3-none-any.whl",
         dist_info: "torchzimtohrli-0.9.3.dist-info",
@@ -56,6 +61,7 @@ const RELEASES: [Release; 5] = [
     },
     Release {
         version: env!("CARGO_PKG_VERSION"),
+        uv_build: "0.13.10",
         sdist: concat!("torchzimtohrli-", env!("CARGO_PKG_VERSION"), ".tar.gz"),
         wheel: concat!(
             "torchzimtohrli-",
@@ -360,6 +366,8 @@ fn run() -> Result<Value, String> {
     if !hex(lock, 64) || &report.uv_lock_sha256 != lock {
         return Err("manifest.json: invalid or mismatched uv.lock digest".into());
     }
+    let [sdist, wheel] = &report.artifacts;
+    let release = select_release(sdist)?;
     let build = &report.build;
     if !matches!(
         build.python.as_str(),
@@ -367,12 +375,10 @@ fn run() -> Result<Value, String> {
     ) || build.system != "Linux"
         || build.machine != "x86_64"
         || json!(build.packages)
-            != json!({"torch": "2.14.1+cpu", "torchmetrics": "1.9.0", "uv-build": "0.13.8"})
+            != json!({"torch": "2.14.1+cpu", "torchmetrics": "1.9.0", "uv-build": release.uv_build})
     {
         return Err("expected the reviewed Linux CPU build matrix".into());
     }
-    let [sdist, wheel] = &report.artifacts;
-    let release = select_release(sdist)?;
     let sdist_typed = validate(sdist, release, false, sdist_pin)?;
     let wheel_typed = validate(wheel, release, true, wheel_pin)?;
     if sdist.metadata != wheel.metadata
