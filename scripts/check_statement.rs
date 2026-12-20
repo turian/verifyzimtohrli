@@ -269,6 +269,11 @@ const WEAKENINGS: &[(&str, &str, &str)] = &[
         " (_zero_f1 : f1 = 0)",
     ),
     (
+        "metric_rank_prefix_bound",
+        "\ntheorem metric_rank_prefix_bound (counts : List Nat)",
+        " (_single_rank : counts.length = 1)",
+    ),
+    (
         "metric_state_checked_addition_contract",
         "\ntheorem metric_state_checked_addition_contract (cur inc s1 t1 s2 t2 : Nat)",
         " (_same_inc : cur = inc)",

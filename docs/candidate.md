@@ -54,6 +54,17 @@ metadata and inventory profiles.
   the public floors to `>=3.11,<3.16` and `torch>=2.4.0` while keeping the same
   optional `metrics` extra and `py.typed` inventory.
 
+For a [development build with split Torch requirements](https://github.com/turian/torchzimtohrli/pull/389)
+at the current package version, we check the exact sorted declarations from
+both archives. We require `torch>=2.4.0` below Python 3.15 and `torch>=2.15`
+from Python 3.15 onward, using `python_full_version` for both markers.
+The optional metrics requirement stays at `torchmetrics>=1.9`.
+In this profile we expect Torch 2.15.0+cpu on Python 3.15.2 and
+2.14.1+cpu on the other three interpreters. We keep the earlier build
+matrix for the published archives. The manifest and archive pins identify
+the build even when the versions coincide. A match leaves qualification
+unmeasured.
+
 We require `uv-build==0.13.8` for 0.9.0 through 0.9.3 and
 `uv-build==0.13.10` for 0.9.4. We check the Linux CPU
 build matrix, the exact file inventories including `_cuda_fused.py` and

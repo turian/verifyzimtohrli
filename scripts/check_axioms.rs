@@ -62,6 +62,7 @@ const REQUIRED: &[&str] = &[
     "VerifyZimtohrli.checked_int64_add_precondition",
     "VerifyZimtohrli.metric_state_consistency_preserved",
     "VerifyZimtohrli.metric_state_checked_addition_contract",
+    "VerifyZimtohrli.metric_rank_prefix_bound",
     "VerifyZimtohrli.axial_priority",
     "VerifyZimtohrli.choose_spec",
     "VerifyZimtohrli.preferred_unique",
@@ -132,6 +133,7 @@ const CHALLENGE_CLAIMS: &[&str] = &[
     "VerifyZimtohrli.checked_int64_add_precondition",
     "VerifyZimtohrli.metric_state_consistency_preserved",
     "VerifyZimtohrli.metric_state_checked_addition_contract",
+    "VerifyZimtohrli.metric_rank_prefix_bound",
 ];
 
 const EXTRACTION_CLAIMS: &[&str] = &[
@@ -608,7 +610,7 @@ fn check_lean_file_inventory() -> Audit<()> {
     check_lean_file_inventory_at(Path::new(env!("CARGO_MANIFEST_DIR")))
 }
 
-const DECL_KEYWORDS: [&str; 10] = [
+const DECL_KEYWORDS: [&str; 17] = [
     "theorem",
     "def",
     "lemma",
@@ -618,6 +620,13 @@ const DECL_KEYWORDS: [&str; 10] = [
     "structure",
     "inductive",
     "class",
+    "variable",
+    "universe",
+    "section",
+    "namespace",
+    "open",
+    "set_option",
+    "attribute",
     "end",
 ];
 
@@ -636,15 +645,46 @@ fn last_decl_keyword(slice: &str) -> Option<(&'static str, usize)> {
     best
 }
 
-fn has_tactic_block(slice: &str) -> bool {
-    let mut prev_assign = false;
-    for tok in slice.split_whitespace() {
-        if prev_assign && tok == "by" {
-            return true;
+// We accept the narrow syntax used by the frozen challenges. The statement
+// may introduce simple, one-line let bindings. Every other assignment starts
+// a proof or an unsupported nested term, so it cannot precede the stub.
+fn is_challenge_statement(statement: &str) -> bool {
+    let mut close = Vec::new();
+    for line in statement.lines().map(str::trim) {
+        let expression = if let Some(binding) = line.strip_prefix("let ") {
+            let Some((local, value)) = binding.split_once(":=") else {
+                return false;
+            };
+            if !close.is_empty()
+                || local.trim().is_empty()
+                || !local.trim().chars().all(word)
+                || value.trim().is_empty()
+            {
+                return false;
+            }
+            value
+        } else {
+            line
+        };
+        if expression.contains(":=")
+            || expression
+                .split(|c| !word(c))
+                .any(|s| matches!(s, "let" | "have" | "by" | "where"))
+        {
+            return false;
         }
-        prev_assign = tok == ":=";
+        for c in expression.chars() {
+            match c {
+                '(' => close.push(')'),
+                '[' => close.push(']'),
+                '{' => close.push('}'),
+                '⦃' => close.push('⦄'),
+                ')' | ']' | '}' | '⦄' if close.pop() != Some(c) => return false,
+                _ => {}
+            }
+        }
     }
-    false
+    close.is_empty()
 }
 
 fn expected_challenge_theorems(name: &str) -> Option<&'static [&'static str]> {
@@ -678,7 +718,10 @@ fn check_challenge_sorries(name: &str, code: &str, expected: &[&str]) -> Audit<(
                 return Err(format!("{name}: sorry outside expected challenge theorem"));
             }
             let after_kw = &before_assign[kw_idx + kw.len()..];
-            if has_tactic_block(after_kw) {
+            let next = after.trim_start().split(|c| !word(c)).next().unwrap();
+            if !is_challenge_statement(after_kw)
+                || (!after.trim().is_empty() && !DECL_KEYWORDS.contains(&next))
+            {
                 return Err(format!("{name}: sorry outside challenge theorem stub"));
             }
             let thm_name = after_kw
@@ -862,7 +905,7 @@ pub fn check(source: &Path, messages: &[Value], required: &[&str]) -> Audit<()> 
 }
 
 // Match the lakefile, which `lake env lean` does not apply.
-const STRICT: [&str; 2] = ["-DautoImplicit=false", "-DrelaxedAutoImplicit=false"];
+pub(crate) const STRICT: [&str; 2] = ["-DautoImplicit=false", "-DrelaxedAutoImplicit=false"];
 
 fn lean_output(source: &Path, full_names: bool, options: &[&str]) -> Audit<Output> {
     Command::new("lake")
@@ -1157,6 +1200,52 @@ fn main() -> std::process::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_challenge_theorem_body_can_be_a_stub() {
+        let check = |source: &str| {
+            escape_free_with_challenge_theorems("challenge", source, Some(&["probe"]))
+        };
+        check("theorem probe : True := by sorry").unwrap();
+        check("theorem probe :\n  let p := True\n  p := by /- stub -/ sorry").unwrap();
+
+        // Each mutation keeps exactly one stub.
+        for command in [
+            "variable",
+            "universe",
+            "section",
+            "namespace",
+            "open",
+            "set_option",
+            "attribute",
+        ] {
+            let changed =
+                format!("theorem probe : True := trivial\n{command} (h : False := by sorry)");
+            require_rejection(
+                check(&changed),
+                "challenge: sorry outside expected challenge theorem",
+            )
+            .unwrap();
+        }
+        for changed in [
+            "theorem probe : True := let h : False := by sorry\n  False.elim h",
+            "theorem probe :\n  let p := by sorry\n  p := trivial",
+            "theorem probe (p : Prop := by sorry) : True := trivial",
+            "theorem probe : True := by\n  have h : False := by sorry\n  exact False.elim h",
+            "theorem probe : True := by sorry <;> trivial",
+        ] {
+            require_rejection(
+                check(changed),
+                "challenge: sorry outside challenge theorem stub",
+            )
+            .unwrap();
+        }
+        require_rejection(
+            check("theorem other : True := by sorry"),
+            "challenge: sorry stubs do not match expected challenge theorems",
+        )
+        .unwrap();
+    }
 
     #[test]
     fn audit_repository_policies_and_mutations() {

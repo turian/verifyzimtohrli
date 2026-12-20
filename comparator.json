@@ -8,6 +8,7 @@
     "VerifyZimtohrli.forward_walk_incomplete_and_suboptimal",
     "VerifyZimtohrli.jasa_and_unit_interval_claims",
     "VerifyZimtohrli.metric_state_checked_addition_contract",
+    "VerifyZimtohrli.metric_rank_prefix_bound",
     "VerifyZimtohrli.mutual_zero_substitution",
     "VerifyZimtohrli.ranking_cycle_obstruction",
     "VerifyZimtohrli.backward_minimum",

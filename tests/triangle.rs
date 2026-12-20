@@ -11,22 +11,13 @@ use verifyzimtohrli::schema::Array;
 #[path = "../adapters/reference/bubblewrap.rs"]
 mod bubblewrap;
 
-// Fixed before replay. Flag large differences separately from any strict failure.
-// This reporting threshold is not an error bound for the ideal real-valued score.
-const MARGIN: f64 = 1e-5;
-const SAMPLES: usize = 16 * 564;
+#[path = "../verification/score_law_inputs.rs"]
+mod inputs;
+use inputs::{GRID, MARGIN};
+
 const WORKER_RLIMIT_AS_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const WORKER_TIMEOUT_SECS: u64 = 120;
 const HOST_WORKER_TIMEOUT: Duration = Duration::from_secs(180);
-const GRID: [(usize, f32); 7] = [
-    (15, 0.25),
-    (15, 0.0), // Known zero-distance pair.
-    (14, 0.25),
-    (14, 0.5),
-    (14, -0.25),
-    (15, 0.125),
-    (15, 0.5),
-];
 
 fn triangle_excess(xy: f64, yz: f64, xz: f64) -> f64 {
     // The ordered triangle inequality is d(x,z) <= d(x,y) + d(y,z).
@@ -424,12 +415,7 @@ fn observe(name: &str, waves: &[Array]) -> Vec<Vec<f64>> {
 #[test]
 #[ignore = "requires the staged Google scorer in the native reference job"]
 fn waveform_triangles() {
-    let waves = GRID.map(|(block, amplitude)| {
-        let mut samples = vec![0.0; SAMPLES];
-        samples[31] = 1.0;
-        samples[block * 564 + 31] = amplitude;
-        Array::waveform(1, &samples).unwrap()
-    });
+    let waves = inputs::triangles().map(|x| Array::waveform(1, &x).unwrap());
     let d = observe("triangles", &waves);
     let mut failures = 0;
     let mut large = 0;
@@ -515,9 +501,8 @@ fn adjacent_peaks_fail_zero_substitution() {
 #[test]
 #[ignore = "requires the staged Google scorer in the native reference job"]
 fn common_zero_padding_changes_a_mutual_zero() {
-    let x = [3158.0 / 32768.0, 27247.0 / 32768.0, 0.0];
     for n in [2, 3] {
-        let waves = [&x[..n], &[0.0; 3][..n]].map(|v| Array::waveform(1, v).unwrap());
+        let waves = inputs::padding(n).map(|x| Array::waveform(1, &x).unwrap());
         let d = observe(&format!("common-padding-{n}"), &waves);
         println!("{n} samples {d:?}");
         for score in [d[0][1], d[1][0]] {
@@ -535,18 +520,7 @@ fn common_zero_padding_changes_a_mutual_zero() {
 #[ignore = "requires the staged Google scorer in the native reference job"]
 fn preference_cycle() {
     for (name, quiet) in [("cycle", 1.0 / 2097152.0), ("control", 0.0)] {
-        let waves =
-            [(564, 13, 0.001), (1128, 13, 0.0625), (0, 5, 0.5)].map(|(marker, first, gain)| {
-                let mut x = vec![0.0; 20 * 564];
-                if marker != 0 {
-                    x[marker] = quiet;
-                }
-                x[first * 564 + 31] = 1.0;
-                for i in first + 1..20 {
-                    x[i * 564 + 31] = gain;
-                }
-                Array::waveform(1, &x).unwrap()
-            });
+        let waves = inputs::preference(quiet).map(|x| Array::waveform(1, &x).unwrap());
         let d = observe(name, &waves);
         println!("{name} {d:?}");
         // No symmetric ranking can have AB < AC < BC < AB.

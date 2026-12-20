@@ -14,7 +14,9 @@
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+#[path = "support/gpu_capture.rs"]
+mod gpu_capture;
+use gpu_capture::{GpuInfo, ReceiptPins};
 use verifyzimtohrli::releases::{PINNED_RELEASES, PinnedRelease};
 
 const RECEIPT_SCHEMA: &str = "zimtohrli-multigpu-cuda-receipt-v1";
@@ -63,35 +65,6 @@ struct SourceIssues {
     verifier_claim: String,
     sib_reference: String,
     cuda_matrix_tracking: String,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-struct ReceiptPins {
-    torchzimtohrli_version: String,
-    torchzimtohrli_commit: String,
-    wheel_sha256: String,
-    torch: String,
-    cuda: String,
-    cuda_driver: String,
-    cuda_bindings: String,
-    python: String,
-    torchmetrics: String,
-    container_image: String,
-    modal_app_id: String,
-    modal_sandbox_id: String,
-    gpu_spec: String,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-struct GpuInfo {
-    index: usize,
-    name: String,
-    uuid: String,
-    compute_capability: String,
-    total_memory_bytes: u64,
-    multi_processor_count: u32,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -375,52 +348,7 @@ fn verify_receipt(r: &MultiGpuReceipt) -> Result<(), String> {
             r.pins.wheel_sha256
         ));
     }
-    if !r.pins.modal_app_id.starts_with("ap-") || !r.pins.modal_sandbox_id.starts_with("sb-") {
-        return Err(format!(
-            "invalid Modal provenance ids: app={:?}, sandbox={:?}",
-            r.pins.modal_app_id, r.pins.modal_sandbox_id
-        ));
-    }
-    if !r.pins.container_image.contains("@sha256:") {
-        return Err("container_image must be digest-pinned".into());
-    }
-    if r.pins.gpu_spec != "L4:2" {
-        return Err(format!("unexpected gpu_spec {:?}", r.pins.gpu_spec));
-    }
-
-    if r.gpus.len() < 2 {
-        return Err(format!(
-            "multi-GPU receipt requires >= 2 GPUs, observed {}",
-            r.gpus.len()
-        ));
-    }
-    let mut uuids = BTreeSet::new();
-    for (expected_idx, gpu) in r.gpus.iter().enumerate() {
-        if gpu.index != expected_idx {
-            return Err(format!(
-                "gpu[{expected_idx}] index mismatch: observed {}",
-                gpu.index
-            ));
-        }
-        if !gpu.uuid.starts_with("GPU-") || gpu.uuid.len() < 16 {
-            return Err(format!(
-                "gpu[{expected_idx}] has invalid UUID {:?}",
-                gpu.uuid
-            ));
-        }
-        if !uuids.insert(gpu.uuid.as_str()) {
-            return Err(format!(
-                "duplicate GPU UUID {:?} (must be distinct physical devices)",
-                gpu.uuid
-            ));
-        }
-        if gpu.name.trim().is_empty()
-            || gpu.total_memory_bytes == 0
-            || gpu.multi_processor_count == 0
-        {
-            return Err(format!("gpu[{expected_idx}] missing hardware metadata"));
-        }
-    }
+    gpu_capture::verify(&r.pins, &r.gpus)?;
 
     if r.ambient_device_restoration.cuda1_calls_ambient_before != 0
         || r.ambient_device_restoration.cuda1_calls_ambient_after.len() < 10
@@ -645,6 +573,20 @@ fn verify_receipt(r: &MultiGpuReceipt) -> Result<(), String> {
         }
     }
 
+    // The metric differentiates the mean. Its gradients have different
+    // digests from the unpooled functional output.
+    for (row, digest) in r.parity_checks.zimtohrli_metric_cuda1_under_ambient0[1..=2]
+        .iter()
+        .zip([
+            "f7aaa5b8e57c46d6c8dfca60e68773da0ed2a8300d562062c62a9a04fc8022be",
+            "ba07b56beb475565c40fd6590159479ce014c5e908a8f22228398051fb373dec",
+        ])
+    {
+        if row.observed_sha256 != digest {
+            return Err(format!("metric gradient digest mismatch for {}", row.output));
+        }
+    }
+
     // Verify zero-launch mixed-device rejection across all 7 cases.
     let expected_mixed = [
         ExpectedMixedSpec {
@@ -858,8 +800,51 @@ fn planted_mistake_negative_controls_fail_closed() {
     let baseline = load_pinned_receipt().expect("pinned receipt must parse");
     verify_receipt(&baseline).expect("baseline receipt must pass");
 
+    gpu_capture::controls(PINNED_RECEIPT_BYTES, |value| {
+        verify_receipt(&serde_json::from_value::<MultiGpuReceipt>(value).unwrap())
+    });
+
     type Mutator = Box<dyn Fn(&mut MultiGpuReceipt)>;
     let controls: Vec<(&'static str, Mutator, &'static str)> = vec![
+        (
+            "composed replay agrees with itself but disagrees with the fixture",
+            Box::new(|r| {
+                let row = &mut r.warm_cuda_graph_capture[4];
+                row.eager_sha256 = Some("a".repeat(64));
+                row.replay_sha256 = row.eager_sha256.clone();
+            }),
+            "disagrees with fixture forward digest",
+        ),
+        (
+            "wrong mixed-device case",
+            Box::new(|r| r.mixed_device_checks[0].case.clear()),
+            "mixed_device_checks case mismatch",
+        ),
+        (
+            "wrong mixed-device exception",
+            Box::new(|r| r.mixed_device_checks[1].error_type = "RuntimeError".into()),
+            "unexpected error",
+        ),
+        (
+            "unrelated public graph capture rejection",
+            Box::new(|r| r.public_graph_capture_rejections[0].error = "unrelated".into()),
+            "failed to reject CUDA graph capture cleanly",
+        ),
+        (
+            "warm capture changes current device",
+            Box::new(|r| r.warm_cuda_graph_capture[1].ambient_after = 1),
+            "ambient device mutated",
+        ),
+        (
+            "warm capture returns on the wrong device",
+            Box::new(|r| r.warm_cuda_graph_capture[1].output_device = "cuda:0".into()),
+            "expected output_device cuda:1",
+        ),
+        (
+            "unrelated fused gradient rejection",
+            Box::new(|r| r.fixture_witness.cuda_fused_grad_rejection_error.clear()),
+            "unexpected cuda_fused grad rejection",
+        ),
         (
             "duplicate-gpu-uuid",
             Box::new(|r| {
@@ -872,7 +857,7 @@ fn planted_mistake_negative_controls_fail_closed() {
             Box::new(|r| {
                 r.gpus.pop();
             }),
-            "requires >= 2 GPUs",
+            "expected exactly two GPUs",
         ),
         (
             "wrong-wheel-sha256",
@@ -893,7 +878,7 @@ fn planted_mistake_negative_controls_fail_closed() {
             Box::new(|r| {
                 r.pins.container_image = "pytorch/pytorch:latest".into();
             }),
-            "digest-pinned",
+            "container_image mismatch",
         ),
         (
             "ambient-device-mutated-during-cuda1-call",
@@ -1006,6 +991,14 @@ fn planted_mistake_negative_controls_fail_closed() {
             "expected documented unpinned-H2D rejection on 0.9.3",
         ),
     ];
+
+    for index in [1, 2] {
+        let mut altered = baseline.clone();
+        let row = &mut altered.parity_checks.zimtohrli_metric_cuda1_under_ambient0[index];
+        row.reference_sha256 = "b".repeat(64);
+        row.observed_sha256.clone_from(&row.reference_sha256);
+        assert!(verify_receipt(&altered).unwrap_err().contains("metric gradient digest"));
+    }
 
     for (name, mutate, expected_substr) in &controls {
         let mut tampered = baseline.clone();

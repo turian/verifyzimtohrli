@@ -160,7 +160,10 @@ pub(super) fn check(
     if pins["manifest"] != policy.manifest_sha256 {
         return Err(missing("ODAQ manifest"));
     }
-    let mut result = Pass;
+    if review["gpu_loader_observer"] != super::gpu_loader::OBSERVER {
+        return Err(missing("GPU loader observer revision"));
+    }
+    let mut result = super::gpu_loader::verify(json("gpu-loader.json")?, wheel)?;
     let mut seen = std::collections::HashSet::new();
     for (device, expected) in [("cpu", policy.cpu), ("cuda", policy.cuda)] {
         let run = &report["devices"][device];
@@ -307,6 +310,10 @@ mod tests {
             .as_str()
             .unwrap()
             .to_owned();
+        review["gpu_loader_observer"] = json!(crate::gpu_loader::OBSERVER);
+        review["files"]["gpu-loader.json"] = json!(write(
+            dir, "gpu-loader.json", &crate::gpu_loader::fixture(&wheel),
+        ));
         let dist = write(dir, "manifest.json", &manifest);
         review["files"]["manifest.json"] = json!(dist);
         for role in [

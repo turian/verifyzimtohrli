@@ -1,6 +1,7 @@
 //! Read exact-main CI receipts or a hash-pinned devbox receipt from the repository root. This never publishes.
 #[allow(dead_code)]
 mod devbox_receipt;
+mod gpu_loader;
 mod reviewed;
 use serde_json::Value;
 use std::path::Path;
@@ -1002,7 +1003,26 @@ mod tests {
             )
             .0
         };
+        assert_eq!(run(&mut review, &report, wheel), 2);
+        review["gpu_loader_observer"] = json!(super::gpu_loader::OBSERVER);
+        let probe = super::gpu_loader::fixture(wheel);
+        let set_probe = |review: &mut Value, probe: &Value| {
+            review["files"]["gpu-loader.json"] = json!(write(dir, "gpu-loader.json", probe));
+        };
+        set_probe(&mut review, &probe);
         assert_eq!(run(&mut review, &report, wheel), 0);
+        // Re-pin altered evidence so the semantic gate must detect the defect.
+        for (field, replacement, expected) in [
+            ("/nvrtc_version", Value::Null, 2),
+            ("/fused_executed", json!(false), 1),
+            ("/modules/0/artifact_format", json!("unknown"), 1),
+        ] {
+            let mut altered = probe.clone();
+            *altered.pointer_mut(field).unwrap() = replacement;
+            set_probe(&mut review, &altered);
+            assert_eq!(run(&mut review, &report, wheel), expected, "{field}");
+        }
+        set_probe(&mut review, &probe);
         let mut prior = review.clone();
         prior["schema"] = json!("v20-review-v1");
         assert_eq!(run(&mut prior, &report, wheel), 2);

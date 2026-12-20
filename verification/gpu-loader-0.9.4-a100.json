@@ -1,0 +1,146 @@
+{
+  "auto_scores": [
+    0.00001615285873413086,
+    0.0,
+    0.0002681612968444824
+  ],
+  "calls": {
+    "auto": {
+      "ambient_after": 0,
+      "ambient_before": 0,
+      "completed": {
+        "bank": 1,
+        "drive": 0,
+        "fir": 1,
+        "resonate": 1,
+        "walk": 1
+      }
+    },
+    "compute": {
+      "ambient_after": 0,
+      "ambient_before": 0,
+      "completed": {
+        "bank": 0,
+        "drive": 0,
+        "fir": 0,
+        "resonate": 0,
+        "walk": 0
+      }
+    },
+    "explicit": {
+      "ambient_after": 0,
+      "ambient_before": 0,
+      "completed": {
+        "bank": 1,
+        "drive": 0,
+        "fir": 1,
+        "resonate": 1,
+        "walk": 1
+      }
+    },
+    "left": {
+      "ambient_after": 0,
+      "ambient_before": 0,
+      "completed": {
+        "bank": 1,
+        "drive": 0,
+        "fir": 1,
+        "resonate": 1,
+        "walk": 1
+      }
+    },
+    "merge": {
+      "ambient_after": 0,
+      "ambient_before": 0,
+      "completed": {
+        "bank": 0,
+        "drive": 0,
+        "fir": 0,
+        "resonate": 0,
+        "walk": 0
+      }
+    },
+    "right": {
+      "ambient_after": 0,
+      "ambient_before": 0,
+      "completed": {
+        "bank": 1,
+        "drive": 0,
+        "fir": 1,
+        "resonate": 1,
+        "walk": 1
+      }
+    }
+  },
+  "compute_capability": [
+    8,
+    0
+  ],
+  "cuda": "13.0",
+  "cuda_bindings": "13.3.1",
+  "device": 0,
+  "driver_version": [
+    13,
+    5
+  ],
+  "fused_executed": {
+    "frontend": 1,
+    "walk": 1
+  },
+  "gpu_name": "NVIDIA A100 80GB PCIe",
+  "inputs_sha256": [
+    "fc8f6267cf72bf17bac30ca324350ca444e432bd5ee97a8b83a8d71ae26e5b9f",
+    "e14ba447606eb3587103a8dbbba5b05f7887efe4de8d32592fb6f07ed1c7bcbe"
+  ],
+  "mean": 0.0000947713851928711,
+  "merged": {
+    "sum_distance": 0.0002843141555786133,
+    "total": 3
+  },
+  "modules": [
+    {
+      "artifact_format": "cubin",
+      "device": 0,
+      "names": [
+        "fir",
+        "resonate",
+        "bank"
+      ],
+      "sha256": "14663fcc0f0fba640c0bf2dd52c86694e0ef9cb0ad29b47944767d860cf41e7f"
+    },
+    {
+      "artifact_format": "cubin",
+      "device": 0,
+      "names": [
+        "walk"
+      ],
+      "sha256": "9ee3260151034486053aa716a32ad08e46795f2c76242639d3f5d4cf8fb86c27"
+    }
+  ],
+  "nvrtc_version": [
+    13,
+    0
+  ],
+  "observer_path": "tools/verification/gpu_loader.py",
+  "observer_sha256": "8b28655dd5ee8973a712a254078c275322c7a50570e534bf6c0af496b9c71675",
+  "python": "3.12.3",
+  "replicas": [
+    {
+      "sum_distance": 0.00001615285873413086,
+      "total": 1
+    },
+    {
+      "sum_distance": 0.0002681612968444824,
+      "total": 2
+    }
+  ],
+  "schema": "torchzimtohrli-gpu-loader-v1",
+  "scores": [
+    0.00001615285873413086,
+    0.0,
+    0.0002681612968444824
+  ],
+  "torch": "2.14.1+cu130",
+  "torchmetrics": "1.9.0",
+  "wheel_sha256": "3b2d98b407a057cbdade2dfde1fb3719484bd83d6afc34a3d22853cfa9d70cd1"
+}

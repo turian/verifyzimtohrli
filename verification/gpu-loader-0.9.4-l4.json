@@ -1,0 +1,146 @@
+{
+  "auto_scores": [
+    0.00001615285873413086,
+    0.0,
+    0.0002681612968444824
+  ],
+  "calls": {
+    "auto": {
+      "ambient_after": 0,
+      "ambient_before": 0,
+      "completed": {
+        "bank": 1,
+        "drive": 0,
+        "fir": 1,
+        "resonate": 1,
+        "walk": 1
+      }
+    },
+    "compute": {
+      "ambient_after": 0,
+      "ambient_before": 0,
+      "completed": {
+        "bank": 0,
+        "drive": 0,
+        "fir": 0,
+        "resonate": 0,
+        "walk": 0
+      }
+    },
+    "explicit": {
+      "ambient_after": 0,
+      "ambient_before": 0,
+      "completed": {
+        "bank": 1,
+        "drive": 0,
+        "fir": 1,
+        "resonate": 1,
+        "walk": 1
+      }
+    },
+    "left": {
+      "ambient_after": 0,
+      "ambient_before": 0,
+      "completed": {
+        "bank": 1,
+        "drive": 0,
+        "fir": 1,
+        "resonate": 1,
+        "walk": 1
+      }
+    },
+    "merge": {
+      "ambient_after": 0,
+      "ambient_before": 0,
+      "completed": {
+        "bank": 0,
+        "drive": 0,
+        "fir": 0,
+        "resonate": 0,
+        "walk": 0
+      }
+    },
+    "right": {
+      "ambient_after": 0,
+      "ambient_before": 0,
+      "completed": {
+        "bank": 1,
+        "drive": 0,
+        "fir": 1,
+        "resonate": 1,
+        "walk": 1
+      }
+    }
+  },
+  "compute_capability": [
+    8,
+    9
+  ],
+  "cuda": "13.0",
+  "cuda_bindings": "13.3.1",
+  "device": 1,
+  "driver_version": [
+    13,
+    5
+  ],
+  "fused_executed": {
+    "frontend": 1,
+    "walk": 1
+  },
+  "gpu_name": "NVIDIA L4",
+  "inputs_sha256": [
+    "fc8f6267cf72bf17bac30ca324350ca444e432bd5ee97a8b83a8d71ae26e5b9f",
+    "e14ba447606eb3587103a8dbbba5b05f7887efe4de8d32592fb6f07ed1c7bcbe"
+  ],
+  "mean": 0.0000947713851928711,
+  "merged": {
+    "sum_distance": 0.0002843141555786133,
+    "total": 3
+  },
+  "modules": [
+    {
+      "artifact_format": "cubin",
+      "device": 1,
+      "names": [
+        "fir",
+        "resonate",
+        "bank"
+      ],
+      "sha256": "edfee8ca3e37d48f4776c2073e327f6651d91dde6b093b84538b24dc8cf32297"
+    },
+    {
+      "artifact_format": "cubin",
+      "device": 1,
+      "names": [
+        "walk"
+      ],
+      "sha256": "bc7a8ce8d1d08a83886082abd331284e18613f32c8d4de90d3fd65c3b4b50127"
+    }
+  ],
+  "nvrtc_version": [
+    13,
+    0
+  ],
+  "observer_path": "tools/verification/gpu_loader.py",
+  "observer_sha256": "8b28655dd5ee8973a712a254078c275322c7a50570e534bf6c0af496b9c71675",
+  "python": "3.12.3",
+  "replicas": [
+    {
+      "sum_distance": 0.00001615285873413086,
+      "total": 1
+    },
+    {
+      "sum_distance": 0.0002681612968444824,
+      "total": 2
+    }
+  ],
+  "schema": "torchzimtohrli-gpu-loader-v1",
+  "scores": [
+    0.00001615285873413086,
+    0.0,
+    0.0002681612968444824
+  ],
+  "torch": "2.14.1+cu130",
+  "torchmetrics": "1.9.0",
+  "wheel_sha256": "3b2d98b407a057cbdade2dfde1fb3719484bd83d6afc34a3d22853cfa9d70cd1"
+}
