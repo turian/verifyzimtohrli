@@ -2630,6 +2630,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_absent_cached_mean_has_no_classification_or_payload() {
+        let obs = synthetic_valid_contract_v2_observation();
+        let empty = &obs["checked_accumulation"]["inconsistent_positive_sum_zero_total"]["before"];
+        let absent = &empty["cached_compute"];
+        assert!(matches!(
+            check_compute_obs(absent, "empty cache").unwrap(),
+            ComputeObs::Absent
+        ));
+        for (key, value) in [
+            ("is_nan", json!(true)),
+            ("is_finite", json!(true)),
+            ("is_pos_inf", json!(true)),
+            ("is_neg_inf", json!(true)),
+            ("value", json!(0.0)),
+            ("f64_bits_hex", json!("0000000000000000")),
+        ] {
+            let mut stale = absent.clone();
+            stale[key] = value;
+            assert!(check_compute_obs(&stale, "empty cache").is_err(), "{key}");
+        }
+    }
+
+    #[test]
+    fn an_empty_metric_snapshot_rejects_a_positive_distance_sum() {
+        let obs = synthetic_valid_contract_v2_observation();
+        let cases = &obs["checked_accumulation"];
+        let mut empty = cases["inconsistent_positive_sum_zero_total"]["before"].clone();
+        let populated = &cases["int64_max_update_overflow"]["before"];
+        check_full_state_snapshot(&empty, "empty").unwrap();
+        check_full_state_snapshot(populated, "populated").unwrap();
+        empty["sum_distance"] = populated["sum_distance"].clone();
+        assert!(check_full_state_snapshot(&empty, "empty").is_err());
+    }
+
+    #[test]
     fn metric_state_controls_pass_cleanly() {
         let (pos, neg) = run_controls().expect("metric-state controls must pass");
         assert_eq!(pos, 7);
