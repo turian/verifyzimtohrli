@@ -34,7 +34,9 @@
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+#[path = "support/gpu_capture.rs"]
+mod gpu_capture;
+use gpu_capture::{GpuInfo, ReceiptPins};
 use std::f64::consts::TAU;
 use verifyzimtohrli::releases::{PINNED_RELEASES, PinnedRelease};
 
@@ -160,35 +162,6 @@ struct SourceIssues {
     filterbank_window_claim: String,
     frontend_rounding_claim: String,
     sib_reference: String,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-struct ReceiptPins {
-    torchzimtohrli_version: String,
-    torchzimtohrli_commit: String,
-    wheel_sha256: String,
-    torch: String,
-    cuda: String,
-    cuda_driver: String,
-    cuda_bindings: String,
-    python: String,
-    torchmetrics: String,
-    container_image: String,
-    modal_app_id: String,
-    modal_sandbox_id: String,
-    gpu_spec: String,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-struct GpuInfo {
-    index: usize,
-    name: String,
-    uuid: String,
-    compute_capability: String,
-    total_memory_bytes: u64,
-    multi_processor_count: u32,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -517,20 +490,6 @@ fn glasberg_moore_erb_to_hz(erb_rate: f64) -> f64 {
     (1000.0_f64 / 4.37_f64) * (10.0_f64.powf(erb_rate / 21.4_f64) - 1.0_f64)
 }
 
-/// Entry-by-entry analytical Glasberg-Moore (1990) ERB audit of `K_FREQ` (130 entries).
-///
-/// Verifies:
-/// 1. Strict positivity, finiteness, and strict monotonicity across all 130 entries.
-/// 2. Uniform Glasberg-Moore ERB-rate spacing across all 129 entries `K_FREQ[1..=129]`
-///    (all 128 interior channel centers plus the upper ghost edge `K_FREQ[129] = 20352.7 Hz`),
-///    anchored at `E(K_FREQ[1])` and `E(K_FREQ[128])` (`h = (E_128 - E_1) / 127 ≈ 0.319338` ERB):
-///    every consecutive step `i = 1..=128` stays within `0.0005` ERB (`< 0.16%` of `h`), and
-///    every entry `i = 1..=129` stays within `0.01` ERB of the linear ERB-rate grid.
-/// 3. Exact characterization of the lower ghost-entry geometric-extrapolation anomaly at
-///    `K_FREQ[0] = 17.858 Hz`: its ERB step `E(f[1]) - E(f[0]) ≈ 0.241381` ERB is `24.4%`
-///    narrower than `h`, matching `f[1]^2 / f[2] = 17.85818 Hz` within `0.0005 Hz` rather than
-///    an equal ERB step below `f[1]` (`15.797 Hz`, `> 2.0 Hz` lower), which narrows channel 0's
-///    bandwidth from `8.8192 Hz` to `7.5793 Hz` (`14.06%` / `14.1%` narrower).
 fn verify_channel0_bandwidth_narrowing(bw0_pinned: f64, bw0_erb: f64) -> Result<(), String> {
     if !(bw0_pinned > 0.0 && bw0_pinned.is_finite() && bw0_erb > 0.0 && bw0_erb.is_finite()) {
         return Err(format!(
@@ -549,6 +508,20 @@ fn verify_channel0_bandwidth_narrowing(bw0_pinned: f64, bw0_erb: f64) -> Result<
     Ok(())
 }
 
+/// Entry-by-entry analytical Glasberg-Moore (1990) ERB audit of `K_FREQ` (130 entries).
+///
+/// Verifies:
+/// 1. Strict positivity, finiteness, and strict monotonicity across all 130 entries.
+/// 2. Uniform Glasberg-Moore ERB-rate spacing across all 129 entries `K_FREQ[1..=129]`
+///    (all 128 interior channel centers plus the upper ghost edge `K_FREQ[129] = 20352.7 Hz`),
+///    anchored at `E(K_FREQ[1])` and `E(K_FREQ[128])` (`h = (E_128 - E_1) / 127 ≈ 0.319338` ERB):
+///    every consecutive step `i = 1..=128` stays within `0.0005` ERB (`< 0.16%` of `h`), and
+///    every entry `i = 1..=129` stays within `0.01` ERB of the linear ERB-rate grid.
+/// 3. Exact characterization of the lower ghost-entry geometric-extrapolation anomaly at
+///    `K_FREQ[0] = 17.858 Hz`: its ERB step `E(f[1]) - E(f[0]) ≈ 0.241381` ERB is `24.4%`
+///    narrower than `h`, matching `f[1]^2 / f[2] = 17.85818 Hz` within `0.0005 Hz` rather than
+///    an equal ERB step below `f[1]` (`15.797 Hz`, `> 2.0 Hz` lower), which narrows channel 0's
+///    bandwidth from `8.8192 Hz` to `7.5793 Hz` (`14.06%` / `14.1%` narrower).
 fn verify_k_freq_analytical_erb(freqs: &[f64]) -> Result<(), String> {
     if freqs.len() != 130 {
         return Err(format!("K_FREQ length mismatch: expected 130, observed {}", freqs.len()));
@@ -678,22 +651,7 @@ fn verify_receipt(r: &ConstantTablesReceipt) -> Result<(), String> {
             r.pins.wheel_sha256
         ));
     }
-    if !r.pins.modal_app_id.starts_with("ap-") || !r.pins.modal_sandbox_id.starts_with("sb-") {
-        return Err("missing or malformed Modal provenance ids".into());
-    }
-    if !r.pins.container_image.contains("@sha256:") {
-        return Err("container_image must be digest-pinned".into());
-    }
-
-    if r.gpus.len() < 2 {
-        return Err(format!("expected >= 2 GPUs, observed {}", r.gpus.len()));
-    }
-    let mut uuids = BTreeSet::new();
-    for (idx, gpu) in r.gpus.iter().enumerate() {
-        if gpu.index != idx || !gpu.uuid.starts_with("GPU-") || !uuids.insert(gpu.uuid.as_str()) {
-            return Err(format!("invalid or duplicate GPU metadata at index {idx}"));
-        }
-    }
+    gpu_capture::verify(&r.pins, &r.gpus)?;
 
     // Verify K_FREQ export matches pinned K_FREQ_HZ and analytical Glasberg-Moore ERB audit.
     if r.k_freq.count != 130 || r.k_freq.values_hz.len() != 130 || r.k_freq.f32_bits.len() != 130 {
@@ -918,6 +876,12 @@ fn planted_mistake_negative_controls_fail_closed() {
         "swapping adjacent K_FREQ entries must fail strict monotonicity"
     );
 
+    for (pinned, erb) in [(f64::NAN, 8.8192), (7.5793, f64::NAN)] {
+        assert!(verify_channel0_bandwidth_narrowing(pinned, erb)
+            .unwrap_err()
+            .contains("positive and finite"));
+    }
+
     // Planted negative controls for tight channel-0 bandwidth narrowing bounds
     // (rejects stale miscomputed equal-ERB bandwidth 8.594 Hz or drifted pinned bandwidth).
     assert!(
@@ -932,6 +896,10 @@ fn planted_mistake_negative_controls_fail_closed() {
             .contains("channel 0 bandwidth narrowing outside pinned bounds"),
         "perturbed pinned channel-0 bandwidth must fail tight narrowing check"
     );
+
+    gpu_capture::controls(PINNED_RECEIPT_BYTES, |value| {
+        verify_receipt(&serde_json::from_value::<ConstantTablesReceipt>(value).unwrap())
+    });
 
     type Mutator = Box<dyn Fn(&mut ConstantTablesReceipt)>;
     let controls: Vec<(&'static str, Mutator, &'static str)> = vec![
