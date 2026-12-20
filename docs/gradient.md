@@ -331,15 +331,20 @@ wheel waits for a companion unpackaged observer in `torchzimtohrli`.
 It will use the same `inputs | observer | check` contract and will cover
 `zimtohrli_to_mos` once that is released on PyPI.
 
-### What changes on the metric-state candidate?
+### How do we check the two metric-state contracts?
 
 We build a second wheel from [the metric fix](https://github.com/turian/torchzimtohrli/commit/4e4e7d5d34adea8c18e7682c47eb273ef3b3858d)
 and run [a separate observer](https://github.com/turian/torchzimtohrli/blob/5ab9af9f84181925a324f1ce063a38c4cfae92db/tools/observe_metric_state_v2.py).
 Both wheels identify themselves as 0.9.3. We pin their distinct SHA-256
 digests in [the workflow](../.github/workflows/pinned-claims.yml) and check
 that the release digest fails on the candidate. We use candidate mode for
-this v2 observation. The CLI still refuses a v2 release verdict until a
-published wheel supplies independent evidence.
+this v2 observation.
+
+We replay the same recipe on the [0.9.4 wheel](https://pypi.org/project/torchzimtohrli/0.9.4/#files).
+For this check the Rust verifier requires the 0.9.4 version, wheel and
+metric module together with the separate v2 observer and installation
+helper. We substitute the 0.9.3 observer and require rejection, then
+reinstall 0.9.3 to replay the original contract.
 
 We test the cache after 62 self-merges and before attempting the 63rd.
 We also start each empty-state operation with a fresh instance and record
