@@ -116,6 +116,7 @@ fn lean(source: &Path, out: &Path, expect: Expect) -> Result {
     let paths = std::iter::once(out.to_owned()).chain(env::split_paths(&lake_path));
     let mut cmd = Command::new("lean");
     cmd.args(["--json", "-DwarningAsError=true", "-Dpp.fullNames=true"])
+        .args(check_axioms::STRICT)
         .arg(format!("--root={}", source.parent().unwrap().display()))
         .env("LEAN_PATH", env::join_paths(paths)?)
         .stderr(Stdio::inherit());
@@ -156,6 +157,18 @@ fn lean(source: &Path, out: &Path, expect: Expect) -> Result {
 }
 
 pub fn check(root: &Path, work: &Path) -> Result {
+    // Lean would silently add a parameter for B under its default options.
+    // Run the guard through the same command as the extracted modules.
+    fs::write(
+        work.join("ImplicitControl.lean"),
+        "import Std\n\
+         /-- `autoImplicit` option is set to -/\n\
+         #guard_msgs (error, substring := true) in\n\
+         example (f : Nat → Nat) (_ : f B = 0) : True := trivial\n",
+    )?;
+    lean(&work.join("ImplicitControl.lean"), work, Expect::Module)?;
+    println!("Lean rejected the auto-bound name in the extraction control.");
+
     let here = root.join("extraction");
     let staged = work.join("extraction");
     let src = work.join("src");
