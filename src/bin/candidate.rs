@@ -154,6 +154,18 @@ fn is_metrics_extra_requirement(req: &str) -> bool {
     )
 }
 
+// The producer writes sorted strings from packaging.Requirement, so 2.15
+// precedes 2.4.0 in the manifest even though it applies to newer interpreters.
+fn split_torch(release: Release, metadata: &Metadata) -> bool {
+    release.version == env!("CARGO_PKG_VERSION")
+        && metadata.requires_dist
+            == [
+                r#"torch>=2.15; python_full_version >= "3.15""#,
+                r#"torch>=2.4.0; python_full_version < "3.15""#,
+                r#"torchmetrics>=1.9; extra == "metrics""#,
+            ]
+}
+
 fn hex(s: &str, len: usize) -> bool {
     s.len() == len
         && s.bytes()
@@ -259,7 +271,7 @@ fn validate(row: &Archive, release: Release, is_wheel: bool, pin: &str) -> Resul
                 metrics.as_str() == "torchmetrics>=1.9"
             }
         }
-        _ => false,
+        _ => optional_metrics && split_torch(release, metadata),
     };
     if metadata.name != "torchzimtohrli"
         || metadata.version != release.version
@@ -369,13 +381,18 @@ fn run() -> Result<Value, String> {
     let [sdist, wheel] = &report.artifacts;
     let release = select_release(sdist)?;
     let build = &report.build;
+    let torch = if build.python == "3.15.2" && split_torch(release, &sdist.metadata) {
+        "2.15.0+cpu"
+    } else {
+        "2.14.1+cpu"
+    };
     if !matches!(
         build.python.as_str(),
         "3.12.16" | "3.13.18" | "3.14.10" | "3.15.2"
     ) || build.system != "Linux"
         || build.machine != "x86_64"
         || json!(build.packages)
-            != json!({"torch": "2.14.1+cpu", "torchmetrics": "1.9.0", "uv-build": release.uv_build})
+            != json!({"torch": torch, "torchmetrics": "1.9.0", "uv-build": release.uv_build})
     {
         return Err("expected the reviewed Linux CPU build matrix".into());
     }

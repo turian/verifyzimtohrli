@@ -814,6 +814,76 @@ fn control_version(
 }
 
 #[test]
+fn split_torch_requires_both_floors_and_the_matching_build() {
+    let dir = Scratch::new();
+    let root = &dir.0;
+    let version = env!("CARGO_PKG_VERSION");
+    let sdist = format!("torchzimtohrli-{version}.tar.gz");
+    let wheel = format!("torchzimtohrli-{version}-py3-none-any.whl");
+    let run = |doc: &Value, failure| {
+        probe_versioned(root, &save(root, doc), None, &sdist, &wheel, failure)
+    };
+    let metrics = r#"torchmetrics>=1.9; extra == "metrics""#;
+    let modern = r#"torch>=2.15; python_full_version >= "3.15""#;
+    let earlier = r#"torch>=2.4.0; python_full_version < "3.15""#;
+    let original = control_version(root, version, ">=3.11,<3.16", "torch>=2.4.0", metrics);
+    let mut split = original.clone();
+    for row in split["artifacts"].as_array_mut().unwrap() {
+        row["metadata"]["requires_dist"] = json!([modern, earlier, metrics]);
+    }
+    let accepted = run(&split, None);
+    let matrix = Some("expected the reviewed Linux CPU build matrix");
+    let mut latest = split.clone();
+    latest["build"]["python"] = json!("3.15.2");
+    run(&latest, matrix);
+    latest["build"]["packages"]["torch"] = json!("2.15.0+cpu");
+    run(&latest, None);
+    latest["build"]["python"] = json!("3.13.18");
+    run(&latest, matrix);
+
+    for wrong in [
+        json!([modern, modern, metrics]),
+        json!([modern, earlier, earlier, metrics]),
+        json!([modern, metrics]),
+        json!([modern, earlier]),
+        json!([modern.replace("2.15", "2.14"), earlier, metrics]),
+        json!([modern.replace(" >= ", " > "), earlier, metrics]),
+        json!([modern, earlier.replace("<", "<="), metrics]),
+        json!([
+            modern,
+            earlier.replace("python_full_version", "python_version"),
+            metrics
+        ]),
+    ] {
+        let mut changed = split.clone();
+        for row in changed["artifacts"].as_array_mut().unwrap() {
+            row["metadata"]["requires_dist"] = wrong.clone();
+        }
+        run(&changed, Some("unexpected release metadata"));
+    }
+    let mut mixed = split.clone();
+    mixed["artifacts"][1] = original["artifacts"][1].clone();
+    run(
+        &mixed,
+        Some("archive metadata or module digest disagreement"),
+    );
+    assert_eq!(run(&split, None), accepted);
+
+    let mut prior = control_version(root, "0.9.3", ">=3.11,<3.16", "torch>=2.4.0", metrics);
+    for row in prior["artifacts"].as_array_mut().unwrap() {
+        row["metadata"]["requires_dist"] = json!([modern, earlier, metrics]);
+    }
+    probe_versioned(
+        root,
+        &save(root, &prior),
+        None,
+        "torchzimtohrli-0.9.3.tar.gz",
+        "torchzimtohrli-0.9.3-py3-none-any.whl",
+        Some("unexpected release metadata"),
+    );
+}
+
+#[test]
 fn accept_0_9_1_through_0_9_4_optional_metrics_and_reject_legacy_or_mixed_versions() {
     let dir = Scratch::new();
     let root = &dir.0;
