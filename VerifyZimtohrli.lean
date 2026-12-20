@@ -1108,6 +1108,18 @@ theorem jasa_and_unit_interval_claims (p q n m f1 f2 u v r num den gridN x y kDi
 -- (turian/verifyzimtohrli#423, paired with turian/torchzimtohrli#359).
 def int64Max : Nat := 9223372036854775807
 
+-- For validated nonnegative counts we can check the mathematical total
+-- before converting to int64. Binary64 score sums are a separate check.
+theorem metric_rank_prefix_bound (counts : List Nat) :
+    (∀ front back : List Nat, counts = front ++ back → front.sum ≤ int64Max) ↔
+      counts.sum ≤ int64Max := by
+  constructor
+  · intro prefixes
+    exact prefixes counts [] (by simp)
+  · intro bound front back split
+    rw [split, List.sum_append] at bound
+    omega
+
 def stateConsistent (sumScaled total : Nat) : Prop :=
   total = 0 → sumScaled = 0
 
@@ -1910,6 +1922,7 @@ theorem finite_candidates (p r e x d w cap : Nat) :
 #print axioms checked_int64_add_precondition
 #print axioms metric_state_consistency_preserved
 #print axioms metric_state_checked_addition_contract
+#print axioms metric_rank_prefix_bound
 #print axioms axial_priority
 #print axioms choose_spec
 #print axioms preferred_unique

@@ -62,6 +62,7 @@ const REQUIRED: &[&str] = &[
     "VerifyZimtohrli.checked_int64_add_precondition",
     "VerifyZimtohrli.metric_state_consistency_preserved",
     "VerifyZimtohrli.metric_state_checked_addition_contract",
+    "VerifyZimtohrli.metric_rank_prefix_bound",
     "VerifyZimtohrli.axial_priority",
     "VerifyZimtohrli.choose_spec",
     "VerifyZimtohrli.preferred_unique",
@@ -132,6 +133,7 @@ const CHALLENGE_CLAIMS: &[&str] = &[
     "VerifyZimtohrli.checked_int64_add_precondition",
     "VerifyZimtohrli.metric_state_consistency_preserved",
     "VerifyZimtohrli.metric_state_checked_addition_contract",
+    "VerifyZimtohrli.metric_rank_prefix_bound",
 ];
 
 const EXTRACTION_CLAIMS: &[&str] = &[
