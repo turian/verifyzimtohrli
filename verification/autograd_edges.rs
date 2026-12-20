@@ -1414,7 +1414,7 @@ fn synthetic_valid_observation(observer_sha256: &str) -> AutogradEdgesObservatio
 
     let (rt_fa, rt_fb, rt_g, rt_h) = rescale_factor_derivs(1.0e-38, 2.0e-38);
     let rt_hv = mat_vec_2(&rt_h, &[1.0e-38, -0.5e-38]);
-    let (rk_fa, rk_fb, rk_g, rk_h) = rescale_factor_derivs(1.0, 1.0);
+    let (_, _, rk_g, rk_h) = rescale_factor_derivs(1.0, 1.0);
     let rk_hv = mat_vec_2(&rk_h, &[1.0, -1.0]);
 
     let make_mos = |id: &str, d: f64| -> CaseObs {
@@ -1570,8 +1570,9 @@ fn synthetic_valid_observation(observer_sha256: &str) -> AutogradEdgesObservatio
             CaseObs::Rescale(RescaleObs {
                 id: "rescale-peak-tie-clarke".into(),
                 mode: "tie".into(),
-                factor_a: F64Obs::from_f64(rk_fa),
-                factor_b: F64Obs::from_f64(rk_fb),
+                // Equal peaks give the exact binary32 unit factors returned by _factors.
+                factor_a: F64Obs::from_f64(1.0),
+                factor_b: F64Obs::from_f64(1.0),
                 grad_a: enc_vec(&rk_g),
                 hvp_a: enc_vec(&rk_hv),
                 tie_grad_peak: Some(F64Obs::from_f64(-5.6 * SCALE_MID)),
