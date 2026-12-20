@@ -225,6 +225,13 @@ fn members(valid_json: &str) -> usize {
     count
 }
 
+const ALLOWED_CONFIG_KEYS: [&str; 4] = [
+    "challenge_module",
+    "solution_module",
+    "theorem_names",
+    "permitted_axioms",
+];
+const UNKNOWN_KEY_ERROR: &str = "unexpected top-level Comparator key";
 const POLICY_ERROR: &str = "expected exactly the three standard axioms";
 const CONFIG_ERROR: &str = "expected distinct modules and nonempty theorem list";
 
@@ -232,6 +239,15 @@ fn check_config(name: &str, raw: &str) -> Audit<Value> {
     let config: Value = serde_json::from_str(raw).map_err(|e| format!("{name}: {e}"))?;
     if members(raw) != members(&config.to_string()) {
         return Err(format!("{name}: duplicate Comparator key"));
+    }
+    let Some(obj) = config.as_object() else {
+        return Err(format!("{name}: {CONFIG_ERROR}"));
+    };
+    if let Some(unknown) = obj
+        .keys()
+        .find(|key| !ALLOWED_CONFIG_KEYS.contains(&key.as_str()))
+    {
+        return Err(format!("{name}: {UNKNOWN_KEY_ERROR}: {unknown}"));
     }
     if !config["permitted_axioms"].as_array().is_some_and(|names| {
         names.len() == ALLOWED.len()
@@ -292,8 +308,13 @@ fn config_controls(name: &str, raw: &str, mut config: Value) -> Audit<()> {
         check_config(name, &duplicate),
         &format!("{name}: duplicate Comparator key"),
     )?;
+    let unknown_key = raw.replacen('{', r#"{"extra_key":true,"#, 1);
+    require_rejection(
+        check_config(name, &unknown_key),
+        &format!("{name}: {UNKNOWN_KEY_ERROR}: extra_key"),
+    )?;
     check_config(name, raw)?;
-    println!("{name}: rejected 6 policy changes and rechecked the original");
+    println!("{name}: rejected 7 policy and schema changes and rechecked the original");
     Ok(())
 }
 
@@ -562,6 +583,16 @@ fn collect_lean_files_in(root: &Path, dir: &Path, found: &mut BTreeSet<String>) 
             .file_type()
             .map_err(|e| format!("{}: {e}", entry.path().display()))?;
         let path = entry.path();
+        if kind.is_symlink() {
+            // The two tracked instruction aliases must point directly at AGENTS.md.
+            if dir == root
+                && matches!(entry.file_name().to_str(), Some("CLAUDE.md" | ".cursorrules"))
+                && fs::read_link(&path).is_ok_and(|p| p == Path::new("AGENTS.md"))
+            {
+                continue;
+            }
+            return Err(format!("unexpected symlink in Lean tree: {}", path.display()));
+        }
         if kind.is_dir() {
             if dir == root
                 && entry
@@ -1259,14 +1290,17 @@ mod tests {
                      "theorem_names":["VerifyZimtohrli.diagonal_priority"],
                      "permitted_axioms":["Quot.sound","propext","Classical.choice"],
                      "extra":[{"k":"a\":b\u003a"}]}"#;
-        check_config("test", raw).unwrap();
+        require_rejection(
+            check_config("test", raw),
+            "test: unexpected top-level Comparator key: extra",
+        )
+        .unwrap();
         let repeated = raw.replace(r#""k":"#, r#""\u006b":0,"k":"#);
         require_rejection(
             check_config("test", &repeated),
             "test: duplicate Comparator key",
         )
         .unwrap();
-        assert!(check_config("test", &raw.replace("\"propext\"", "false")).is_err());
     }
 
     #[test]
@@ -1278,6 +1312,11 @@ mod tests {
             "permitted_axioms": ["propext", "Quot.sound", "Classical.choice"]
         });
         check_config("test", &base.to_string()).unwrap();
+        require_rejection(
+            check_config("test", &base.to_string().replace("\"propext\"", "false")),
+            &format!("test: {POLICY_ERROR}"),
+        )
+        .unwrap();
         for (field, bad) in [
             ("theorem_names", json!([])),
             ("theorem_names", json!([""])),
@@ -1635,6 +1674,47 @@ mod tests {
         })
         .unwrap();
         assert_eq!(parsed, vec![json!({"a": 1})]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reject_linked_lean_sources_and_directories() {
+        use std::os::unix::fs::symlink;
+
+        let scratch = TempDir::new().unwrap();
+        for rel in SOURCES {
+            let path = scratch.0.join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "-- placeholder\n").unwrap();
+        }
+        fs::write(scratch.0.join("AGENTS.md"), "").unwrap();
+        for alias in ["CLAUDE.md", ".cursorrules"] {
+            symlink("AGENTS.md", scratch.0.join(alias)).unwrap();
+        }
+        check_lean_file_inventory_at(&scratch.0).unwrap();
+        fs::remove_file(scratch.0.join("CLAUDE.md")).unwrap();
+        for (link, target) in [
+            ("CLAUDE.md", CHALLENGE),
+            ("new-source-dir", "extraction"),
+            ("target", "extraction"),
+            (CHALLENGE, MODEL),
+        ] {
+            let path = scratch.0.join(link);
+            if link == CHALLENGE {
+                fs::remove_file(&path).unwrap();
+            }
+            symlink(target, &path).unwrap();
+            require_rejection(
+                check_lean_file_inventory_at(&scratch.0),
+                &format!("unexpected symlink in Lean tree: {}", path.display()),
+            )
+            .unwrap();
+            fs::remove_file(&path).unwrap();
+            if link == CHALLENGE {
+                fs::write(path, "-- placeholder\n").unwrap();
+            }
+            check_lean_file_inventory_at(&scratch.0).unwrap();
+        }
     }
 
     #[test]

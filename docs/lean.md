@@ -237,8 +237,9 @@ The [audit](../scripts/check_axioms.rs) runs
 `lake env lean --json -DwarningAsError=true -Dpp.fullNames=true -DautoImplicit=false -DrelaxedAutoImplicit=false`
 on each model. We keep the explicit inventories for the alignment, score,
 channel and stress claims and the independent challenge in
-[`check_axioms`](../scripts/check_axioms.rs). We scan for the
-`theorem` keyword even after indentation,
+[`check_axioms`](../scripts/check_axioms.rs). We reject symbolic links in the
+source tree except the two root instruction links to `AGENTS.md`. We scan
+for the `theorem` keyword even after indentation,
 attributes and modifiers, and retain primes in names. We test those
 forms alongside comments, character literals and raw strings. For each
 source we add a private theorem in memory. In a separate copy we rename
@@ -265,8 +266,10 @@ names that differ from each other, and a nonempty `theorem_names` array of
 nonempty trimmed strings (`expected distinct modules and nonempty theorem list`),
 checked by unit tests alongside the policy mutations. For the axiom policy
 we try removing, adding and repeating a name, substituting an object for
-the list and repeating the policy key in each configuration. We require
-rejection of every edit and recheck each original. We also log how Lean
+the list and repeating the policy key in each configuration. We also insert
+an unknown top-level key. Only `challenge_module`, `solution_module`,
+`theorem_names` and `permitted_axioms` are allowed. We require rejection of
+every edit and recheck each original. We also log how Lean
 prints `Audit.propext` inside its namespace with full names disabled. Only
 the fully qualified report counts for the audit, which must reject that
 dependency.
