@@ -3,6 +3,10 @@ on:
   workflow_dispatch:
   pull_request:
     paths: &inputs
+      - src/bin/score-laws.rs
+      - tests/triangle.rs
+      - verification/score_law_inputs.rs
+      - verification/wheel_control.rs
       - .github/workflows/pinned-claims.yml
       - Cargo.toml
       - Cargo.lock
@@ -33,6 +37,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: verifier
+          persist-credentials: false
+      - name: Get the independently pinned score observer and installation helper
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torchzimtohrli
+          ref: 083a99e8d6774a49afa0bac60cd985487a77fba0
+          path: law-observer
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tools/verification/observe_score_laws.py
+            /tools/verification/verify_wheel.py
           persist-credentials: false
       - name: Get the separately pinned torchzimtohrli 0.9.3 observers and lockfile
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -66,9 +81,9 @@ jobs:
           [[ "$rust" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]] &&
           rustup toolchain install "$rust" --profile minimal --no-self-update &&
           rustc --version --verbose | grep -Fx "release: $rust"
-      - name: Build autograd-edges-claims and metric-state-claims
+      - name: Build the pinned claims and score replay
         working-directory: verifier
-        run: cargo build --locked --bin autograd-edges-claims --bin metric-state-claims
+        run: cargo build --locked --bin autograd-edges-claims --bin metric-state-claims --bin score-laws
       - name: Run planted negative controls for both claim binaries
         working-directory: verifier
         run: >-
@@ -126,7 +141,7 @@ jobs:
           env/bin/python -IB "$helper" "$observer" < metric-v2-recipe.json |
           "$claims" check --allow-candidate-pins --wheel "$wheel" --observer "$observer" --installation-helper "$helper" &&
           rm "$wheel"
-      - name: Replay metric-state v2 on the pinned 0.9.4 wheel
+      - name: Fetch, verify and install the pinned 0.9.4 wheel
         working-directory: ${{ runner.temp }}
         env:
           VIRTUAL_ENV: ${{ runner.temp }}/env
@@ -136,7 +151,24 @@ jobs:
           wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.4-py3-none-any.whl" &&
           curl --proto '=https' -fsS --retry 2 -o "$wheel" https://files.pythonhosted.org/packages/ec/3a/0fe35685204c3163e1f65174d89fea6206896be5290f7772fadd7846c7a2/torchzimtohrli-0.9.4-py3-none-any.whl &&
           echo "$ZIMT_WHEEL_SHA256  $wheel" | sha256sum --strict --check &&
-          uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel" &&
+          uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel"
+      - name: Replay score laws, reject four installed faults and restore the 0.9.4 wheel
+        working-directory: ${{ runner.temp }}
+        env:
+          VIRTUAL_ENV: ${{ runner.temp }}/env
+          OMP_NUM_THREADS: "1"
+          MKL_NUM_THREADS: "1"
+        run: >-
+          "$GITHUB_WORKSPACE/verifier/target/debug/score-laws"
+          "$GITHUB_WORKSPACE/law-observer/tools/verification"
+      - name: Replay metric-state v2 on the pinned 0.9.4 wheel
+        working-directory: ${{ runner.temp }}
+        env:
+          VIRTUAL_ENV: ${{ runner.temp }}/env
+          ZIMT_WHEEL_SHA256: 3b2d98b407a057cbdade2dfde1fb3719484bd83d6afc34a3d22853cfa9d70cd1
+        run: >-
+          set -o pipefail &&
+          wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.4-py3-none-any.whl" &&
           observer="$GITHUB_WORKSPACE/metric-observer/tools/observe_metric_state_v2.py" &&
           helper="$GITHUB_WORKSPACE/metric-observer/tools/verification/verify_wheel.py" &&
           claims="$GITHUB_WORKSPACE/verifier/target/debug/metric-state-claims" &&
@@ -144,8 +176,10 @@ jobs:
           tee metric-v2-obs.json |
           "$claims" check --wheel "$wheel" --observer "$observer" --installation-helper "$helper" &&
           (! "$claims" check --wheel "$wheel" --observer "$GITHUB_WORKSPACE/observers/tools/observe_metric_state.py" --installation-helper "$helper" < metric-v2-obs.json 2> wrong-observer.txt) &&
-          grep -F 'observer_sha256 mismatch' wrong-observer.txt &&
-          rm "$wheel"
+          grep -F 'observer_sha256 mismatch' wrong-observer.txt
+      - name: Remove the 0.9.4 wheel archive
+        working-directory: ${{ runner.temp }}
+        run: rm env/torchzimtohrli-0.9.4-py3-none-any.whl
       - name: Fetch, verify and install the pinned torchzimtohrli 0.9.3 wheel
         working-directory: ${{ runner.temp }}
         env:
