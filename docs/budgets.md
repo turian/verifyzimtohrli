@@ -12,8 +12,8 @@ settings. We have no universal error bound for arbitrary waveforms or hardware.
 
 | Quantity | Required result on each registered device |
 | --- | --- |
-| 420 channel distances | Absolute error at most `2^-24`, zero relative error |
-| 210 stereo RMS distances | Absolute error at most `2^-24`, zero relative error |
+| 420 channel distances | Absolute error at most `2^-24`, zero relative tolerance |
+| 210 stereo RMS distances | Absolute error at most `2^-24`, zero relative tolerance |
 | Repeatability | Two fresh processes agree exactly on each device and two reference runs agree exactly |
 | Reference separation | Minimum positive RMS gap greater than `1.48e-7` |
 | All 21,945 trial pairs | Zero reversals, new ties, split ties or changed midranks |
@@ -23,7 +23,9 @@ gap. With the registered separation, more than `2.87e-8` remains.
 This argument only covers distinct scores. We check ties directly. The
 [comparison](../src/bin/odaq.rs) reports changes in rank even when all
 residuals pass. The [release reader](../scripts/reviewed.rs) requires
-zero changes. A diagnostic run without the approved policy cannot
+zero changes and checks the recorded scaling branches, guards, peak
+indices and shape pairs. We review repeatability and the minimum gap
+separately. A diagnostic run without the approved policy cannot
 qualify an archive.
 
 We use the [CPU dispatch observations](https://github.com/turian/verifyzimtohrli/issues/17#issuecomment-7734300558)
