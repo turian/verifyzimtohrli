@@ -1,4 +1,7 @@
-//! The files are opaque byte controls. These tests never install a package.
+//! The historical controls use opaque bytes. The current candidate uses
+//! small archives containing the two inspected members. We install neither.
+#[path = "support/candidate_archives.rs"]
+mod candidate_archives;
 mod support;
 
 use serde_json::{Value, json};
@@ -103,6 +106,13 @@ fn probe_versioned(
     wheel_name: &str,
     failure: Option<&str>,
 ) -> Vec<u8> {
+    let expected_pin = |name: &str| {
+        if name.starts_with("torchzimtohrli-0.9.5") {
+            hash(&fs::read(dir.join(name)).unwrap())
+        } else {
+            hash(name.as_bytes())
+        }
+    };
     let mut command = Command::new(env!("CARGO_BIN_EXE_candidate"));
     if let Some(path) = source {
         command.arg("--source-modules").arg(path);
@@ -112,8 +122,8 @@ fn probe_versioned(
         .arg(pin)
         .arg(COMMIT)
         .arg(hash(b"lock"))
-        .arg(hash(sdist_name.as_bytes()))
-        .arg(hash(wheel_name.as_bytes()))
+        .arg(expected_pin(sdist_name))
+        .arg(expected_pin(wheel_name))
         .output()
         .unwrap();
     for stream in [&out.stdout, &out.stderr] {
@@ -144,8 +154,8 @@ fn probe_versioned(
         assert!(out.status.success(), "{report}");
         assert_eq!(report["identity"], "MATCH");
         assert_eq!(report["manifest_sha256"], pin);
-        assert_eq!(report["wheel_sha256"], hash(wheel_name.as_bytes()));
-        assert_eq!(report["sdist_sha256"], hash(sdist_name.as_bytes()));
+        assert_eq!(report["wheel_sha256"], expected_pin(wheel_name));
+        assert_eq!(report["sdist_sha256"], expected_pin(sdist_name));
         if source.is_some() {
             assert_eq!(report["source_modules_checked"], 11);
         } else {
@@ -808,16 +818,106 @@ fn control_version(
         "schema": "torchzimtohrli-distributions-v1", "commit": COMMIT, "uv_lock_sha256": hash(b"lock"),
         "build": {"python": "3.13.18", "system": "Linux", "machine": "x86_64",
             "packages": {"torch": "2.14.1+cpu", "torchmetrics": "1.9.0",
-                "uv-build": if version == "0.9.4" { "0.13.10" } else { "0.13.8" }}},
+                "uv-build": if matches!(version, "0.9.4" | "0.9.5") { "0.13.10" } else { "0.13.8" }}},
         "artifacts": rows
     })
+}
+
+#[test]
+fn candidate_requires_both_floors_and_both_embedded_gpu_declarations() {
+    let dir = Scratch::new();
+    let root = &dir.0;
+    let names = [
+        "torchzimtohrli-0.9.5.tar.gz",
+        "torchzimtohrli-0.9.5-py3-none-any.whl",
+    ];
+    let run = |doc: &Value, failure| {
+        probe_versioned(root, &save(root, doc), None, names[0], names[1], failure)
+    };
+    let metrics = r#"torchmetrics>=1.9; extra == "metrics""#;
+    let mut current = control_version(root, "0.9.5", ">=3.11,<3.16", "torch>=2.4.0", metrics);
+    let mut bytes = Vec::new();
+    for (i, name) in names.iter().enumerate() {
+        let row = &mut current["artifacts"][i];
+        row["sha256"] = json!(candidate_archives::write(root, name, |_, _| {}));
+        bytes.push(fs::read(root.join(name)).unwrap());
+        row["metadata"]["requires_dist"] = json!([
+            r#"torch>=2.15; python_full_version >= "3.15""#,
+            r#"torch>=2.4.0; python_full_version < "3.15""#,
+            metrics,
+        ]);
+        let files = row["files"].as_array_mut().unwrap();
+        let prefix = if i == 0 { "src/" } else { "" };
+        files.push(json!(format!(
+            "{prefix}torchzimtohrli/gpu-capabilities.json"
+        )));
+        files.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+    }
+    let accepted = run(&current, None);
+    let mut latest = current.clone();
+    latest["build"]["python"] = json!("3.15.2");
+    run(
+        &latest,
+        Some("expected the reviewed Linux CPU build matrix"),
+    );
+    latest["build"]["packages"]["torch"] = json!("2.15.0+cpu");
+    run(&latest, None);
+
+    // Removing both requirements or both declarations must not switch the
+    // new candidate back to a prior development profile.
+    for indices in [&[0usize][..], &[1][..], &[0, 1][..]] {
+        let mut missing = current.clone();
+        let mut unsplit = current.clone();
+        for &i in indices {
+            missing["artifacts"][i]["files"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|p| !p.as_str().unwrap().ends_with("gpu-capabilities.json"));
+            unsplit["artifacts"][i]["metadata"]["requires_dist"] = json!(["torch>=2.4.0", metrics]);
+        }
+        run(&missing, Some("inventory mismatch"));
+        run(&unsplit, Some("unexpected release metadata"));
+    }
+
+    // Change just one archive at a time and re-pin both it and the outer
+    // manifest. The declarations still claim the original, correct contents.
+    for (i, name) in names.iter().enumerate() {
+        for (from, to) in [
+            ("2.15 ;", "2.14 ;"),
+            ("2.4.0 ;", "2.3.0 ;"),
+            ("< '3.15'", "<= '3.15'"),
+            ("3.11,", "3.12,"),
+            ("Version: 0.9.5", "Version: 0.9.4"),
+            (
+                "Provides-Extra: metrics",
+                "Provides-Extra: metrics\nRequires-Dist: torch",
+            ),
+        ] {
+            let mut wrong = current.clone();
+            let pin =
+                candidate_archives::write(root, name, |info, _| *info = info.replace(from, to));
+            wrong["artifacts"][i]["sha256"] = json!(pin);
+            run(&wrong, Some("incorrect embedded package requirements"));
+        }
+        for (replacement, reason) in [
+            (None, "missing embedded release evidence"),
+            (Some("{}".to_owned()), "incorrect embedded GPU declaration"),
+        ] {
+            let mut wrong = current.clone();
+            let pin = candidate_archives::write(root, name, |_, gpu| *gpu = replacement);
+            wrong["artifacts"][i]["sha256"] = json!(pin);
+            run(&wrong, Some(reason));
+        }
+        fs::write(root.join(name), &bytes[i]).unwrap();
+        assert_eq!(run(&current, None), accepted);
+    }
 }
 
 #[test]
 fn split_torch_requires_both_floors_and_the_matching_build() {
     let dir = Scratch::new();
     let root = &dir.0;
-    let version = env!("CARGO_PKG_VERSION");
+    let version = "0.9.4";
     let sdist = format!("torchzimtohrli-{version}.tar.gz");
     let wheel = format!("torchzimtohrli-{version}-py3-none-any.whl");
     let run = |doc: &Value, failure| {
@@ -1241,7 +1341,9 @@ fn accept_0_9_1_through_0_9_4_optional_metrics_and_reject_legacy_or_mixed_versio
     check(root, &legacy_090_pin, None);
 
     // Unlisted, prerelease, and sentinel versions must block.
-    for bad_version in ["0.9.5", "0.9.4rc1", "0.9.3rc1", "0.9.2rc1", "0.0.0"] {
+    for bad_version in [
+        "0.9.6", "0.9.5rc1", "0.9.4rc1", "0.9.3rc1", "0.9.2rc1", "0.0.0",
+    ] {
         let unlisted = control_version(
             root,
             bad_version,

@@ -145,7 +145,8 @@ pub(super) fn check(
     for (i, suffix) in [".tar.gz", "-py3-none-any.whl"].iter().enumerate() {
         let name = format!("torchzimtohrli-{version}{suffix}");
         let name = name.as_str();
-        file(name)?;
+        let bytes = file(name)?;
+        super::archive_requirements::check(&bytes, i == 1).map_err(missing)?;
         if archives[i]["filename"] != name
             || archives[i]["sha256"] != hash(name)?
             || (i == 1 && hash(name)? != wheel)
@@ -299,7 +300,7 @@ mod tests {
         });
         for suffix in [".tar.gz", "-py3-none-any.whl"] {
             let name = format!("torchzimtohrli-{}{suffix}", env!("CARGO_PKG_VERSION"));
-            let digest = write(dir, &name, &json!(suffix));
+            let digest = crate::candidate_archives::write(dir, &name, |_, _| {});
             review["files"][&name] = json!(digest);
             manifest["artifacts"]
                 .as_array_mut()

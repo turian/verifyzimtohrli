@@ -1,0 +1,144 @@
+//! Check the candidate's embedded requirements and GPU declaration after
+//! authenticating each archive. The separate permissions check covers the
+//! full inventory and extraction rules. Never extract files here.
+use std::io::{Cursor, Read};
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+const CAPABILITIES: &[u8] = include_bytes!("gpu_sweep/manifest.json");
+const INVALID: &str = "invalid candidate archive";
+const LIMIT: u64 = 8 << 20;
+
+const REQUIREMENTS: [&str; 3] = [
+    "torch>=2.15 ; python_full_version >= '3.15'",
+    "torch>=2.4.0 ; python_full_version < '3.15'",
+    "torchmetrics>=1.9 ; extra == 'metrics'",
+];
+
+// Accept the pinned uv-build spellings. An extra requirement, a duplicate
+// field or a declaration in the Markdown body cannot supply missing evidence.
+fn metadata(bytes: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    let Some((headers, _)) = text.split_once("\n\n") else {
+        return false;
+    };
+    let mut fields = Vec::new();
+    let mut requirements = Vec::new();
+    for line in headers.lines() {
+        let Some((name, value)) = line.split_once(": ") else {
+            return false;
+        };
+        if !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            return false;
+        }
+        match name.to_ascii_lowercase().as_str() {
+            "name" | "version" | "requires-python" | "provides-extra" => {
+                fields.push((name, value));
+            }
+            "requires-dist" => {
+                requirements.push(value);
+            }
+            _ => (),
+        }
+    }
+    fields.sort_unstable();
+    requirements.sort_unstable();
+    fields
+        == [
+            ("Name", "torchzimtohrli"),
+            ("Provides-Extra", "metrics"),
+            ("Requires-Python", ">=3.11, <3.16"),
+            ("Version", VERSION),
+        ]
+        && requirements == REQUIREMENTS
+}
+
+pub(crate) fn check(raw: &[u8], wheel: bool) -> Result<(), &'static str> {
+    let package = format!("torchzimtohrli-{VERSION}");
+    let (info, manifest) = if wheel {
+        (
+            format!("{package}.dist-info/METADATA"),
+            "torchzimtohrli/gpu-capabilities.json".to_owned(),
+        )
+    } else {
+        (
+            format!("{package}/PKG-INFO"),
+            format!("{package}/src/torchzimtohrli/gpu-capabilities.json"),
+        )
+    };
+    let mut saw_info = false;
+    let mut saw_manifest = false;
+    let mut inspect = |name: &str, member: &mut dyn Read| {
+        if name != info && name != manifest {
+            return Ok(());
+        }
+        let mut bytes = Vec::new();
+        if member
+            .take(LIMIT + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| INVALID)?
+            > LIMIT as usize
+        {
+            return Err(INVALID);
+        }
+        if name == info {
+            if saw_info || !metadata(&bytes) {
+                return Err("incorrect embedded package requirements");
+            }
+            saw_info = true;
+        } else {
+            if saw_manifest || bytes != CAPABILITIES {
+                return Err("incorrect embedded GPU declaration");
+            }
+            saw_manifest = true;
+        }
+        Ok(())
+    };
+    if wheel {
+        let mut zip = zip::ZipArchive::new(Cursor::new(raw)).map_err(|_| INVALID)?;
+        if zip.has_duplicate_names() || zip.offset() != 0 {
+            return Err(INVALID);
+        }
+        for i in 0..zip.len() {
+            let mut file = zip.by_index(i).map_err(|_| INVALID)?;
+            let name = file.name().map_err(|_| INVALID)?.into_owned();
+            if file.is_dir() {
+                continue;
+            }
+            if !matches!(file.unix_mode().unwrap_or(0) & 0o170000, 0 | 0o100000) {
+                return Err(INVALID);
+            }
+            inspect(&name, &mut file)?;
+        }
+    } else {
+        let mut decoder = flate2::bufread::GzDecoder::new(raw);
+        let mut bytes = Vec::new();
+        if decoder
+            .by_ref()
+            .take(LIMIT + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| INVALID)?
+            > LIMIT as usize
+            || !decoder.into_inner().is_empty()
+        {
+            return Err(INVALID);
+        }
+        let mut tar = tar::Archive::new(bytes.as_slice());
+        for file in tar.entries().map_err(|_| INVALID)? {
+            let mut file = file.map_err(|_| INVALID)?;
+            if file.header().entry_type().is_dir() {
+                continue;
+            }
+            if !file.header().entry_type().is_file() {
+                return Err(INVALID);
+            }
+            let path = file.path_bytes().into_owned();
+            inspect(std::str::from_utf8(&path).map_err(|_| INVALID)?, &mut file)?;
+        }
+    }
+    if !saw_info || !saw_manifest {
+        return Err("missing embedded release evidence");
+    }
+    Ok(())
+}

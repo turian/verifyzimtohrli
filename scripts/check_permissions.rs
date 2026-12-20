@@ -698,12 +698,14 @@ fn check() -> Result<&'static str> {
             | "torchzimtohrli-0.9.1-py3-none-any.whl"
             | "torchzimtohrli-0.9.2-py3-none-any.whl"
             | "torchzimtohrli-0.9.3-py3-none-any.whl"
+            | "torchzimtohrli-0.9.4-py3-none-any.whl"
             | WHEEL_CURRENT,
         ) => ("wheel", ""),
         Some("torchzimtohrli-0.9.0.tar.gz") => ("sdist", "torchzimtohrli-0.9.0/"),
         Some("torchzimtohrli-0.9.1.tar.gz") => ("sdist", "torchzimtohrli-0.9.1/"),
         Some("torchzimtohrli-0.9.2.tar.gz") => ("sdist", "torchzimtohrli-0.9.2/"),
         Some("torchzimtohrli-0.9.3.tar.gz") => ("sdist", "torchzimtohrli-0.9.3/"),
+        Some("torchzimtohrli-0.9.4.tar.gz") => ("sdist", "torchzimtohrli-0.9.4/"),
         Some(SDIST_CURRENT) => ("sdist", PREFIX_CURRENT),
         _ => return Err("unexpected distribution name"),
     };

@@ -14,6 +14,14 @@ qualification. A partial replay cannot authorize a release.
 
 ## Coordinate the pair
 
+For [0.9.5 preparation](https://github.com/turian/verifyzimtohrli/issues/481)
+we keep the citation undated until the release decision. We check the
+[split Python requirements and GPU declaration](candidate.md) independently
+in each archive. The installed loader probe remains bound to the supplied
+wheel digest. The [application recount](application.md) continues to require
+separate worker and product pins. A version bump alone cannot authorize
+a new worker label or transfer 0.9.4 measurements to the candidate.
+
 We use the same version tag in both repositories. We link the two GitHub Releases in
 both directions and identify the tested bytes by SHA-256. The
 [PyPI workflow](https://github.com/turian/torchzimtohrli/blob/main/.github/workflows/publish.yml)

@@ -7,11 +7,12 @@ use sha2::{Digest, Sha256};
 use std::{env, fs, process::ExitCode};
 use verifyzimtohrli::alignment::{Position, align, nsim};
 
-const ACCEPTED_VERSIONS: [&str; 5] = [
+const ACCEPTED_VERSIONS: [&str; 6] = [
     "0.9.0",
     "0.9.1",
     "0.9.2",
     "0.9.3",
+    "0.9.4",
     env!("CARGO_PKG_VERSION"),
 ];
 

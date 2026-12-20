@@ -14,7 +14,8 @@ const TORCH_092: &str = "torchzimtohrli_0_9_2_bca3c9cdaa505b2c1c2c4ef083c514db9f
 const TORCH_093: &str = "torchzimtohrli_0_9_3_bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94";
 // Unaccepted releases and an alternate Google pin (v0.2.1 tag).
 const OLD_RELEASE: &str = "torchzimtohrli_0_9_0_bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94";
-const NEXT_RELEASE: &str = "torchzimtohrli_0_9_4_bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94";
+const UNPINNED_094: &str = "torchzimtohrli_0_9_4_bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94";
+const UNPINNED_095: &str = "torchzimtohrli_0_9_5_bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94";
 const RC_RELEASE: &str = "torchzimtohrli_0_9_3rc1_bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94";
 const OTHER_PIN: &str = "torchzimtohrli_0_9_3_5c23d9e76958edcec0d596ba2073916ee33dbfa7";
 
@@ -309,7 +310,7 @@ fn recount_worker_blocks_in_manifest_order_and_preserve_unequal_channels() {
     reject("native", jsonl(&bare).as_bytes(), "worker level");
     // A consistent file from another release or Google pin, so a label taken
     // from the worker's own first row cannot pass.
-    for label in [OLD_RELEASE, NEXT_RELEASE, RC_RELEASE, OTHER_PIN] {
+    for label in [OLD_RELEASE, UNPINNED_094, UNPINNED_095, RC_RELEASE, OTHER_PIN] {
         let other = block(label, [0.0, 1.0], true);
         reject("torch", jsonl(&other).as_bytes(), "worker key, order or profile");
     }
