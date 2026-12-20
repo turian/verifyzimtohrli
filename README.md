@@ -357,8 +357,8 @@ we recorded the 420 paths that Torch passed to its similarity calculation on
 each device. Each matched the path we recomputed from Google’s rescaled features
 on the same worker. Against that static SSE2 build, 60 CPU and 67 A100 channel
 dissimilarity scores differed. The maximum absolute difference was 5.96 × 10⁻⁸ on each
-device. Stereo ranks were unchanged. [Release tolerances](docs/budgets.md)
-remain open.
+device. Stereo ranks were unchanged. We [registered limits](docs/budgets.md)
+for the later 0.9.4 ODAQ comparison.
 
 | Profile | Test and result | Qualification limit |
 | --- | --- | --- |
