@@ -224,6 +224,42 @@ the archive and bind every result to the same wheel digest.
    We defer accelerated backward and the broader
    [derivative study](gradient.md).
 
+### Which kernels did the installed wheel run?
+
+We now require a separate synthetic loader probe of the **same wheel** in
+the `v20-review-v2` review. We copy [the observer](https://github.com/turian/torchzimtohrli/blob/5a8a4be76c7bc45a12b2fd98e329900812f220d1/tools/verification/gpu_loader.py)
+from the independent commit `5a8a4be76c7bc45a12b2fd98e329900812f220d1`
+and record that commit as `gpu_loader_observer` in `review.json`. With
+TorchMetrics, NumPy and CUDA bindings installed, we run in a fresh process
+outside the checkouts.
+
+```console
+python -I gpu_loader.py "$WHEEL" > gpu-loader.json
+```
+
+We bind the file digest in `review.json` under `files["gpu-loader.json"]`
+before obtaining the independent review digest. [The reader](../scripts/gpu_loader.rs)
+checks the observer path and source hash, the wheel and both waveform hashes,
+then requires separately loaded frontend and walk modules. We count completed
+kernel calls through the actual handles followed by device synchronization.
+We check the automatic dispatch alongside explicit fused execution, the
+ambient device around each call and the distance sums of the one-lane and
+two-lane replicas before and after merging. Missing or malformed evidence
+blocks review. An eager fallback, absent execution or unknown module format
+fails the check. This probe cannot identify the kernels used by a different
+process in the private study.
+
+For the [published 0.9.4 wheel](https://pypi.org/project/torchzimtohrli/0.9.4/)
+we measured two cells with CUDA driver API 13.5 and NVRTC 13.0.
+The [two L4 devices](../verification/gpu-loader-0.9.4-l4.json) exercised
+`sm_89` on device 1 with device 0 current. The
+[A100 PCIe](../verification/gpu-loader-0.9.4-a100.json) exercised `sm_80`.
+Both loaded CUBIN for both modules. H100/H200, driver package 580 and
+PTX JIT remain unmeasured here. The driver API level does not identify a
+driver package build. The earlier 0.9.3 table and multi-GPU records lack
+observer path and digest. We check their exact recorded environments and
+preserve those limits on their provenance.
+
 The `v20-review-v2` receipt covers the released artifacts. It makes no claim
 about downstream compatibility. Before adopting the wheel, we run the
 [application replay](application.md) in

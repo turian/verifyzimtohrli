@@ -1,0 +1,324 @@
+//! Read a separate, hash-bound probe of the wheel's CUDA loader in a fresh process.
+//! The private ODAQ study and this synthetic probe need not share a GPU.
+use super::{Fail, Pass, Read, Result, Status};
+use serde::Deserialize;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+pub(super) const OBSERVER: &str = "5a8a4be76c7bc45a12b2fd98e329900812f220d1";
+const SOURCE: &str = "8b28655dd5ee8973a712a254078c275322c7a50570e534bf6c0af496b9c71675";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Observation {
+    schema: String,
+    observer_path: String,
+    observer_sha256: String,
+    wheel_sha256: String,
+    python: String,
+    torch: String,
+    cuda: String,
+    torchmetrics: String,
+    cuda_bindings: String,
+    gpu_name: String,
+    device: u32,
+    compute_capability: [u16; 2],
+    driver_version: [u16; 2],
+    nvrtc_version: [u16; 2],
+    modules: Vec<Module>,
+    calls: Calls,
+    fused_executed: Executed,
+    inputs_sha256: [String; 2],
+    scores: [f64; 3],
+    auto_scores: [f64; 3],
+    replicas: [Replica; 2],
+    merged: Replica,
+    mean: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Module {
+    device: u32,
+    names: Vec<String>,
+    sha256: String,
+    artifact_format: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Calls {
+    explicit: Call,
+    auto: Call,
+    left: Call,
+    right: Call,
+    merge: Call,
+    compute: Call,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Call {
+    ambient_before: u32,
+    ambient_after: u32,
+    completed: Counts,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Counts {
+    fir: u32,
+    resonate: u32,
+    bank: u32,
+    walk: u32,
+    drive: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Executed {
+    frontend: u32,
+    walk: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Replica {
+    total: u32,
+    sum_distance: f64,
+}
+
+fn inputs() -> [String; 2] {
+    const N: usize = 5640;
+    let sample = |i: usize| (((i * 37) % 1024) as f32 - 512.0) / 1024.0;
+    let mut preds = Sha256::new();
+    let mut target = Sha256::new();
+    for i in 0..3 * N {
+        target.update(sample(i).to_le_bytes());
+        let pred = match i / N {
+            0 => sample(i) / 2.0,
+            1 => sample(i),
+            _ => sample(2 * N + (i + N - 17) % N),
+        };
+        preds.update(pred.to_le_bytes());
+    }
+    [preds, target].map(|h| format!("{:x}", h.finalize()))
+}
+
+fn valid_version(s: &str) -> bool {
+    let release = s.split('+').next().unwrap_or_default();
+    release.contains('.')
+        && release
+            .split('.')
+            .all(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()))
+}
+
+pub(super) fn verify(raw: Value, wheel: &str) -> Result<Status> {
+    // An explicit negative observation differs from absent evidence.
+    if raw["fused_executed"] == false || raw["fused_executed"] == 0 {
+        return Ok(Fail);
+    }
+    let obs: Observation = serde_json::from_value(raw).map_err(|_| Read("GPU loader schema"))?;
+    let [major, minor] = obs.compute_capability;
+    if obs.schema != "torchzimtohrli-gpu-loader-v1"
+        || obs.observer_path != "tools/verification/gpu_loader.py"
+        || obs.observer_sha256 != SOURCE
+        || obs.wheel_sha256 != wheel
+        || obs.inputs_sha256 != inputs()
+        || ![
+            &obs.python,
+            &obs.torch,
+            &obs.cuda,
+            &obs.torchmetrics,
+            &obs.cuda_bindings,
+        ]
+        .into_iter()
+        .all(|s| valid_version(s))
+        || obs.gpu_name.trim().is_empty()
+        || obs.gpu_name.chars().any(char::is_control)
+        || major == 0
+        || minor > 9
+        || obs.device > 1
+        || [obs.driver_version, obs.nvrtc_version]
+            .iter()
+            .any(|v| v[0] == 0 || v[1] > 99)
+    {
+        return Err(Read("GPU loader identity"));
+    }
+    let c = &obs.calls;
+    if obs.fused_executed.frontend == 0 || obs.fused_executed.walk == 0 {
+        return Ok(Fail);
+    }
+    let [frontend, walk] = obs.modules.as_slice() else {
+        return Err(Read("GPU loader modules"));
+    };
+    if frontend.names != ["fir", "resonate", "bank"]
+        || walk.names != ["walk"]
+        || [frontend, walk]
+            .iter()
+            .any(|m| !super::devbox_receipt::is_sha256(&m.sha256))
+        || frontend.sha256 == walk.sha256
+    {
+        return Err(Read("GPU loader module identity"));
+    }
+    if [frontend, walk]
+        .iter()
+        .any(|m| !matches!(m.artifact_format.as_str(), "cubin" | "ptx") || m.device != obs.device)
+    {
+        return Ok(Fail);
+    }
+    for (call, expected) in [
+        (&c.explicit, 1),
+        (&c.auto, 1),
+        (&c.left, 1),
+        (&c.right, 1),
+        (&c.merge, 0),
+        (&c.compute, 0),
+    ] {
+        let h = &call.completed;
+        if call.ambient_before != 0
+            || call.ambient_after != 0
+            || h.drive != 0
+            || [h.fir, h.resonate, h.bank, h.walk] != [expected; 4]
+        {
+            return Ok(Fail);
+        }
+    }
+    let [a, b, d] = obs.scores;
+    let [left, right] = &obs.replicas;
+    let sum = a + b + d;
+    if obs.fused_executed.frontend != c.explicit.completed.bank
+        || obs.fused_executed.walk != c.explicit.completed.walk
+        || obs.scores != obs.auto_scores
+        || obs
+            .scores
+            .iter()
+            .any(|&x| !x.is_finite() || x.is_sign_negative() || x != f64::from(x as f32))
+        || a == 0.0
+        || b != 0.0
+        || d == 0.0
+        || a == d
+        || (left.total, right.total, obs.merged.total) != (1, 2, 3)
+        || left.sum_distance != a
+        || right.sum_distance != b + d
+        || obs.merged.sum_distance != sum
+        || obs.mean != f64::from((sum / 3.0) as f32)
+    {
+        return Ok(Fail);
+    }
+    eprintln!(
+        "MEASURED GPU loader probe {:?} device={} sm_{major}{minor} driver API {}.{} NVRTC {}.{} frontend={} walk={} explicit and auto fused calls synchronized. UNMEASURED other architectures, driver packages and loader combinations.",
+        obs.gpu_name,
+        obs.device,
+        obs.driver_version[0],
+        obs.driver_version[1],
+        obs.nvrtc_version[0],
+        obs.nvrtc_version[1],
+        frontend.artifact_format,
+        walk.artifact_format
+    );
+    Ok(Pass)
+}
+
+#[cfg(test)]
+pub(super) fn fixture(wheel: &str) -> Value {
+    // Only the review-envelope tests use a synthetic wheel. The replay below
+    // reads the untouched observations and independently pins the real wheel.
+    let mut v: Value =
+        serde_json::from_slice(include_bytes!("../verification/gpu-loader-0.9.4-l4.json")).unwrap();
+    v["wheel_sha256"] = Value::from(wheel);
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const WHEEL: &str = "3b2d98b407a057cbdade2dfde1fb3719484bd83d6afc34a3d22853cfa9d70cd1";
+
+    #[test]
+    fn measured_loader_and_replica_observations() {
+        for (bytes, digest) in [
+            (
+                include_bytes!("../verification/gpu-loader-0.9.4-l4.json").as_slice(),
+                "bf3c26114e3e662702de076aaf6e7f2397768e2b4183126ccd3ae0a10826dbb9",
+            ),
+            (
+                include_bytes!("../verification/gpu-loader-0.9.4-a100.json").as_slice(),
+                "370280cc469ce21546b3fd680e73455953dd200912f78c80f03d07b50bf69c05",
+            ),
+        ] {
+            assert_eq!(format!("{:x}", Sha256::digest(bytes)), digest);
+            let observation = verifyzimtohrli::json::parse_unique_value(bytes).unwrap();
+            assert_eq!(verify(observation, WHEEL).unwrap(), Pass);
+        }
+    }
+
+    #[test]
+    fn require_identity_version_kernel_and_state_evidence() {
+        let base = fixture(WHEEL);
+        for field in [
+            "gpu_name",
+            "device",
+            "driver_version",
+            "nvrtc_version",
+            "compute_capability",
+            "observer_path",
+            "observer_sha256",
+            "cuda",
+            "torch",
+            "cuda_bindings",
+            "python",
+            "torchmetrics",
+            "inputs_sha256",
+            "modules",
+            "fused_executed",
+            "calls",
+            "replicas",
+            "merged",
+        ] {
+            let mut v = base.clone();
+            v.as_object_mut().unwrap().remove(field);
+            assert!(verify(v, WHEEL).is_err(), "{field}");
+        }
+        for (path, replacement) in [
+            ("/gpu_name", json!("  ")),
+            ("/compute_capability", json!([8, 90])),
+            ("/driver_version", json!([0, 0])),
+            ("/nvrtc_version", json!([13])),
+            ("/wheel_sha256", json!("0".repeat(64))),
+            ("/observer_path", json!("other.py")),
+            ("/observer_sha256", json!("0".repeat(64))),
+            ("/inputs_sha256/1", json!("0".repeat(64))),
+            ("/modules/1/sha256", json!("bad")),
+            ("/modules/0/names/1", json!("walk")),
+        ] {
+            let mut v = base.clone();
+            *v.pointer_mut(path).unwrap() = replacement;
+            assert!(verify(v, WHEEL).is_err(), "{path}");
+        }
+        for (path, replacement) in [
+            ("/modules/1/device", json!(0)),
+            ("/modules/1/artifact_format", json!("unknown")),
+            ("/fused_executed", json!(false)),
+            ("/fused_executed", json!(0)),
+            ("/fused_executed/walk", json!(0)),
+            ("/fused_executed/frontend", json!(2)),
+            ("/calls/auto/completed/drive", json!(1)),
+            ("/calls/auto/completed/fir", json!(0)),
+            ("/calls/explicit/completed/walk", json!(0)),
+            ("/calls/right/ambient_after", json!(1)),
+            ("/calls/compute/ambient_before", json!(1)),
+            ("/auto_scores/2", json!(0.0)),
+            ("/replicas/0/total", json!(2)),
+            ("/replicas/1/sum_distance", json!(0.0)),
+            ("/merged/total", json!(2)),
+            ("/mean", json!(0.0)),
+        ] {
+            let mut v = base.clone();
+            *v.pointer_mut(path).unwrap() = replacement;
+            assert_eq!(verify(v, WHEEL).unwrap(), Fail, "{path}");
+        }
+    }
+}
