@@ -30,7 +30,7 @@ We track that difference separately in [issue #367](https://github.com/turian/ve
 ## Key Findings
 
 > [!NOTE]
-> The standalone Zimtohrli `1.0` technical report, *"When Correcting a Perceptual Audio Model Changes What It Predicts: Reproduction, Co-Adaptation, and Verification of Zimtohrli"*, is a draft and unpublished. Read [the Zimtohrli technical report](docs/report/report.md) or its searchable static HTML source in [`docs/report/index.html`](docs/report/index.html). The companion 2f-model technical report lives in [verify2fmodel](https://github.com/turian/verify2fmodel/blob/main/docs/report/report.md).
+> The standalone Zimtohrli `0.9.4` technical report, *"When Correcting a Perceptual Audio Model Changes What It Predicts: Reproduction, Co-Adaptation, and Verification of Zimtohrli"*, is a draft and unpublished. Read [the Zimtohrli technical report](docs/report/report.md) or its searchable static HTML source in [`docs/report/index.html`](docs/report/index.html). The companion 2f-model technical report lives in [verify2fmodel](https://github.com/turian/verify2fmodel/blob/main/docs/report/report.md).
 >
 > [Scientific findings and benchmarks](docs/scientific-findings.md) holds the underlying Zimtohrli studies. These are our blind audit of [*JASA Express Letters* 6(10), 105205 (Oct 2026)](docs/scientific-findings.md#1-jasa-express-letters-oct-2026-blind-audit), the 5-way [DTW correlation-drop decomposition and Sakoe-Chiba refutation](docs/scientific-findings.md#2-dtw-correlation-drop-paradox-and-sakoe-chiba-refutation), the [out-of-range amplitude and C++ OOM cliff characterization](docs/scientific-findings.md#3-out-of-range-amplitudes-c-oom-cliff-and-32768-hazard), and the [69-probe psychoacoustic blind-spot suite, open cross-corpus listening validation, and NVIDIA L4 speed/memory frontier](docs/scientific-findings.md#4-psychoacoustic-blind-spots-cross-corpus-listening-validation-and-speedmemory-frontier).
 
@@ -126,12 +126,14 @@ aligns the recordings and check the tests used to validate it.
 **Release evidence.** We track release-wheel qualification, including
 [alignment](#one-float32-step-can-change-the-alignment) and [ODAQ compatibility](docs/odaq.md),
 from the [0.9.0 qualification record](https://github.com/turian/verifyzimtohrli/issues/9)
-through `0.9.3`. We are preparing [0.9.4](https://github.com/turian/torchzimtohrli/issues/375).
-We plan to formalize the
-[analytical counterexample](https://github.com/turian/verifyzimtohrli/issues/215)
-in Lean.
+through the [0.9.4 installed wheel](https://github.com/turian/verifyzimtohrli/issues/9#issuecomment-7878203306).
+We checked [both published archives and the examples](https://github.com/turian/torchzimtohrli/issues/12#issuecomment-7879848849).
+The [migration guide](https://github.com/turian/torchzimtohrli/blob/v0.9.4/COMPATIBILITY.md) covers the removal of the reference-first functions.
+For the [triangle counterexample](https://github.com/turian/verifyzimtohrli/issues/215),
+we proved [the result for supplied features](docs/lean.md) under explicit
+scalar assumptions. Waveform reachability remains outside the proof.
 
-[Zimtohrli 1.0 technical report (draft)](docs/report/report.md) · [Scientific findings](docs/scientific-findings.md) · [Evidence](#evidence) · [What we have tested](#what-we-have-tested) · [Use the verifier](#use-the-verifier)
+[Zimtohrli 0.9.4 technical report (draft)](docs/report/report.md) · [Scientific findings](docs/scientific-findings.md) · [Evidence](#evidence) · [What we have tested](#what-we-have-tested) · [Use the verifier](#use-the-verifier)
 
 ## Evidence
 
@@ -365,7 +367,7 @@ remain open.
 | Earlier synthetic CUDA check | On one NVIDIA L4, float32, all 28 synthetic channel paths matched CPU and 18 raw dissimilarity scores differed, with a maximum difference of 2.98023 × 10⁻⁷ (rounded). [CUDA 13.0 and Torch 2.14.1 receipt](https://github.com/turian/torchzimtohrli/issues/22#issuecomment-7727599518) | These controls contribute zero real benchmark pairs. |
 | Development Torch backward on CPU and L4 | A 96-sample directional derivative agreed with finite differences on both devices. Both 1,137-sample directions remained unresolved on each. [Case, environment and step results](https://github.com/turian/torchzimtohrli/issues/8#issuecomment-7730292674) | The verifier’s [gradient reader](docs/gradient.md) still needs independently exported wheel operands. Training utility is unmeasured. |
 | Rust and Lean | We compared complete routes on 689 grids and checked one extracted Rust alignment step against its Lean specification. [Grid replay](https://github.com/turian/verifyzimtohrli/issues/10#issuecomment-7729415397) · [Pinned extraction run](https://github.com/turian/verifyzimtohrli/actions/runs/49514288474) | The proof covers the step under its ordering assumptions. Floating-point front ends and framework gradients remain outside it. |
-| Exact release wheel, CPU and CUDA | The [development archive check](https://github.com/turian/verifyzimtohrli/actions/runs/49507475923) accepts matching bytes and rejects a swapped archive. | We report full ODAQ and short-window gradient results separately for each tested wheel. [Release runbook](docs/release.md) · [Qualification record](https://github.com/turian/verifyzimtohrli/issues/9) |
+| Exact release wheel, CPU and CUDA | On the [0.9.4 wheel](https://github.com/turian/verifyzimtohrli/issues/9#issuecomment-7878203306), CPU and A100 CUDA each differed from Google on 47 of 210 ODAQ stereo RMS scores by at most 3.09 × 10⁻⁸. All 21,945 pairwise orderings and ties agreed. Changing one channel by 2⁻¹⁰ broke agreement. | These trials concern the exposed ODAQ set. We report [short-window gradients](docs/gradient.md) separately. |
 
 For speed comparisons, see the
 [L4 GPU and 8-vCPU speed/memory frontier](docs/scientific-findings.md#speed-memory-and-operational-caps-48-khz-mono-modal-l4--8-vcpu-measured),
@@ -454,7 +456,7 @@ Maintainers use [`make verify`](docs/omnibus.md#working-in-this-checkout) with
 For a local audit we can
 [read the paper, reference and verifier together](docs/omnibus.md#read-the-sources-together).
 
-[Zimtohrli 1.0 technical report (draft)](docs/report/report.md) · [Research guide](docs/omnibus.md) · [Scientific findings](docs/scientific-findings.md) · [Reference bugs](docs/reference-bugs.md) · [All issues](https://github.com/turian/verifyzimtohrli/issues) · [PyTorch roadmap](https://github.com/turian/torchzimtohrli/issues/1)
+[Zimtohrli 0.9.4 technical report (draft)](docs/report/report.md) · [Research guide](docs/omnibus.md) · [Scientific findings](docs/scientific-findings.md) · [Reference bugs](docs/reference-bugs.md) · [All issues](https://github.com/turian/verifyzimtohrli/issues) · [PyTorch roadmap](https://github.com/turian/torchzimtohrli/issues/1)
 
 ## Citation and license
 
