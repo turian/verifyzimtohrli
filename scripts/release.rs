@@ -29,6 +29,7 @@ const CORE: Gate = Gate {
         "Run the checked-in fixtures without dependency downloads",
         "Check Lake package metadata and independent consumer import",
         "Replay the model and reject a weaker theorem in a clean sandbox",
+        "Check all tracked Markdown links",
     ],
 };
 const NATIVE: Gate = Gate {
@@ -1257,9 +1258,11 @@ mod tests {
             ("/jobs", json!([])),
             ("/jobs", json!([job, job])),
             ("/jobs/0/conclusion", json!("cancelled")),
-            ("/jobs/0/steps", json!([steps[0], steps[1], steps[2], steps[0]])),
+            ("/jobs/0/steps", json!([steps[0], steps[1], steps[2], steps[3], steps[0]])),
+            ("/jobs/0/steps", json!([steps[0], steps[1], steps[2]])),
             ("/jobs/0/steps/1/conclusion", json!("skipped")),
             ("/jobs/0/steps/2/conclusion", json!("skipped")),
+            ("/jobs/0/steps/3/conclusion", json!("skipped")),
         ] {
             let mut changed = view.clone();
             *changed.pointer_mut(path).unwrap() = value;
@@ -1277,6 +1280,7 @@ mod tests {
                 "/conclusion",
                 "/jobs/0/conclusion",
                 "/jobs/0/steps/0/conclusion",
+                "/jobs/0/steps/3/conclusion",
             ] {
                 let mut changed = view.clone();
                 *changed.pointer_mut(path).unwrap() = json!(reason);
