@@ -89,6 +89,8 @@ const MODULES: [&str; 11] = [
 ];
 const LICENSES: [&str; 2] = ["LICENSE", "THIRD_PARTY_NOTICES.md"];
 const PY_TYPED: &str = "py.typed";
+const CAPABILITIES: &str = "gpu-capabilities.json";
+const MANIFEST: &[u8] = include_bytes!("../../scripts/gpu_sweep/manifest.json");
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -213,7 +215,7 @@ fn select_release(sdist: &Archive) -> Result<Release, String> {
         .ok_or_else(|| "unexpected archive name or order".into())
 }
 
-fn files(release: Release, wheel: bool, typed_marker: bool) -> Vec<String> {
+fn files(release: Release, wheel: bool, typed_marker: bool, capabilities: bool) -> Vec<String> {
     let package = if wheel {
         "torchzimtohrli"
     } else {
@@ -222,6 +224,9 @@ fn files(release: Release, wheel: bool, typed_marker: bool) -> Vec<String> {
     let mut files = MODULES.map(|name| format!("{package}/{name}")).to_vec();
     if typed_marker {
         files.push(format!("{package}/{PY_TYPED}"));
+    }
+    if capabilities {
+        files.push(format!("{package}/{CAPABILITIES}"));
     }
     if wheel {
         let info = release.dist_info;
@@ -243,7 +248,13 @@ fn files(release: Release, wheel: bool, typed_marker: bool) -> Vec<String> {
     files
 }
 
-fn validate(row: &Archive, release: Release, is_wheel: bool, pin: &str) -> Result<bool, String> {
+fn validate(
+    row: &Archive,
+    release: Release,
+    is_wheel: bool,
+    pin: &str,
+    capabilities: bool,
+) -> Result<bool, String> {
     let name = if is_wheel {
         release.wheel
     } else {
@@ -280,10 +291,11 @@ fn validate(row: &Archive, release: Release, is_wheel: bool, pin: &str) -> Resul
             .requires_python
             .contains(&metadata.requires_python.as_str())
         || !valid_requirements
+        || (capabilities && !split_torch(release, metadata))
     {
         return Err(format!("{name}: unexpected release metadata"));
     }
-    let expected = files(release, is_wheel, optional_metrics);
+    let expected = files(release, is_wheel, optional_metrics, capabilities);
     if expected != row.files {
         let i = expected
             .iter()
@@ -319,6 +331,7 @@ fn check_source(
     dir: &Path,
     declarations: &BTreeMap<String, String>,
     typed_marker: bool,
+    capabilities: bool,
 ) -> Result<(), String> {
     let dir = dir.components().as_path();
     let invalid = "expected the reviewed source module directory";
@@ -327,9 +340,11 @@ fn check_source(
     }
     for entry in fs::read_dir(dir).map_err(|_| invalid)? {
         let name = entry.map_err(|_| invalid)?.file_name();
-        let allowed = name
-            .to_str()
-            .is_some_and(|n| MODULES.contains(&n) || (typed_marker && n == PY_TYPED));
+        let allowed = name.to_str().is_some_and(|n| {
+            MODULES.contains(&n)
+                || (typed_marker && n == PY_TYPED)
+                || (capabilities && n == CAPABILITIES)
+        });
         if !allowed {
             return Err("unexpected source module inventory".into());
         }
@@ -340,6 +355,13 @@ fn check_source(
     }
     if typed_marker {
         empty_marker(dir, PY_TYPED)?;
+    }
+    if capabilities {
+        pinned(
+            dir,
+            CAPABILITIES,
+            &format!("{:x}", Sha256::digest(MANIFEST)),
+        )?;
     }
     Ok(())
 }
@@ -396,8 +418,14 @@ fn run() -> Result<Value, String> {
     {
         return Err("expected the reviewed Linux CPU build matrix".into());
     }
-    let sdist_typed = validate(sdist, release, false, sdist_pin)?;
-    let wheel_typed = validate(wheel, release, true, wheel_pin)?;
+    // Select one complete inventory for both declarations from the independently
+    // pinned receipt. The split-Torch rehearsal predates the GPU manifest.
+    let capabilities = wheel
+        .files
+        .iter()
+        .any(|p| p == "torchzimtohrli/gpu-capabilities.json");
+    let sdist_typed = validate(sdist, release, false, sdist_pin, capabilities)?;
+    let wheel_typed = validate(wheel, release, true, wheel_pin, capabilities)?;
     if sdist.metadata != wheel.metadata
         || sdist.module_sha256 != wheel.module_sha256
         || sdist_typed != wheel_typed
@@ -416,7 +444,7 @@ fn run() -> Result<Value, String> {
     });
     if let Some(dir) = source {
         // validate() has checked both complete maps and we already required equality.
-        check_source(dir, &sdist.module_sha256, sdist_typed)?;
+        check_source(dir, &sdist.module_sha256, sdist_typed, capabilities)?;
         result["source_modules_checked"] = json!(MODULES.len());
     }
     Ok(result)

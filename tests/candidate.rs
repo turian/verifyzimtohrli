@@ -832,6 +832,49 @@ fn split_torch_requires_both_floors_and_the_matching_build() {
         row["metadata"]["requires_dist"] = json!([modern, earlier, metrics]);
     }
     let accepted = run(&split, None);
+    let source = root.join("src");
+    fs::create_dir(&source).unwrap();
+    for module in MODULES {
+        fs::write(source.join(format!("{module}.py")), module).unwrap();
+    }
+    fs::write(source.join("py.typed"), "").unwrap();
+    let mut gpu = split.clone();
+    for (index, prefix) in ["src/torchzimtohrli", "torchzimtohrli"]
+        .into_iter()
+        .enumerate()
+    {
+        let files = gpu["artifacts"][index]["files"].as_array_mut().unwrap();
+        files.push(json!(format!("{prefix}/gpu-capabilities.json")));
+        files.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+        if index == 0 {
+            run(&gpu, Some("inventory mismatch"));
+        }
+    }
+    let check_gpu = |failure| {
+        probe_versioned(
+            root,
+            &save(root, &gpu),
+            Some(&source),
+            &sdist,
+            &wheel,
+            failure,
+        )
+    };
+    let manifest = source.join("gpu-capabilities.json");
+    check_gpu(Some("gpu-capabilities.json: missing or inaccessible file"));
+    fs::write(&manifest, b"{}").unwrap();
+    check_gpu(Some("gpu-capabilities.json: SHA-256 mismatch"));
+    fs::write(
+        &manifest,
+        include_bytes!("../scripts/gpu_sweep/manifest.json"),
+    )
+    .unwrap();
+    check_gpu(None);
+    let mut old = original.clone();
+    for index in [0, 1] {
+        old["artifacts"][index]["files"] = gpu["artifacts"][index]["files"].clone();
+    }
+    run(&old, Some("unexpected release metadata"));
     let matrix = Some("expected the reviewed Linux CPU build matrix");
     let mut latest = split.clone();
     latest["build"]["python"] = json!("3.15.2");

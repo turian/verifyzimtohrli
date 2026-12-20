@@ -65,6 +65,13 @@ matrix for the published archives. The manifest and archive pins identify
 the build even when the versions coincide. A match leaves qualification
 unmeasured.
 
+For new split-Torch builds, we require `gpu-capabilities.json` in both
+declared inventories and compare its source bytes with the verifier's
+[independent declaration](../scripts/gpu_sweep/manifest.json). We retain
+the earlier split-Torch rehearsal profile without that file. Only the
+[GPU wheel scan](gpu-sweep.md) inspects the actual wheel for custom
+kernels. An identity match alone cannot establish GPU capabilities.
+
 We require `uv-build==0.13.8` for 0.9.0 through 0.9.3 and
 `uv-build==0.13.10` for 0.9.4. We check the Linux CPU
 build matrix, the exact file inventories including `_cuda_fused.py` and

@@ -76,7 +76,13 @@ mod tests {
 
     // This synthetic bundle exercises the reader. It is never run evidence.
     fn synthetic() -> Bundle {
+        synthetic_with_wheel(&super::super::capabilities::fixture(|_| {}))
+    }
+
+    fn synthetic_with_wheel(wheel: &[u8]) -> Bundle {
         let mut bundle = Bundle::new();
+        std::fs::write(bundle.dir.join("wheel"), wheel).unwrap();
+        bundle.index.wheel_sha256 = digest(wheel);
         bundle.index.observer_commit = Some(gpu_loader::OBSERVER.into());
         for cell in Coverage::new().policy.cells {
             let mut raw = gpu_loader::fixture(&bundle.index.wheel_sha256);
@@ -108,6 +114,11 @@ mod tests {
         let mut bundle = synthetic();
         let mut args = bundle.args();
         assert!(matches!(run(&args),Err(Blocked(s)) if s.contains("driver-580")));
+        let missing = synthetic_with_wheel(b"synthetic wheel");
+        assert_eq!(
+            run(&missing.args()),
+            Err(Blocked("invalid GPU wheel".into()))
+        );
         args.push("--observations-only".into());
         run(&args).unwrap();
         bundle.index.files.remove("B300.json");
