@@ -9,6 +9,9 @@ as our real-audio comparison. We defer other datasets and the
 [192-pair, 32-reference holdout](holdout.md) until after release. ODAQ has
 already been evaluated upstream. We make no claim about unseen sources.
 
+We check [GPU architecture coverage](gpu-sweep.md) separately from full
+qualification. A partial replay cannot authorize a release.
+
 ## Coordinate the pair
 
 We use the same version tag in both repositories. We link the two GitHub Releases in
