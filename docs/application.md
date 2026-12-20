@@ -1,20 +1,42 @@
 # Do the staged worker results preserve channel order?
 
 We compare one complete call of the [two native builds](source-audit.md#what-the-application-calls)
-with the [opt-in Torch worker](https://github.com/turian/torchzimtohrli/blob/3bfe4d3f4282052256942e57eb884c85b37d80ca/integrations/audio_factors/score_pairs.py).
+with the [torchzimtohrli worker in audio-factors](https://github.com/turian-2027/audio-factors/blob/main/metric_environments/torchzimtohrli/score_pairs.py).
 We use each worker’s existing `pairs.jsonl` and `scores.jsonl` before any
 host reduction. A table of means cannot distinguish a channel swap.
 
-## Replay one staged call offline
+## Replay a wheel with audio-factors
+
+We use the [downstream replay](https://github.com/turian-2027/audio-factors/blob/main/metric_environments/zimtohrli/README.md#before-adopting-a-different-torchzimtohrli-wheel)
+on an approved worker. We record the exact audio-factors commit and use its
+[worker and recount pins](https://github.com/turian-2027/audio-factors/blob/main/config/zimtohrli_wheel_replay.yaml).
+We stage the locked wheel and pinned recount binary together in a fresh input
+directory. The checkout supplies the adapter, shared clipping rule and worker
+protocol. The isolated interpreter checks that the imported candidate modules
+match the staged wheel.
+
+```sh
+devbox run -workload python-publisher-reader-audio-factors -data-in "$INPUT" \
+  -data-out "$OUTPUT" "turian-2027/audio-factors@$AF_COMMIT" -- make verify VERIFY_PART=zimtohrli-replay
+```
+
+We check the worker digest at staging time in audio-factors. The recount
+checks the results independently. The wheel label alone cannot authenticate
+the worker. A new release without an in-tree adapter uses `adapter_sha256: None`
+in both [release tables](../src/releases.rs). We still require an exact pin
+for every accepted wheel. We retain the historical adapter hashes through
+0.9.3. This change admits no new wheel or worker label.
+
+## Reproduce a historical staged call offline
 
 On an approved Linux x86_64 runner we start in a private scratch directory
-with an authorized Audio Factors `pairs.jsonl` and its WAVs. We preserve
+with an authorized audio-factors `pairs.jsonl` and its WAVs. We preserve
 the working directory for relative paths through the recount. We include
 a known-good pair and a stereo pair with unequal channel distances.
 We use absolute paths for these already staged inputs:
 
-- `AF` points to the read-only [Audio Factors checkout at c51dd342](https://github.com/turian-2027/audio-factors/blob/c51dd342b248ff88ad715777991c3e2c6c0861d6/metric_environments/zimtohrli/README.md),
-  whose worker follows #7795.
+- `AF` points to the read-only [audio-factors checkout at c51dd342](https://github.com/turian-2027/audio-factors/blob/c51dd342b248ff88ad715777991c3e2c6c0861d6/metric_environments/zimtohrli/README.md),
+  whose worker follows [the clipping policy](https://github.com/turian-2027/audio-factors/pull/7795).
   `RUNTIME` is the unpacked sealed runtime whose archive was verified against
   the [zimtohrli runtime_sha256](https://github.com/turian-2027/audio-factors/blob/c51dd342b248ff88ad715777991c3e2c6c0861d6/config/reconstruction_scoring.yaml#L151-L155).
 - `TZ_ROOT` points to the [adapter checkout at v0.9.3 (3bfe4d3f)](https://github.com/turian/torchzimtohrli/blob/3bfe4d3f4282052256942e57eb884c85b37d80ca/docs/adapter.md)
@@ -71,8 +93,9 @@ We do not take these four levels from the worker. We recount them from the
 staged WAV bytes and require both native blocks to match bit for bit. For the
 0.9.2 and 0.9.3 Torch blocks, all four levels are required and checked bit for
 bit against our recount. For the 0.9.1 Torch block, all four levels may be
-reported or all four omitted. The 0.9.1 adapter reports none and still marks an
-out-of-range pair ineligible, so such a pair blocks a 0.9.1 recount. We refuse any other
+reported or all four omitted. The historical 0.9.1 adapter reports none and
+marks an out-of-range pair ineligible, which blocks a recount. The downstream
+worker clips and reports all four levels even with 0.9.1. We refuse any other
 output name. The summary counts the scored pairs that had a side out of range
 as `clipped_pairs`.
 

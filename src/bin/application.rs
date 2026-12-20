@@ -21,7 +21,7 @@ type Check<T> = Result<T, &'static str>;
 // Each Torch block is labelled with a pinned recount torchzimtohrli release
 // and the pinned Google revision. We never read this crate's own version.
 // The v0.9.1 (e999da87), v0.9.2 (85ff927f), and v0.9.3 (3bfe4d3f) adapters
-// build the same label in integrations/audio_factors/score_pairs.py.
+// build the same label as the audio-factors worker from the staged wheel version.
 fn candidate(source: &str, entry: RecountRelease) -> Check<(String, bool)> {
     let release = pinned_release(entry.release, &PINNED_RELEASES)?;
     let bad = "pinned candidate label";
@@ -403,6 +403,7 @@ mod tests {
         let bad_releases = [
             PinnedRelease { version: "0.9.4", ..base.release },
             PinnedRelease { version: "0.9.0", ..base.release },
+            PinnedRelease { adapter_sha256: None, ..base.release },
             PinnedRelease {
                 commit: "85ff927f13d797a63d37494a423dae598982b97d",
                 ..base.release
@@ -430,7 +431,7 @@ mod tests {
                 ..base.release
             },
             PinnedRelease {
-                adapter_sha256: "68808673e64383f6bd7e0d9a5e93bb66b4fc3b9edd702220153974afbb44626D",
+                adapter_sha256: Some("68808673e64383f6bd7e0d9a5e93bb66b4fc3b9edd702220153974afbb44626D"),
                 ..base.release
             },
         ];
