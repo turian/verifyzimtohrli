@@ -6,5 +6,6 @@ authors:
   - family-names: "Turian"
     given-names: "Joseph"
 version: "0.9.5"
+date-released: "2026-12-21"
 repository-code: "https://github.com/turian/verifyzimtohrli"
 license: Apache-2.0
