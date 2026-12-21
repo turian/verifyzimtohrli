@@ -555,8 +555,7 @@ mod tests {
         for &channels in &pairs[..2] {
             let rms = stereo_rms(channels);
             assert_eq!(rms, study_rms);
-            assert_ne!(rms, paper_l2);
-            assert_ne!(rms, arithmetic_mean);
+            assert!(arithmetic_mean < rms && rms < paper_l2);
         }
         assert_eq!(stereo_rms(pairs[2]), 3.0); // Duplicating mono preserves RMS.
 

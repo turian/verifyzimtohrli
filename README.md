@@ -12,6 +12,8 @@ at matching times to align, both references picked the same recording.
 [Use the verifier](#use-the-verifier) to rerun the synthetic checks with one
 `cargo install` or import the Lean alignment model into another project.
 
+[How we choose between proofs, executable tests and listening studies](docs/choosing-evidence.md)
+
 ## Background
 
 [Zimtohrli](https://github.com/google/zimtohrli)
