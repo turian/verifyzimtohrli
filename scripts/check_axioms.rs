@@ -16,7 +16,7 @@ const STEP_MUTANT: &str = "extraction/StepMutant.lean";
 const STEP_RULES: &str = "extraction/StepRules.lean";
 const STEP_CHALLENGE: &str = "extraction/StepChallenge.lean";
 const WALK_BRIDGE: &str = "scripts/WalkBridge.lean";
-const SOURCES: [&str; 9] = [
+const SOURCES: [&str; 11] = [
     MODEL,
     CHANNELS,
     STRESS,
@@ -26,6 +26,8 @@ const SOURCES: [&str; 9] = [
     STEP_RULES,
     STEP_CHALLENGE,
     WALK_BRIDGE,
+    "weekly/Discovery.lean",
+    "weekly/Midpoint.lean",
 ];
 const SKIP_ROOT_DIRS: [&str; 5] = [".git", ".lake", "target", ".venv", "__pycache__"];
 const ALLOWED: [&str; 3] = ["propext", "Classical.choice", "Quot.sound"];
@@ -1042,6 +1044,8 @@ private theorem hidden : True := trivial
         ),
         (STEP_RULES, NO_CLAIMS, NO_CLAIMS, None),
         (WALK_BRIDGE, NO_CLAIMS, NO_CLAIMS, None),
+        ("weekly/Discovery.lean", NO_CLAIMS, NO_CLAIMS, None),
+        ("weekly/Midpoint.lean", NO_CLAIMS, NO_CLAIMS, None),
     ] {
         let source = read(&root.join(path))?;
         let commands = inventory(&source, required)?;
