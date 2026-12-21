@@ -185,10 +185,10 @@ assert that real recordings produce either pair.
 In [Lean](../PaperChannels.lean) we use integers on a common scale.
 Four times the difference between squared RMS and squared mean is the
 squared channel difference. Duplicating one channel doubles the squared
-L2 norm and leaves RMS unchanged. We check the exact ordering of all
-three reductions for 3 and 4. These statements concern the arithmetic.
-They establish no link to compiled Rust, waveform reachability or a
-default command-line mode.
+L2 norm and leaves RMS unchanged. These identities concern the arithmetic.
+In [the Rust reader test](../src/bin/odaq.rs) we check that the mean is
+less than RMS and RMS is less than L2 for 3 and 4 in both channel orders.
+This test leaves waveform reachability and the default command-line mode open.
 
 **Rank-correlation tie control.** For scores $[1,1,2]$ against $[1,2,3]$, the first two ranks
 tie. Substituting average ranks in the [paper’s equation 2](https://arxiv.org/pdf/2509.26133v1#page=3)
@@ -214,5 +214,5 @@ and track command-line defaults and raw entry-point measurements in the
 On a staged worker we build the reader with `cargo build --locked --offline --bin check_axioms`.
 We run `cargo test --locked --offline --bin odaq`
 and `target/debug/check_axioms` after `lake build`. The
-[axiom audit](lean.md#how-we-audit-the-proof) checks the three channel
+[axiom audit](lean.md#how-we-audit-the-proof) checks the two channel
 claims separately from the alignment model.

@@ -2,7 +2,7 @@ import Std
 
 /-!
 In §3.3 of arXiv:2509.26133v1 the command-line tools can combine channel
-distances by L2. We test the 3 and 4 example in the Rust stereo reader in src/bin/odaq.rs.
+distances by L2. We test the 3 and 4 example from docs/publication/predictions.md in src/bin/odaq.rs.
 We work in squared units and clear denominators. Integers represent distances
 on a common exact scale. We assume no implementation or rounding rule.
 -/

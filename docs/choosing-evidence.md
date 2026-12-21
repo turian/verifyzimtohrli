@@ -8,8 +8,8 @@ alignment? The answer determines whether that proposed repair is sufficient.
 
 | Question | Evidence we would seek |
 | --- | --- |
-| Does reaching the corner guarantee minimum cost? | A [counterexample on a grid produced by the recurrence](../VerifyZimtohrli.lean#L289-L303) rules it out. Even one such grid settles the universal claim. We still need audio experiments to learn which grids occur. |
-| Can we discard old cost bands without changing the walk? | [Prove equivalence](../VerifyZimtohrli.lean#L1469-L1472) across grid sizes. Then compare paths in the optimized caller to catch indexing, rounding and synchronization errors outside the model. |
+| Does reaching the corner guarantee minimum cost? | A [counterexample on a grid produced by the recurrence](https://github.com/turian/verifyzimtohrli/blob/v0.9.5/VerifyZimtohrli.lean#L289-L303) rules it out. Even one such grid settles the universal claim. We still need audio experiments to learn which grids occur. |
+| Can we discard old cost bands without changing the walk? | [Prove equivalence](https://github.com/turian/verifyzimtohrli/blob/v0.9.5/VerifyZimtohrli.lean#L1469-L1472) across grid sizes. Then compare paths in the optimized caller to catch indexing, rounding and synchronization errors outside the model. |
 | Does the reader combine channels as intended? | Exercise the [Rust reader](../src/bin/odaq.rs) with 3 and 4. The arithmetic mean, RMS and L2 differ. The [general identity](../PaperChannels.lean) explains when the mean and RMS coincide. |
 | Does a different path better predict perception? | Compare competing predictions on held-out listener judgments. A lower path cost alone cannot answer this. |
 
@@ -23,7 +23,7 @@ checks entire routes on a finite set. A proof of the whole loop would also
 have to account for the stopping condition and every intermediate position.
 
 For a claim about a silent suffix, ask how the scorer could still read it.
-[The conditional result](../VerifyZimtohrli.lean#L1531-L1538) assumes that the
+[The conditional result](https://github.com/turian/verifyzimtohrli/blob/v0.9.5/VerifyZimtohrli.lean#L1531-L1538) assumes that the
 evaluator sees only a fixed prefix and an unchanged scale. A useful experiment
 varies the suffix while fixing the peak, then changes the peak as a control.
 The proof becomes more useful when we can establish those dependencies for
