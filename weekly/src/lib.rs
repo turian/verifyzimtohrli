@@ -19,9 +19,8 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
-
     #[test]
-    fn rejects_wrong_priority_or_threshold() {
+    fn distinguishes_an_axial_move_on_a_three_way_tie() {
         check([0, 0, 1, 1, 0, 0, 0]);
         assert_ne!(model::step(0, 0, 1, 1, false, false, false), (1, 0));
         check([u32::MAX - 1, 0, u32::MAX, 1, 1, 2, 3]);
@@ -31,7 +30,9 @@ mod tests {
         #[test]
         fn selector(mut words in any::<[u32; 7]>(), ties in any::<bool>()) {
             if ties {
-                for word in &mut words[4..] { *word %= 3; }
+                for word in &mut words[4..] {
+                    *word %= 3;
+                }
             }
             check(words);
         }
