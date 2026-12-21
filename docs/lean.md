@@ -294,8 +294,15 @@ we select the original theorem family or the individual new theorem,
 its definitions and the core from `Move` through `pathCost`. We select
 the Lean challenge and implementation from their respective files.
 We check the selected target inventory and the three-axiom policy,
-require `lake check` to accept the weaker proposition, then require
-Comparator to reject the exact theorem by name. For the selector
+then add the same hypothesis independently to the challenge. All six
+Comparator kernels must accept the selected proofs and their dependencies
+under this matching challenge. We restore the challenge, keep the altered
+solution unchanged and require rejection of the exact theorem by name.
+This avoids exporting the whole environment for each weakened theorem.
+Declarations outside the selected proofs' dependencies receive no separate
+kernel check in those synthetic variants. We retain full `lake check` on
+the original, the fourth-axiom control, restoration and the changed selector.
+For the selector
 mutation we retain the original source prefix and require the specific
 definition mismatch. A compiler failure cannot count as a rejection.
 

@@ -100,7 +100,9 @@ fn run(cmd: &mut Command) -> Result {
 fn run_logged(cmd: &mut Command, log_path: &Path, desc: &str) -> Result<(ExitStatus, String)> {
     let file = File::create(log_path)?;
     cmd.stdout(file.try_clone()?).stderr(file);
+    let started = Instant::now();
     let status = status_of(cmd)?;
+    eprintln!("{desc} took {:.1}s", started.elapsed().as_secs_f64());
     let output = fs::read_to_string(log_path)?;
     if status.success() {
         Ok((status, output))
@@ -154,6 +156,10 @@ fn run_lake_ok(
 
 fn replay(sandbox: &Path, tmp: &Path, check_kernels: &Path, io_lock: &Mutex<()>) -> Result {
     run_lake_ok(sandbox, tmp, &["check"], "check.log", io_lock)?;
+    compare_and_audit(sandbox, tmp, check_kernels, io_lock)
+}
+
+fn compare_and_audit(sandbox: &Path, tmp: &Path, check_kernels: &Path, io_lock: &Mutex<()>) -> Result {
     let paranoid_log = run_lake_ok(
         sandbox,
         tmp,
@@ -171,7 +177,11 @@ fn replay(sandbox: &Path, tmp: &Path, check_kernels: &Path, io_lock: &Mutex<()>)
         emit_log(io_lock, &kernel_out);
     }
     require_success(status, "check_kernels")?;
-    emit_log(io_lock, &paranoid_log);
+    if sandbox_label(sandbox).starts_with("weaker-") {
+        eprintln!("[{}] matching challenge accepted by six kernels", sandbox_label(sandbox));
+    } else {
+        emit_log(io_lock, &paranoid_log);
+    }
     Ok(())
 }
 
@@ -182,6 +192,7 @@ fn reject(
     expected: &str,
     io_lock: &Mutex<()>,
 ) -> Result {
+    let started = Instant::now();
     let path = sandbox.join("rejection.log");
     let log = File::create(&path)?;
     let status = status_of(
@@ -192,6 +203,7 @@ fn reject(
             .stdout(log.try_clone()?)
             .stderr(log),
     )?;
+    eprintln!("[{}] reject {action} took {:.1}s", sandbox_label(sandbox), started.elapsed().as_secs_f64());
     let output = fs::read_to_string(path)?;
     emit_log(io_lock, &output);
     require_rejection(status, action, &output, expected)
@@ -494,6 +506,7 @@ where
 }
 
 fn stage_sandbox(root: &Path, work: &Path, slug: &str) -> Result<(PathBuf, PathBuf)> {
+    let started = Instant::now();
     let sandbox = work.join(slug);
     let tmp = work.join(format!("{slug}.tmp"));
     fs::DirBuilder::new().mode(0o700).create(&sandbox)?;
@@ -502,6 +515,7 @@ fn stage_sandbox(root: &Path, work: &Path, slug: &str) -> Result<(PathBuf, PathB
     for file in STAGE_FILES {
         fs::copy(root.join(file), sandbox.join(file))?;
     }
+    eprintln!("[{slug}] staged in {}ms", started.elapsed().as_millis());
     Ok((sandbox, tmp))
 }
 
@@ -597,7 +611,20 @@ fn check(work: &Path) -> Result {
                 let (sandbox, tmp) = stage_sandbox(&root, work, slug)?;
                 let changed = weaker(&control_module(&source, name)?, anchor, hypothesis)?;
                 write_control(&sandbox, &check_axioms, name, &changed)?;
-                run_lake_ok(&sandbox, &tmp, &["check"], "check.log", &io_lock)?;
+
+                // Check the selected proofs and their dependencies, including this
+                // weakened target, without exporting all of Std for every mutation.
+                // Only the challenge changes between acceptance and rejection.
+                let challenge = sandbox.join("Challenge.lean");
+                let original = fs::read_to_string(&challenge)?;
+                fs::write(&challenge, weaker(&original, anchor, hypothesis)?)?;
+                compare_and_audit(&sandbox, &tmp, &check_kernels, &io_lock)?;
+                fs::write(&challenge, &original)?;
+                if fs::read_to_string(&challenge)? != original
+                    || fs::read_to_string(sandbox.join(SOURCE))? != changed
+                {
+                    return Err("control sources changed before comparison".into());
+                }
                 reject(
                     &sandbox,
                     &tmp,
@@ -677,7 +704,8 @@ fn independent_mutations() {
         let module = control_module(original, name).unwrap();
         let challenge = control_module(include_str!("../Challenge.lean"), name).unwrap();
         let weak = weaker(&module, anchor, hypothesis).unwrap();
-        assert!(challenge.contains(anchor));
+        let matched = weaker(&challenge, anchor, hypothesis).unwrap();
+        assert_eq!(matched.replace(hypothesis, ""), challenge);
         assert!(!challenge.contains(hypothesis));
         assert_eq!(
             control_config(config, &challenge).unwrap(),
