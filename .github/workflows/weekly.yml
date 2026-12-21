@@ -1,0 +1,121 @@
+name: Weekly numerical discovery
+on:
+  schedule:
+    - cron: '13 3 * * 0'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/weekly.yml
+      - weekly/**
+
+permissions:
+  contents: read
+concurrency:
+  group: weekly-discovery-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Keep the weekly event out of the release evidence selected by workflow ID.
+  extraction:
+    uses: ./.github/workflows/extraction.yml
+
+  generate:
+    name: Property and differential checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Exercise the actual decision with fixed and rotating property tests
+        env:
+          PROPTEST_CASES: "4096"
+        run: |
+          PROPTEST_RNG_SEED=20261220 cargo test --manifest-path weekly/Cargo.toml --lib --locked
+          PROPTEST_RNG_SEED="$GITHUB_RUN_ID" cargo test --manifest-path weekly/Cargo.toml --lib --locked
+      - name: Run a bounded differential campaign with arbitrary inputs
+        run: |
+          cargo install cargo-fuzz --locked --version 0.13.2
+          rustup toolchain install nightly-2026-11-25 --profile minimal
+          cargo +nightly-2026-11-25 fuzz run --fuzz-dir weekly differential -- -runs=100000 -max_len=48 -seed=$((GITHUB_RUN_ID % 2147483647 + 1)) -print_final_stats=1 > "$RUNNER_TEMP/differential.log" 2>&1 || { echo "::error::Differential run failed. Replay this revision with the same run ID on a private worker."; exit 1; }
+          grep -E '^stat::number_of_executed_units:[[:space:]]+100000$' "$RUNNER_TEMP/differential.log"
+          git diff --exit-code -- weekly/Cargo.lock
+
+  bounded:
+    name: Kani decision check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the production decision with Kani and CBMC
+        run: |
+          cargo install --locked kani-verifier --version 0.68.0
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 https://github.com/model-checking/kani/releases/download/kani-0.68.0/kani-0.68.0-x86_64-unknown-linux-gnu.tar.gz -o "$RUNNER_TEMP/kani.tar.gz"
+          echo "32e2b484d73ede0bbf64a2cf0879c4259422497d8aec4ee67d448de9ae7843d3  $RUNNER_TEMP/kani.tar.gz" | sha256sum -c -
+          cargo kani setup --use-local-bundle "$RUNNER_TEMP/kani.tar.gz"
+          kani weekly/bounds.rs --harness decision
+
+  mutations:
+    name: Mutation audit with nextest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify and stage the pinned tools
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 https://github.com/sourcefrog/cargo-mutants/releases/download/v27.1.0/cargo-mutants-x86_64-unknown-linux-gnu.tar.gz -o mutants.tgz
+          echo "dfe6dc37d0342c891d2829b5a695aa57c2d0edecef7e7d0399a30cc6e206411e  mutants.tgz" | sha256sum -c -
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.154/cargo-nextest-0.9.154-x86_64-unknown-linux-gnu.tar.gz -o nextest.tgz
+          echo "4168dffaa1d41dd9490c7027e4f59fe654d0a139cebcc96bf418d42c7c4b0e31  nextest.tgz" | sha256sum -c -
+          tar xzf mutants.tgz cargo-mutants
+          tar xzf nextest.tgz cargo-nextest
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Audit a focused decision and distinguish survivors from execution failures
+        working-directory: .
+        run: |
+          cargo nextest run --locked --test alignment_step
+          status=0
+          cargo mutants --test-tool nextest --minimum-test-timeout 20 --cargo-arg=--locked --cargo-arg=--test=alignment_step -f src/alignment_step.rs || status=$?
+          jq -e 'select(.caught > 0 and .timeout == 0 and .total_mutants == (.caught + .missed + .unviable)) | {total_mutants,caught,missed,unviable,timeout}' mutants.out/outcomes.json
+          if [ "$status" -eq 2 ] && jq -e '.missed > 0' mutants.out/outcomes.json; then echo "::warning::Review surviving mutations in this job"; else exit "$status"; fi
+
+  models:
+    name: Lean ranked choices and binary32 midpoint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo run --locked --bin toolchains -- lean
+      - run: lake build VerifyZimtohrli
+      - run: git clone --quiet https://github.com/leanprover-community/plausible "$RUNNER_TEMP/plausible"
+      - run: git -C "$RUNNER_TEMP/plausible" checkout --detach 054b228ce0ac61d767c6e71ba73a24728f191b72
+      - run: lake build Plausible
+        working-directory: ${{ runner.temp }}/plausible
+      - run: LEAN_PATH="$RUNNER_TEMP/plausible/.lake/build/lib/lean:$PWD/.lake/build/lib/lean" lean --run weekly/Discovery.lean
+
+  floatlib:
+    name: Independent FloatLib rounding check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      LEAN_NUM_THREADS: "3"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo run --locked --bin toolchains -- lean
+      - run: git clone --quiet --depth 1 --branch v4.5.0 https://github.com/lean-dojo/FloatLib "$RUNNER_TEMP/floatlib"
+      - run: test "$(git -C "$RUNNER_TEMP/floatlib" rev-parse HEAD)" = b8cb1416a39d903b42bdef15e0e85a195c1129d9
+      - run: lake exe cache get
+        working-directory: ${{ runner.temp }}/floatlib
+      - run: lake build FloatLib.Floats.Formats.BinaryInterchange.Configured
+        working-directory: ${{ runner.temp }}/floatlib
+      - run: lake env lean --run "$GITHUB_WORKSPACE/weekly/Midpoint.lean"
+        working-directory: ${{ runner.temp }}/floatlib
