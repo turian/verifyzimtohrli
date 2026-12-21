@@ -31,8 +31,11 @@ gave the following results.
 | Original restored | All six kernels accepted the proof again. |
 
 We observed acceptance from Lean default, Lean paranoid, lean4lean,
-**nanoda** (an independent kernel), con-leche and con-ron. We can replay
-the sequence with `target/debug/check_statement` on a staged worker.
+**nanoda** (an independent kernel), con-leche and con-ron. On a staged worker, `target/debug/check_statement` now checks each
+weakening against a matching challenge with all six kernels before
+restoring the independent challenge and requiring rejection. We describe
+[the current controls](lean.md#how-we-bound-the-cost-of-mutation-checks)
+separately from the historical run above.
 
 ## What if the program chooses the wrong successor?
 

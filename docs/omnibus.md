@@ -144,8 +144,11 @@ for the `N` [Comparator targets](../comparator.json). We use the original
 checkout and `N + 2` mutated copies. We test one weakening per target,
 including a restriction of `nsim_rounding_threshold` that excludes the
 exact midpoint. We also change the selector to overlook a cheaper estimate.
-These proofs pass `lake check`, and we require Comparator to reject each
-changed statement or definition. One final copy proves `diagonal_priority`
+For each weaker statement we require all six kernels to accept the proof
+with the matching challenge. We then restore the independent challenge
+and require rejection of that statement by name. The changed selector
+passes `lake check` before Comparator rejects its definition.
+One final copy proves `diagonal_priority`
 with a forbidden fourth axiom. We require rejection of that dependency
 and then restore and replay the original with all six kernels.
 
