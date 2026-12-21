@@ -43,15 +43,60 @@ records an A100 80GB PCIe. We allow that substitution for the A100-40GB
 slot with a warning. Six mandatory architectures have no evidence in this
 example, so the result is **BLOCKED**.
 
-For each requested SKU use `<sku>.json` with the unmodified
-[loader probe](https://github.com/turian/torchzimtohrli/blob/5a8a4be76c7bc45a12b2fd98e329900812f220d1/tools/verification/gpu_loader.py)
-output. The filename specifies the request independently of the observed
+## Compare quiet bands on the installed wheel
+
+We generate three one-second sine pairs at 48 kHz, ordered by frequency
+(1, 15 and 23 kHz). We compute the sine in binary64 and narrow it to
+binary32 before scaling. We write the quiet tone at gain `1e-6` followed
+by the sum of that tone and a copy at gain `0.5`. We pin the concatenated
+little-endian bytes against the [original comparison](https://github.com/turian/torchzimtohrli/issues/404).
+The generator stops if the bytes change.
+
+We copy both `gpu_loader.py` and `observe_gpu_sweep.py` from the pinned
+`tools/verification` directory into `$OBSERVERS` outside both checkouts.
+We install NumPy and CUDA bindings as well as the metrics extra.
+We run the [sweep observer](https://github.com/turian/torchzimtohrli/blob/64b39be4e0af24901d1b30958e19329c2e04783b/tools/verification/observe_gpu_sweep.py)
+on the installed wheel. We set
+`observer_commit` to `64b39be4e0af24901d1b30958e19329c2e04783b` and
+pin the resulting file for each requested SKU in `files`.
+
+```sh
+cargo run --locked --bin release -- quiet-band-inputs > quiet.f32
+python -I "$OBSERVERS/observe_gpu_sweep.py" "$WHEEL" < quiet.f32 > "$SKU.json"
+```
+
+We check both orders and both identities through the public details call
+on CPU, eager CUDA, automatic CUDA and fused CUDA. We require zero for
+each identity and agreement within `2^-24` of each recorded Google
+addition distance. We require exact equality for single calls, reversed
+batches and the corresponding mono channel. A missing observation blocks
+the check. We retain the loader-only format solely for the incomplete
+historical example above.
+
+The [quiet-band reader](../scripts/gpu_sweep/quiet.rs) checks the supplied
+scores. The loader probe exercises different inputs in the same process.
+We make no inference about audibility from these distances.
+
+The filename specifies the request independently of the observed
 device. The [loader reader](../scripts/gpu_loader.rs) verifies the script
 digest, observed calls, module identities, inputs and replica arithmetic.
 We require the reviewed observer commit in the index. We also require
 native CUBIN loads and reject repeated binary hashes across architectures.
-The probe records a driver API version. It cannot establish the installed
+The probe records a driver API version. The loader probe alone cannot establish the installed
 driver package or reference parity.
+
+### Seven-device rehearsal
+
+The [0.9.5 rehearsal index](../verification/quiet-bands-0.9.5/sweep.json)
+binds the observations on T4, A10, A100, L40S, H200, B200 and RTX PRO 6000.
+We used PyTorch 2.14.1+cu130 and driver 620.70.10. All identities gave
+zero. Both directions matched Google exactly at 1 and 23 kHz. At 15 kHz
+we obtained 0.02804654836654663 against 0.028046607971191406, exactly
+`2^-24` lower. These checks concern the [rehearsal wheel](https://github.com/turian/torchzimtohrli/issues/402#issuecomment-7898910477).
+
+```sh
+cargo run --locked --bin release -- verify-gpu-sweep verification/quiet-bands-0.9.5 a2ceddb9619f30202102566a6ee511e1382cb6e8b89a3272ee69ae0f7101e9cf "$WHEEL" --observations-only
+```
 
 ## How to interpret a new result
 

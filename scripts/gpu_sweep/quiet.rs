@@ -1,0 +1,118 @@
+//! Frozen Google bca3c9cd, static SSE2, GCC 14.2, contraction disabled.
+//! https://github.com/turian/torchzimtohrli/issues/404
+use super::{Blocked, Check, Failed, Value, digest};
+use serde::Deserialize;
+use std::io::Write;
+
+pub(super) const OBSERVER: &str = "64b39be4e0af24901d1b30958e19329c2e04783b";
+const SOURCE: &str = "8f79e14ef4c159f766e136368240fc2cbb11bb10fbc129248fd44c8b8cb6bf08";
+const INPUT: &str = "cf2a3c21dd4761305d9ba3b532a318a62046dd083a266b1308fc54b749e289b2";
+const GOOGLE: [f64; 3] = [0.013409435749053955, 0.028046607971191406, 0.01617377996444702];
+const LIMIT: f64 = 1.0 / 16_777_216.0;
+
+fn waves() -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(3 * 2 * 48_000 * 4);
+    for hz in [1000., 15000., 23000.] {
+        let omega = std::f64::consts::TAU * hz;
+        for added in [false, true] {
+            for i in 0..48_000 {
+                let tone = (omega * (i as f64 / 48_000.)).sin() as f32;
+                let quiet = 1e-6 * tone;
+                let sample = if added { quiet + 0.5 * tone } else { quiet };
+                bytes.extend(sample.to_le_bytes());
+            }
+        }
+    }
+    bytes
+}
+
+pub(super) fn emit() -> Check<()> {
+    let bytes = waves();
+    if digest(&bytes) != INPUT {
+        return Err(Blocked("quiet-band waveform generation drifted".into()));
+    }
+    std::io::stdout()
+        .lock()
+        .write_all(&bytes)
+        .map_err(|e| Blocked(format!("writing quiet-band inputs: {e}")))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Distances {
+    single: [f64; 12],
+    reversed_batch: [f64; 12],
+    channels: [[f64; 1]; 12],
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Record {
+    observer_sha256: String,
+    input_sha256: String,
+    cpu: Distances,
+    cuda: Distances,
+    auto: Distances,
+    fused: Distances,
+}
+
+pub(super) fn check(raw: Value, sku: &str) -> Check<()> {
+    let r: Record = serde_json::from_value(raw)
+        .map_err(|e| Blocked(format!("{sku} quiet-band record: {e}")))?;
+    if r.observer_sha256 != SOURCE || r.input_sha256 != INPUT {
+        return Err(Blocked(format!("{sku} quiet-band observer or inputs changed")));
+    }
+    for (backend, scores) in [("cpu", r.cpu), ("cuda", r.cuda), ("auto", r.auto), ("fused", r.fused)] {
+        for (i, actual) in scores.single.into_iter().enumerate() {
+            let j = 11 - i;
+            let identity = matches!(i % 4, 0 | 3);
+            let expected = if identity { 0. } else { GOOGLE[i / 4] };
+            let tolerance = if identity { 0. } else { LIMIT };
+            let batch = scores.reversed_batch[j];
+            let [channel] = scores.channels[j];
+            if (actual - expected).abs() > tolerance || batch != actual || channel != actual {
+                let hz = [1000, 15000, 23000][i / 4];
+                return Err(Failed(format!(
+                    "{sku} {backend} {hz} Hz pair {}: expected {expected} ± {tolerance}, single {actual}, batch {batch}, channel {channel}",
+                    i % 4
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(super) fn fixture() -> Value {
+    use serde_json::json;
+    let scores: Vec<_> = GOOGLE.into_iter().flat_map(|x| [0., x, x, 0.]).collect();
+    let reversed: Vec<_> = scores.iter().rev().copied().collect();
+    let channels: Vec<_> = reversed.iter().map(|&x| [x]).collect();
+    let rows = json!({"single": scores, "reversed_batch": reversed, "channels": channels});
+    json!({"observer_sha256": SOURCE, "input_sha256": INPUT,
+           "cpu": rows, "cuda": rows, "auto": rows, "fused": rows})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn exact_inputs_and_inclusive_limit() {
+        assert_eq!(digest(&waves()), INPUT);
+        for (delta, ok) in [(LIMIT, true), (-LIMIT, true), (2. * LIMIT, false)] {
+            let mut raw = fixture();
+            let value = json!(GOOGLE[1] + delta);
+            raw["cuda"]["single"][5] = value.clone();
+            raw["cuda"]["reversed_batch"][6] = value.clone();
+            raw["cuda"]["channels"][6][0] = value;
+            let result = check(raw, "test");
+            if ok {
+                result.unwrap();
+            } else {
+                assert!(matches!(result, Err(Failed(_))));
+            }
+        }
+    }
+}

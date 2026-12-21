@@ -1,0 +1,15 @@
+{
+  "schema": "gpu-architectures-v1",
+  "product": "torchzimtohrli",
+  "wheel_sha256": "462a1fb219f3be35a380b924160398f2be7b3090688214c44bb0138b397fa162",
+  "observer_commit": "64b39be4e0af24901d1b30958e19329c2e04783b",
+  "files": {
+    "T4.json": "6b1a7417c3f13cdd2929777a945d394ea4782f2162b53c10cde500c4fbd9be26",
+    "A10.json": "5ee54329a04ffe374ddb0dcb8c53019c853584019fd1dc7221bb520189160d0c",
+    "A100-40GB.json": "403d1d9b15e1cb2b6311843956a1380f1697d05c6d6b1449f7bd3ee24ca043ce",
+    "L40S.json": "3f0dca0aeaf38aa80568f51484579d63d5ff00d1ae00b44efcd3af892c37103a",
+    "H200.json": "d87b22bb76dcdde6a7e697bf22fd1ad95a663cf3d2ecd1b25d51f59d11657e8d",
+    "B200.json": "99332ff47a0809cfa52d9c2da6d88db7bc4d97efbbb60173f890a9d5345d6513",
+    "RTX-PRO-6000.json": "c54d8a27740972cb09f29f170be6f0d2ce638cd5186c71bc243214dfdc9384e0"
+  }
+}

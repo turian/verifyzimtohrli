@@ -10,6 +10,7 @@ use std::process::ExitCode;
 
 mod capabilities;
 mod observations;
+mod quiet;
 use Problem::*;
 
 #[derive(Debug, PartialEq)]
@@ -209,6 +210,7 @@ fn run(args: &[String]) -> Check<()> {
 
 pub(super) fn cli(args: &[String]) -> Option<ExitCode> {
     let result = match args.first()?.as_str() {
+        "quiet-band-inputs" if args.len() == 1 => quiet::emit(),
         "verify-gpu-sweep" => run(&args[1..]),
         "verify-gpu-wheel" => match &args[1..] {
             [wheel, hash] => pinned(Path::new(wheel), hash, 32 << 20).and_then(|data| scan(&data)),
