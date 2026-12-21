@@ -1,0 +1,19 @@
+name: Resolve isolated verification dependencies
+on:
+  push:
+    branches: [weekly-verification]
+permissions:
+  contents: read
+jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: cargo generate-lockfile --manifest-path weekly/Cargo.toml
+      - run: base64 -w0 weekly/Cargo.lock
+      - run: curl -fsSL https://github.com/sourcefrog/cargo-mutants/releases/download/v27.1.0/cargo-mutants-x86_64-unknown-linux-gnu.tar.gz -o "$RUNNER_TEMP/mutants.tgz"
+      - run: echo "dfe6dc37d0342c891d2829b5a695aa57c2d0edecef7e7d0399a30cc6e206411e  $RUNNER_TEMP/mutants.tgz" | sha256sum -c -
+      - run: tar tzf "$RUNNER_TEMP/mutants.tgz"
