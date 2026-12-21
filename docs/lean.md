@@ -244,7 +244,7 @@ attributes and modifiers, and retain primes in names. We test those
 forms alongside comments, character literals and raw strings. For each
 source we add a private theorem in memory. In a separate copy we rename
 a theorem and its report together, using `runWalk_spec` for alignment,
-`unequal_channels` for the channel model and `runWalk_fuel_stable` for
+`duplicated_channel` for the channel model and `runWalk_fuel_stable` for
 the stress file. We require all six edits to fail the inventory check
 and recheck the three originals. This syntactic
 check covers explicit declarations in our model. It does not enumerate

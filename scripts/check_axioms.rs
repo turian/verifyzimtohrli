@@ -84,7 +84,6 @@ const REQUIRED: &[&str] = &[
 const CHANNEL_CLAIMS: &[&str] = &[
     "PaperChannels.rms_mean_gap",
     "PaperChannels.duplicated_channel",
-    "PaperChannels.unequal_channels",
 ];
 
 const STRESS_CLAIMS: &[&str] = &[
@@ -1009,7 +1008,7 @@ private theorem hidden : True := trivial
             CHANNELS,
             CHANNEL_CLAIMS,
             CHANNEL_CLAIMS,
-            Some("unequal_channels"),
+            Some("duplicated_channel"),
         ),
         (
             STRESS,

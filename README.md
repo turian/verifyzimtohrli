@@ -12,6 +12,8 @@ at matching times to align, both references picked the same recording.
 [Use the verifier](#use-the-verifier) to rerun the synthetic checks with one
 `cargo install` or import the Lean alignment model into another project.
 
+[How we choose between proofs, executable tests and listening studies](docs/choosing-evidence.md)
+
 ## Background
 
 [Zimtohrli](https://github.com/google/zimtohrli)
@@ -299,8 +301,8 @@ The [paper](https://arxiv.org/pdf/2509.26133v1#page=3) describes an L2 option,
 Google’s CLI uses root mean square, and
 [one downstream application](docs/source-audit.md#what-the-application-calls)
 takes the arithmetic mean. For channel scores of 0.3 and 0.4, these give 0.5,
-about 0.354 and 0.35 respectively. We
-[proved the arithmetic relationships in Lean](PaperChannels.lean). For stereo,
+about 0.354 and 0.35 respectively. We [prove the general identities](PaperChannels.lean)
+and [test the ordering with 3 and 4 in the Rust reader](src/bin/odaq.rs). For stereo,
 L2 and RMS differ by a constant factor, so rank comparisons alone can miss the
 difference.
 
