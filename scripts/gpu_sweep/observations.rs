@@ -1,5 +1,5 @@
 use super::super::{Status, gpu_loader};
-use super::{Blocked, Check, Coverage, Failed, Index, Path, Value};
+use super::{Blocked, Check, Coverage, Failed, Index, Path, Value, quiet};
 use verifyzimtohrli::json::parse_unique_value;
 
 pub(super) const PRODUCT: &str = "torchzimtohrli";
@@ -11,7 +11,12 @@ pub(super) fn unique(bytes: &[u8]) -> Option<Value> {
 }
 
 pub(super) fn replay(dir: &Path, index: &Index, coverage: &mut Coverage) -> Check<()> {
-    if index.observer_commit.as_deref() != Some(gpu_loader::OBSERVER) {
+    // Keep the original single-device example readable. It cannot cover the matrix.
+    let historical = index.files.len() == 1
+        && index.files.get("A100-40GB.json").map(String::as_str)
+            == Some("370280cc469ce21546b3fd680e73455953dd200912f78c80f03d07b50bf69c05")
+        && index.observer_commit.as_deref() == Some(gpu_loader::OBSERVER);
+    if !historical && index.observer_commit.as_deref() != Some(quiet::OBSERVER) {
         return Err(Blocked("missing or stale GPU loader observer".into()));
     }
     if index.files.keys().any(|name| {
@@ -25,8 +30,13 @@ pub(super) fn replay(dir: &Path, index: &Index, coverage: &mut Coverage) -> Chec
     }
     let mut binaries = std::collections::BTreeSet::new();
     for sku in index.files.keys() {
-        let raw = index.attachment(dir, sku)?;
+        let mut raw = index.attachment(dir, sku)?;
         let requested = sku.trim_end_matches(".json");
+        if !historical {
+            let scores = raw.as_object_mut().and_then(|map| map.remove("quiet_bands"))
+                .ok_or_else(|| Blocked(format!("missing {requested} quiet-band scores")))?;
+            quiet::check(scores, requested)?;
+        }
         match gpu_loader::verify(raw.clone(), &index.wheel_sha256) {
             Ok(Status::Pass) => {}
             Ok(Status::Fail) => return Err(Failed(format!("{requested} GPU loader check failed"))),
@@ -61,6 +71,21 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn seven_archived_quiet_band_runs_cover_the_matrix() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("verification/quiet-bands-0.9.5");
+        let data = super::super::pinned(
+            &dir.join("sweep.json"),
+            "a2ceddb9619f30202102566a6ee511e1382cb6e8b89a3272ee69ae0f7101e9cf",
+            32 << 10,
+        ).unwrap();
+        let index: Index = serde_json::from_slice(&data).unwrap();
+        let mut coverage = Coverage::new();
+        replay(&dir, &index, &mut coverage).unwrap();
+        coverage.complete().unwrap();
+        assert_eq!(coverage.seen.len(), 7);
+    }
+
+    #[test]
     fn real_loader_observation_does_not_cover_the_matrix() {
         let mut bundle = Bundle::new();
         bundle.add(
@@ -83,9 +108,10 @@ mod tests {
         let mut bundle = Bundle::new();
         std::fs::write(bundle.dir.join("wheel"), wheel).unwrap();
         bundle.index.wheel_sha256 = digest(wheel);
-        bundle.index.observer_commit = Some(gpu_loader::OBSERVER.into());
+        bundle.index.observer_commit = Some(quiet::OBSERVER.into());
         for cell in Coverage::new().policy.cells {
             let mut raw = gpu_loader::fixture(&bundle.index.wheel_sha256);
+            raw["quiet_bands"] = quiet::fixture();
             raw["gpu_name"] = json!(cell.names[0]);
             raw["compute_capability"] = json!(
                 cell.cc
@@ -132,6 +158,38 @@ mod tests {
         );
         bundle.index.observer_commit = Some("f".repeat(40));
         assert!(matches!(run(&bundle.args()),Err(Blocked(s)) if s.contains("observer")));
+    }
+
+    #[test]
+    fn quiet_band_evidence_is_mandatory_even_with_a_valid_loader() {
+        let mut bundle = synthetic();
+        let original = bundle.index.attachment(&bundle.dir, "T4.json").unwrap();
+        let mut args = bundle.args();
+        args.push("--observations-only".into());
+        run(&args).unwrap();
+        for (field, value, missing) in [
+            ("/quiet_bands", Value::Null, true),
+            ("/quiet_bands/input_sha256", json!("changed"), true),
+            ("/quiet_bands/observer_sha256", json!("changed"), true),
+            ("/quiet_bands/auto/single", json!([0.]), true),
+            ("/quiet_bands/cpu/channels/0/0", json!(1e-10), false),
+            ("/quiet_bands/fused/reversed_batch/1", json!(0.), false),
+            ("/quiet_bands/cuda/single/5", json!(0.), false),
+        ] {
+            let mut raw = original.clone();
+            *raw.pointer_mut(field).unwrap() = value;
+            bundle.add("T4.json", &serde_json::to_vec(&raw).unwrap());
+            let result = run(&bundle.args());
+            if missing {
+                assert!(matches!(result, Err(Blocked(ref msg)) if msg.contains("quiet-band")), "{field}");
+            } else {
+                assert!(matches!(result, Err(Failed(_))), "{field}");
+            }
+        }
+        bundle.add("T4.json", &serde_json::to_vec(&original).unwrap());
+        // Restore the index on disk and require the original digest.
+        assert_eq!(bundle.args(), args[..3]);
+        run(&args).unwrap();
     }
 
     #[test]
