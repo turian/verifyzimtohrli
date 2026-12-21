@@ -538,3 +538,54 @@ fn real_waveform_witnesses_verify_bca3c9cd_torchzimtohrli_parity_and_reject_back
     // 6. Restoring the pinned observation recovers Ok(()).
     assert_eq!(verify_waveform_observation(&baseline.to_string()), Ok(()));
 }
+
+// The path is observed at Google's NSIM call. Only the time bins are derived.
+// See docs/reference-bugs.md for the waveform, build and Torch replays.
+#[test]
+fn equal_duration_chirps_can_leave_a_reference_window_empty() {
+    use verifyzimtohrli::alignment::valid_path;
+
+    let raw = include_str!("../fixtures/alignment/chirp-paths.jsonl");
+    assert_eq!(
+        format!("{:x}", Sha256::digest(raw)),
+        "0e96a4e43d3ffb8f6ee2a0203a2f63e5d58edbff0af854c5ace65b53aedb5868"
+    );
+    let paths: Vec<Vec<Position>> = raw
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    // Identity, six increasing delays and the reversed 4,096-sample delay.
+    // Each count includes repeated positions. The third clock uses max(i,j).
+    let expected = [
+        (86, (85, 85), [6, 6, 6]),
+        (92, (78, 85), [0, 7, 7]),
+        (97, (76, 85), [0, 7, 7]),
+        (94, (74, 85), [0, 7, 7]),
+        (117, (71, 85), [0, 7, 7]),
+        (110, (69, 85), [0, 6, 6]),
+        (134, (65, 85), [0, 11, 11]),
+        (92, (85, 78), [7, 0, 7]),
+    ];
+    assert_eq!(paths.len(), expected.len());
+    for (path, (length, last, counts)) in paths.iter().zip(expected) {
+        assert!(valid_path(86, 86, path));
+        assert_eq!(path.len(), length);
+        assert_eq!(path.last(), Some(&last));
+        let mut windows = [[0usize; 16]; 3];
+        for &(i, j) in path {
+            for (histogram, frame) in windows.iter_mut().zip([i, j, i.max(j)]) {
+                histogram[frame * 564 / 3000] += 1;
+            }
+        }
+        assert_eq!(windows.map(|h| h.iter().sum::<usize>()), [length; 3]);
+        assert_eq!(windows.map(|h| h[15]), counts);
+    }
+    // Completing the edge manufactures support. Storage padding is also invalid.
+    let mut extra = paths[1].clone();
+    extra.extend((79..=85).map(|i| (i, 85)));
+    assert!(!valid_path(86, 86, &extra));
+    let mut padded = paths[1].clone();
+    padded.push((0, 0));
+    assert!(!valid_path(86, 86, &padded));
+    assert!(valid_path(86, 86, &paths[1]));
+}

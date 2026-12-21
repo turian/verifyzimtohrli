@@ -122,6 +122,42 @@ We audited direct C++ entry points separately from the public `Zimtohrli::Analyz
 
 ### DTW forward greedy walk instead of backward traceback
 
+**Equal-duration inference.** We reproduced the [empty reference-time
+window](https://github.com/turian/torchzimtohrli/issues/409) with a valid
+score. The [verification report](https://github.com/turian/verifyzimtohrli/issues/485)
+records the replay. The [inference example](https://github.com/turian/torchzimtohrli/pull/410)
+shows how to count valid steps. We generated 48,000 samples on CPU with
+`t = torch.arange(48000, dtype=torch.float64) / 48000` and
+`x = (0.5 * torch.sin(2 * math.pi * (300*t + 3200*t*t))).float()`.
+For delays of 0, 4096, 4800, 6000, 8000, 9600 and 12000 samples we
+prepended zeros and dropped the same number of samples from the end.
+We reversed the 4096 pair as an eighth control.
+
+We [captured the eight paths](../fixtures/alignment/chirp-paths.jsonl)
+immediately before NSIM in a logging build of Google `bca3c9cd` (GCC 14,
+static SSE2, contraction off). Its scores matched the pristine binding.
+The [Google and CPU run](https://modal.com/apps/turian/main/ap-TtKYLkF2Cli93GjtDAtCYK)
+and [NVIDIA L4 run](https://modal.com/apps/turian/main/ap-vF7xXiYqEqPOP2mMf4f3Cq)
+matched every step and distance at the public details call in the
+[torchzimtohrli rehearsal](https://github.com/turian/torchzimtohrli/commit/8154607f306cd6700e5dee02865b81edf742bba3)
+with Torch 2.13.0+cpu and 2.14.1+cu130.
+
+| SHA-256 | Input |
+| --- | --- |
+| `dc8e15b4b916da4e641e1de303066ecc60c0370b35cd8ddfb56b359286be0aa3` | Original little-endian float32 samples |
+| `5e6a23622f255a9b4d14bdf9bef5d4503e811d7d9e828dc56ceaee21c20f486b` | Delayed by 4096 samples |
+| `462a1fb219f3be35a380b924160398f2be7b3090688214c44bb0138b397fa162` | Installed 0.9.5 rehearsal wheel |
+
+We [count steps in Rust](../tests/dtw_forward_walk.rs) using sample
+`564 * frame` as the timestamp. For a 4096-sample delay the distance is
+0.018233955 and the 92-step walk ends at (78, 85). The last 3,000 samples
+contain zero reference steps and seven degraded steps. Identity gives six
+on each side. Reversal exchanges the counts. Taking the later timestamp
+assigns seven steps to this window in both directions, even though one side
+never visits frames 79–85. We mark unsupported windows as missing when
+reporting on that side's clock. A step count cannot establish which samples
+influenced the filters, scaling or route. We retain the pinned walk.
+
 In `google/zimtohrli` (`bca3c9cd`, [`cpp/zimt/zimtohrli.cc:567-618`](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L567-L618); tracked upstream in [google/zimtohrli#223](https://github.com/google/zimtohrli/issues/223)), `DTW` fills the cumulative dynamic-programming cost table `cost_matrix` forward from `(0, 0)` with diagonal discount `kMul00 = 0.90394786214451761`, and then walks **forward greedily** from `(0, 0)` stepping to the minimum-cost neighbor among `{(i+1, j+1), (i+1, j), (i, j+1)}` until either `i + 1 == steps_a` or `j + 1 == steps_b`, rather than tracing backward from `(steps_a - 1, steps_b - 1)` along optimal DP predecessors (`OBSERVED`).
 
 - **Lean constructive proofs (`OBSERVED` / kernel-checked):** In [`VerifyZimtohrli.lean`](../VerifyZimtohrli.lean) (checked independently via their conjunction `VerifyZimtohrli.forward_walk_incomplete_and_suboptimal` against frozen [`Challenge.lean`](../Challenge.lean) using Lean Comparator and all six independent kernels, permitting only `propext`, `Quot.sound`, and `Classical.choice`, with our proofs using only `[propext, Quot.sound]`, plus a provable-weakening rejection control in [`scripts/check_statement.rs`](../scripts/check_statement.rs)):
