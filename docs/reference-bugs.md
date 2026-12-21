@@ -122,8 +122,11 @@ We audited direct C++ entry points separately from the public `Zimtohrli::Analyz
 
 ### DTW forward greedy walk instead of backward traceback
 
-**Equal-duration inference.** We can obtain a valid score and an empty
-reference-time window. We generated 48,000 samples on CPU with
+**Equal-duration inference.** We reproduced the [empty reference-time
+window](https://github.com/turian/torchzimtohrli/issues/409) with a valid
+score. The [verification report](https://github.com/turian/verifyzimtohrli/issues/485)
+records the replay. The [inference example](https://github.com/turian/torchzimtohrli/pull/410)
+shows how to count valid steps. We generated 48,000 samples on CPU with
 `t = torch.arange(48000, dtype=torch.float64) / 48000` and
 `x = (0.5 * torch.sin(2 * math.pi * (300*t + 3200*t*t))).float()`.
 For delays of 0, 4096, 4800, 6000, 8000, 9600 and 12000 samples we
