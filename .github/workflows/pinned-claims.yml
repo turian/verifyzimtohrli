@@ -3,10 +3,14 @@ on:
   workflow_dispatch:
   pull_request:
     paths: &inputs
+      - src/bin/installed-gradient.rs
       - src/bin/score-laws.rs
+      - src/alignment.rs
+      - src/gradient.rs
       - tests/triangle.rs
       - verification/score_law_inputs.rs
       - verification/wheel_control.rs
+      - verification/wheel_edit.rs
       - .github/workflows/pinned-claims.yml
       - Cargo.toml
       - Cargo.lock
@@ -53,6 +57,18 @@ jobs:
             /tools/verification/observe_score_laws.py
             /tools/verification/verify_wheel.py
           persist-credentials: false
+      - name: Get the independently pinned gradient observer and installation helper
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torchzimtohrli
+          ref: a54beeab5cdd2710a8885bdf17cdf7c0774f4fbd
+          path: gradient-observer
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tools/probe_gradients.py
+            /tools/verification/observe_gradient.py
+            /tools/verification/verify_wheel.py
+          persist-credentials: false
       - name: Get the separately pinned torchzimtohrli 0.9.3 observers and lockfile
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -87,7 +103,7 @@ jobs:
           rustc --version --verbose | grep -Fx "release: $rust"
       - name: Build the pinned claims and score replay
         working-directory: verifier
-        run: cargo build --locked --bin autograd-edges-claims --bin metric-state-claims --bin score-laws
+        run: cargo build --locked --bin autograd-edges-claims --bin metric-state-claims --bin score-laws --bin installed-gradient
       - name: Run planted negative controls for both claim binaries
         working-directory: verifier
         run: >-
@@ -218,6 +234,20 @@ jobs:
       - name: Remove the 0.9.4 wheel archive
         working-directory: ${{ runner.temp }}
         run: rm env/torchzimtohrli-0.9.4-py3-none-any.whl
+      - name: Check gradients from the published 0.9.5 wheel and reject two cut gradient paths
+        working-directory: ${{ runner.temp }}
+        env:
+          VIRTUAL_ENV: ${{ runner.temp }}/env
+          WHEEL_SHA: 1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645
+          OMP_NUM_THREADS: "1"
+          MKL_NUM_THREADS: "1"
+        run: >-
+          wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.5-py3-none-any.whl" &&
+          curl --proto '=https' -fsS --retry 2 -o "$wheel" https://files.pythonhosted.org/packages/a7/a6/e1c766d7ead5171a21b5ec64a68e75d40833f321a8317747125ac69893b0/torchzimtohrli-0.9.5-py3-none-any.whl &&
+          echo "$WHEEL_SHA  $wheel" | sha256sum --strict --check &&
+          uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel" &&
+          "$GITHUB_WORKSPACE/verifier/target/debug/installed-gradient" "$GITHUB_WORKSPACE/gradient-observer/tools" &&
+          rm "$wheel"
       - name: Fetch, verify and install the pinned torchzimtohrli 0.9.3 wheel
         working-directory: ${{ runner.temp }}
         env:
