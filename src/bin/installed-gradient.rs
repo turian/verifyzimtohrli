@@ -78,7 +78,7 @@ fn cases() -> Vec<Case> {
     let mut carried = case("carried", 5 * BLOCK, Verdict::Agreement);
     carried.direction[BLOCK..].fill(0.0);
     let signs = case("signs", 10 * BLOCK, Verdict::Agreement);
-    // One decision changes within the steps, so no slope there is a derivative.
+    // The alignment path changes at some of the larger steps, so the sweep is not one branch.
     let changed = case("changed", 1137, Verdict::BranchUnstable);
     // Every entry of a silent estimate ties for its maximum.
     let mut silent = case("silent", 1137, Verdict::BranchUnstable);
@@ -258,7 +258,8 @@ const FAULTS: [Fault; 2] = [
 /// A cut gradient path must leave every forward result alone and change the verdict.
 fn check_fault(cases: &[Case], pristine: &Report, faulty: &Report, fault: &Fault) -> Result<()> {
     for case in cases {
-        let (good, bad) = (&pristine.cases[case.name], &faulty.cases[case.name]);
+        let good = pristine.cases.get(case.name).ok_or("missing case")?;
+        let bad = faulty.cases.get(case.name).ok_or("missing case")?;
         let forward = good.rows.len() == bad.rows.len()
             && good.rows.iter().zip(&bad.rows).all(|(a, b)| {
                 a.estimate_sha256 == b.estimate_sha256 && same(&a.observation, &b.observation)
@@ -369,7 +370,7 @@ fn main() -> Result<()> {
     // Always restore, even if a mutant failed to install or observe.
     replay.install(&original)?;
     check(&cases, &replay.observe(WHEEL_PIN)?)?;
-    println!("Restored the published wheel and reproduced every verdict");
+    println!("Restored the published wheel and reproduced its verdicts");
     controls
 }
 

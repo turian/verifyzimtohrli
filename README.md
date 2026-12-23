@@ -313,12 +313,15 @@ use different rules for frame spacing and the end of a recording. For eight
 seconds at 48 kHz, both allocate 681 frames. The source code predicts 383,403
 filter updates in the older version and 384,000 in the newer one.
 
-### Longer gradient checks remain unresolved
+### Gradient agreement depends on the input
 
 With alignment fixed,
 [one 96-sample directional derivative](https://github.com/turian/torchzimtohrli/blob/main/docs/backward.md)
 agreed with finite differences on CPU and an NVIDIA L4. Two checks on a
-1,137-sample pair remain unresolved. These checks do not establish whether the
+1,137-sample pair remain unresolved. On the published 0.9.5 CPU wheel,
+[three longer directions agree](docs/gradient.md#checking-an-installed-wheel)
+at 2,820 and 5,640 samples. Two of them do not notice when we detach the
+loudness scale. These checks do not establish whether the
 score is useful as a training objective.
 
 ### A shared offset can change the score
@@ -367,7 +370,7 @@ for the later 0.9.4 ODAQ comparison.
 | Original forward on CPU | We replayed pinned Google C++ and the historical challenge wheel in isolated CPython 3.13.9 processes on hosted Ubuntu 24.04. [Native job](https://github.com/turian/verifyzimtohrli/actions/runs/49514288377/job/152436770534) | The challenge wheel is a proxy for the historical submission. |
 | Earlier Torch wheel on CPU | Against Google, 87 of 420 channel dissimilarity scores differed over 210 full stereo ODAQ trials. The largest absolute difference was 8.34465 × 10⁻⁷ (rounded). [Paired CPU receipt](https://github.com/turian/verifyzimtohrli/issues/6#issuecomment-7728879522) | We cannot use this development result to set tolerances or qualify the release wheel. |
 | Earlier synthetic CUDA check | On one NVIDIA L4, float32, all 28 synthetic channel paths matched CPU and 18 raw dissimilarity scores differed, with a maximum difference of 2.98023 × 10⁻⁷ (rounded). [CUDA 13.0 and Torch 2.14.1 receipt](https://github.com/turian/torchzimtohrli/issues/22#issuecomment-7727599518) | These controls contribute zero real benchmark pairs. |
-| Development Torch backward on CPU and L4 | A 96-sample directional derivative agreed with finite differences on both devices. Both 1,137-sample directions remained unresolved on each. [Case, environment and step results](https://github.com/turian/torchzimtohrli/issues/8#issuecomment-7730292674) | The verifier’s [gradient reader](docs/gradient.md) still needs independently exported wheel operands. Training utility is unmeasured. |
+| Development Torch backward on CPU and L4 | A 96-sample directional derivative agreed with finite differences on both devices. Both 1,137-sample directions remained unresolved on each. [Case, environment and step results](https://github.com/turian/torchzimtohrli/issues/8#issuecomment-7730292674) | We [check the 0.9.5 CPU wheel separately](docs/gradient.md#checking-an-installed-wheel). Training utility is unmeasured. |
 | Rust and Lean | We compared complete routes on 689 grids and checked one extracted Rust alignment step against its Lean specification. [Grid replay](https://github.com/turian/verifyzimtohrli/issues/10#issuecomment-7729415397) · [Pinned extraction run](https://github.com/turian/verifyzimtohrli/actions/runs/49514288474) | The proof covers the step under its ordering assumptions. Floating-point front ends and framework gradients remain outside it. |
 | Exact release wheel, CPU and CUDA | On the [0.9.4 wheel](https://github.com/turian/verifyzimtohrli/issues/9#issuecomment-7878203306), CPU and A100 CUDA each differed from Google on 47 of 210 ODAQ stereo RMS scores by at most 3.09 × 10⁻⁸. All 21,945 pairwise orderings and ties agreed. Changing one channel by 2⁻¹⁰ broke agreement. | These trials concern the exposed ODAQ set. We report [short-window gradients](docs/gradient.md) separately. |
 

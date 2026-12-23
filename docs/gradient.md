@@ -7,8 +7,9 @@ these checks measures listener preference or training effectiveness.
 
 We use the [gradient verification](https://github.com/turian/verifyzimtohrli/issues/8) protocol
 `directional-f32-v3` in [the Rust probe](../src/gradient.rs). The thresholds
-below govern the analytic controls and developmental probes. We have no
-calibrated release thresholds, wheel results or qualified devices yet.
+below govern the analytic controls and developmental probes. We now [check
+the published 0.9.5 wheel](#checking-an-installed-wheel) on CPU in three
+directions. We have no calibrated release thresholds or qualified devices yet.
 Before confirmation we need the [native observations](https://github.com/turian/verifyzimtohrli/issues/7)
 and [repeatability measurements](https://github.com/turian/verifyzimtohrli/issues/17).
 We must freeze the policy hash, fixture identities, directions, required
@@ -178,8 +179,8 @@ drops the first component to zero. Detaching the scale changes the last
 component to one. We require both errors to fail and the restored vector
 to agree. We also reject an absent gradient, cross-example leakage, an
 altered replay and a reversed update. This fixture checks the comparison
-logic. We still need the [public Torch probes](https://github.com/turian/torchzimtohrli/issues/8)
-and independent replay against the exact wheel.
+logic. We apply the same two mistakes to [an installed wheel](#checking-an-installed-wheel).
+Longer inputs still need the [public Torch probes](https://github.com/turian/torchzimtohrli/issues/8).
 
 ## Reproducing the binary32 predictions
 
@@ -260,10 +261,46 @@ preselected, nonstationary direction. Hashes bind supplied bytes without
 verifying the execution identity. The [command test](../tests/gradient.rs)
 reverses the two observed scores at every step while retaining all input
 hashes. We expect the recomputed sign to disagree and the restored case
-to agree again. The Torch summary alone omits the samplewise gradient
-and perturbation hashes, so full directional-sweep replay against an
-installed run still requires an adapter in `torchzimtohrli` that exports
-those operands alongside the documented flag order and margin calculation.
+to agree again. This command reads supplied files. The check below runs the
+wheel itself.
+
+## Checking an installed wheel
+
+We ask whether the gradient from the published torchzimtohrli 0.9.5 wheel
+predicts what its own score does. [Our program](../src/bin/installed-gradient.rs)
+generates the waveforms and all nine perturbations. [A pinned observer](https://github.com/turian/torchzimtohrli/blob/a54beeab5cdd2710a8885bdf17cdf7c0774f4fbd/tools/verification/observe_gradient.py)
+returns the gradient, scores and decisions from public calls. We recompute
+the slopes, projections and tolerances here. [CI](../.github/workflows/pinned-claims.yml)
+runs the check on Linux x86-64.
+
+The reference has random signs (seed 0) whose level changes every 564
+samples. The estimate is 1/16 of it plus random signs of 1/256 (seed 1).
+
+| Case | Samples | Direction | Published wheel | Loudness scale detached | Filter state detached |
+| --- | ---: | --- | --- | --- | --- |
+| `gain` | 2,820 | The estimate divided by its peak | Agreement | Mismatch | Mismatch |
+| `carried` | 2,820 | Random signs (seed 2) on the first 564 samples | Agreement | Agreement | Mismatch |
+| `signs` | 5,640 | Random signs (seed 2) | Agreement | Agreement | Mismatch |
+| `changed` | 1,137 | Random signs (seed 2) | Branch unstable | Branch unstable | Branch unstable |
+| `silent` | 1,137 | Random signs (seed 2), silent estimate | Branch unstable | Branch unstable | Branch unstable |
+
+These are additional development directions, separate from the frozen list
+[above](#what-we-compare). In each agreeing case we also require a reversed
+gradient and a zero gradient to fail. The two altered wheels must reproduce
+every score and decision, so only the gradient can change a verdict.
+
+**We chose these cases after a search on the same wheel, so they are regression
+checks and no independent confirmation.** We tried 45 combinations of
+length, level and direction in a Python prototype. Eight agreed, 29 had
+slopes too small to resolve or had not converged, eight crossed a decision, and none
+disagreed. The detached loudness scale failed in only two of the eight agreeing
+combinations. The detached filter state failed in seven. Agreement in one
+direction says little about a path that direction barely uses.
+
+The allowance is also coarse. A gradient that is wrong by a uniform few percent can
+pass all three directions. We cover one mono signal family and first
+derivatives on CPU. Stereo, batches, CUDA and longer clips remain unmeasured
+here.
 
 ## Can a nonfinite component escape a maximum?
 
