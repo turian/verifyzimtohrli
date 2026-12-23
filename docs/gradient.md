@@ -269,8 +269,9 @@ wheel itself.
 We ask whether the gradient from the published torchzimtohrli 0.9.5 wheel
 predicts what its own score does. [Our program](../src/bin/installed-gradient.rs)
 generates the waveforms and all nine perturbations. [A pinned observer](https://github.com/turian/torchzimtohrli/blob/a54beeab5cdd2710a8885bdf17cdf7c0774f4fbd/tools/verification/observe_gradient.py)
-returns the gradient, scores and decisions from public calls. We recompute
-the slopes, projections and tolerances here. [CI](../.github/workflows/pinned-claims.yml)
+returns the gradient, scores and alignment path from public calls. It
+recomputes the other decisions in a replay whose score, path and scaled inputs
+must match. We recompute the slopes, projections and tolerances here. [CI](../.github/workflows/pinned-claims.yml)
 runs the check on Linux x86-64.
 
 The reference has random signs (seed 0) whose level changes every 564
@@ -291,9 +292,9 @@ every score and decision, so only the gradient can change a verdict.
 
 **We chose these cases after a search on the same wheel, so they are regression
 checks and no independent confirmation.** We tried 45 combinations of
-length, level and direction in a Python prototype. Eight agreed, 29 had
+length, level and direction in a Python prototype, plus a few separate trials. Eight agreed, 29 had
 slopes too small to resolve or had not converged, eight crossed a decision, and none
-disagreed. The detached loudness scale failed in only two of the eight agreeing
+disagreed. The detached loudness scale failed in three of the eight agreeing
 combinations. The detached filter state failed in seven. Agreement in one
 direction says little about a path that direction barely uses.
 
