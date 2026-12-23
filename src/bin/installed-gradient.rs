@@ -19,8 +19,8 @@ mod wheel_edit;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const VERSION: &str = "0.9.5";
 const WHEEL_PIN: &str = "1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645";
-const OBSERVER_PIN: &str = "73cbf6af0d13640c393a4476ab3321abc3c73724a165ff9cdcfb32d1ba3ed9fa";
-const PROBE_PIN: &str = "ca59e4829fc4f0f78f6e71391ff673adabaa948583e19faf3011ace53a9c8ed4";
+const OBSERVER_PIN: &str = "77201aa3fd97a62a3f0153f94bb68365106ab9505d0a15a1ce39a279d85615b9";
+const PROBE_PIN: &str = "e2cad592cf9c3b93ad4c03995dccd2337eaa2c88f0344f46c622dd454ece184d";
 const HELPER_PIN: &str = "171b29634c3c18ff128652cb959dbd2f632f5c622e054040701f0859f8940d9e";
 const BLOCK: usize = 564;
 
@@ -133,6 +133,8 @@ struct Report {
     machine: String,
     cpu_dispatch: String,
     settings: Value,
+    observed: Vec<String>,
+    recomputed: Vec<String>,
     cases: BTreeMap<String, Record>,
 }
 
@@ -322,6 +324,10 @@ impl Replay {
             "wheel_sha256={pin} torch={} python={} machine={} dispatch={} settings={}",
             report.torch, report.python, report.machine, report.cpu_dispatch, report.settings
         );
+        println!(
+            "from the public call {:?}, recomputed from its operands {:?}",
+            report.observed, report.recomputed
+        );
         Ok(report)
     }
 }
@@ -427,6 +433,8 @@ mod tests {
                 machine: String::new(),
                 cpu_dispatch: String::new(),
                 settings: Value::Null,
+                observed: vec![],
+                recomputed: vec![],
                 cases: BTreeMap::from([(case.name.to_string(), record)]),
             }
         };
