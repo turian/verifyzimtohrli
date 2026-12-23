@@ -58,9 +58,20 @@ jobs:
           kani weekly/bounds.rs --harness decision
 
   mutations:
-    name: Mutation audit with nextest
+    name: Mutation audit with nextest (${{ matrix.scope }})
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - scope: step
+            tests: --test=alignment_step
+            select: -f src/alignment_step.rs
+          # The caller supplies the neighbors, comparisons and loop guard to the step.
+          - scope: walk
+            tests: --test=alignment --test=stress_alignment
+            select: -f src/alignment.rs --re from_costs|valid_path|check_grid
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -77,10 +88,16 @@ jobs:
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - name: Audit a focused decision and distinguish survivors from execution failures
         working-directory: .
+        env:
+          TESTS: ${{ matrix.tests }}
+          SELECT: ${{ matrix.select }}
         run: |
-          cargo nextest run --locked --test alignment_step
+          read -ra tests <<< "$TESTS"
+          read -ra select <<< "$SELECT"
+          cargo nextest run --locked "${tests[@]}"
           status=0
-          cargo mutants --test-tool nextest --minimum-test-timeout 20 --cargo-arg=--locked --cargo-arg=--test=alignment_step -f src/alignment_step.rs || status=$?
+          cargo mutants --test-tool nextest --minimum-test-timeout 20 --cargo-arg=--locked "${tests[@]/#/--cargo-arg=}" "${select[@]}" || status=$?
+          cat mutants.out/missed.txt mutants.out/timeout.txt
           jq -e 'select(.caught > 0 and .timeout == 0 and .total_mutants == (.caught + .missed + .unviable)) | {total_mutants,caught,missed,unviable,timeout}' mutants.out/outcomes.json
           if [ "$status" -eq 2 ] && jq -e '.missed > 0' mutants.out/outcomes.json; then echo "::warning::Review surviving mutations in this job"; else exit "$status"; fi
 
