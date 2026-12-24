@@ -1,7 +1,8 @@
 #![forbid(unsafe_code)]
 //! Claim: under `torch.func.vmap`, `torchzimtohrli`'s internal `nsim` returns NaN, never zero,
-//! for every first, second and third derivative of a lane with an out-of-range length or path
-//! coordinate. The other lane keeps the derivatives it has on its own.
+//! for every first and second derivative, and every third derivative with respect to
+//! `reference`, of a lane with an out-of-range length or path coordinate. The other lane keeps
+//! the derivatives it has on its own.
 //!
 //! Authority: mathematics. A bad lane has no score, so it has no derivative.
 //!
@@ -91,7 +92,7 @@ fn check(raw: &str, nsim_sha256: &str) -> Result<(), String> {
 }
 
 #[test]
-fn a_bad_lane_is_nan_at_every_derivative_order() {
+fn a_bad_lane_is_nan_in_the_recorded_derivatives() {
     check(FIXED, FIXED_NSIM_SHA256).unwrap();
 }
 
