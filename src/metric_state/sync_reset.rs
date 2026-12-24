@@ -288,7 +288,8 @@ mod tests {
     fn each_release_accepts_only_its_own_installation_helper() {
         for (pins, own, other) in [
             (&PINS, HELPER, PINNED_INSTALLATION_HELPER_SHA256),
-            (&V2_RELEASE, PINNED_INSTALLATION_HELPER_SHA256, HELPER),
+            (&V2_RELEASE, HELPER, PINNED_INSTALLATION_HELPER_SHA256),
+            (&V1_RELEASE, PINNED_INSTALLATION_HELPER_SHA256, HELPER),
         ] {
             let check = |helper: &str| {
                 let cli = ProvenanceInput {

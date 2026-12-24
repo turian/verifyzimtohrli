@@ -246,9 +246,11 @@ jobs:
             /README.md
             /examples/
           persist-credentials: false
-      - name: Verify the autograd observer
+      - name: Verify the autograd observer and the 0.9.5 installation helper
         run: >-
-          echo '52a2ac750f482866b8a4b9e058c837414f09cadc097978c0c04ee691778a861e  edge-observer/tools/autograd_edges.py' |
+          printf '%s\n'
+          '52a2ac750f482866b8a4b9e058c837414f09cadc097978c0c04ee691778a861e  edge-observer/tools/autograd_edges.py'
+          '171b29634c3c18ff128652cb959dbd2f632f5c622e054040701f0859f8940d9e  gradient-observer/tools/verification/verify_wheel.py' |
           sha256sum --strict --check
       - name: Check the v2 observer and build the development wheel
         run: >-

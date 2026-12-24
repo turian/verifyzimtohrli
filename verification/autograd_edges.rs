@@ -2570,7 +2570,7 @@ mod tests {
             "{PINNED_OBSERVER_SHA256}  edge-observer/tools/autograd_edges.py"
         )));
         assert!(workflow.contains(&format!(
-            "{PINNED_INSTALLATION_HELPER_SHA256}  metric-observer/tools/verification/verify_wheel.py"
+            "{PINNED_INSTALLATION_HELPER_SHA256}  gradient-observer/tools/verification/verify_wheel.py"
         )));
     }
 
