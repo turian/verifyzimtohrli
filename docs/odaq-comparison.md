@@ -33,9 +33,10 @@ we completed the comparison, with no claim of parity or qualification.
 
 The private file binds `manifest_sha256` to `rms_checked`, the worst
 `channel` (ID and zero-based index) and `rms` (ID).
-Ties use manifest order, then channel order. A null entry means every
-corresponding absolute difference was zero, even if a sign flip on zero
-incremented `different_channels`.
+Ties use manifest order, then channel order. A null `channel` means all
+corresponding channel bits match. If only the sign of zero differs, `channel`
+names the first such flip and `max_abs_channel` is zero. A null `rms` means every
+RMS absolute difference was zero.
 
 In budgeted mode both the summary and the private locator also include
 `device`, `registration_sha256`, `policy_sha256` and `rms_budget`
