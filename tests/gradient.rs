@@ -760,7 +760,7 @@ fn exponent_separated_displacement_preserves_exact_projected_changes() {
 
     let wrong = probe(&x, &d, &[2.0_f32.powi(100), -2.0_f32.powi(100), 0.0], true, linear)
         .unwrap();
-    assert_eq!(wrong.verdict, Verdict::Mismatch);
+    assert_eq!(wrong.verdict, Verdict::InexactDisplacement);
     for diff in &wrong.differences {
         assert_eq!(diff.projection, 0.0);
         assert_eq!(diff.projected_changes, [-1.0, -1.0]);
@@ -911,10 +911,26 @@ fn rounded_steps_cannot_cancel_a_kink() {
         assert!((step.slope - step.projection).abs() <= step.budget);
     }
     assert_eq!(hidden.verdict, Verdict::InexactDisplacement);
+    // A one-sided derivative of the kinked score would read as a mismatch.
+    for first in [0.875, 1.125] {
+        let one_sided = [first, g[1], g[2]];
+        let probe = rounding_witness(&x, &d, &slopes, &one_sided, 0.125);
+        assert_eq!(probe.verdict, Verdict::InexactDisplacement);
+    }
+    // A changed branch is still reported as such on rounded steps.
+    let unstable = probe(&x, &d, &g, true, |_| {
+        Ok(Observation {
+            margin: 0.0,
+            ..linear_observation(0.5)
+        })
+    });
+    assert_eq!(unstable.unwrap().verdict, Verdict::BranchUnstable);
     // With exact steps the same kink shows in the gap, whatever the gradient says.
     let exact_d = [1.0, 0.0, 0.0];
     for (kink, expected) in [(0.125, Verdict::Unresolved), (0.0, Verdict::Agreement)] {
         let probe = rounding_witness(&x, &exact_d, &slopes, &g, kink);
         assert_eq!(probe.verdict, expected);
     }
+    let wrong = rounding_witness(&x, &exact_d, &slopes, &[2.0, g[1], g[2]], 0.0);
+    assert_eq!(wrong.verdict, Verdict::Mismatch);
 }

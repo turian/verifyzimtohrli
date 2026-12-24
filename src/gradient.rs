@@ -473,6 +473,8 @@ pub struct Difference {
     /// Predicted distance changes on the two rounded displacements, minus then plus.
     pub projected_changes: [f64; 2],
     pub budget: f64,
+    /// Both perturbed inputs are exactly x plus or minus h times the direction.
+    pub exact: bool,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -482,7 +484,7 @@ pub enum Verdict {
     BranchUnstable,
     Unresolved,
     Mismatch,
-    /// A small step was rounded, so the one-sided gap cannot tell a kink from
+    /// A small step was rounded, so the gap and slopes cannot tell a kink from
     /// rounding. This is not evidence for or against the gradient.
     InexactDisplacement,
 }
@@ -523,7 +525,6 @@ pub fn probe(
     let original = evaluate(x)?.checked()?;
     let mut differences = Vec::with_capacity(STEPS.len());
     let mut step_agreements = Vec::with_capacity(STEPS.len());
-    let mut exact = true;
     for h in STEPS {
         let offset = |step: f32| -> Vec<f32> {
             x.iter()
@@ -535,10 +536,7 @@ pub fn probe(
         let b = offset(h);
         valid_input(&a)?;
         valid_input(&b)?;
-        // Only the two smallest steps enter the gates below.
-        if h <= STEPS[STEPS.len() - 2] {
-            exact &= exact_step(x, direction, -h, &a) && exact_step(x, direction, h, &b);
-        }
+        let exact = exact_step(x, direction, -h, &a) && exact_step(x, direction, h, &b);
         let minus = evaluate(&a)?.checked()?;
         let plus = evaluate(&b)?.checked()?;
         let span = 2.0 * f64::from(h);
@@ -572,6 +570,7 @@ pub fn probe(
             projection,
             projected_changes,
             budget,
+            exact,
         });
     }
     let fine = &differences[STEPS.len() - 2..];
@@ -589,9 +588,10 @@ pub fn probe(
         gap_budget,
         require_signal,
     );
-    // Rounded steps add a linear term to the gap that can cancel a real kink.
-    // Removing it would need the gradient we are checking, so we do not certify.
-    if !exact && matches!(verdict, Verdict::Agreement | Verdict::Unresolved) {
+    // Rounded steps add a linear term to the gap that can cancel a real kink, so
+    // neither agreement nor a mismatch means anything. Removing the term would
+    // need the gradient we are checking. Only the two smallest steps are gated.
+    if verdict != Verdict::BranchUnstable && !fine.iter().all(|d| d.exact) {
         verdict = Verdict::InexactDisplacement;
     }
     Ok(Probe {
@@ -1021,6 +1021,7 @@ mod tests {
             projection: f64::NAN,
             projected_changes: [0.0, 0.0],
             budget,
+            exact: true,
         };
         let fine = [
             Difference {
@@ -1032,6 +1033,7 @@ mod tests {
                 projection: 1.0,
                 projected_changes: [0.0, 0.0],
                 budget,
+                exact: true,
             },
             step,
         ];
