@@ -287,6 +287,7 @@ struct ReleasePins {
     wheel: &'static str,
     observer: &'static str,
     module: Option<&'static str>,
+    helper: &'static str,
 }
 
 const V1_RELEASE: ReleasePins = ReleasePins {
@@ -294,6 +295,7 @@ const V1_RELEASE: ReleasePins = ReleasePins {
     wheel: PINNED_WHEEL_SHA256,
     observer: PINNED_OBSERVER_SHA256,
     module: Some(PINNED_METRIC_MODULE_SHA256),
+    helper: PINNED_INSTALLATION_HELPER_SHA256,
 };
 
 const V2_RELEASE: ReleasePins = ReleasePins {
@@ -301,6 +303,7 @@ const V2_RELEASE: ReleasePins = ReleasePins {
     wheel: "3b2d98b407a057cbdade2dfde1fb3719484bd83d6afc34a3d22853cfa9d70cd1",
     observer: "061f4ae20857ed2b9babcb03a3dbd04c27e0476a53c179e7fd3fb0f7d78c1f79",
     module: Some("04876d3d3d6196ea8c272170244ec5d50dd34184a479ad47442a0d6d76a62f03"),
+    helper: PINNED_INSTALLATION_HELPER_SHA256,
 };
 
 fn verify_provenance(
@@ -370,9 +373,10 @@ fn verify_provenance(
                     .into(),
             );
         };
-        if helper != PINNED_INSTALLATION_HELPER_SHA256 {
+        if helper != pins.helper {
             return Err(format!(
-                "installation helper sha256 mismatch: expected pinned {PINNED_INSTALLATION_HELPER_SHA256}, observed {helper}"
+                "installation helper sha256 mismatch: expected pinned {}, observed {helper}",
+                pins.helper
             ));
         }
     }

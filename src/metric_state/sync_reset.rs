@@ -7,6 +7,16 @@ pub(super) const VERSION: &str = "0.9.5";
 pub(super) const WHEEL: &str = "1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645";
 pub(super) const OBSERVER: &str =
     "fba1e5652a93ba0c3203df37873bd17f2111b5dfeb8d0cbbb21c21a36b2490ad";
+/// The helper for 0.9.4 rejects this wheel, which has separate Torch requirements for Python 3.15.
+const HELPER: &str = "171b29634c3c18ff128652cb959dbd2f632f5c622e054040701f0859f8940d9e";
+const PINS: ReleasePins = ReleasePins {
+    version: VERSION,
+    wheel: WHEEL,
+    observer: OBSERVER,
+    // The wheel digest already fixes the module, and this observer does not report it.
+    module: None,
+    helper: HELPER,
+};
 const RECIPE: &str = "metric-sync-reset-recipe-v1";
 pub(super) const OBSERVATION: &str = "metric-sync-reset-observation-v1";
 /// The releases whose wrong results we measured.
@@ -176,14 +186,7 @@ pub(super) fn check(root: &Value, cli: &ProvenanceInput, pin_policy: PinPolicy) 
     if obs.python.is_empty() || obs.torch.is_empty() || obs.torchmetrics.is_empty() {
         return Err("missing runtime metadata".into());
     }
-    let pins = ReleasePins {
-        version: VERSION,
-        wheel: WHEEL,
-        observer: OBSERVER,
-        // The wheel digest already fixes the module, and this observer does not report it.
-        module: None,
-    };
-    verify_provenance(&pins, &obs.torchzimtohrli_version, None, cli, pin_policy)?;
+    verify_provenance(&PINS, &obs.torchzimtohrli_version, None, cli, pin_policy)?;
     let result = verdict(&obs.torchzimtohrli_version, &obs.observed)?;
     Ok(format!(
         "{result}\non wheel {WHEEL}, observer {OBSERVER}, recipe {sha}, Python {}, torch {}, torchmetrics {}",
@@ -279,5 +282,24 @@ mod tests {
     #[test]
     fn planted_mistakes_are_rejected() {
         assert_eq!(controls().unwrap(), 10);
+    }
+
+    #[test]
+    fn each_release_accepts_only_its_own_installation_helper() {
+        for (pins, own, other) in [
+            (&PINS, HELPER, PINNED_INSTALLATION_HELPER_SHA256),
+            (&V2_RELEASE, PINNED_INSTALLATION_HELPER_SHA256, HELPER),
+        ] {
+            let check = |helper: &str| {
+                let cli = ProvenanceInput {
+                    wheel_sha256: Some(pins.wheel.into()),
+                    observer_sha256: Some(pins.observer.into()),
+                    installation_helper_sha256: Some(helper.into()),
+                };
+                verify_provenance(pins, pins.version, pins.module, &cli, PinPolicy::PinnedRelease)
+            };
+            assert_eq!(check(own), Ok(()));
+            assert!(check(other).unwrap_err().starts_with("installation helper sha256 mismatch"));
+        }
     }
 }

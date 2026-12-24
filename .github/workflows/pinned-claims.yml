@@ -261,7 +261,7 @@ jobs:
           set -o pipefail &&
           wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.5-py3-none-any.whl" &&
           observer="$GITHUB_WORKSPACE/sync-observer/tools/verification/observe_metric_sync_reset.py" &&
-          helper="$GITHUB_WORKSPACE/metric-observer/tools/verification/verify_wheel.py" &&
+          helper="$GITHUB_WORKSPACE/gradient-observer/tools/verification/verify_wheel.py" &&
           claims="$GITHUB_WORKSPACE/verifier/target/debug/metric-state-claims" &&
           "$claims" inputs --contract sync-reset |
           env/bin/python -IB "$helper" "$observer" |
