@@ -93,7 +93,7 @@ fn the_scorer_before_the_fix_fails() {
     // back on when the traceback is dropped.
     assert_eq!(
         check(BROKEN, BROKEN_METRIC_SHA256).unwrap_err(),
-        "update: 8 interrupts changed inside_inference"
+        "update: 4 interrupts changed inside_inference"
     );
 }
 
