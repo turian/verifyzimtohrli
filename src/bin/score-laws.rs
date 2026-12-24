@@ -346,12 +346,13 @@ mod tests {
         }
         check("0.9.6", scores(good)).unwrap();
         assert!(check("0.9.4", scores(good)).is_err());
-        // One wrong score anywhere is enough to stop a fixed release.
+        // One wrong score stops a fixed release, and is not a known failure of an affected one.
         for i in 0..3 {
             for j in 0..3 {
                 let mut one = good;
                 one[i][j] = true;
                 assert!(check("0.9.6", scores(one)).is_err());
+                assert!(check("0.9.4", scores(one)).is_err());
             }
         }
         let mut unknown = scores(good);
