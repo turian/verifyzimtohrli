@@ -147,6 +147,10 @@ name = "wav-guard"
 path = "verification/wav_guard.rs"
 
 [[bin]]
+name = "jit-trace-claims"
+path = "verification/jit_trace.rs"
+
+[[bin]]
 name = "autograd-edges-claims"
 path = "verification/autograd_edges.rs"
 

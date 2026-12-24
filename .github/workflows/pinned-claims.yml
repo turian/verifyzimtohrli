@@ -12,6 +12,7 @@ on:
       - src/alignment.rs
       - src/gradient.rs
       - tests/triangle.rs
+      - verification/restore_report.rs
       - verification/score_law_inputs.rs
       - verification/tied_pairs.rs
       - verification/wheel_control.rs
@@ -28,6 +29,9 @@ on:
       - src/metric_state.rs
       - src/metric_state/sync_reset.rs
       - verification/autograd_edges.rs
+      - verification/jit_trace.rs
+      - verification/jit-trace-0.9.5.json
+      - verification/jit-trace-refused.json
       - verification/metric_state.rs
       - tests/autograd_edges.rs
       - tests/metric_state.rs
@@ -63,7 +67,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: turian/torchzimtohrli
-          ref: 083a99e8d6774a49afa0bac60cd985487a77fba0
+          ref: 232435c20ac2c2aab345fc89f094a8f8d990cef6
           path: law-observer
           sparse-checkout-cone-mode: false
           sparse-checkout: |
@@ -116,11 +120,12 @@ jobs:
           rustc --version --verbose | grep -Fx "release: $rust"
       - name: Build the pinned claims and score replay
         working-directory: verifier
-        run: cargo build --locked --bin autograd-edges-claims --bin metric-state-claims --bin score-laws --bin installed-gradient --bin walk-paths --bin front-end-gradient --bin negated-cotangent
+        run: cargo build --locked --bin autograd-edges-claims --bin metric-state-claims --bin jit-trace-claims --bin score-laws --bin installed-gradient --bin walk-paths --bin front-end-gradient --bin negated-cotangent
       - name: Run planted negative controls for both claim binaries
         working-directory: verifier
         run: >-
           target/debug/autograd-edges-claims --controls &&
+          target/debug/jit-trace-claims --controls &&
           target/debug/metric-state-claims --controls
       - name: Prepare the locked CPU runtime with torchmetrics
         working-directory: observers
@@ -212,6 +217,16 @@ jobs:
           ref: 8c3a9b91789cc938fa40684ebb7f9bcdb725a300
           path: path-product
           persist-credentials: false
+      - name: Get the separately pinned trace observer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torchzimtohrli
+          ref: 8fdf89b44fd027173a24c677a52819378faa146d
+          path: trace-observer
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tools/verification/observe_jit_trace.py
+          persist-credentials: false
       - name: Get the torchzimtohrli source with equal one-cell alignment costs
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -263,15 +278,6 @@ jobs:
           curl --proto '=https' -fsS --retry 2 -o "$wheel" https://files.pythonhosted.org/packages/ec/3a/0fe35685204c3163e1f65174d89fea6206896be5290f7772fadd7846c7a2/torchzimtohrli-0.9.4-py3-none-any.whl &&
           echo "$ZIMT_WHEEL_SHA256  $wheel" | sha256sum --strict --check &&
           uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel"
-      - name: Replay score laws, reject four installed faults and restore the 0.9.4 wheel
-        working-directory: ${{ runner.temp }}
-        env:
-          VIRTUAL_ENV: ${{ runner.temp }}/env
-          OMP_NUM_THREADS: "1"
-          MKL_NUM_THREADS: "1"
-        run: >-
-          "$GITHUB_WORKSPACE/verifier/target/debug/score-laws"
-          "$GITHUB_WORKSPACE/law-observer/tools/verification"
       - name: Replay metric-state v2 on the pinned 0.9.4 wheel
         working-directory: ${{ runner.temp }}
         env:
@@ -317,6 +323,15 @@ jobs:
           curl --proto '=https' -fsS --retry 2 -o "$wheel" https://files.pythonhosted.org/packages/a7/a6/e1c766d7ead5171a21b5ec64a68e75d40833f321a8317747125ac69893b0/torchzimtohrli-0.9.5-py3-none-any.whl &&
           echo "$WHEEL_SHA  $wheel" | sha256sum --strict --check &&
           uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel"
+      - name: Replay score laws, reject four installed faults and restore the 0.9.5 wheel
+        working-directory: ${{ runner.temp }}
+        env:
+          VIRTUAL_ENV: ${{ runner.temp }}/env
+          OMP_NUM_THREADS: "1"
+          MKL_NUM_THREADS: "1"
+        run: >-
+          "$GITHUB_WORKSPACE/verifier/target/debug/score-laws"
+          "$GITHUB_WORKSPACE/law-observer/tools/verification"
       - name: Replay a manual sync and an interrupted reset, known failures in 0.9.5
         working-directory: ${{ runner.temp }}
         env:
@@ -329,6 +344,20 @@ jobs:
           helper="$GITHUB_WORKSPACE/gradient-observer/tools/verification/verify_wheel.py" &&
           claims="$GITHUB_WORKSPACE/verifier/target/debug/metric-state-claims" &&
           "$claims" inputs --contract sync-reset |
+          env/bin/python -IB "$helper" "$observer" |
+          "$claims" check --wheel "$wheel" --observer "$observer" --installation-helper "$helper"
+      - name: Replay torch.jit.trace, a known failure in 0.9.5
+        working-directory: ${{ runner.temp }}
+        env:
+          VIRTUAL_ENV: ${{ runner.temp }}/env
+          ZIMT_WHEEL_SHA256: 1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645
+        run: >-
+          set -o pipefail &&
+          wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.5-py3-none-any.whl" &&
+          observer="$GITHUB_WORKSPACE/trace-observer/tools/verification/observe_jit_trace.py" &&
+          helper="$GITHUB_WORKSPACE/gradient-observer/tools/verification/verify_wheel.py" &&
+          claims="$GITHUB_WORKSPACE/verifier/target/debug/jit-trace-claims" &&
+          "$claims" inputs |
           env/bin/python -IB "$helper" "$observer" |
           "$claims" check --wheel "$wheel" --observer "$observer" --installation-helper "$helper"
       - name: Check gradients from the published 0.9.5 wheel and reject three faulty gradient paths

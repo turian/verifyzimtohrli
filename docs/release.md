@@ -80,15 +80,37 @@ take it from the `release-verify.sha256` sidecar shipped next to
 `release-verify.json`. That sidecar only checks transfer integrity, so using it
 here would be circular.
 
-Authoritative verification requires `--devbox-receipt-sha256`. Omitting it
+The digest alone does not show that anyone ran the job. A well-formed
+hand-written receipt passes with its own digest. We therefore also pass
+`--devbox-run-receipt`, the JSON that `devbox run` saved for this run, with its
+`.log` beside it. `devbox run` prints both paths when it finishes. We copy them
+from the machine that started the run, never from `$OUT`. The gate checks that
+the two records agree.
+
+- The run receipt names this repository, `$REF` and exactly `make release-verify`,
+  with a result of `PASS`, a job exit of 0 and an unmodified devbox build.
+- The log contains exactly one `release-verify: PASS` line with this commit,
+  run ID and receipt SHA-256, and devbox's own `PASS` line for the commit.
+- The job's start and finish lie within the run.
+- For a `box:` run ID, the host name in it is the server devbox recorded.
+
+A match ends in `stage=unsigned-devbox-record`, never in the `stage=complete` of
+the GitHub Actions path. devbox signs neither file, so someone who writes the
+receipt, the run receipt and the log can still forge a match. The verdict rests on
+whoever copied the record. With `--v20` the last line names only the wheel review,
+so we read `devbox-run-record MATCH authenticated=no` above it. The GitHub Actions
+path reads its results from GitHub instead of from supplied files. The same
+assurance here needs a record that devbox signs with a key the release operator
+cannot use ([verifyzimtohrli#298](https://github.com/turian/verifyzimtohrli/issues/298)).
+
+Verification requires `--devbox-receipt-sha256`. Omitting it
 fails while the command line is parsed, with a usage error on stderr, exit `2`
-and no `BLOCKED` line on stdout. Whenever the receipt records an external (non-`box:`)
-run identity, authoritative verification also requires `--devbox-run-id` to match
+and no `BLOCKED` line on stdout. Omitting `--devbox-run-receipt` gives `BLOCKED` 2
+at `stage=devbox-run-record`. Whenever the receipt records an external (non-`box:`)
+run identity, verification also requires `--devbox-run-id` to match
 it. When installed `devbox` does not export `DEVBOX_RUN_ID` or `DEVBOX_TRACE_ID`,
-`make release-verify` derives `box:<hostname>:<started_utc>:<pid>`. That identity
-accepts `--devbox-receipt-sha256` alone until
-[verifyzimtohrli#298](https://github.com/turian/verifyzimtohrli/issues/298)
-binds the receipt to `devbox`'s own run receipt. We then verify the receipt.
+`make release-verify` derives `box:<hostname>:<started_utc>:<pid>`, which the
+run record covers. We set `$RUN_RECEIPT` to the copied JSON and verify the receipt.
 We pass `--devbox-run-id` only when `DEVBOX_RUN_ID` is set, so that a `box:`
 run does not stop `set -u` on an unbound variable.
 
@@ -97,6 +119,7 @@ cargo run --locked --bin release -- \
   --ref "$REF" \
   --devbox-receipt "$OUT" \
   --devbox-receipt-sha256 "$RECEIPT_SHA256" \
+  --devbox-run-receipt "$RUN_RECEIPT" \
   ${DEVBOX_RUN_ID:+--devbox-run-id "$DEVBOX_RUN_ID"} \
   --suite-only
 ```
@@ -125,10 +148,14 @@ Linux devbox or approved Linux worker, `make release-verify` takes these steps.
    and hashes its binary before any Lean check, and stages the pinned Lean/Lake
    toolchain. It also stages the pinned CFF 1.2.0 schema and `jsonschema-cli 0.61.2`,
    and the pinned Charon, Aeneas and Mathlib extraction backend while writing
-   and checking `backend.sha256` for `lake-manifest.json`.
+   and checking `backend.sha256` for `lake-manifest.json`. The receipt states
+   the pinned archive digests, so setup always unpacks Lean, the validator and
+   Aeneas from archives it has hashed. It ignores preinstalled or preset copies.
 3. It runs five timed verification phases in exact order (`rust_tests`, `lean_build`,
    `lean_checks`, `extraction` and `native_smoke`).
-4. It rechecks that `HEAD` and the working tree stayed clean.
+4. It rechecks that `HEAD` and the working tree stayed clean. Before the first
+   phase, `release_verify` also exits `2` `BLOCKED` when it was built from another
+   commit or from a modified tree, so an old executable run by hand signs nothing.
 5. It writes canonical JSON `release-verify.json`
    (schema `devbox-release-verify-v1`) plus `release-verify.sha256` into `OUT_DIR`,
    `DEVBOX_OUT_DIR`, `DEVBOX_DATA_OUT` or `target/release-verify` (in that order).
@@ -152,9 +179,9 @@ need their approved download hosts. A missing staged input blocks the run.
 The native build needs the Debian C++ compiler in the
 [verification profile](https://github.com/turian-2027/devbox/issues/1386).
 We record its bubblewrap runtime separately from the hosted comparison image.
-Work on unifying
-the receipt envelope and devbox run-receipt binding with `verify2fmodel` is
-tracked in [verifyzimtohrli#298](https://github.com/turian/verifyzimtohrli/issues/298)
+Work on one receipt schema shared with `verify2fmodel` and on a signed devbox run
+record is tracked in
+[verifyzimtohrli#298](https://github.com/turian/verifyzimtohrli/issues/298)
 (paired with [verify2fmodel#237](https://github.com/turian/verify2fmodel/issues/237)).
 
 The GitHub Actions receipt path remains available for PR checks and backwards
@@ -352,27 +379,30 @@ With a devbox receipt directory or `release-verify.json` file plus the
 `$RECEIPT_SHA256` and `$DEVBOX_RUN_ID` recorded in the independent run record
 (such as the operator or judge's devbox receipt or posted issue comment), we
 pass `--devbox-receipt`, `--devbox-receipt-sha256` and `--devbox-run-id` to
-`scripts/release.rs`:
+`scripts/release.rs`, with devbox's own [run record](#prepare) as
+`--devbox-run-receipt`:
 
 ```sh
 cargo run --locked --bin release -- \
   --ref "$REF" \
   --devbox-receipt "$OUT" \
   --devbox-receipt-sha256 "$RECEIPT_SHA256" \
+  --devbox-run-receipt "$RUN_RECEIPT" \
   ${DEVBOX_RUN_ID:+--devbox-run-id "$DEVBOX_RUN_ID"}
 ```
 
 A failed, signal-terminated or timed-out step or `FAIL` verdict gives FAIL 1.
-A missing external `--devbox-receipt-sha256`, unpinned external `run_id`,
-non-main commit, out-of-order steps, contradictory timings, or a missing,
+A missing external `--devbox-receipt-sha256`, a missing or disagreeing devbox run
+record, unpinned external `run_id`, non-main commit, out-of-order steps, contradictory timings, or a missing,
 skipped, blocked, cancelled, duplicate, unknown, tampered, wrong-commit,
 wrong-pin, wrong-run-id, duplicate-key, non-canonical or non-finite-timing
 receipt gives BLOCKED 2.
 
-When `--devbox-receipt` is supplied for authoritative verification,
+When `--devbox-receipt` is supplied without `--check-receipt-structure`,
 `scripts/release.rs` runs offline without `gh` or `bakery`. It requires an
 externally supplied `--devbox-receipt-sha256`, plus `--devbox-run-id` whenever
-the receipt records a non-`box:` external run identity. It then performs these checks.
+the receipt records a non-`box:` external run identity, and devbox's run record. It
+compares the run record as described under [Prepare](#prepare) and performs these checks.
 
 - It checks locally via Git that `$REF` is reachable on `origin/main`. Run
   `git fetch origin main` first. Without `origin/main` it reports BLOCKED 2,
@@ -473,12 +503,13 @@ make cite && cargo run --locked --bin release -- \
   --ref "$REF" \
   --devbox-receipt "$OUT" \
   --devbox-receipt-sha256 "$RECEIPT_SHA256" \
+  --devbox-run-receipt "$RUN_RECEIPT" \
   ${DEVBOX_RUN_ID:+--devbox-run-id "$DEVBOX_RUN_ID"} \
   --tag "$TAG" \
   --suite-only
 ```
 
-For the GitHub Actions fallback, omit `--devbox-receipt`, `--devbox-receipt-sha256` and `--devbox-run-id`. We match the stable version in Cargo, its lockfile and `lakefile.toml`, require a dated CFF and check the hosted citation refresh. On the hosted path we also trace the extraction workflow’s input paths back to their last first-parent change and require its successful main run with identical inputs.
+For the GitHub Actions fallback, omit `--devbox-receipt`, `--devbox-receipt-sha256`, `--devbox-run-receipt` and `--devbox-run-id`. We match the stable version in Cargo, its lockfile and `lakefile.toml`, require a dated CFF and check the hosted citation refresh. On the hosted path we also trace the extraction workflow’s input paths back to their last first-parent change and require its successful main run with identical inputs.
 
 We record the tag, a permitted offline pass and a deliberate failure. The [development archive check](candidate.md#check-a-development-build) provides no released-wheel evidence. We keep restricted inputs private. We check [redistribution permissions](permissions.md).
 

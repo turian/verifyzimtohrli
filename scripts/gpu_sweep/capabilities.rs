@@ -20,7 +20,19 @@ const MODULES: &[&str] = &[
     "metric.py",
 ];
 pub(crate) const FILE: &str = "gpu-capabilities.json";
-const MANIFEST: &str = include_str!("manifest.json");
+/// A reviewed manifest and the kernels it declares for the CUDA loader module.
+/// `walk` belongs to the alignment module in both.
+type Profile = (&'static str, &'static [&'static str]);
+/// The current product, with the two gradient kernels.
+const CURRENT: Profile = (
+    include_str!("manifest.json"),
+    &["fir", "resonate", "bank", "resonate_adjoint", "bank_adjoint"],
+);
+/// The published 0.9.5 wheel, which predates the gradient kernels.
+const FORWARD_ONLY: Profile = (
+    include_str!("manifest-four-kernels.json"),
+    &["fir", "resonate", "bank"],
+);
 
 fn inventory() -> BTreeSet<String> {
     let info = format!("{PACKAGE}-{}.dist-info", env!("CARGO_PKG_VERSION"));
@@ -40,10 +52,10 @@ fn inventory() -> BTreeSet<String> {
     names
 }
 
-fn source(module: &str, code: &str) -> Result<(), &'static str> {
+fn source(module: &str, code: &str, fused: &[&str]) -> Result<(), &'static str> {
     let expected: &[&str] = match module {
         "_alignment.py" => &["walk"],
-        "_cuda_fused.py" => &["fir", "resonate", "bank"],
+        "_cuda_fused.py" => fused,
         _ => &[],
     };
     // Count every marker, including a second definition on the same line.
@@ -76,7 +88,16 @@ fn source(module: &str, code: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// The manifest must declare exactly the kernels that the source defines.
 pub(crate) fn check(bytes: &[u8]) -> Result<(), &'static str> {
+    let current = inspect(bytes, CURRENT);
+    if current.is_err() && inspect(bytes, FORWARD_ONLY).is_ok() {
+        return Ok(());
+    }
+    current
+}
+
+fn inspect(bytes: &[u8], (manifest, fused): Profile) -> Result<(), &'static str> {
     let invalid = "invalid GPU wheel";
     let mut wheel = ZipArchive::new(Cursor::new(bytes)).map_err(|_| invalid)?;
     if wheel.has_duplicate_names() || wheel.offset() != 0 || !wheel.comment().is_empty() {
@@ -115,10 +136,10 @@ pub(crate) fn check(bytes: &[u8]) -> Result<(), &'static str> {
             return Err(invalid);
         }
         match name {
-            FILE if text != MANIFEST => return Err("incorrect GPU capability manifest"),
+            FILE if text != manifest => return Err("incorrect GPU capability manifest"),
             "py.typed" if !text.is_empty() => return Err("invalid PEP 561 marker"),
             FILE | "py.typed" => (),
-            module => source(module, &text)?,
+            module => source(module, &text, fused)?,
         }
     }
     if !required.is_empty() {
@@ -137,10 +158,12 @@ pub(crate) fn fixture(
     for name in inventory() {
         let text = match name.rsplit('/').next().unwrap() {
             "py.typed" => "",
-            FILE => MANIFEST,
+            FILE => CURRENT.0,
             "_alignment.py" => "__global__ void walk(",
             "_cuda_fused.py" => {
-                "__global__ void fir( __global__ void resonate( __global__ void bank( nvrtcCompileProgram("
+                "__global__ void fir( __global__ void resonate( __global__ void bank( \
+                 __global__ void resonate_adjoint( __global__ void bank_adjoint( \
+                 nvrtcCompileProgram("
             }
             _ => "# fixture",
         };
@@ -164,7 +187,7 @@ fn wheel_controls() {
     });
     assert_eq!(check(&missing), Err("incomplete GPU wheel inventory"));
     let changed = fixture(|files| {
-        files.insert(manifest, MANIFEST.replace("custom", "base"));
+        files.insert(manifest, CURRENT.0.replace("custom", "base"));
     });
     assert_eq!(check(&changed), Err("incorrect GPU capability manifest"));
     let extra = fixture(|files| {
@@ -189,4 +212,28 @@ fn wheel_controls() {
     });
     assert_eq!(check(&renamed), Err("missing or changed CUDA kernel"));
     check(&fixture(|_| {})).unwrap();
+}
+
+#[test]
+fn manifest_must_declare_the_gradient_kernels() {
+    let manifest = format!("{PACKAGE}/{FILE}");
+    let loader = format!("{PACKAGE}/_cuda_fused.py");
+    let forward = "__global__ void fir( __global__ void resonate( __global__ void bank( \
+                   nvrtcCompileProgram(";
+    // Gradient kernels shipped under the four-kernel declaration.
+    let understated = fixture(|files| {
+        files.insert(manifest.clone(), FORWARD_ONLY.0.into());
+    });
+    assert_eq!(check(&understated), Err("incorrect GPU capability manifest"));
+    // Gradient kernels declared but not shipped.
+    let overstated = fixture(|files| {
+        files.insert(loader.clone(), forward.into());
+    });
+    assert_eq!(check(&overstated), Err("missing or changed CUDA kernel"));
+    // The published wheel declares the four kernels it has.
+    let released = fixture(|files| {
+        files.insert(manifest, FORWARD_ONLY.0.into());
+        files.insert(loader, forward.into());
+    });
+    check(&released).unwrap();
 }

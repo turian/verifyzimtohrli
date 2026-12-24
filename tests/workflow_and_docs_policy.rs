@@ -292,3 +292,62 @@ fn docs_match_live_code_and_evidence_matrix_with_negative_controls() {
     )
     .is_err());
 }
+
+// Comparator compares only the theorems it names. An unnamed challenge theorem is
+// frozen only if a named one restates it under no stronger hypotheses.
+const BUNDLED: &[(&str, &str)] = &[
+    ("forward_walk_strictly_suboptimal", "forward_walk_incomplete_and_suboptimal"),
+    ("gammatone_decay_strict_bounds_and_monotone", "jasa_and_unit_interval_claims"),
+    ("glasberg_moore_erb_strict_order", "jasa_and_unit_interval_claims"),
+    ("level_norm_contraction_vs_reversal", "jasa_and_unit_interval_claims"),
+    ("dtw_lp_quasinorm_and_exponent_separation", "jasa_and_unit_interval_claims"),
+    ("dtw_diagonal_discount_unique_minimizer", "jasa_and_unit_interval_claims"),
+    ("monotone_path_full_diagonal_unique", "jasa_and_unit_interval_claims"),
+    ("nsim_structural_clamp_kink", "jasa_and_unit_interval_claims"),
+    ("unit_interval_f32_boundary_contract", "jasa_and_unit_interval_claims"),
+    ("checked_int64_add_precondition", "metric_state_checked_addition_contract"),
+    ("metric_state_consistency_preserved", "metric_state_checked_addition_contract"),
+];
+
+fn unfrozen_challenge_theorems(challenge: &str, config: &str) -> Vec<String> {
+    let config: Value = serde_json::from_str(config).unwrap();
+    let named = |name: &str| {
+        let full = format!("VerifyZimtohrli.{name}");
+        config["theorem_names"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|target| target.as_str() == Some(&full))
+    };
+    challenge
+        .lines()
+        .filter_map(|line| line.strip_prefix("theorem "))
+        .filter_map(|rest| rest.split_whitespace().next())
+        .filter(|name| {
+            !named(name)
+                && !BUNDLED
+                    .iter()
+                    .any(|(part, bundle)| part == name && named(bundle))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn comparator_freezes_every_challenge_claim() {
+    let challenge = include_str!("../Challenge.lean");
+    let config = include_str!("../comparator.json");
+    assert_eq!(unfrozen_challenge_theorems(challenge, config), Vec::<String>::new());
+
+    // The bundle assumes axialWeight < 2 * diagWeight, so it cannot stand in for this.
+    let dropped = config.replacen(
+        "    \"VerifyZimtohrli.forward_walk_incomplete_endpoint\",\n",
+        "",
+        1,
+    );
+    assert_ne!(dropped, config);
+    assert_eq!(
+        unfrozen_challenge_theorems(challenge, &dropped),
+        ["forward_walk_incomplete_endpoint"]
+    );
+}

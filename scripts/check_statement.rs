@@ -302,10 +302,91 @@ const WEAKENINGS: &[(&str, &str, &str)] = &[
         "\ntheorem runWalk_spec (c : Grid) (a b : Nat)",
         " (_square : a = b)",
     ),
+    // The bundle below assumes this bound, which the lemma alone must not.
+    (
+        "forward_walk_incomplete_endpoint",
+        "\ntheorem forward_walk_incomplete_endpoint (diagWeight axialWeight : Nat)",
+        " (_near : axialWeight < 2 * diagWeight)",
+    ),
     (
         "forward_walk_incomplete_and_suboptimal",
         "\ntheorem forward_walk_incomplete_and_suboptimal (diagWeight axialWeight : Nat)",
         " (_unit : diagWeight = axialWeight)",
+    ),
+    (
+        "axial_priority",
+        "\ntheorem axial_priority (d r : Nat)",
+        " (_zero : r = 0)",
+    ),
+    (
+        "choose_spec",
+        "\ntheorem choose_spec (d r e : Nat)",
+        " (_same : r = e)",
+    ),
+    (
+        "preferred_unique",
+        "\ntheorem preferred_unique {d r e : Nat} {m n : Move}",
+        " (_same : r = e)",
+    ),
+    (
+        "interior_step",
+        "\ntheorem interior_step (c : Grid) {a b i j : Nat}",
+        " (_square : a = b)",
+    ),
+    (
+        "step_unique",
+        "\ntheorem step_unique {c : Grid} {a b i j k l u v : Nat}",
+        " (_square : a = b)",
+    ),
+    (
+        "step_bounds",
+        "\ntheorem step_bounds {c : Grid} {a b i j k l : Nat}",
+        " (_square : a = b)",
+    ),
+    (
+        "walk_bounds",
+        "\ntheorem walk_bounds {c : Grid} {a b i j x y n : Nat}",
+        " (_square : a = b)",
+    ),
+    (
+        "walk_exists",
+        "\ntheorem walk_exists (c : Grid) (a b fuel : Nat)",
+        " (_square : a = b)",
+    ),
+    (
+        "from_origin",
+        "\ntheorem from_origin (c : Grid) (a b : Nat)",
+        " (_square : a = b)",
+    ),
+    (
+        "route_walk",
+        "\ntheorem route_walk {c : Grid} {a b i j x y : Nat} {ps : List (Nat × Nat)}",
+        " (_square : a = b)",
+    ),
+    (
+        "runWalk_route",
+        "\ntheorem runWalk_route (c : Grid) (a b fuel : Nat)",
+        " (_square : a = b)",
+    ),
+    (
+        "zero_fuel_rejected",
+        "\ntheorem zero_fuel_rejected (c : Grid) {a b i j : Nat}",
+        " (_square : a = b)",
+    ),
+    (
+        "fuel_required",
+        "\ntheorem fuel_required",
+        " (_false : False)",
+    ),
+    (
+        "tie_mutation",
+        "\ntheorem tie_mutation",
+        " (_false : False)",
+    ),
+    (
+        "forced_tail_rejected",
+        "\ntheorem forced_tail_rejected (c : Grid)",
+        " (_zero : c 0 0 = 0)",
     ),
     (
         "jasa_and_unit_interval_claims",
@@ -407,7 +488,19 @@ fn control_module(source: &str, name: &str) -> Result<String> {
         .ok_or("missing alignment extensions")?;
     let anchor = format!("\ntheorem {name} ");
     if original.contains(&anchor) {
-        return Ok(format!("{original}\nend VerifyZimtohrli\n"));
+        // Later theorems call earlier ones by position, so a weakened control stops
+        // at the first theorem after both its target and the selector theorem.
+        let after = |needle: &str| {
+            original
+                .find(needle)
+                .map(|at| at + needle.len())
+                .ok_or_else(|| format!("missing {needle:?}"))
+        };
+        let last = after(&anchor)?.max(after(THEOREM)?);
+        let end = original[last..]
+            .find("\ntheorem ")
+            .map_or(original.len(), |at| last + at);
+        return Ok(format!("{}\nend VerifyZimtohrli\n", &original[..end]));
     }
     let start = source.find("\ninductive Move ").ok_or("missing Move")?;
     let stop = source
@@ -458,6 +551,14 @@ fn control_config(config: &str, changed: &str) -> Result<String> {
     ))
 }
 
+// The trimmed challenge decides which theorems we compare. The solution can
+// hold more: the changed selector keeps every theorem before the axial one.
+fn control_challenge(challenge: &str, config: &str, name: &str) -> Result<(String, String)> {
+    let independent = control_module(challenge, name)?;
+    let selected = control_config(config, &independent)?;
+    Ok((independent, selected))
+}
+
 fn write_control(
     sandbox: &Path,
     check_axioms: &Path,
@@ -465,9 +566,12 @@ fn write_control(
     altered: &str,
 ) -> Result {
     let challenge = sandbox.join("Challenge.lean");
-    let independent = control_module(&fs::read_to_string(&challenge)?, name)?;
     let config = sandbox.join("comparator.json");
-    let selected = control_config(&fs::read_to_string(&config)?, altered)?;
+    let (independent, selected) = control_challenge(
+        &fs::read_to_string(&challenge)?,
+        &fs::read_to_string(&config)?,
+        name,
+    )?;
     if !selected.contains(&format!("\"VerifyZimtohrli.{name}\"")) {
         return Err(format!("missing control for {name}").into());
     }
@@ -758,7 +862,19 @@ fn independent_mutations() {
     let original = include_str!("../VerifyZimtohrli.lean");
     let changed = changed_selector(original).unwrap();
     let config = include_str!("../comparator.json");
-    let selector = control_config(config, &changed).unwrap();
+    let (selector_challenge, selector) = control_challenge(
+        include_str!("../Challenge.lean"),
+        config,
+        "diagonal_priority",
+    )
+    .unwrap();
+    for &(name, _, _) in WEAKENINGS {
+        if selector.contains(&format!("\"VerifyZimtohrli.{name}\"")) {
+            let declaration = format!("theorem {name} ");
+            assert!(selector_challenge.contains(&declaration), "challenge lacks {name}");
+            assert!(changed.contains(&declaration), "changed selector lacks {name}");
+        }
+    }
     for &(name, anchor, hypothesis) in WEAKENINGS {
         let module = control_module(original, name).unwrap();
         let challenge = control_module(include_str!("../Challenge.lean"), name).unwrap();
@@ -773,10 +889,6 @@ fn independent_mutations() {
         assert_eq!(weak.replace(hypothesis, ""), module);
         assert!(weaker(&original.repeat(2), anchor, hypothesis).is_err());
         assert!(original.contains(&format!("theorem {name} ")));
-        assert_eq!(
-            selector.contains(&format!("\"VerifyZimtohrli.{name}\"")),
-            changed.contains(&format!("theorem {name} "))
-        );
     }
     assert!(changed.contains("if reference < diagonal then\n    .reference\n"));
     assert!(changed.contains("example : choose 3 2 1 = .reference := by decide"));

@@ -5,6 +5,20 @@ use std::io::{Cursor, Read};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const CAPABILITIES: &[u8] = include_bytes!("gpu_sweep/manifest.json");
+const FOUR_KERNELS: &[u8] = include_bytes!("gpu_sweep/manifest-four-kernels.json");
+const GRADIENT_KERNEL: &[u8] = b"__global__ void bank_adjoint(";
+
+/// The reviewed declaration that this CUDA loader source requires.
+pub(crate) fn declaration(loader: &[u8]) -> &'static [u8] {
+    if loader
+        .windows(GRADIENT_KERNEL.len())
+        .any(|window| window == GRADIENT_KERNEL)
+    {
+        CAPABILITIES
+    } else {
+        FOUR_KERNELS
+    }
+}
 const INVALID: &str = "invalid candidate archive";
 const LIMIT: u64 = 8 << 20;
 
@@ -56,21 +70,24 @@ fn metadata(bytes: &[u8]) -> bool {
 
 pub(crate) fn check(raw: &[u8], wheel: bool) -> Result<(), &'static str> {
     let package = format!("torchzimtohrli-{VERSION}");
-    let (info, manifest) = if wheel {
+    let (info, modules) = if wheel {
         (
             format!("{package}.dist-info/METADATA"),
-            "torchzimtohrli/gpu-capabilities.json".to_owned(),
+            "torchzimtohrli".to_owned(),
         )
     } else {
         (
             format!("{package}/PKG-INFO"),
-            format!("{package}/src/torchzimtohrli/gpu-capabilities.json"),
+            format!("{package}/src/torchzimtohrli"),
         )
     };
+    let manifest = format!("{modules}/gpu-capabilities.json");
+    let loader = format!("{modules}/_cuda_fused.py");
     let mut saw_info = false;
-    let mut saw_manifest = false;
+    let mut declared = None;
+    let mut required = None;
     let mut inspect = |name: &str, member: &mut dyn Read| {
-        if name != info && name != manifest {
+        if name != info && name != manifest && name != loader {
             return Ok(());
         }
         let mut bytes = Vec::new();
@@ -87,11 +104,12 @@ pub(crate) fn check(raw: &[u8], wheel: bool) -> Result<(), &'static str> {
                 return Err("incorrect embedded package requirements");
             }
             saw_info = true;
-        } else {
-            if saw_manifest || bytes != CAPABILITIES {
+        } else if name == manifest {
+            if declared.replace(bytes).is_some() {
                 return Err("incorrect embedded GPU declaration");
             }
-            saw_manifest = true;
+        } else if required.replace(declaration(&bytes)).is_some() {
+            return Err(INVALID);
         }
         Ok(())
     };
@@ -137,8 +155,11 @@ pub(crate) fn check(raw: &[u8], wheel: bool) -> Result<(), &'static str> {
             inspect(std::str::from_utf8(&path).map_err(|_| INVALID)?, &mut file)?;
         }
     }
-    if !saw_info || !saw_manifest {
+    let (true, Some(declared), Some(required)) = (saw_info, declared, required) else {
         return Err("missing embedded release evidence");
+    };
+    if declared != required {
+        return Err("incorrect embedded GPU declaration");
     }
     Ok(())
 }
