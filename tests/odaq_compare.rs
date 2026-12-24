@@ -289,14 +289,6 @@ fn private_comparison_aligns_channels_and_rejects_incomplete_or_misbound_inputs(
     let g = -103.5 * single;
     let t = (-103.5 * 104.5 - 100.5 * 105.5) / (21_840.5 * mos_ss).sqrt();
     assert_delta(&ranks, t - g, g - t);
-    // The locator alone names the rows: the first split is among Google's ties,
-    // and the single reversal is the exchanged pair.
-    assert_eq!(private["first_split"]["google"][0], private["first_split"]["google"][1]);
-    assert_ne!(private["first_split"]["torch"][0], private["first_split"]["torch"][1]);
-    let reversal = &private["first_reversal"];
-    let order = |scorer: &str| reversal[scorer][0].as_f64() < reversal[scorer][1].as_f64();
-    assert_ne!(order("google"), order("torch"));
-    assert_eq!(reversal["ids"].as_array().unwrap().len(), 2);
 
     let mut flat = torch.clone();
     flat["rows"][209]["distances"] = json!([0.25, 0.25]);
@@ -322,6 +314,16 @@ fn private_comparison_aligns_channels_and_rejects_incomplete_or_misbound_inputs(
         json!({
             "manifest_sha256": pin, "channel": {"id": "private0/file0.wav", "index": 0},
             "rms": {"id": "private0/file1.wav"}, "rms_checked": false,
+            // The locator alone names the rows: one of Google's ties that Torch
+            // splits, and the exchanged pair that reverses.
+            "first_split": {
+                "ids": ["private0/file1.wav", "private0/file2.wav"],
+                "google": [0.25, 0.25], "torch": [0.75, 0.25],
+            },
+            "first_reversal": {
+                "ids": ["private0/file0.wav", "private0/file1.wav"],
+                "google": [0.5_f64.sqrt(), 0.25], "torch": [0.5_f64.sqrt(), 0.75],
+            },
         })
     );
 
