@@ -350,7 +350,7 @@ On a fresh metric both ranks take one step. Rank 0 then offers its second batch,
 
 **Claim.** [`metric-state-claims`](../src/metric_state/dist_sync.rs) requires the published wheel to give these means and reports them as a known failure. A later release must instead refuse every synchronization after the rejected batch, on both ranks, with a `RuntimeError` that says the ranks are out of step. Matching calls must still return the global mean. As planted mistakes, we give a later release the silent step means, a refusal on one rank alone, a refusal that is later lifted, a timeout in place of the refusal, a refusal of matching calls, and the mean that a check counting `forward()` calls alone would let through to `compute()`. The check rejects them all.
 
-[The observer](https://github.com/turian/torchzimtohrli/blob/156de1b77b55c34ba85198394f90ee9d63837372/tools/verification/observe_metric_dist_sync.py) runs the two ranks. No published release has the refusal yet, so the workflow replays only the known failure. A batch that a caller skips before calling `forward()` cannot be seen by counting calls, and this claim does not cover it. CUDA, more than two ranks and a custom `dist_sync_fn` are `UNMEASURED`.
+[The observer](https://github.com/turian/torchzimtohrli/blob/ea6f8b9e3fdb967c6431d7f54d77026046f82d14/tools/verification/observe_metric_dist_sync.py) runs the two ranks. No published release has the refusal yet, so the workflow replays only the known failure. A batch that a caller skips before calling `forward()` cannot be seen by counting calls, and this claim does not cover it. CUDA, more than two ranks and a custom `dist_sync_fn` are `UNMEASURED`.
 
 ### torchzimtohrli merges differently configured metrics in one collection
 
