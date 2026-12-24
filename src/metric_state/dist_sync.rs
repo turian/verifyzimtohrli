@@ -24,7 +24,8 @@ const LEVELS: [[f64; 2]; 2] = [[0.002, 0.02], [0.08, 0.3]];
 /// A mean of two scores may differ from the same mean made across ranks by rounding.
 const CLOSE: f64 = 1e-9;
 /// The means must differ by more than this, or the pairing cannot be seen.
-const APART: f64 = 1e-3;
+/// These distances are a few thousandths, and the closest two means differ by 3e-4.
+const APART: f64 = 1e-4;
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
