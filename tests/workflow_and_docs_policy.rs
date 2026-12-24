@@ -351,3 +351,27 @@ fn comparator_freezes_every_challenge_claim() {
         ["forward_walk_incomplete_endpoint"]
     );
 }
+
+/// Count the `uv build` commands whose output no recorded hash checks before the
+/// next installation.
+fn unchecked_builds(workflow: &str) -> usize {
+    workflow
+        .split("uv build")
+        .skip(1)
+        .filter(|after| {
+            let before = after.split("uv pip install").next().unwrap_or_default();
+            !before.contains("sha256sum --strict --check")
+        })
+        .count()
+}
+
+#[test]
+fn every_development_wheel_is_checked_against_a_recorded_hash() {
+    let workflow = include_str!("../.github/workflows/pinned-claims.yml");
+    assert!(workflow.contains("uv build"));
+    assert_eq!(unchecked_builds(workflow), 0);
+    let printed_only = "uv build --wheel && sha256sum \"$wheel\" && uv pip install \"$wheel\"";
+    assert_eq!(unchecked_builds(printed_only), 1);
+    let checked_after = "uv build && uv pip install w && sha256sum --strict --check";
+    assert_eq!(unchecked_builds(checked_after), 1);
+}

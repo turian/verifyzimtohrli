@@ -382,6 +382,7 @@ jobs:
           "$paths" "$tools" "$wheel" &&
           rm "env/$wheel" &&
           uv build --no-sources --wheel --out-dir "$VIRTUAL_ENV" "$GITHUB_WORKSPACE/path-product" &&
+          echo "a3f5c73f041c789de64dfbe634adcee7c5a64e222a36a26a588d680cdbd1da0f  env/$wheel" | sha256sum --strict --check &&
           uv pip install --python env/bin/python --no-deps --no-index --reinstall "env/$wheel" &&
           "$paths" "$tools" "$wheel"
       - name: Compare the hand-written front-end gradient on main with our own, and reject five wrong gradients
@@ -407,6 +408,7 @@ jobs:
           (cd "$GITHUB_WORKSPACE/observers" && UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/tie/env" uv sync --locked --no-default-groups --no-install-project --python 3.13.18) &&
           uv pip install --python tie/env/bin/python --no-deps --no-index --reinstall "tie/$TORCH_WHEEL" &&
           uv build --no-sources --wheel --out-dir tie/env "$GITHUB_WORKSPACE/tie-product" &&
+          echo "70354eb787ab8a920dde28950c83ced64a6812f4145f30d74c1b3d2b01b9bfcc  tie/env/torchzimtohrli-0.9.5-py3-none-any.whl" | sha256sum --strict --check &&
           uv pip install --python tie/env/bin/python --no-deps --no-index tie/env/torchzimtohrli-0.9.5-py3-none-any.whl &&
           VIRTUAL_ENV="$RUNNER_TEMP/tie/env" RUNNER_TEMP="$RUNNER_TEMP/tie" "$GITHUB_WORKSPACE/verifier/target/debug/walk-paths" "$GITHUB_WORKSPACE/path-observer/tools/verification" torchzimtohrli-0.9.5-py3-none-any.whl one-cell &&
           rm -r tie
@@ -419,6 +421,7 @@ jobs:
         run: >-
           wheel=torchzimtohrli-0.9.5-py3-none-any.whl &&
           uv build --no-sources --wheel --out-dir "$VIRTUAL_ENV" "$GITHUB_WORKSPACE/cotangent-product" &&
+          echo "57e2373302634c0f72f353e998381fde2a8bc1315fb93eb0f409b6d192e83227  env/$wheel" | sha256sum --strict --check &&
           uv pip install --python env/bin/python --no-deps --no-index --reinstall "env/$wheel" &&
           "$GITHUB_WORKSPACE/verifier/target/debug/negated-cotangent" "$GITHUB_WORKSPACE/cotangent-observer/tools/verification" "$wheel" &&
           rm "env/$wheel"
