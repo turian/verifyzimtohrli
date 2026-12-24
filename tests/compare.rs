@@ -281,6 +281,26 @@ fn a_matching_prediction_or_empty_reference_cannot_pass() {
 }
 
 #[test]
+fn a_wrong_policy_version_or_id_is_blocked_on_its_own() {
+    let judge = |policy: &[u8]| {
+        let mut expected: Bundle = serde_json::from_slice(EXPECTED).unwrap();
+        expected.policy_sha256 = format!("{:x}", Sha256::digest(policy));
+        let bytes = serde_json::to_vec(&expected).unwrap();
+        let pin = format!("{:x}", Sha256::digest(&bytes));
+        compare(&pin, &bytes, policy, &bytes, false)
+    };
+    let policy: Value = serde_json::from_slice(POLICY).unwrap();
+    assert_eq!(judge(policy.to_string().as_bytes()).verdict, Verdict::Pass);
+    for (field, wrong) in [("version", Value::from(2)), ("id", Value::from("another-policy"))] {
+        let mut changed = policy.clone();
+        changed[field] = wrong;
+        let report = judge(changed.to_string().as_bytes());
+        assert_eq!(report.verdict, Verdict::Blocked, "{field}");
+        assert_eq!(report.detail, "wrong policy version or ID", "{field}");
+    }
+}
+
+#[test]
 fn a_policy_cannot_relax_discrete_paths() {
     let policy = String::from_utf8(POLICY.to_vec()).unwrap().replace("distance", "path");
     let mut expected: Bundle = serde_json::from_slice(EXPECTED).unwrap();

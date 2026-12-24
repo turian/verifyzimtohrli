@@ -446,4 +446,79 @@ mod tests {
         let moved = check_fault(cases, &flat, &report(0.75), &FAULTS[0]).unwrap_err();
         assert!(moved.to_string().contains("changed a forward result"));
     }
+
+    // The hosted run only shows that a good wheel passes. A small linear score,
+    // D(x) = 1/2 - x[0] + x[1]/2, shows that each part of the check can also fail.
+    #[test]
+    fn a_wrong_gradient_or_record_fails_the_wheel_check() {
+        let case = || Case {
+            name: "linear",
+            reference: vec![0.25; 2],
+            estimate: vec![0.25, 0.5],
+            direction: vec![1.0, 0.0],
+            expected: Verdict::Agreement,
+        };
+        let record = |gradient: [f32; 2], slope: f32| {
+            let observe = |h: f32| -> Observation {
+                serde_json::from_value(json!({
+                    "distance_bits": (0.5 + slope * h).to_bits(), "margin": 1.0,
+                    "branch": {
+                        "frames": [1, 1], "bands": 1, "maxima": [0, 0],
+                        "scale": "unscaled", "path": [[0, 0]], "nonlinear": [1]
+                    }
+                }))
+                .unwrap()
+            };
+            Record {
+                reference_sha256: sha256(&bytes(&case().reference)),
+                gradient_sha256: sha256(&bytes(&gradient)),
+                gradient_bits: bits(&gradient),
+                gradient_call: observe(0.0),
+                rows: offsets()
+                    .map(|h| Row {
+                        estimate_sha256: sha256(&bytes(&[0.25 + h, 0.5])),
+                        observation: observe(h),
+                    })
+                    .collect(),
+            }
+        };
+        let run = |records: Vec<(&str, Record)>| {
+            let report = Report {
+                input_sha256: String::new(),
+                torch: String::new(),
+                python: String::new(),
+                machine: String::new(),
+                cpu_dispatch: String::new(),
+                settings: Value::Null,
+                observed: vec![],
+                recomputed: vec![],
+                cases: records.into_iter().map(|(n, r)| (n.into(), r)).collect(),
+            };
+            check(&[case()], &report).map_err(|e| e.to_string())
+        };
+        // The moving component is negative, so making every sign negative keeps its slope.
+        // Only a true reversal is a mismatch.
+        let good = || record([-1.0, 0.5], -1.0);
+        assert_eq!(run(vec![("linear", good())]), Ok(()));
+
+        let wrong = run(vec![("linear", record([-0.5, 0.5], -1.0))]);
+        assert_eq!(wrong, Err("linear: expected Agreement".into()));
+        let mut stale_call = good();
+        stale_call.gradient_call.distance = 0.25;
+        assert_eq!(run(vec![("linear", stale_call)]), Err("linear: InvalidTrace".into()));
+        let mut short = good();
+        short.rows.pop();
+        assert_eq!(run(vec![("linear", short)]), Err("linear: SweepInventory".into()));
+        // Pairing rows with offsets would silently drop this one.
+        let mut long = good();
+        long.rows.push(long.rows[0].clone());
+        assert_eq!(run(vec![("linear", long)]), Err("linear: SweepInventory".into()));
+        assert_eq!(run(vec![("other", good())]), Err("missing case".into()));
+        let extra = run(vec![("linear", good()), ("other", good())]);
+        assert_eq!(extra, Err("unexpected case inventory".into()));
+
+        // With a flat score, reversing the gradient cannot produce a mismatch.
+        let escaped = corrupted_gradients(&case(), &record([-1.0, 0.5], 0.0)).unwrap_err();
+        assert!(escaped.to_string().contains("reversed gradient gave Ok(Unresolved)"));
+    }
 }

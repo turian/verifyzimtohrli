@@ -897,6 +897,54 @@ mod tests {
         assert_eq!(neg_odd_tie.to_f64_scaled(0), Some(-(2.0_f64.powi(53) + 4.0)));
     }
 
+    // Signed 128-bit sums and Rust's integer-to-binary64 rounding share no code
+    // with ExactSum. Running totals change sign, so carries and borrows cross limbs.
+    #[test]
+    fn exact_sum_matches_wide_integers_across_limbs_and_signs() {
+        let mut state = 0_u64;
+        let mut next = || {
+            state = state.wrapping_add(0x9e3779b97f4a7c15);
+            let z = (state ^ (state >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+            let z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+            z ^ (z >> 31)
+        };
+        let scaled = |n: i64, exp: i32| n as f64 * 2.0_f64.powi(exp);
+        for base in (ACC_MIN_EXP..=109).step_by(37) {
+            for _ in 0..64 {
+                let (mut sum, mut total) = (ExactSum::ZERO, 0_i128);
+                for _ in 0..8 {
+                    let shift = (next() % 61) as i32;
+                    // Signed 24-bit factors for a product, or one signed 53-bit term.
+                    let (a, b) = ((next() as i64) >> 40, (next() as i64) >> 40);
+                    let negate = next() % 2 == 0;
+                    let low = (base + shift).div_euclid(2);
+                    sum.add_f32_product(
+                        scaled(a, low) as f32,
+                        scaled(b, base + shift - low) as f32,
+                        negate,
+                    );
+                    let product = (i128::from(a) * i128::from(b)) << shift;
+                    total += if negate { -product } else { product };
+                    assert_eq!(sum.to_f64_scaled(-base), Some(total as f64));
+                    let wide = (next() as i64) >> 11;
+                    assert!(sum.add_f64(scaled(wide, base + shift)));
+                    total += i128::from(wide) << shift;
+                    assert_eq!(sum.to_f64_scaled(-base), Some(total as f64));
+                }
+            }
+        }
+        // Cover every leading-bit position near the 53-bit rounding boundary.
+        for bit in 0..=62 {
+            for sign in [-1_i64, 1] {
+                let mut sum = ExactSum::ZERO;
+                assert!(sum.add_f64(scaled(sign << bit, ACC_MIN_EXP)));
+                assert!(sum.add_f64(scaled(sign, ACC_MIN_EXP)));
+                let expected = ((sign << bit) + sign) as f64;
+                assert_eq!(sum.to_f64_scaled(-ACC_MIN_EXP), Some(expected));
+            }
+        }
+    }
+
     #[test]
     fn exact_budget_check_rejects_sub_ulp_excess_and_uncertified_returns_unresolved() {
         let span = 2.0_f64.powi(-10);
