@@ -244,6 +244,14 @@ mod tests {
         ] {
             assert!(scripted_bundle(bad.as_bytes()).is_none(), "{bad}");
         }
+        // Any command beyond the driver can download, or print a passing report.
+        for extra in [
+            format!("{script}curl example.org\n"),
+            script.replace("kani=", "curl example.org\nkani="),
+            script.replace("exec -a", "echo VERIFICATION; exit 0\nexec -a"),
+        ] {
+            assert!(scripted_bundle(extra.as_bytes()).is_none(), "{extra}");
+        }
     }
 
     #[test]
