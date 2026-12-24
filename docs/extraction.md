@@ -192,3 +192,10 @@ filled Cargo cache. We stage these inputs before the job:
 The cache files and the installed Rust toolchains are trusted as staged. We
 check their presence and version, not their bytes.
 
+A devbox with `/usr/local/bin/with-aeneas` needs none of the staged inputs
+above except the drivers' Rust and bubblewrap. We check the versions of its
+Aeneas, Charon, nightly, Lean and Lake, and compare the Mathlib revision named in
+its Aeneas archive with [extraction.toml](../extraction.toml). The proof then
+imports the box's compiled Aeneas and Mathlib through `LEAN_PATH`. We trust that
+library as the box built it: devbox pins its digest, and we do not recheck it.
+

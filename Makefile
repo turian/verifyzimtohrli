@@ -34,8 +34,8 @@ define fetch_crates
     { echo "BLOCKED make $@: cargo fetch --locked failed for $(1:.toml=.lock)" >&2; exit 2; }
 endef
 
-# The offline form of .github/workflows/extraction.yml. It needs DEVBOX_DATA_DIR and
-# MATHLIB_CACHE_DIR; docs/extraction.md lists the inputs. BLOCKED exits 2.
+# The offline form of .github/workflows/extraction.yml. Without the box's Aeneas it needs
+# DEVBOX_DATA_DIR and MATHLIB_CACHE_DIR; docs/extraction.md lists the inputs. BLOCKED exits 2.
 .PHONY: extraction extraction-help
 help: extraction-help
 extraction-help:
