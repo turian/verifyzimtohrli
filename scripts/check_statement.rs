@@ -302,10 +302,91 @@ const WEAKENINGS: &[(&str, &str, &str)] = &[
         "\ntheorem runWalk_spec (c : Grid) (a b : Nat)",
         " (_square : a = b)",
     ),
+    // The bundle below assumes this bound, which the lemma alone must not.
+    (
+        "forward_walk_incomplete_endpoint",
+        "\ntheorem forward_walk_incomplete_endpoint (diagWeight axialWeight : Nat)",
+        " (_near : axialWeight < 2 * diagWeight)",
+    ),
     (
         "forward_walk_incomplete_and_suboptimal",
         "\ntheorem forward_walk_incomplete_and_suboptimal (diagWeight axialWeight : Nat)",
         " (_unit : diagWeight = axialWeight)",
+    ),
+    (
+        "axial_priority",
+        "\ntheorem axial_priority (d r : Nat)",
+        " (_zero : r = 0)",
+    ),
+    (
+        "choose_spec",
+        "\ntheorem choose_spec (d r e : Nat)",
+        " (_same : r = e)",
+    ),
+    (
+        "preferred_unique",
+        "\ntheorem preferred_unique {d r e : Nat} {m n : Move}",
+        " (_same : r = e)",
+    ),
+    (
+        "interior_step",
+        "\ntheorem interior_step (c : Grid) {a b i j : Nat}",
+        " (_square : a = b)",
+    ),
+    (
+        "step_unique",
+        "\ntheorem step_unique {c : Grid} {a b i j k l u v : Nat}",
+        " (_square : a = b)",
+    ),
+    (
+        "step_bounds",
+        "\ntheorem step_bounds {c : Grid} {a b i j k l : Nat}",
+        " (_square : a = b)",
+    ),
+    (
+        "walk_bounds",
+        "\ntheorem walk_bounds {c : Grid} {a b i j x y n : Nat}",
+        " (_square : a = b)",
+    ),
+    (
+        "walk_exists",
+        "\ntheorem walk_exists (c : Grid) (a b fuel : Nat)",
+        " (_square : a = b)",
+    ),
+    (
+        "from_origin",
+        "\ntheorem from_origin (c : Grid) (a b : Nat)",
+        " (_square : a = b)",
+    ),
+    (
+        "route_walk",
+        "\ntheorem route_walk {c : Grid} {a b i j x y : Nat} {ps : List (Nat × Nat)}",
+        " (_square : a = b)",
+    ),
+    (
+        "runWalk_route",
+        "\ntheorem runWalk_route (c : Grid) (a b fuel : Nat)",
+        " (_square : a = b)",
+    ),
+    (
+        "zero_fuel_rejected",
+        "\ntheorem zero_fuel_rejected (c : Grid) {a b i j : Nat}",
+        " (_square : a = b)",
+    ),
+    (
+        "fuel_required",
+        "\ntheorem fuel_required",
+        " (_false : False)",
+    ),
+    (
+        "tie_mutation",
+        "\ntheorem tie_mutation",
+        " (_false : False)",
+    ),
+    (
+        "forced_tail_rejected",
+        "\ntheorem forced_tail_rejected (c : Grid)",
+        " (_zero : c 0 0 = 0)",
     ),
     (
         "jasa_and_unit_interval_claims",
@@ -407,7 +488,19 @@ fn control_module(source: &str, name: &str) -> Result<String> {
         .ok_or("missing alignment extensions")?;
     let anchor = format!("\ntheorem {name} ");
     if original.contains(&anchor) {
-        return Ok(format!("{original}\nend VerifyZimtohrli\n"));
+        // Later theorems call earlier ones by position, so a weakened control stops
+        // at the first theorem after both its target and the selector theorem.
+        let after = |needle: &str| {
+            original
+                .find(needle)
+                .map(|at| at + needle.len())
+                .ok_or_else(|| format!("missing {needle:?}"))
+        };
+        let last = after(&anchor)?.max(after(THEOREM)?);
+        let end = original[last..]
+            .find("\ntheorem ")
+            .map_or(original.len(), |at| last + at);
+        return Ok(format!("{}\nend VerifyZimtohrli\n", &original[..end]));
     }
     let start = source.find("\ninductive Move ").ok_or("missing Move")?;
     let stop = source
@@ -458,6 +551,14 @@ fn control_config(config: &str, changed: &str) -> Result<String> {
     ))
 }
 
+// The trimmed challenge decides which theorems we compare. The solution can
+// hold more: the changed selector keeps every theorem before the axial one.
+fn control_challenge(challenge: &str, config: &str, name: &str) -> Result<(String, String)> {
+    let independent = control_module(challenge, name)?;
+    let selected = control_config(config, &independent)?;
+    Ok((independent, selected))
+}
+
 fn write_control(
     sandbox: &Path,
     check_axioms: &Path,
@@ -465,9 +566,12 @@ fn write_control(
     altered: &str,
 ) -> Result {
     let challenge = sandbox.join("Challenge.lean");
-    let independent = control_module(&fs::read_to_string(&challenge)?, name)?;
     let config = sandbox.join("comparator.json");
-    let selected = control_config(&fs::read_to_string(&config)?, altered)?;
+    let (independent, selected) = control_challenge(
+        &fs::read_to_string(&challenge)?,
+        &fs::read_to_string(&config)?,
+        name,
+    )?;
     if !selected.contains(&format!("\"VerifyZimtohrli.{name}\"")) {
         return Err(format!("missing control for {name}").into());
     }
@@ -758,7 +862,19 @@ fn independent_mutations() {
     let original = include_str!("../VerifyZimtohrli.lean");
     let changed = changed_selector(original).unwrap();
     let config = include_str!("../comparator.json");
-    let selector = control_config(config, &changed).unwrap();
+    let (selector_challenge, selector) = control_challenge(
+        include_str!("../Challenge.lean"),
+        config,
+        "diagonal_priority",
+    )
+    .unwrap();
+    for &(name, _, _) in WEAKENINGS {
+        if selector.contains(&format!("\"VerifyZimtohrli.{name}\"")) {
+            let declaration = format!("theorem {name} ");
+            assert!(selector_challenge.contains(&declaration), "challenge lacks {name}");
+            assert!(changed.contains(&declaration), "changed selector lacks {name}");
+        }
+    }
     for &(name, anchor, hypothesis) in WEAKENINGS {
         let module = control_module(original, name).unwrap();
         let challenge = control_module(include_str!("../Challenge.lean"), name).unwrap();
@@ -773,10 +889,6 @@ fn independent_mutations() {
         assert_eq!(weak.replace(hypothesis, ""), module);
         assert!(weaker(&original.repeat(2), anchor, hypothesis).is_err());
         assert!(original.contains(&format!("theorem {name} ")));
-        assert_eq!(
-            selector.contains(&format!("\"VerifyZimtohrli.{name}\"")),
-            changed.contains(&format!("theorem {name} "))
-        );
     }
     assert!(changed.contains("if reference < diagonal then\n    .reference\n"));
     assert!(changed.contains("example : choose 3 2 1 = .reference := by decide"));
@@ -924,4 +1036,133 @@ fn shard_arguments() {
     for bad in [&["--shard"][..], &["--shard", "other"], &["restore"], &["--shard", "restore", "x"]] {
         assert_eq!(parse(bad), None, "{bad:?}");
     }
+}
+
+// Everything besides STAGE_FILES that can change this replay's verdict. ci.yml skips the
+// replay on a pull request that changes none of these files.
+#[cfg(test)]
+const OTHER_INPUTS: [&str; 17] = [
+    ".cargo",
+    ":(glob)**/.gitattributes",
+    ".github/stage-bubblewrap.rs",
+    ".github/workflows/ci.yml",
+    "Cargo.lock",
+    "Cargo.toml",
+    "build.rs",
+    "extraction.toml",
+    "extraction/comparator.json",
+    "rust-toolchain",
+    "rust-toolchain.toml",
+    "scripts/check_axioms.rs",
+    "scripts/check_kernels.rs",
+    "scripts/check_statement.rs",
+    "scripts/toolchains.rs",
+    "src/json.rs",
+    "src/lib.rs",
+];
+// Not checked to be files: the pathspec matches .gitattributes at any depth, and the others
+// are absent today. Adding one can change the build, so it must replay.
+#[cfg(test)]
+const ADDABLE: [&str; 4] = [".cargo", ":(glob)**/.gitattributes", "build.rs", "rust-toolchain"];
+
+// The source modules a replay binary imports from our library are inputs too.
+#[test]
+fn replay_binaries_import_only_listed_modules() {
+    for source in [include_str!("check_statement.rs"), include_str!("check_axioms.rs"), include_str!("check_kernels.rs"), include_str!("toolchains.rs"), include_str!("../.github/stage-bubblewrap.rs")] {
+        for rest in source.split("\nuse verifyzimtohrli::").skip(1) {
+            let module = rest.split(':').next().unwrap();
+            assert!(OTHER_INPUTS.contains(&format!("src/{module}.rs").as_str()), "{module}");
+        }
+    }
+}
+
+// Run the workflow's own command in a scratch repository, with the replay replaced by `echo`.
+#[test]
+fn only_unrelated_pull_requests_skip_the_replay() {
+    let workflow = include_str!("../.github/workflows/ci.yml");
+    let line = |prefix: &str| {
+        workflow
+            .lines()
+            .find_map(|l| l.trim_start().strip_prefix(prefix))
+            .unwrap()
+    };
+    let mut listed: Vec<_> = line("REPLAY_INPUTS: ").split(' ').collect();
+    let mut wanted = [&STAGE_FILES[..], &OTHER_INPUTS[..]].concat();
+    listed.sort_unstable();
+    wanted.sort_unstable();
+    assert_eq!(listed, wanted);
+    for path in listed.iter().filter(|path| !ADDABLE.contains(path)) {
+        assert!(Path::new(env!("CARGO_MANIFEST_DIR")).join(path).is_file(), "{path}");
+    }
+
+    // The decision step writes its answer, and the replay step reads it.
+    let decide = line("run: test \"$GITHUB_EVENT_NAME\"");
+    let decide = format!("test \"$GITHUB_EVENT_NAME\"{decide}");
+    // A skipped step is recorded as skipped, never as a passed replay.
+    assert!(workflow.contains("      - name: Replay the model and reject a weaker theorem in a clean sandbox\n        if: steps.inputs.outputs.replay != 'false'\n        run: target/debug/check_statement --shard ${{ matrix.shard }}\n"));
+    assert!(workflow.contains("\n          fetch-depth: 2\n"));
+    let command = decide;
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let repo = std::env::temp_dir().join(format!("skip-{}-{nonce}", process::id()));
+    fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let status = Command::new("git")
+            .current_dir(&repo)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "{args:?}");
+    };
+    let commit = |path: &str, text: &str| {
+        fs::write(repo.join(path), text).unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", path]);
+    };
+    let ran_on = |event: &str, base: &str| {
+        let output = Command::new("bash")
+            .current_dir(&repo)
+            .args(["--noprofile", "--norc", "-eo", "pipefail", "-c", command.as_str()])
+            .env("GITHUB_EVENT_NAME", event)
+            .env("GITHUB_BASE_REF", base)
+            .env("GITHUB_OUTPUT", "/dev/stdout")
+            .env("REPLAY_INPUTS", listed.join(" "))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        match String::from_utf8_lossy(&output.stdout).trim() {
+            "replay=true" => true,
+            "replay=false" => false,
+            other => panic!("unexpected decision {other:?}"),
+        }
+    };
+    let ran = |event: &str| ran_on(event, "main");
+    git(&["init", "-q"]);
+    commit("Challenge.lean", "theorem");
+    // Without a parent commit we cannot compare, so we replay.
+    assert!(ran("pull_request"));
+    commit("unrelated.md", "words");
+    assert!(!ran("pull_request"));
+    // A stacked pull request can be retargeted without a new run.
+    assert!(ran_on("pull_request", "stacked-base"));
+    for event in ["push", "workflow_dispatch"] {
+        assert!(ran(event), "{event}");
+    }
+    commit("Challenge.lean", "weaker theorem");
+    assert!(ran("pull_request"));
+    git(&["mv", "Challenge.lean", "moved.md"]);
+    git(&["commit", "-qm", "move an input away"]);
+    assert!(ran("pull_request"));
+    for dir in [".cargo", "src"] {
+        fs::create_dir(repo.join(dir)).unwrap();
+    }
+    for path in [".cargo/config.toml", ".gitattributes", "src/.gitattributes", "build.rs", "rust-toolchain"] {
+        commit(path, "added");
+        assert!(ran("pull_request"), "{path}");
+    }
+    commit("unrelated.md", "more words");
+    assert!(!ran("pull_request"));
+    fs::remove_dir_all(repo).unwrap();
 }
