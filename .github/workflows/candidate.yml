@@ -10,6 +10,8 @@ on:
       - src/bin/candidate.rs
       - scripts/archive_requirements.rs
       - scripts/gpu_sweep/manifest.json
+      - scripts/gpu_sweep/manifest-four-kernels.json
+      - scripts/gpu_sweep/manifest-six-kernels.json
       - src/lib.rs
       - src/json.rs
       - tests/candidate.rs

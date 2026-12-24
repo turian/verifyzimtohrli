@@ -20,7 +20,6 @@ on:
       - verification/wheel_replay.rs
       - verification/compiled_jacobian.rs
       - verification/filter_tables.rs
-      - verification/restore_report.rs
       - .github/workflows/pinned-claims.yml
       - Cargo.toml
       - Cargo.lock
