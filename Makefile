@@ -47,13 +47,22 @@ offline-help:
 
 lean: lean-proof
 
+# Both targets compile Rust before their own checks, so check the compiler and linker here.
+RUST_PIN = $(shell sed -n 's/^channel = "\(.*\)"$$/\1/p' rust-toolchain.toml)
+define need_build_tools
+@command -v cc >/dev/null || { echo "BLOCKED make $@: missing tool cc" >&2; exit 2; }
+@test "$$(RUSTUP_AUTO_INSTALL=0 $(RUSTC) --version 2>/dev/null | cut -d' ' -f2)" = "$(RUST_PIN)" || \
+    { echo "BLOCKED make $@: need $(RUSTC) $(RUST_PIN)" >&2; exit 2; }
+endef
+
 lean-proof:
-	@command -v $(RUSTC) >/dev/null || { echo "BLOCKED make lean-proof: missing tool $(RUSTC)" >&2; exit 2; }
+	$(need_build_tools)
 	@mkdir -p target
 	@RUSTUP_AUTO_INSTALL=0 $(RUSTC) --edition=2024 scripts/lean_proof.rs -o target/lean_proof
 	@PLANT="$(PLANT)" target/lean_proof
 
 reference-differential:
+	$(need_build_tools)
 	@command -v cargo >/dev/null || { echo "BLOCKED make reference-differential: missing tool cargo" >&2; exit 2; }
 	@RUSTUP_AUTO_INSTALL=0 cargo fetch --quiet --locked --offline --target x86_64-unknown-linux-gnu || \
 	    { echo "BLOCKED make reference-differential: missing Rust toolchain or crate cache for Cargo.lock" >&2; exit 2; }

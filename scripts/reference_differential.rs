@@ -3,11 +3,11 @@
 //! <https://github.com/turian/verifyzimtohrli/issues/366>
 //!
 //! Every input comes from the directory in `REFERENCE_INPUTS` and must match its pin.
-//! We build Google with `adapters/reference/build.rs` and score the wheel with the
-//! torchzimtohrli observer, both inside `bwrap` without a network. Exit 2 means BLOCKED,
+//! We build Google with `adapters/reference/build.rs` and score Google and the wheel with
+//! pinned torchzimtohrli observers, inside `bwrap` without a network. Exit 2 means BLOCKED,
 //! exit 1 a failed verdict.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs::{self, File};
 use std::os::unix::fs::DirBuilderExt;
@@ -29,9 +29,12 @@ const PINS: &str = include_str!("../adapters/reference/pins.json");
 const WHEEL: &str = "torchzimtohrli-0.9.5-py3-none-any.whl";
 const TORCH_WHEEL: &str = "torch-2.14.1+cpu-cp313-cp313-manylinux_2_28_x86_64.whl";
 const OBSERVER: &str = "observe_controls.py";
+const GOOGLE_OBSERVER: &str = "observe_google_scores.py";
+/// Address space of the Google scorer, the worker limit of `adapters/reference/observe.py`.
+const GOOGLE_ADDRESS_SPACE: &str = "--as=4294967296";
 
 /// Staged files beyond `pins.json`: (name in the directory, SHA-256).
-const EXTRA_INPUTS: [(&str, &str); 4] = [
+const EXTRA_INPUTS: [(&str, &str); 5] = [
     // The torch and typing_extensions digests are those in torchzimtohrli's uv.lock.
     (
         "torch-2.14.1%2Bcpu-cp313-cp313-manylinux_2_28_x86_64.whl",
@@ -44,6 +47,9 @@ const EXTRA_INPUTS: [(&str, &str); 4] = [
     (WHEEL, "1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645"),
     // tools/verification/observe_controls.py, the pin in scripts/run_controls.rs.
     (OBSERVER, "29779b9b75ac6d803832969a2e5c7c2188aae811c5701df30c4c4af0e6e32997"),
+    // tools/verification/observe_google_scores.py at torchzimtohrli
+    // 3d5f6ff9c2be83f358616cea7babdb8b08aa3e83.
+    (GOOGLE_OBSERVER, "ac4d8a71abc3e2f5433f0af45ce998ec1a734cd1fb375b132ab06447b0f85820"),
 ];
 
 enum Stop {
@@ -373,10 +379,8 @@ fn stage(root: &Path, inputs: &Path, all: &[(String, String)], scratch: &Path) -
     let wheels = stage.join("wheels");
     fs::create_dir_all(&wheels).map_err(failed)?;
     for (name, _) in all {
-        let extra = EXTRA_INPUTS.iter().any(|(e, _)| e == name);
-        let target = if name == OBSERVER {
-            stage.join(name)
-        } else if extra {
+        let wheel = name.ends_with(".whl") && EXTRA_INPUTS.iter().any(|(e, _)| e == name);
+        let target = if wheel {
             wheels.join(name.replace("%2B", "+"))
         } else {
             stage.join(name)
@@ -486,7 +490,53 @@ fn wheel_scores(stage: &Path, cases: &[Case], batched: bool) -> Result<Vec<f64>>
     Ok(scores)
 }
 
-fn google_scores(root: &Path, stage: &Path, cases: &[Case]) -> Result<BTreeMap<String, f64>> {
+/// The observer's `loaded PATH SHA256` and `score NAME VALUE` lines.
+#[derive(Debug, Default, PartialEq)]
+struct Observed {
+    loaded: BTreeMap<String, String>,
+    scores: BTreeMap<String, f64>,
+}
+
+fn observed(text: &str) -> Result<Observed> {
+    let mut seen = Observed::default();
+    for line in text.lines() {
+        let fields: Vec<_> = line.split(' ').collect();
+        let fresh = match fields[..] {
+            ["loaded", path, sha] => seen.loaded.insert(path.into(), sha.into()).is_none(),
+            ["score", name, value] => {
+                seen.scores.insert(name.into(), value.parse().map_err(failed)?).is_none()
+            }
+            _ => false,
+        };
+        if !fresh {
+            return Err(failed(format!("Google observer: unexpected line {line:?}")));
+        }
+    }
+    Ok(seen)
+}
+
+/// The observer must have loaded the two files of the sealed build, and nothing else.
+fn check_loaded(built: &str, loaded: &BTreeMap<String, String>) -> Result {
+    let built: Value = serde_json::from_str(built).map_err(failed)?;
+    if built["inputs"] != serde_json::from_str::<Value>(PINS).map_err(failed)? {
+        return Err(failed("Google build inputs differ from pins.json"));
+    }
+    let sealed: BTreeMap<String, String> = built["files"]["google_latest"]
+        .as_object()
+        .ok_or_else(|| failed("built.json: no google_latest files"))?
+        .iter()
+        .map(|(name, sha)| {
+            let path = format!("/stage/google_latest/{name}");
+            (path, sha.as_str().unwrap_or_default().to_owned())
+        })
+        .collect();
+    if sealed.len() != 2 || *loaded != sealed {
+        return Err(failed(format!("Google observer loaded {loaded:?}, built {sealed:?}")));
+    }
+    Ok(())
+}
+
+fn google_scores(stage: &Path, cases: &[Case]) -> Result<BTreeMap<String, f64>> {
     let dir = stage.join("pairs");
     fs::create_dir_all(&dir).map_err(failed)?;
     for case in cases {
@@ -495,21 +545,19 @@ fn google_scores(root: &Path, stage: &Path, cases: &[Case]) -> Result<BTreeMap<S
             fs::write(dir.join(format!("{}.{side}", case.name)), bytes).map_err(failed)?;
         }
     }
-    let adapter = root.join("adapters/reference");
-    let mut argv = vec!["/stage/python/bin/python3.13", "-I", "-B", "/adapter/score.py", "/stage/pairs"];
+    let observer = format!("/stage/{GOOGLE_OBSERVER}");
+    let mut argv = vec![
+        "/usr/bin/prlimit", GOOGLE_ADDRESS_SPACE, "/stage/python/bin/python3.13", "-I", "-B",
+        &observer, "/stage/google_latest", "/stage/pairs",
+    ];
     argv.extend(cases.iter().map(|c| c.name.as_str()));
-    let out = sandbox(&[("/stage", stage, false), ("/adapter", &adapter, false)], &argv)
+    let out = sandbox(&[("/stage", stage, false)], &argv)
         .stderr(Stdio::piped())
         .output()
         .map_err(failed)?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    let mut scores = BTreeMap::new();
-    for line in text.lines() {
-        let (name, value) = line.split_once(' ').ok_or_else(|| failed("Google: bad line"))?;
-        scores.insert(name.to_owned(), value.parse().map_err(failed)?);
-    }
-    if !out.status.success() || scores.len() != cases.len() {
-        let next = cases.iter().find(|c| !scores.contains_key(&c.name));
+    let seen = observed(&String::from_utf8_lossy(&out.stdout))?;
+    if !out.status.success() || !seen.scores.keys().eq(cases.iter().map(|c| &c.name).collect::<BTreeSet<_>>()) {
+        let next = cases.iter().find(|c| !seen.scores.contains_key(&c.name));
         return Err(failed(format!(
             "Google scorer: {} at {}\n{}",
             out.status,
@@ -517,10 +565,12 @@ fn google_scores(root: &Path, stage: &Path, cases: &[Case]) -> Result<BTreeMap<S
             String::from_utf8_lossy(&out.stderr)
         )));
     }
-    Ok(scores)
+    let built = fs::read_to_string(stage.join("built.json")).map_err(failed)?;
+    check_loaded(&built, &seen.loaded)?;
+    Ok(seen.scores)
 }
 
-fn compare(seed: u64, count: usize, plant: bool, root: &Path, stage: &Path) -> Result {
+fn compare(seed: u64, count: usize, plant: bool, stage: &Path) -> Result {
     let cases = generate(seed, count);
     let (control, wrong) = planted(seed);
     let inside: Vec<Case> = cases.iter().filter(|c| domain(c) == Domain::Inside).cloned().collect();
@@ -531,7 +581,7 @@ fn compare(seed: u64, count: usize, plant: bool, root: &Path, stage: &Path) -> R
     let mut google_cases = shared.clone();
     google_cases.extend(outside.iter().map(|c| (*c).clone()));
     google_cases.push(control.clone());
-    let google = google_scores(root, stage, &google_cases)?;
+    let google = google_scores(stage, &google_cases)?;
 
     let mut wheel_cases = shared.clone();
     wheel_cases.push(wrong);
@@ -630,7 +680,7 @@ fn run() -> Result {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let scratch = Scratch::new("reference-differential")?;
     let stage = stage(root, &directory, &all, &scratch.0)?;
-    compare(seed, count, plant, root, &stage).map_err(|stop| match stop {
+    compare(seed, count, plant, &stage).map_err(|stop| match stop {
         Stop::Failed(message) => Stop::Failed(format!(
             "{message}\nreplay: make reference-differential SEED={seed} CASES={count}"
         )),
@@ -698,6 +748,26 @@ mod tests {
         assert!(!agrees(0.25, 0.25 + 2.0 * BUDGET));
         for bad in [f64::NAN, f64::INFINITY] {
             assert!(!agrees(bad, bad));
+        }
+    }
+
+    #[test]
+    fn google_must_load_exactly_the_sealed_build() {
+        let pins: Value = serde_json::from_str(PINS).unwrap();
+        let files = json!({"pyohrli.py": "aa", "_pyohrli.so": "bb"});
+        let built = json!({"inputs": pins, "files": {"google_latest": files}}).to_string();
+        let text = "loaded /stage/google_latest/pyohrli.py aa\n\
+                    loaded /stage/google_latest/_pyohrli.so bb\n\
+                    score a 0.5\n";
+        let accepts = |text: &str| observed(text).and_then(|o| check_loaded(&built, &o.loaded)).is_ok();
+        assert!(accepts(text));
+        for wrong in [
+            text.replace(" bb", " cc"),
+            text.replace("google_latest/_", "other/_"),
+            text.replacen("loaded", "score", 1),
+            format!("{text}score a 0.5\n"),
+        ] {
+            assert!(!accepts(&wrong), "{wrong}");
         }
     }
 
