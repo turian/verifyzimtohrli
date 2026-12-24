@@ -49,6 +49,7 @@ jobs:
           enable-cache: false
       - name: Build the verifier binaries with the pinned Rust toolchain
         run: |
+          rustup toolchain install
           rustup show active-toolchain
           rustc --version --verbose
           cargo build --locked --bins
