@@ -407,6 +407,17 @@ fn name_char(c: char) -> bool {
     word(c) || c == '.'
 }
 
+// Whether `c` continues a Lean identifier. A quote or `r` straight after one
+// belongs to the name, not to a literal. `!` and `?` cannot start a name.
+fn ident_rest(c: char, in_name: bool) -> bool {
+    match c {
+        'λ' | 'Π' | 'Σ' => false,
+        '!' | '?' => in_name,
+        '\u{2100}'..='\u{214f}' => true,
+        _ => word(c),
+    }
+}
+
 // Return the length in bytes of a non-code token at the cursor.
 fn noncode(s: &str, boundary: bool) -> Audit<usize> {
     if s.starts_with("--") {
@@ -569,7 +580,7 @@ fn scan_code<'a>(
             boundary = true;
         } else {
             code.push(c);
-            boundary = !word(c);
+            boundary = !ident_rest(c, !boundary);
             text = &text[c.len_utf8()..];
         }
     }
@@ -1493,6 +1504,28 @@ mod tests {
             assert!(escape_free("t", sample).is_err(), "{sample}");
         }
         assert!(escape_free("t", r#"def x := "plain sorry""#).is_ok());
+    }
+
+    #[test]
+    fn names_ending_in_punctuation_do_not_open_literals() {
+        // Lean reads `f!'`, `f?'`, `f!r` and `f℘'` as names, each followed by a
+        // string. Reading a literal there masks the `unsafe` between them.
+        for (name, text) in [
+            ("_f!'", r#""' ""#),
+            ("_f?'", r#""' ""#),
+            ("_f℘'", r#""' ""#),
+            ("_f!r", r#""\"""#),
+        ] {
+            let source = format!(
+                "def _a := {name}{text}\nunsafe def _b := 0\ndef _c := {name}{text} -- \""
+            );
+            require_rejection(escape_free("t", &source), "t: uses unsafe").unwrap();
+        }
+        // After `!` or `?` alone, and after `λ`, a quote still opens a character.
+        for prefix in ["!", "?", "a[0]!", "λ"] {
+            let code = code_only(&format!("{prefix}'\"' sorry")).unwrap();
+            assert!(code.ends_with(" sorry"), "{prefix}: {code:?}");
+        }
     }
 
     #[test]
