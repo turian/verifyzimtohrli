@@ -989,6 +989,65 @@ mod tests {
         check_manifest("[package]\nname = 'local'", false).unwrap();
     }
 
+    // A dependency that the check cannot send to the advisory service must stop it.
+    #[test]
+    fn untracked_dependency_sources_are_refused() {
+        let sourced =
+            |source: &str| format!("[[package]]\nname = 'g'\nversion = '0.1.0'\n{source}");
+        for (file, source) in [
+            ("Cargo.lock", "source = 'git+https://example.com/r'"),
+            ("Cargo.lock", "source = 'sparse+https://example.com/index/'"),
+            ("uv.lock", "source = {git = 'https://example.com/r'}"),
+            ("uv.lock", "source = {url = 'https://example.com/g.whl'}"),
+            ("uv.lock", "source = {path = 'g-0.1.0-py3-none-any.whl'}"),
+            ("uv.lock", "source = {directory = '../g'}"),
+            ("uv.lock", "source = {editable = '../g'}"),
+            ("uv.lock", "source = {virtual = '../g'}"),
+            ("uv.lock", ""),
+        ] {
+            let result = Inventory::default().lock(Path::new(file), &sourced(source));
+            assert!(result.is_err(), "{file}: {source}");
+        }
+        // uv records the locked project itself this way. It is not a dependency.
+        for source in ["source = {editable = '.'}", "source = {virtual = '.'}"] {
+            let mut inv = Inventory::default();
+            inv.lock(Path::new("uv.lock"), &sourced(source)).unwrap();
+            assert!(inv.packages.is_empty());
+        }
+        // Each unpinned line sits beside a good pin, which alone would pass.
+        for line in [
+            "git+https://example.com/r",
+            "g @ https://example.com/g.whl",
+            "https://example.com/g.whl",
+            "./g",
+            "-e ../g",
+            "-r other.txt",
+            "pkg>=1.0",
+        ] {
+            let text = format!("good==1.0\n{line}\n");
+            assert!(Inventory::default().requirements(&text).is_err(), "{line}");
+        }
+        let run = |command: &str| {
+            let text = format!("jobs:\n  c:\n    steps:\n      - run: {command}\n");
+            let mut inv = Inventory::default();
+            inv.workflow(&text).map(|()| inv.packages)
+        };
+        assert_eq!(
+            run("uv run --with good==1.0 tool").unwrap(),
+            BTreeSet::from([("PyPI", "good".into(), "1.0".into())])
+        );
+        for command in [
+            "uv run --with git+https://example.com/r tool",
+            "uv run --with=https://example.com/g.whl tool",
+            "uv run --with ./g tool",
+            "uv run -w ../g tool",
+            "uv run --with-editable ../g tool",
+            "uv run --with-requirements requirements.txt tool",
+        ] {
+            assert!(run(command).is_err(), "{command}");
+        }
+    }
+
     #[test]
     fn inventory_python_registry_and_tool_pins() {
         let mut inv = Inventory::default();
