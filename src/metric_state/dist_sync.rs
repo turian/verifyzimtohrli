@@ -8,7 +8,7 @@ pub(super) const VERSION: &str = "0.9.5";
 const PINS: ReleasePins = ReleasePins {
     version: VERSION,
     wheel: "1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645",
-    observer: "29154552ded4fce775b70365a2af05a74664a1dec84d85c21188beffdc93b42a",
+    observer: "c3874117965b3ada0281340ec70a3d68a467f98ee7b443430e379dd8a132717e",
     // The wheel digest already fixes the module, and this observer does not report it.
     module: None,
     helper: "171b29634c3c18ff128652cb959dbd2f632f5c622e054040701f0859f8940d9e",
