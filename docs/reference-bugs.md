@@ -9,7 +9,7 @@ We catalog measured and observed defects, numerical sensitivities, specification
 
 | Artifact | Exact pin / digest | Toolchain & build flags |
 | --- | --- | --- |
-| Primary reference (`google/zimtohrli`) | Commit [`bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94`](https://github.com/google/zimtohrli/tree/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94) · tarball SHA-256 `1b0c4aa97f306eab1d8773e1e9aaa201a713e4436aa0dee70e0b9a9e7b8a5e91` | `docker.io/library/gcc:14.2.0-bookworm@sha256:82549aa8f90ada3236a8be70c74543132a76662ef33f0c3271ed802b81584a82` (GCC 14.2.0, glibc 2.36); `-O3 -march=x86-64 -ffp-contract=off -DHWY_COMPILE_ONLY_STATIC` (`HWY_STATIC_TARGET == SSE2`) |
+| Primary reference (`google/zimtohrli`) | Commit [`bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94`](https://github.com/google/zimtohrli/tree/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94) · tarball SHA-256 `1b0c4aa97f306eab1d8773e1e9aaa201a713e4436aa0dee70e0b9a9e7b8a5e91` | `docker.io/library/gcc:14.2.0-bookworm@sha256:82549aa8f90ada3236a8be70c74543132a76662ef33f0c3271ed802b81584a82` (GCC 14.2.0, glibc 2.36); `-O3 -march=x86-64 -ffp-contract=off -DHWY_COMPILE_ONLY_STATIC` (`HWY_STATIC_TARGET == SSE2`); `cosf`, `sinf`, `logf` and `expf` imported from glibc ([why](budgets.md#frontend-simd-fma-and-glibc-trig-rounding-floor)), with musl and macOS `UNMEASURED` |
 | SIMD dependency (`google/highway`) | Commit [`7fff3c667fb62475cdfb2b6c441452c8223c1a67`](https://github.com/google/highway/tree/7fff3c667fb62475cdfb2b6c441452c8223c1a67) · tarball SHA-256 `609c611e6445bb7bf80a6c426a771ecb34b91fbc9cc207b21f81df31af93cc56` | Linked statically with `google/zimtohrli` per [`adapters/reference/pins.json`](../adapters/reference/pins.json) |
 | Historical proxy (`zimtohrli==0.2.1.post1`) | PyPI Linux x86-64 CPython 3.13 wheel SHA-256 `be6fbb52bc5967970a0dd5159b32812c9dbf7e8d6c9ef85b1b05afc0cf1db05b`; sdist source matches [`ecb24ecb1523d864221661d34ae712632d13011e`](https://github.com/google/zimtohrli/tree/ecb24ecb1523d864221661d34ae712632d13011e) | Prebuilt PyPI binary; compiler flags and build revision are `UNMEASURED` (see [source audit](source-audit.md)) |
 | Bidirectional PyTorch mirror baseline | [torchzimtohrli](https://github.com/turian/torchzimtohrli) commit [`19f321e3754afcf19075b45278d1df4cc436d95b`](https://github.com/turian/torchzimtohrli/commit/19f321e3754afcf19075b45278d1df4cc436d95b) (60-case CPU + NVIDIA L4 mirror), `v0.9.1` (`e999da87`) and `main` commits (`c20bfcd3`, `4aea7f3c`), and [PR #299](https://github.com/turian/torchzimtohrli/pull/299) (merged; [#296](https://github.com/turian/torchzimtohrli/issues/296) closed) | PyTorch `2.14.1+cu130` (CUDA 13.0, NVIDIA L4) and PyTorch CPU (`2.6.0+cpu` / `2.14.1+cpu` / `2.16.0+cpu`) |
@@ -285,6 +285,15 @@ We know of no waveform that triggers it. We searched 124,656 pairs built from qu
 [A torchzimtohrli change](https://github.com/turian/torchzimtohrli/commit/d9184db464b30f500a96c30532cd0506dcb7fcde) adds in the order of Google's SSE2 build on CPU and takes Google's path on all 70 grids (`MEASURED`). No published release has it. CUDA still uses PyTorch's sum, which may add in another order. We have not measured whether CPU and CUDA agree on such ties (`UNMEASURED`).
 
 Google's builds do not all share one order. SSE2 to SSE4 and 128-bit NEON keep four running totals, AVX2 keeps eight and AVX-512 sixteen (`OBSERVED` in the source). We follow SSE2, our pinned reference.
+
+**Google's SSE2 and AVX2 builds can disagree on a waveform.** They took different paths on 1 of 4,096 pairs we constructed to tie, seed 788008220 in torchzimtohrli's `tied_recipe`. SSE2 scores it 0.018002212 and AVX2 0.017186165. torchzimtohrli on AVX-512 also gives 0.017186165 (`MEASURED`, contraction off in both Google builds, CUDA `UNMEASURED`). Both clips have 7,896 samples and are zero except here:
+
+| Clip | Nonzero samples |
+| --- | --- |
+| Reference | 2820 and 3384 = `0x1.3df6a8p-20`; 4543 = 1.0; 5107, 5671, 6235, 6799 and 7363 = 0.25 |
+| Estimate | 2256 = `0x1.3df6a8p-19`; 4543 = 1.0 |
+
+On 576 ordinary generated pairs the two builds took the same paths, and 125 scores differed by at most `4.2e-7` (`MEASURED`). We know of no recording that changes path. The causes are in our [budget notes](budgets.md#frontend-simd-fma-and-glibc-trig-rounding-floor).
 
 The fixture keeps one such grid, `sum_order`, with 37 frames. Google scores it 0.0855427384, and PyTorch's order gives 0.0859152675. That order changes the last bit of 372 of the 1,296 sums. [`tests/tied_path.rs`](../tests/tied_path.rs) requires Google's path. As the planted mistake, it adds the squares left to right, which takes PyTorch's path and is rejected.
 
