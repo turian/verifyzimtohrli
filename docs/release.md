@@ -137,6 +137,12 @@ Linux devbox or approved Linux worker, `make release-verify` takes these steps.
    (schema `devbox-release-verify-v1`) plus `release-verify.sha256` into `OUT_DIR`,
    `DEVBOX_OUT_DIR`, `DEVBOX_DATA_OUT` or `target/release-verify` (in that order).
 
+`make release-verify` exits 2 for both FAIL and BLOCKED, because GNU make
+reports any failed recipe as 2. Read the result from `release-verify.json` with
+the reader above, which exits 1 for a failed step and 2 for missing or
+inconsistent evidence. A blocked setup writes no receipt and prints `BLOCKED`
+with the reason.
+
 During `native_smoke`, `make release-verify` invokes
 `native_repeat --allow-non-hosted-baseline` so exact fresh-process
 repeatability runs on a genuine Linux `x86_64` devbox without spoofing

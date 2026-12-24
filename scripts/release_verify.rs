@@ -1957,6 +1957,24 @@ mod tests {
             let scratch = root.join("scratch");
             let err = stage_extraction(&scratch, &pins, &root.join("lean"), None, None).unwrap_err();
             assert!(err.starts_with("download ") && err.contains("/charon-pin: "), "{err}");
+            // Call the charon-pin check where setup calls it. Upstream's file has a comment
+            // line before the revision, so comparing the whole file would refuse it.
+            let url = format!(
+                "https://raw.githubusercontent.com/AeneasVerif/aeneas/{}/charon-pin",
+                pins.aeneas_revision
+            );
+            let staged_pin = root.join(staged_archives::file_name(&url).unwrap());
+            let other = "0".repeat(40);
+            for (revision, refusal) in [
+                // The right pin gets as far as the Aeneas archive, which is not staged.
+                (&pins.charon_revision, "stage aeneas-linux-x86_64.tar.gz: "),
+                (&other, "charon-pin mismatch: "),
+            ] {
+                fs::write(&staged_pin, format!("# comment\n{revision}\n")).unwrap();
+                let err = stage_extraction(&scratch, &pins, &root.join("lean"), Some(&root), None)
+                    .unwrap_err();
+                assert!(err.starts_with(refusal), "{err}");
+            }
             let err = stage_cff_validator(&scratch, None).unwrap_err();
             assert!(err.starts_with(&format!("download {JSONSCHEMA_CLI_URL}: ")), "{err}");
             // This one can only fail on a box that has a preinstalled Lean tree.
