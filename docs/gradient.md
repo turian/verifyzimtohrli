@@ -6,7 +6,7 @@ conditioning and a short numerical update as separate questions. None of
 these checks measures listener preference or training effectiveness.
 
 We use the [gradient verification](https://github.com/turian/verifyzimtohrli/issues/8) protocol
-`directional-f32-v3` in [the Rust probe](../src/gradient.rs). The thresholds
+`directional-f32-v4` in [the Rust probe](../src/gradient.rs). The thresholds
 below govern the analytic controls and developmental probes. We now [check
 the published 0.9.5 wheel](#checking-an-installed-wheel) on CPU in three
 directions. We have no calibrated release thresholds or qualified devices yet.
@@ -21,9 +21,10 @@ update. We check it against this document in the [offline tests](../tests/gradie
 The [earlier Torch development probe](https://github.com/turian/torchzimtohrli/blob/c0352c77d8df137a0b6bd2b1a1403cd4f7ede963/tools/probe_gradients.py)
 labels its own output `gain-development-v1`. It shares our four step sizes
 but omits the one-sided check below. We keep those results separate.
-The [current Torch probe](https://github.com/turian/torchzimtohrli/blob/1a8fea14f19a85c6bef137db1ee5ea6ba0b10334/tools/probe_gradients.py)
-now reports `directional-f32-v3` and performs the one-sided check. A shared
-identifier alone cannot demonstrate waveform or gradient agreement.
+The [current Torch probe](https://github.com/turian/torchzimtohrli/blob/4879030f330c9a2eacd139d826d772e7ffaebdf7/tools/probe_gradients.py)
+reports `directional-f32-v4`, with the one-sided check and the exact-step
+requirement below. A shared identifier alone cannot demonstrate waveform or
+gradient agreement.
 
 ## What we compare
 
@@ -43,7 +44,8 @@ the selected path in the graph, including the carried state, gathered
 features and both pair-dependent scales.
 
 For a selected channel of length T we freeze a unit-infinity-norm direction
-*d*. We use the estimate divided by its peak for gain, a unit impulse at
+*d*. We use the estimate divided by its peak, cut toward zero to multiples of
+2⁻¹⁰ so that the steps are exact, for gain, a unit impulse at
 ⌊T/2⌋ for a transient, a pre-split impulse at sample 0 for a late-frame
 readout across a carried chunk, and SplitMix64 signs (seed 0, high bit 1
 means +1, in sample order). We probe asymmetric stereo one side at a time.
@@ -73,7 +75,7 @@ slopes within the sum of their budgets and each must satisfy |*s* − *p*|
 both steps. A failed convergence or resolution check is unresolved. We
 cannot replace it with the best-looking step.
 
-In v3 we also check the original score. A centered difference cancels
+We also check the original score. A centered difference cancels
 any error shared by the two perturbations and never uses D(*x*). We
 record the forward slope minus the backward slope,
 *q(h)* = (D(*x+*) − 2D(*x*) + D(*x−*)) / *h*. For the smallest step
@@ -82,14 +84,27 @@ cancel the term proportional to *h* from smooth quadratic curvature.
 We count the budget once per side at each weight. Excess disagreement
 is unresolved even if every recorded branch matches.
 
-The gap assumes that the two rounded displacements are equal and
-opposite. When *x* ± *h d* rounds unevenly, *q(h)* also picks up a term
-that is linear rather than curvature, so v3 can leave an [exact linear
-function unresolved](https://github.com/turian/verifyzimtohrli/issues/259).
-This is never read as agreement. We do not remove the term with the
-candidate gradient: components that cancel in the slope can then [cancel
-a real kink](https://github.com/turian/verifyzimtohrli/pull/254#issuecomment-7786515573).
-The [tests](../tests/gradient.rs) keep both witnesses.
+The gap assumes that both steps are exactly *h d*. When *x* ± *h d* is
+rounded, *q(h)* also picks up a term that is linear rather than curvature.
+That term can leave an [exact linear function
+unresolved](https://github.com/turian/verifyzimtohrli/issues/259), and it can
+cancel a real kink, so that every gate passes. v4 therefore requires
+*x±* = *x* ± *h d* in exact arithmetic on every coordinate at the two
+smallest steps. Then the three points lie on one line at equal spacing, the
+linear term is zero and a kink stays in the gap. Otherwise a sweep whose
+branches hold is `InexactDisplacement`, which is neither agreement nor
+evidence against the gradient. We withhold a mismatch too, because a
+one-sided derivative at a hidden kink would read as one. The requirement reads only *x*,
+*d*, *h* and the rounded points. We do not correct the gap with the candidate
+gradient, because components that cancel in the slope can then [cancel a
+real kink](https://github.com/turian/verifyzimtohrli/pull/254#issuecomment-7786515573).
+
+To meet the requirement we choose *d* before the sweep, for example by
+cutting its entries to multiples of a power of two. The cut direction is the
+one checked, and its digest binds it. A sample much finer than the step
+cannot be moved exactly in any direction with a nonzero entry there, so such
+a coordinate needs a zero entry or a coarser fixture. The [tests](../tests/gradient.rs)
+keep the linear and kink witnesses.
 
 For example, along a displacement *t* we test ½ + *t* + 64*t*².
 Adding ⅛|*t*| preserves the centered slope of one at every step while
@@ -248,7 +263,7 @@ cargo run --locked --offline --bin gradient -- \
 ```
 
 Exit 0 means `AGREEMENT`, 1 means `MISMATCH`, and 2 means `BRANCH_UNSTABLE`,
-`UNRESOLVED` or `BLOCKED` for incomplete or invalid evidence.
+`UNRESOLVED`, `INEXACT_DISPLACEMENT` or `BLOCKED` for incomplete or invalid evidence.
 
 We encode [`RecordedSweep`](../src/gradient.rs) as a JSON object with
 `protocol`, `reference_sha256`, `direction_sha256`, `gradient_sha256` and
@@ -289,7 +304,7 @@ samples. The estimate is 1/16 of it plus random signs of 1/256 (seed 1).
 
 | Case | Samples | Direction | Published wheel | Loudness scale detached | Filter state detached |
 | --- | ---: | --- | --- | --- | --- |
-| `gain` | 2,820 | The estimate divided by its peak | Agreement | Mismatch | Mismatch |
+| `gain` | 2,820 | The estimate divided by its peak, cut to multiples of 1/1024 | Agreement | Mismatch | Mismatch |
 | `carried` | 2,820 | Random signs (seed 2) on the first 564 samples | Agreement | Agreement | Mismatch |
 | `signs` | 5,640 | Random signs (seed 2) | Agreement | Agreement | Mismatch |
 | `changed` | 1,137 | Random signs (seed 2) | Branch unstable | Branch unstable | Branch unstable |
