@@ -1,7 +1,8 @@
 mod support;
 
 use verifyzimtohrli::gradient::{
-    Branch, DirectionalScore, Error, Observation, PROTOCOL_ID, RecordedScore, RecordedSweep, STEPS,
+    Branch, DirectionalScore, Error, Observation, PROTOCOL_ID, Probe, RecordedScore, RecordedSweep,
+    STEPS,
     Scale, UpdateStage, Verdict, conditioning, descent, owned_vjp, probe, replay_descent,
     replay_probe, residual, seeded_direction,
 };
@@ -746,8 +747,9 @@ fn exponent_separated_displacement_preserves_exact_projected_changes() {
     }
 
     // Splitting into exact products g_i * y_i - g_i * base_i retains the exact -1.0 offset.
+    // The step on 2^-100 is rounded, so the sweep cannot certify agreement.
     let agreed = probe(&x, &d, &g, true, linear).unwrap();
-    assert_eq!(agreed.verdict, Verdict::Agreement);
+    assert_eq!(agreed.verdict, Verdict::InexactDisplacement);
     for diff in &agreed.differences {
         assert_eq!(diff.projection, 1.0);
         assert_eq!(
@@ -861,37 +863,58 @@ fn update_decreased_revalidates_recorded_invariants_after_mutation() {
     assert!(make().decreased());
 }
 
-/// Both witnesses have D = 1/2 + the sum of the changes, plus `kink` times |v0 - x0|.
-/// Returns the v3 verdict for the gradient `g`.
-fn rounding_witness(x: &[f32], d: &[f32], g: &[f32], kink: f64) -> Verdict {
+/// D = 1/2 + slopes . (v - x) + `kink` * |v0 - x0|, probed with the gradient `g`.
+fn rounding_witness(x: &[f32], d: &[f32], slopes: &[f64], g: &[f32], kink: f64) -> Probe {
     let score = |v: &[f32]| {
-        let sum: f64 = v.iter().zip(x).map(|(&a, &b)| f64::from(a) - f64::from(b)).sum();
+        let sum: f64 = v
+            .iter()
+            .zip(x)
+            .zip(slopes)
+            .map(|((&a, &b), &s)| s * (f64::from(a) - f64::from(b)))
+            .sum();
         let corner = kink * (f64::from(v[0]) - f64::from(x[0])).abs();
         Ok(linear_observation((0.5 + sum + corner) as f32))
     };
-    probe(x, d, g, true, score).unwrap().verdict
+    probe(x, d, g, true, score).unwrap()
 }
 
 // https://github.com/turian/verifyzimtohrli/issues/259
 #[test]
-fn v3_leaves_an_exact_linear_gradient_unresolved_under_uneven_rounding() {
+fn an_exact_linear_gradient_agrees_once_the_direction_has_exact_steps() {
     // Above 1/2 the small steps round away at h = 2^-11. Below 1/2 they are exact,
     // so the one-sided gap picks up a linear term that is not curvature.
+    let x = [0.5; 4096];
+    let ones = [1.0; 4096];
     let mut d = vec![2.0_f32.powi(-14); 4096];
     d[0] = 1.0;
-    let verdict = rounding_witness(&[0.5; 4096], &d, &[1.0; 4096], 0.0);
-    assert_eq!(verdict, Verdict::Unresolved);
+    let rounded = rounding_witness(&x, &d, &[1.0; 4096], &ones, 0.0);
+    assert_eq!(rounded.verdict, Verdict::InexactDisplacement);
+    d[1..].fill(0.0);
+    let exact = rounding_witness(&x, &d, &[1.0; 4096], &ones, 0.0);
+    assert_eq!(exact.verdict, Verdict::Agreement);
 }
 
-// https://github.com/turian/verifyzimtohrli/pull/254#issuecomment-7786515573
 #[test]
-fn uneven_rounding_cannot_let_a_gradient_cancel_a_kink() {
-    // This gradient agrees with the slope along each rounded chord, but its two large
-    // components cancel. Subtracting the asymmetry that it predicts from the one-sided
-    // gap would hide the 1/8 kink, and reject the same gradient without the kink.
+fn rounded_steps_cannot_cancel_a_kink() {
+    // The score's own large slopes meet the rounding and cancel its 1/8 kink in the
+    // one-sided gap. Every v3 gate passes with the matching gradient.
     let x = [0.25, 0.5, 0.5];
     let d = [1.0, 2.0_f32.powi(-14), 2.0_f32.powi(-15)];
-    let g = [1.0416666, -1364.3334, 2731.6667];
-    assert_eq!(rounding_witness(&x, &d, &g, 0.125), Verdict::Unresolved);
-    assert_eq!(rounding_witness(&x, &d, &g, 0.0), Verdict::Agreement);
+    let slopes = [1.0, 4096.0 / 3.0, -8192.0 / 3.0];
+    let g = slopes.map(|v| v as f32);
+    let hidden = rounding_witness(&x, &d, &slopes, &g, 0.125);
+    let [coarse, fine] = [&hidden.differences[2], &hidden.differences[3]];
+    let gap = 2.0 * fine.one_sided_gap - coarse.one_sided_gap;
+    assert!(gap.abs() <= 2.0 * (2.0 * fine.budget + coarse.budget));
+    assert!((fine.slope - coarse.slope).abs() <= fine.budget + coarse.budget);
+    for step in [coarse, fine] {
+        assert!((step.slope - step.projection).abs() <= step.budget);
+    }
+    assert_eq!(hidden.verdict, Verdict::InexactDisplacement);
+    // With exact steps the same kink shows in the gap, whatever the gradient says.
+    let exact_d = [1.0, 0.0, 0.0];
+    for (kink, expected) in [(0.125, Verdict::Unresolved), (0.0, Verdict::Agreement)] {
+        let probe = rounding_witness(&x, &exact_d, &slopes, &g, kink);
+        assert_eq!(probe.verdict, expected);
+    }
 }

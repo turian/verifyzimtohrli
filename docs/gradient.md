@@ -6,7 +6,7 @@ conditioning and a short numerical update as separate questions. None of
 these checks measures listener preference or training effectiveness.
 
 We use the [gradient verification](https://github.com/turian/verifyzimtohrli/issues/8) protocol
-`directional-f32-v3` in [the Rust probe](../src/gradient.rs). The thresholds
+`directional-f32-v4` in [the Rust probe](../src/gradient.rs). The thresholds
 below govern the analytic controls and developmental probes. We now [check
 the published 0.9.5 wheel](#checking-an-installed-wheel) on CPU in three
 directions. We have no calibrated release thresholds or qualified devices yet.
@@ -22,8 +22,9 @@ The [earlier Torch development probe](https://github.com/turian/torchzimtohrli/b
 labels its own output `gain-development-v1`. It shares our four step sizes
 but omits the one-sided check below. We keep those results separate.
 The [current Torch probe](https://github.com/turian/torchzimtohrli/blob/1a8fea14f19a85c6bef137db1ee5ea6ba0b10334/tools/probe_gradients.py)
-now reports `directional-f32-v3` and performs the one-sided check. A shared
-identifier alone cannot demonstrate waveform or gradient agreement.
+reports `directional-f32-v3` and performs the one-sided check without the
+exact-step requirement below. A shared identifier alone cannot demonstrate
+waveform or gradient agreement.
 
 ## What we compare
 
@@ -82,14 +83,26 @@ cancel the term proportional to *h* from smooth quadratic curvature.
 We count the budget once per side at each weight. Excess disagreement
 is unresolved even if every recorded branch matches.
 
-The gap assumes that the two rounded displacements are equal and
-opposite. When *x* ± *h d* rounds unevenly, *q(h)* also picks up a term
-that is linear rather than curvature, so v3 can leave an [exact linear
-function unresolved](https://github.com/turian/verifyzimtohrli/issues/259).
-This is never read as agreement. We do not remove the term with the
-candidate gradient: components that cancel in the slope can then [cancel
-a real kink](https://github.com/turian/verifyzimtohrli/pull/254#issuecomment-7786515573).
-The [tests](../tests/gradient.rs) keep both witnesses.
+The gap assumes that both steps are exactly *h d*. When *x* ± *h d* is
+rounded, *q(h)* also picks up a term that is linear rather than curvature.
+That term can leave an [exact linear function
+unresolved](https://github.com/turian/verifyzimtohrli/issues/259), and it can
+cancel a real kink, so that every gate passes. v4 therefore requires
+*x±* = *x* ± *h d* in exact arithmetic on every coordinate at the two
+smallest steps. Then the three points lie on one line at equal spacing, the
+linear term is zero and a kink stays in the gap. Otherwise a sweep that
+would agree or be unresolved is `InexactDisplacement`, which is neither
+agreement nor evidence against the gradient. The requirement reads only *x*,
+*d*, *h* and the rounded points. We do not correct the gap with the candidate
+gradient, because components that cancel in the slope can then [cancel a
+real kink](https://github.com/turian/verifyzimtohrli/pull/254#issuecomment-7786515573).
+
+To meet the requirement we choose *d* before the sweep, for example by
+cutting its entries to multiples of a power of two. The cut direction is the
+one checked, and its digest binds it. A sample much finer than the step
+cannot be moved exactly in any direction with a nonzero entry there, so such
+a coordinate needs a zero entry or a coarser fixture. The [tests](../tests/gradient.rs)
+keep the linear and kink witnesses.
 
 For example, along a displacement *t* we test ½ + *t* + 64*t*².
 Adding ⅛|*t*| preserves the centered slope of one at every step while
@@ -248,7 +261,7 @@ cargo run --locked --offline --bin gradient -- \
 ```
 
 Exit 0 means `AGREEMENT`, 1 means `MISMATCH`, and 2 means `BRANCH_UNSTABLE`,
-`UNRESOLVED` or `BLOCKED` for incomplete or invalid evidence.
+`UNRESOLVED`, `INEXACT_DISPLACEMENT` or `BLOCKED` for incomplete or invalid evidence.
 
 We encode [`RecordedSweep`](../src/gradient.rs) as a JSON object with
 `protocol`, `reference_sha256`, `direction_sha256`, `gradient_sha256` and

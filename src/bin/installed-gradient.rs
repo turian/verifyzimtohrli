@@ -75,7 +75,12 @@ fn cases() -> Vec<Case> {
     };
     let mut gain = case("gain", 5 * BLOCK, Verdict::Agreement);
     let peak = gain.estimate.iter().fold(0.0_f32, |m, v| m.max(v.abs()));
-    gain.direction = gain.estimate.iter().map(|v| v / peak).collect();
+    // Cut to multiples of 1/1024 so that every small step is exact in binary32.
+    gain.direction = gain
+        .estimate
+        .iter()
+        .map(|v| (v / peak * 1024.0).trunc() / 1024.0)
+        .collect();
     // Only the first block moves, so later frames respond through carried state.
     let mut carried = case("carried", 5 * BLOCK, Verdict::Agreement);
     carried.direction[BLOCK..].fill(0.0);
