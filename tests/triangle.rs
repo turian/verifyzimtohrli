@@ -515,6 +515,51 @@ fn common_zero_padding_changes_a_mutual_zero() {
     }
 }
 
+// https://github.com/turian/verifyzimtohrli/issues/239
+#[test]
+#[ignore = "requires the staged Google scorer in the native reference job"]
+fn moving_gain_away_from_the_reference_can_lower_the_distance() {
+    const TONE: [i64; 8] = [0, 340, 480, 340, 0, -340, -480, -340];
+    let counts: Vec<i64> = (0..5640_u64)
+        .map(|i| {
+            if i < 2820 {
+                let noise = ((1_103_515_245 * (i + 1) + 12345) >> 16) % 961;
+                (noise as i64 - 480).div_euclid(8)
+            } else {
+                TONE[(i % 8) as usize]
+            }
+        })
+        .collect();
+    // The reference has gain 2, so gain 64 is farther than gain 32 in every sample.
+    let waves = [2, 32, 64].map(|gain| {
+        let x: Vec<f32> = counts.iter().map(|&c| (gain * c) as f32 / 32768.0).collect();
+        assert!(x.iter().all(|s| s.abs() < 1.0));
+        Array::waveform(1, &x).unwrap()
+    });
+    let d = observe("gain-order", &waves);
+    println!("gain 32 and 64 distances {:?}", d[0]);
+    for (near, far) in [(d[0][1], d[0][2]), (d[1][0], d[2][0])] {
+        assert!(near - far > MARGIN);
+    }
+}
+
+#[test]
+#[ignore = "requires the staged Google scorer in the native reference job"]
+fn time_reversal_changes_a_mutual_zero() {
+    let mut a = vec![0.0; 8556];
+    a[31] = 0.875;
+    let mut b = a.clone();
+    for (i, x) in b[8491..8555].iter_mut().enumerate() {
+        *x = if i / 8 % 2 == 0 { 0.03125 } else { -0.03125 };
+    }
+    let back = |x: &[f32]| x.iter().rev().copied().collect::<Vec<_>>();
+    let waves = [a.clone(), b.clone(), back(&a), back(&b)].map(|x| Array::waveform(1, &x).unwrap());
+    let d = observe("reversed-silence", &waves);
+    println!("forward {} reversed {}", d[0][1], d[2][3]);
+    assert_eq!((d[0][1], d[1][0]), (0.0, 0.0));
+    assert!(d[2][3] > MARGIN && d[3][2] > MARGIN);
+}
+
 // https://github.com/turian/verifyzimtohrli/issues/220
 #[test]
 #[ignore = "requires the staged Google scorer in the native reference job"]
