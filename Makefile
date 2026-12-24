@@ -147,3 +147,21 @@ fuzz:
 help: fuzz-help
 fuzz-help:
 	@echo "make fuzz TARGET=comparison|receipt|reference_summary|test_tally [RUNS=100000] fuzzes one verdict reader on a Linux devbox."
+
+# Shrinking search against pinned Google on a rented GPU, before a release or after a change of
+# the reference pin. We plant the mistakes, torchzimtohrli's launcher observes and we judge.
+# TORCH is a torchzimtohrli checkout. OUT is a new private directory for the observations.
+EXAMPLES ?= 200
+.PHONY: differential-fuzz differential-fuzz-help
+differential-fuzz:
+	@test -n "$(TORCH)" -a -n "$(OUT)" || { echo "BLOCKED set TORCH to a torchzimtohrli checkout and OUT to a new directory" >&2; exit 2; }
+	@test ! -e "$(OUT)" || { echo "BLOCKED $(OUT) exists" >&2; exit 2; }
+	$(call fetch_crates,Cargo.toml)
+	@cargo build --quiet --locked --offline --bin differential-fuzz
+	@cargo run --quiet --locked --offline --bin differential-fuzz -- mutate "$(TORCH)/src/torchzimtohrli" "$(OUT)/mistakes"
+	@cd "$(TORCH)" && uv run --script tools/pyohrli_fuzz/modal_fuzz.py --run --mode shrink --cpu 4 --memory 16384 --timeout 3600 \
+	    --shrink-examples "$(EXAMPLES)" $(if $(SEED),--seed "$(SEED)") --mutants "$(abspath $(OUT))/mistakes" --output "$(abspath $(OUT))/observations"
+	@cargo run --quiet --locked --offline --bin differential-fuzz -- check "$(TORCH)/src/torchzimtohrli" "$(OUT)/observations" cuda
+help: differential-fuzz-help
+differential-fuzz-help:
+	@echo "make differential-fuzz TORCH=CHECKOUT OUT=NEW_DIR [EXAMPLES=200] [SEED=N] rents an L4 and searches for shrinkable differences from pinned Google."

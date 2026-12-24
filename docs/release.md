@@ -346,6 +346,12 @@ The 19 tables cover `torch` and `cuda_fused`, with 8 direct frontend GPU buffers
 plus 11 shared Python pipeline tables copied onto `cuda:0` under the fused
 pipeline configuration.
 
+### Search for differences from Google
+
+We run the [shrinking search](comparison.md#search-for-a-difference-and-shorten-it) on the
+commit to be released and record the verdict with the Modal run and its cost. We also run it
+when we change the reference pin.
+
 ## Decide
 
 With a devbox receipt directory or `release-verify.json` file plus the
