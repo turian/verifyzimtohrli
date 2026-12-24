@@ -18,7 +18,10 @@ cargo run --locked --bin release -- verify-gpu-wheel "$WHEEL" "$WHEEL_SHA256"
 We require the exact module list, empty typing marker, metadata filenames
 and the canonical `torchzimtohrli/gpu-capabilities.json` document.
 The [source scan](../scripts/gpu_sweep/capabilities.rs) checks
-the custom tier and the four expected CUDA definitions in their owning modules.
+the custom tier and the expected CUDA definitions in their owning modules.
+The manifest must declare exactly those kernels: six with the two gradient
+kernels, or four for the published 0.9.5 wheel. The observations below do not
+execute the gradient kernels.
 We reject extra files and recognized kernel or loader markers in other
 modules. This lexical check can miss dynamically constructed code. It
 cannot establish what PyTorch loads at runtime or replace package integrity
