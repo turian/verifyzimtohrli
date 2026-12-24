@@ -16,6 +16,8 @@ use verifyzimtohrli::{
 const INVENTORY: &str = "bfb6fba02f9cb89e24056236aeb1bb56ff3b5e3b26c291d0da29339f16042bee";
 const PINS: &str = "7f12c0fd3b9bf14eaaae0ff978efc3b729d3a170fb9456ca1970e4314c42cc9e";
 // https://github.com/turian/verifyzimtohrli/issues/18#issuecomment-7727507983
+/// Functions take this as a `google_pin` argument only so that tests can score
+/// dummy words. `run` always passes this constant.
 const GOOGLE: &str = "570a4b78aec9c0845194a13c75705f237cf953e69531d3c2b7e9f1d15e0974be";
 const PACKAGE_MODULES: [&str; 11] = [
     "__init__.py",
@@ -601,9 +603,14 @@ fn scan_installed(dir: &Path) -> Check<(BTreeMap<String, String>, bool)> {
     Ok((modules, has_py_typed))
 }
 
-fn check_installed_in(dir: &Path, releases: &[PinnedRelease]) -> Check<String> {
+// The caller chooses only how to find a release. Production passes `check_modules`,
+// so the release list has one home and no second copy that could go short.
+fn check_installed_with<'a>(
+    dir: &Path,
+    find: impl FnOnce(&BTreeMap<String, String>) -> Check<&'a PinnedRelease>,
+) -> Check<String> {
     let (modules, has_py_typed) = scan_installed(dir)?;
-    let release = check_modules_in(&modules, releases)?;
+    let release = find(&modules)?;
     if has_py_typed != release.require_py_typed {
         return Err("installed module files");
     }
@@ -611,7 +618,7 @@ fn check_installed_in(dir: &Path, releases: &[PinnedRelease]) -> Check<String> {
 }
 
 fn check_installed(dir: &Path) -> Check<String> {
-    check_installed_in(dir, &PINNED_RELEASES)
+    check_installed_with(dir, check_modules)
 }
 
 fn read_candidate(path: &Path) -> Check<(Candidate, Vec<u8>)> {
@@ -698,9 +705,7 @@ fn replay(
     let session: Value = parse_unique_value(&raw).map_err(|_| "CPU receipt format")?;
     let archive: Value =
         parse_unique_value(&read("match.json")?).map_err(|_| "archive identity format")?;
-    let hex = |v: &Value, size: usize| v.as_str().is_some_and(|s| {
-        s.len() == size && s.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-    });
+    let hex = |v: &Value, size: usize| v.as_str().is_some_and(|s| hex_lower(s, size));
     if session["archive"] != archive
         || archive["schema"] != "candidate-identity-v1"
         || archive["identity"] != "MATCH"
@@ -770,6 +775,10 @@ fn run() -> Check<(Value, bool)> {
     {
         let digest = check_installed(Path::new(dir))?;
         return Ok((json!({"installed_modules_sha256": digest}), true));
+    }
+    // A wrong argument count must not fall through to the four-file comparison.
+    if args.first().is_some_and(|mode| mode == "check-installed") {
+        return Err("usage: controls check-installed PACKAGE_DIR");
     }
     if let [mode, path] = args.as_slice()
         && mode == "check-energy"
@@ -1291,14 +1300,75 @@ mod tests {
         }
     }
 
+    // The control rows as the frozen inventory file alone implies them, without
+    // calling `synthetic::generate` or `expected_channels`. A stereo channel is one
+    // of the mono waveforms of the same length, whose digest the inventory already
+    // records. The one exception is noise at quarter gain, which we recompute.
+    fn frozen_channels() -> Vec<ExpectedChannel> {
+        let records: Vec<Value> =
+            serde_json::from_slice(include_bytes!("../../fixtures/synthetic/v1.json")).unwrap();
+        let by_id: BTreeMap<&str, &Value> = records
+            .iter()
+            .map(|r| (r["id"].as_str().unwrap(), r))
+            .collect();
+        let text = |v: &Value| v.as_str().unwrap().to_owned();
+        let mut out = Vec::new();
+        for record in &records {
+            let id = record["id"].as_str().unwrap();
+            let samples = record["shape"][1].as_u64().unwrap() as usize;
+            if record["shape"][0] == 1 {
+                let reference = text(&record["reference_sha256"]);
+                let estimate = text(&record["estimate_sha256"]);
+                out.push((id.to_owned(), 0, samples, reference, estimate));
+                continue;
+            }
+            let mono = |family: &str, role: &str| {
+                text(&by_id[format!("{family}-{samples}").as_str()][role])
+            };
+            let center = mono("center", "reference_sha256");
+            let half = mono("gain", "estimate_sha256");
+            let a = mono("noise", "reference_sha256");
+            let b = mono("noise", "estimate_sha256");
+            let mut x = 0x1a2b_3c4du32;
+            let mut quarter = Sha256::new();
+            for _ in 0..samples {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                let noise = ((x >> 16) as i32 - 32768) as f32 / 65536.0;
+                quarter.update((noise * 0.25).to_le_bytes());
+            }
+            let quarter = format!("{:x}", quarter.finalize());
+            let channels = match id.rsplit_once('-').unwrap().0 {
+                "dual" => [(&center, &half), (&center, &half)],
+                "exchange" => [(&center, &a), (&a, &center)],
+                "channel-gain" => [(&center, &half), (&a, &quarter)],
+                "asymmetric" => [(&center, &center), (&a, &b)],
+                "permuted" => [(&a, &b), (&center, &center)],
+                other => panic!("unknown stereo family {other}"),
+            };
+            for (channel, (reference, estimate)) in channels.into_iter().enumerate() {
+                out.push((
+                    id.to_owned(),
+                    channel,
+                    samples,
+                    reference.clone(),
+                    estimate.clone(),
+                ));
+            }
+        }
+        out
+    }
+
     #[test]
     fn native_candidate_and_replay_verdict_controls() {
         let scratch = support::Scratch::new();
         let root = &scratch.0;
         let pins: Value =
             serde_json::from_slice(include_bytes!("../../adapters/reference/pins.json")).unwrap();
-        let rows_json: Vec<Value> = expected_channels()
-            .unwrap()
+        let frozen = frozen_channels();
+        assert_eq!(expected_channels().unwrap(), frozen.as_slice());
+        let rows_json: Vec<Value> = frozen
             .iter()
             .map(|(id, ch, samples, reference, estimate)| {
                 json!({
@@ -1311,12 +1381,22 @@ mod tests {
                 })
             })
             .collect();
-        let parsed_rows: Vec<Row> = serde_json::from_value(json!(rows_json)).unwrap();
-        let dummy_pin = score_digest(&parsed_rows, true).unwrap();
+        // Spell out the digested payload here, with every distance a zero word.
+        let words: Vec<String> = frozen
+            .iter()
+            .map(|(id, channel, ..)| format!(r#"["{id}",{channel},"scored","00000000"]"#))
+            .collect();
+        let payload = format!(
+            r#"["synthetic-scores-v1","{INVENTORY}","google_latest",[{}]]"#,
+            words.join(",")
+        );
+        let dummy_pin = sha(payload.as_bytes());
         assert_eq!(
             dummy_pin,
             "304d5f98bd7d34bf9a847cd1ce923eb188a168d654f58ac7534bae14f4758763"
         );
+        let parsed_rows: Vec<Row> = serde_json::from_value(json!(rows_json)).unwrap();
+        assert_eq!(score_digest(&parsed_rows, true).unwrap(), dummy_pin);
 
         let native_json = json!({
             "schema": "native-smoke-v1",
@@ -1648,7 +1728,7 @@ mod tests {
             );
         }
 
-        // End-to-end passing replay past line 525.
+        // End-to-end passing replay, through the final verdict.
         let pin = write_session(&archive, &base_session);
         let (report, passed) = replay(root, &verifier, &wheel, &pin, &dummy_pin).unwrap();
         assert!(passed);
@@ -1805,7 +1885,7 @@ mod tests {
         upper_hex.insert("metric.py".into(), "A".repeat(64));
         assert_eq!(module_map_digest(&upper_hex).err(), Some("installed module hashes"));
 
-        // Exercise check_installed_in directly on disk using an independently
+        // Exercise check_installed_with directly on disk using an independently
         // hand-computed SHA-256 literal for `# module <name>\n` across all 11
         // PACKAGE_MODULES entries (not derived via module_map_digest).
         const SYNTHETIC_DIGEST: &str =
@@ -1835,13 +1915,13 @@ mod tests {
 
         // Case 1: require_py_typed = true + empty py.typed present -> PASS.
         assert_eq!(
-            check_installed_in(&pkg, &typed_release).unwrap(),
+            check_installed_with(&pkg, |m| check_modules_in(m, &typed_release)).unwrap(),
             SYNTHETIC_DIGEST
         );
 
         // Case 2: require_py_typed = false + empty py.typed present -> FAIL.
         assert_eq!(
-            check_installed_in(&pkg, &untyped_release).err(),
+            check_installed_with(&pkg, |m| check_modules_in(m, &untyped_release)).err(),
             Some("installed module files")
         );
 
@@ -1849,24 +1929,24 @@ mod tests {
         //         require_py_typed = false + py.typed missing -> PASS.
         fs::remove_file(pkg.join(PY_TYPED)).unwrap();
         assert_eq!(
-            check_installed_in(&pkg, &typed_release).err(),
+            check_installed_with(&pkg, |m| check_modules_in(m, &typed_release)).err(),
             Some("installed module files")
         );
         assert_eq!(
-            check_installed_in(&pkg, &untyped_release).unwrap(),
+            check_installed_with(&pkg, |m| check_modules_in(m, &untyped_release)).unwrap(),
             SYNTHETIC_DIGEST
         );
 
         // Case 4: require_py_typed = true + non-empty, directory, or symlink py.typed -> FAIL.
         fs::write(pkg.join(PY_TYPED), b"partial\n").unwrap();
         assert_eq!(
-            check_installed_in(&pkg, &typed_release).err(),
+            check_installed_with(&pkg, |m| check_modules_in(m, &typed_release)).err(),
             Some("installed module files")
         );
         fs::remove_file(pkg.join(PY_TYPED)).unwrap();
         fs::create_dir(pkg.join(PY_TYPED)).unwrap();
         assert_eq!(
-            check_installed_in(&pkg, &typed_release).err(),
+            check_installed_with(&pkg, |m| check_modules_in(m, &typed_release)).err(),
             Some("installed module files")
         );
         fs::remove_dir(pkg.join(PY_TYPED)).unwrap();
@@ -1876,14 +1956,14 @@ mod tests {
             fs::write(&empty_target, b"").unwrap();
             std::os::unix::fs::symlink(&empty_target, pkg.join(PY_TYPED)).unwrap();
             assert_eq!(
-                check_installed_in(&pkg, &typed_release).err(),
+                check_installed_with(&pkg, |m| check_modules_in(m, &typed_release)).err(),
                 Some("installed module files")
             );
             fs::remove_file(pkg.join(PY_TYPED)).unwrap();
         }
         fs::write(pkg.join(PY_TYPED), b"").unwrap();
         assert_eq!(
-            check_installed_in(&pkg, &typed_release).unwrap(),
+            check_installed_with(&pkg, |m| check_modules_in(m, &typed_release)).unwrap(),
             SYNTHETIC_DIGEST
         );
 
@@ -1891,12 +1971,12 @@ mod tests {
         let stray_py = pkg.join("stray.py");
         fs::write(&stray_py, b"# stray\n").unwrap();
         assert_eq!(
-            check_installed_in(&pkg, &typed_release).err(),
+            check_installed_with(&pkg, |m| check_modules_in(m, &typed_release)).err(),
             Some("installed module hashes")
         );
         fs::remove_file(&stray_py).unwrap();
         assert_eq!(
-            check_installed_in(&pkg, &typed_release).unwrap(),
+            check_installed_with(&pkg, |m| check_modules_in(m, &typed_release)).unwrap(),
             SYNTHETIC_DIGEST
         );
 
@@ -1905,7 +1985,7 @@ mod tests {
             let path = pkg.join(stray);
             fs::write(&path, b"stray").unwrap();
             assert_eq!(
-                check_installed_in(&pkg, &typed_release).err(),
+                check_installed_with(&pkg, |m| check_modules_in(m, &typed_release)).err(),
                 Some("installed module files"),
                 "{stray}"
             );
@@ -1914,7 +1994,7 @@ mod tests {
         let pycache = pkg.join("__pycache__");
         fs::create_dir(&pycache).unwrap();
         assert_eq!(
-            check_installed_in(&pkg, &typed_release).err(),
+            check_installed_with(&pkg, |m| check_modules_in(m, &typed_release)).err(),
             Some("installed module files")
         );
         fs::remove_dir(&pycache).unwrap();
@@ -1923,17 +2003,17 @@ mod tests {
         let saved_cuda = fs::read(pkg.join("_cuda_fused.py")).unwrap();
         fs::remove_file(pkg.join("_cuda_fused.py")).unwrap();
         assert_eq!(
-            check_installed_in(&pkg, &typed_release).err(),
+            check_installed_with(&pkg, |m| check_modules_in(m, &typed_release)).err(),
             Some("installed module hashes")
         );
         fs::write(pkg.join("_cuda_fused.py"), b"# mutated\n").unwrap();
         assert_eq!(
-            check_installed_in(&pkg, &typed_release).err(),
+            check_installed_with(&pkg, |m| check_modules_in(m, &typed_release)).err(),
             Some("installed module hashes")
         );
         fs::write(pkg.join("_cuda_fused.py"), &saved_cuda).unwrap();
         assert_eq!(
-            check_installed_in(&pkg, &typed_release).unwrap(),
+            check_installed_with(&pkg, |m| check_modules_in(m, &typed_release)).unwrap(),
             SYNTHETIC_DIGEST
         );
     }

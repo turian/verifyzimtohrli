@@ -452,6 +452,9 @@ impl Stage<'_> {
         if archive.has_duplicate_names() {
             return Err("duplicate member");
         }
+        // `check_directory_count` already rejects both: it requires a comment-free
+        // ending whose directory offset is where the directory sits. No input
+        // distinguishes `||` from `&&` here. We keep this as a second check.
         if archive.offset() != 0 || !archive.comment().is_empty() {
             return Err("invalid ZIP archive");
         }
@@ -562,6 +565,9 @@ impl Stage<'_> {
                 return Err("duplicate member");
             }
             let file_name = file.name().map_err(|_| "invalid ZIP member")?;
+            // A cross-check of our parser against the library's, over the same
+            // central header. An input can tell these clauses apart only if the two
+            // parsers disagree, so mutating one `||` to `&&` survives the tests.
             if cd_offset != file.header_start()
                 || cd_external != file.get_metadata().external_attributes
                 || cd_name != file.name_raw()
@@ -1072,6 +1078,58 @@ mod tests {
         trailing.extend_from_slice(b"TAIL");
         assert_eq!(check_directory_count(&trailing, 4096), Err("invalid ZIP archive"));
         assert_eq!(check_directory_count(b"invalid distribution", 4096), Err(UNREADABLE));
+    }
+
+    // The library's later consistency pass reports the same error for most of
+    // these, so we add a size limit that fails in between. Each disagreement must
+    // be reported first.
+    #[test]
+    fn wheel_compares_each_local_header_field_before_applying_limits() {
+        use std::io::Write;
+        use zip::{ZipWriter, write::SimpleFileOptions};
+
+        let wheel = |large: bool| {
+            let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+            let options = SimpleFileOptions::default().large_file(large);
+            writer.start_file("a.txt", options).unwrap();
+            writer.write_all(b"12345").unwrap();
+            writer.finish().unwrap().into_inner()
+        };
+        let check = |raw: &[u8]| {
+            let dir = TempStageDir::new("local-header");
+            let limits = ArchiveLimits {
+                max_member_bytes: 0,
+                ..ARCHIVE_LIMITS
+            };
+            make_stage(&dir.0, &["a.txt"], limits).wheel(raw)
+        };
+        let invalid = Err("invalid ZIP member");
+        let clean = wheel(false);
+        let large = wheel(true);
+        let over = Err("archive member exceeds size limit");
+        assert_eq!(check(&clean), over);
+        assert_eq!(check(&large), over);
+
+        // Local flags, method, CRC and both 32-bit sizes, one at a time.
+        for (offset, mask) in [(6, 0x02), (8, 0x08), (14, 0x01), (18, 0x01), (22, 0x01)] {
+            let mut changed = clean.clone();
+            changed[offset] ^= mask;
+            assert_eq!(check(&changed), invalid, "local byte {offset}");
+        }
+        // The two 64-bit sizes, after the 30-byte header, name and field prefix.
+        let extra = 30 + "a.txt".len();
+        assert_eq!(u16_le(&large, extra), Some(1));
+        for offset in [extra + 4, extra + 12] {
+            let mut changed = large.clone();
+            changed[offset] ^= 0x01;
+            assert_eq!(check(&changed), invalid, "local ZIP64 byte {offset}");
+        }
+        // Matching but unsupported compression methods.
+        let mut method = clean.clone();
+        let central = method.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
+        method[8] = 99;
+        method[central + 10] = 99;
+        assert_eq!(check(&method), invalid);
     }
 
     #[test]

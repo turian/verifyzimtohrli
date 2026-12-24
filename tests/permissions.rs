@@ -910,6 +910,21 @@ fn wheel_extra_fields_zip64_and_end_records() {
         .unwrap();
     run(&fake_sentinel, Some("invalid ZIP archive"));
 
+    // Unix entry kinds other than a regular file: FIFO, character and block device, socket.
+    let kind_pos = find_zip_header(&base, b"PK\x01\x02", 46, target.as_bytes());
+    for (kind, expected) in [
+        (0o100000_u32, None),
+        (0o010000, Some("invalid ZIP member")),
+        (0o020000, Some("invalid ZIP member")),
+        (0o060000, Some("invalid ZIP member")),
+        (0o140000, Some("invalid ZIP member")),
+    ] {
+        let mut special = base.clone();
+        special[kind_pos + 38..kind_pos + 42]
+            .copy_from_slice(&((kind | 0o644) << 16).to_le_bytes());
+        run(&special, expected);
+    }
+
     // Forbidden encryption and data-descriptor flags (both headers and local-only / central-only).
     let local_pos = find_zip_header(&base, b"PK\x03\x04", 30, target.as_bytes());
     let cd_pos = find_zip_header(&base, b"PK\x01\x02", 46, target.as_bytes());
