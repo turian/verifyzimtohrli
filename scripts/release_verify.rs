@@ -1213,6 +1213,7 @@ fn parse_cli<'a>(argv: &[&'a str]) -> Result<Option<CliArgs<'a>>, &'static str> 
 }
 
 struct RunConfig {
+    build_commit: String,
     archive_receipt: Option<String>,
     os: String,
     arch: String,
@@ -1240,6 +1241,13 @@ where
             return ExitCode::from(2);
         }
     };
+    if config.build_commit != head {
+        eprintln!(
+            "BLOCKED binary was built from {}, but the checkout is at {head}; rebuild from a clean checkout",
+            config.build_commit
+        );
+        return ExitCode::from(2);
+    }
 
     let run_start = Instant::now();
     let mut steps = Vec::with_capacity(REQUIRED_STEPS.len());
@@ -1429,6 +1437,7 @@ fn run(cli: CliArgs<'_>) -> ExitCode {
     );
 
     let config = RunConfig {
+        build_commit: env!("VERIFYZIMTOHRLI_BUILD_COMMIT").to_owned(),
         archive_receipt: staged.archive_receipt.clone(),
         os: env::consts::OS.to_owned(),
         arch: env::consts::ARCH.to_owned(),
@@ -1494,13 +1503,14 @@ mod tests {
         RepoPins::load_from_dir(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap()
     }
 
-    fn fixture_config(pins: &RepoPins) -> RunConfig {
+    fn fixture_config(pins: &RepoPins, built: &str) -> RunConfig {
         let now_secs = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_secs();
         RunConfig {
             archive_receipt: None,
+            build_commit: built.into(),
             os: "linux".into(),
             arch: "x86_64".into(),
             run_id: "devbox-run-20261217T070000Z-test".into(),
@@ -1601,7 +1611,7 @@ mod tests {
 
         let pins = fixture_pins();
         let tmp = support::Scratch::new();
-        let config = fixture_config(&pins);
+        let config = fixture_config(&pins, REF);
         let input = ReceiptInput {
             archive_receipt: Some("a".repeat(64)),
             commit: REF.into(),
@@ -1677,7 +1687,7 @@ mod tests {
         let code = verify_with_runner(
             &repo_tmp.0,
             &out_dirty.0,
-            fixture_config(&pins),
+            fixture_config(&pins, &head),
             |_, _| panic!("phase must not run on dirty tree"),
         );
         assert_eq!(code, ExitCode::from(2));
@@ -1688,16 +1698,28 @@ mod tests {
         let code = verify_with_runner(
             &repo_tmp.0,
             &out_dirty.0,
-            fixture_config(&pins),
+            fixture_config(&pins, &head),
             |_, _| panic!("phase must not run on modified tracked file"),
         );
         assert_eq!(code, ExitCode::from(2));
         fs::write(repo_tmp.0.join("tracked.txt"), "v1\n").unwrap();
 
+        // A binary built from another commit, or from a modified tree, signs nothing.
+        for built in [REF, "unknown"] {
+            let code = verify_with_runner(
+                &repo_tmp.0,
+                &out_dirty.0,
+                fixture_config(&pins, built),
+                |_, _| panic!("phase must not run in a binary built from {built}"),
+            );
+            assert_eq!(code, ExitCode::from(2));
+            assert!(!out_dirty.0.join(RECEIPT_FILE).exists());
+        }
+
         // 2. Clean repo records exact HEAD commit, separate setup/run timings, and passes verify_receipt.
         let out_pass = support::Scratch::new();
         let mut phases_seen = Vec::new();
-        let cfg = fixture_config(&pins);
+        let cfg = fixture_config(&pins, &head);
         let expected_run_id = cfg.run_id.clone();
         let code = verify_with_runner(&repo_tmp.0, &out_pass.0, cfg, |phase, seen_head| {
             assert_eq!(seen_head, head);
@@ -1723,7 +1745,7 @@ mod tests {
 
         // 3. Signal-terminated phase records signal distinctly (exit_code null, signal 9, verdict FAIL).
         let out_sig = support::Scratch::new();
-        let sig_cfg = fixture_config(&pins);
+        let sig_cfg = fixture_config(&pins, &head);
         let sig_run_id = sig_cfg.run_id.clone();
         let code = verify_with_runner(
             &repo_tmp.0,
@@ -1753,7 +1775,7 @@ mod tests {
 
         // 4. HEAD moving mid-run blocks the receipt (verdict BLOCKED, exit 2).
         let out_moved = support::Scratch::new();
-        let moved_cfg = fixture_config(&pins);
+        let moved_cfg = fixture_config(&pins, &head);
         let moved_run_id = moved_cfg.run_id.clone();
         let code = verify_with_runner(
             &repo_tmp.0,
@@ -2068,7 +2090,7 @@ mod tests {
         // 5. End-to-end devbox verification flow: extraction phase runs sha256sum --check backend.sha256,
         // writes canonical receipt + sidecar, and passes external SHA-256-pinned verification.
         let out_dir = support::Scratch::new();
-        let mut cfg = fixture_config(&pins);
+        let mut cfg = fixture_config(&pins, &head);
         cfg.run_id = format!("box:devbox-test:{}:42", cfg.started_utc);
         let run_id = cfg.run_id.clone();
         let exit = verify_with_runner(&repo_tmp.0, &out_dir.0, cfg, |phase, _| {
@@ -2098,7 +2120,7 @@ mod tests {
 
         // 6. Planted negative control: host mismatch fails platform guard and fails receipt verification.
         assert!(check_platform("macos").is_err());
-        let mut wrong_host_cfg = fixture_config(&pins);
+        let mut wrong_host_cfg = fixture_config(&pins, &head);
         wrong_host_cfg.os = "macos".into();
         let wrong_host_run_id = wrong_host_cfg.run_id.clone();
         let wrong_host_out = support::Scratch::new();
