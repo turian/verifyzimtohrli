@@ -3,7 +3,7 @@
 //! Constants from Zimtohrli (Copyright 2025 The Zimtohrli Authors, Apache-2.0).
 //! We use independent scalar enumeration and direct sums instead of Highway and prefix windows.
 
-use crate::alignment_step::step;
+use crate::alignment_step::{order_key, walk as walk_keys};
 use serde::Serialize;
 
 pub type Position = (usize, usize);
@@ -112,16 +112,21 @@ pub fn from_costs(rows: usize, cols: usize, interior: &[f64]) -> Result<Alignmen
 
     // check_grid bounds both nonempty axes by 4096, so all indices fit u32.
     let (a, b) = ((rows - 1) as u32, (cols - 1) as u32);
+    let keys: Vec<Vec<u64>> = prefix
+        .iter()
+        .map(|row| row.iter().copied().map(order_key).collect())
+        .collect();
+    let path: Vec<Position> = walk_keys(&keys, a, b)
+        .into_iter()
+        .map(|(i, j)| (i as usize, j as usize))
+        .collect();
+    assert!(valid_path(rows, cols, &path), "invalid walk {path:?}");
     let mut walk = Vec::new();
-    let mut path = vec![(0, 0)];
-    let (mut i, mut j) = (0, 0);
-    while i + 1 < rows && j + 1 < cols {
+    for pair in path.windows(2) {
+        let [(i, j), selected] = [pair[0], pair[1]];
         let next = [(i + 1, j + 1), (i + 1, j), (i, j + 1)];
         let costs = next.map(|(r, c)| prefix[r][c]);
-        let [d, r, e] = costs;
-        let (u, v) = step(i as u32, j as u32, a, b, r < d, e < r, e < d);
-        let selected = (u as usize, v as usize);
-        // Independently check tie priority while finding the runner-up for the margin.
+        // Independently check tie priority on the costs while finding the runner-up.
         let mut order = [0_usize, 1, 2];
         order.sort_by(|&x, &y| costs[x].partial_cmp(&costs[y]).unwrap());
         assert_eq!(
@@ -134,8 +139,6 @@ pub fn from_costs(rows: usize, cols: usize, interior: &[f64]) -> Result<Alignmen
             selected,
             margin: costs[order[1]] - costs[order[0]],
         });
-        path.push(selected);
-        (i, j) = selected;
     }
     Ok(Alignment {
         prefix,

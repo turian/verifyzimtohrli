@@ -8,8 +8,13 @@ use std::{env, fs};
 use verifyzimtohrli::json::parse_unique_str;
 
 const CLAIMS: &[&str] = &[
+    "VerifyZimtohrli.Extracted.step_choose",
     "VerifyZimtohrli.Extracted.step_interior",
     "VerifyZimtohrli.Extracted.step_boundary",
+    "VerifyZimtohrli.Extracted.cell_eq",
+    "VerifyZimtohrli.Extracted.runWalk_head",
+    "VerifyZimtohrli.Extracted.walk_loop_path",
+    "VerifyZimtohrli.Extracted.walk_path",
 ];
 const MUTANT: &[&str] = &["VerifyZimtohrli.Extracted.step_mutant"];
 
@@ -48,7 +53,7 @@ fn extract(staged: &Path, out: &Path) -> Result<PathBuf> {
         .env("CARGO_TARGET_DIR", out.join("target"))
         .args(["cargo", "--preset=aeneas"])
         .arg(format!("--sysroot={sysroot}"))
-        .args(["--start-from=crate::step", "--dest-file"])
+        .args(["--start-from=crate::walk", "--dest-file"])
         .arg(&llbc)
         .args(["--", "--lib", "--locked", "--offline"]))?;
     if fs::metadata(&llbc)?.len() == 0 {
@@ -57,7 +62,13 @@ fn extract(staged: &Path, out: &Path) -> Result<PathBuf> {
     run(Command::new("aeneas")
         .current_dir(staged)
         .env("CARGO_TARGET_DIR", out.join("target"))
-        .args(["-backend", "lean", "-abort-on-error", "-dest"])
+        .args([
+            "-backend",
+            "lean",
+            "-loops-to-rec",
+            "-abort-on-error",
+            "-dest",
+        ])
         .arg(&generated)
         .arg(&llbc))?;
 
@@ -71,8 +82,8 @@ fn extract(staged: &Path, out: &Path) -> Result<PathBuf> {
     Ok(translation)
 }
 
-fn require_interior_failure(source: &Path, code: &str, messages: &[Value]) -> Result {
-    let proof = controls::interior_lines(code)?;
+fn require_failure(source: &Path, code: &str, theorem: &str, messages: &[Value]) -> Result {
+    let proof = controls::proof_lines(code, theorem)?;
     let source = source.canonicalize()?;
     let mut failed = false;
     for message in messages {
@@ -96,7 +107,7 @@ fn require_interior_failure(source: &Path, code: &str, messages: &[Value]) -> Re
         failed = true;
     }
     if !failed {
-        return Err("no Lean errors for the changed branch".into());
+        return Err("no Lean errors for the changed Rust".into());
     }
     Ok(())
 }
@@ -104,7 +115,7 @@ fn require_interior_failure(source: &Path, code: &str, messages: &[Value]) -> Re
 enum Expect {
     Module,
     Proof(&'static [&'static str]),
-    InteriorFailure,
+    FailureIn(&'static str),
 }
 
 fn messages(stdout: &str) -> serde_json::Result<Vec<Value>> {
@@ -124,7 +135,10 @@ fn lean(source: &Path, out: &Path, expect: Expect) -> Result {
     let lake_path = env::var_os("LEAN_PATH").ok_or("lake env did not set LEAN_PATH")?;
     let paths = std::iter::once(out.to_owned()).chain(env::split_paths(&lake_path));
     let mut cmd = Command::new("lean");
-    cmd.args(["--json", "-DwarningAsError=true", "-Dpp.fullNames=true"])
+    // A planted mistake may also leave lint warnings, which are not proof failures.
+    let strict = !matches!(expect, Expect::FailureIn(_));
+    cmd.args(["--json", "-Dpp.fullNames=true"])
+        .arg(format!("-DwarningAsError={strict}"))
         .args(check_axioms::STRICT)
         .arg(format!("--root={}", source.parent().unwrap().display()))
         .env("LEAN_PATH", env::join_paths(paths)?)
@@ -140,7 +154,7 @@ fn lean(source: &Path, out: &Path, expect: Expect) -> Result {
     if !result.status.success() {
         eprint!("{stdout}");
     }
-    let expected = i32::from(matches!(expect, Expect::InteriorFailure));
+    let expected = i32::from(matches!(expect, Expect::FailureIn(_)));
     if result.status.code() != Some(expected) {
         return Err(format!("expected Lean exit {expected}, got {}", result.status).into());
     }
@@ -153,9 +167,9 @@ fn lean(source: &Path, out: &Path, expect: Expect) -> Result {
                 println!("{}", message["data"].as_str().unwrap());
             }
         }
-        Expect::InteriorFailure => {
-            require_interior_failure(source, &code, &messages)?;
-            println!("The regenerated mutant failed inside step_interior.");
+        Expect::FailureIn(theorem) => {
+            require_failure(source, &code, theorem, &messages)?;
+            println!("The regenerated mutant failed inside {theorem}.");
         }
     }
     Ok(())
@@ -185,23 +199,27 @@ pub fn check(root: &Path, work: &Path) -> Result {
     let probe = src.join("replay_step.rs");
     fs::copy(here.join("replay_step.rs"), &probe)?;
     let original = fs::read_to_string(root.join("src/alignment_step.rs"))?;
-    let mutant = controls::mutant(&original)?;
-    for (label, source) in [
-        ("original", &original),
-        ("mutant", &mutant),
-        ("restored", &original),
-    ] {
-        println!("Extracting the {label} Rust step");
-        let changed = label == "mutant";
+    let model = work.join("model");
+    fs::create_dir(&model)?;
+    lean(&root.join("VerifyZimtohrli.lean"), &model, Expect::Module)?;
+    let copies = std::iter::once(("original", None))
+        .chain(controls::MUTANTS.iter().map(|m| (m.name, Some(m))))
+        .chain(std::iter::once(("restored", None)));
+    for (label, mutant) in copies {
+        println!("Extracting the Rust walk: {label}");
+        let source = match mutant {
+            Some(mutant) => mutant.apply(&original)?,
+            None => original.clone(),
+        };
         fs::write(src.join("alignment_step.rs"), source)?;
         let out = work.join(label);
         let generated = extract(&staged, &out)?;
         if label != "original" {
             let same = fs::read(&generated)? == fs::read(work.join("original/WalkStep.lean"))?;
-            if changed && same {
+            if mutant.is_some() && same {
                 return Err("Rust mutation left the generated Lean unchanged".into());
             }
-            if !changed && !same {
+            if mutant.is_none() && !same {
                 return Err("restoring the Rust did not restore its Lean translation".into());
             }
         }
@@ -212,19 +230,20 @@ pub fn check(root: &Path, work: &Path) -> Result {
             .arg(&probe)
             .arg("-o")
             .arg(&binary))?;
-        run(Command::new(binary).arg(if changed { "mutant" } else { "pristine" }))?;
-        println!("Native tie replay passed for {label}");
-        lean(&root.join("VerifyZimtohrli.lean"), &out, Expect::Module)?;
+        run(Command::new(binary).arg(mutant.map_or("pristine", |m| m.name)))?;
+        println!("Native walk replay passed for {label}");
+        fs::copy(
+            model.join("VerifyZimtohrli.olean"),
+            out.join("VerifyZimtohrli.olean"),
+        )?;
         lean(&generated, &out, Expect::Module)?;
-        let expected = if changed {
+        if label == "inverted-branch" {
             lean(&here.join("StepMutant.lean"), &out, Expect::Proof(MUTANT))?;
-            Expect::InteriorFailure
-        } else {
-            Expect::Proof(CLAIMS)
-        };
+        }
+        let expected = mutant.map_or(Expect::Proof(CLAIMS), |m| Expect::FailureIn(m.theorem));
         lean(&here.join("StepRefinement.lean"), &out, expected)?;
     }
-    println!("Regenerated identical Lean and verified the restored Rust step.");
+    println!("Regenerated identical Lean and verified the restored Rust walk.");
     Ok(())
 }
 
@@ -250,14 +269,14 @@ mod tests {
         let code = check_axioms::code_only(include_str!("StepRefinement.lean")).unwrap();
         let line = code
             .lines()
-            .position(|s| s.contains("intro d r e"))
+            .position(|s| s.contains("have insideI"))
             .unwrap()
             + 1;
         let error = json!({
             "severity": "error", "fileName": source, "pos": {"line": line},
             "data": "unsolved goals"
         });
-        let check = |messages: &[Value]| require_interior_failure(&source, &code, messages);
+        let check = |messages: &[Value]| require_failure(&source, &code, "step_choose", messages);
         check(std::slice::from_ref(&error)).unwrap();
         assert!(check(&[]).is_err());
         for (field, value) in [
