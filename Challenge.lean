@@ -1174,6 +1174,10 @@ theorem metric_state_checked_addition_contract (cur inc s1 t1 s2 t2 : Nat)
 
 -- An admissible path enters from the origin and never uses another border cell.
 
+theorem axial_priority (d r : Nat) (hr : r < d) :
+    choose d r r = .reference := by
+  simp [choose, hr]
+
 -- The relation specifies the minimum and breaks ties by the candidate's
 -- position. It does not call the executable selector.
 def Preferred (d r e : Nat) : Move → Prop
@@ -1193,6 +1197,12 @@ def Step (c : Grid) (a b i j k l : Nat) : Prop :=
   i < a ∧ j < b ∧
   ∃ m, Preferred (c (i + 1) (j + 1)) (c (i + 1) j) (c i (j + 1)) m ∧
        advance i j m = (k, l)
+
+theorem interior_step (c : Grid) {a b i j : Nat} (hi : i < a) (hj : j < b) :
+    ∃ k l, Step c a b i j k l := by
+  let m := choose (c (i + 1) (j + 1)) (c (i + 1) j) (c i (j + 1))
+  let p := advance i j m
+  exact ⟨p.1, p.2, hi, hj, m, choose_spec _ _ _, rfl⟩
 
 theorem step_unique {c : Grid} {a b i j k l u v : Nat}
     (s : Step c a b i j k l) (t : Step c a b i j u v) : (k, l) = (u, v) := by
@@ -1221,6 +1231,31 @@ theorem walk_bounds {c : Grid} {a b i j x y n : Nat} (w : Walk c a b i j x y n) 
     obtain ⟨_, _, progress⟩ := step_bounds s
     obtain ⟨hx, hy, edge, count⟩ := ih
     exact ⟨hx, hy, edge, by omega⟩
+
+theorem walk_exists (c : Grid) (a b fuel : Nat) :
+    ∀ i j : Nat, i ≤ a → j ≤ b → a + b ≤ i + j + fuel →
+      ∃ x y n, Walk c a b i j x y n := by
+  induction fuel with
+  | zero =>
+    intro i j hi hj h
+    exact ⟨i, j, 0, .stop hi hj (Or.inl (by omega))⟩
+  | succ fuel ih =>
+    intro i j hi hj h
+    by_cases edge : i = a ∨ j = b
+    · exact ⟨i, j, 0, .stop hi hj edge⟩
+    · have hi' : i < a := by omega
+      have hj' : j < b := by omega
+      obtain ⟨k, l, s⟩ := interior_step c hi' hj'
+      obtain ⟨hk, hl, progress⟩ := step_bounds s
+      obtain ⟨x, y, n, tail⟩ := ih k l hk hl (by omega)
+      exact ⟨x, y, n + 1, .more s tail⟩
+
+theorem from_origin (c : Grid) (a b : Nat) :
+    ∃ x y n, Walk c a b 0 0 x y n ∧ (x = a ∨ y = b) ∧ n ≤ a + b := by
+  obtain ⟨x, y, n, w⟩ := walk_exists c a b (a + b) 0 0
+    (Nat.zero_le _) (Nat.zero_le _) (by omega)
+  obtain ⟨hx, hy, edge, count⟩ := walk_bounds w
+  exact ⟨x, y, n, w, edge, by omega⟩
 
 -- Record every cell of a Walk so an incorrect intermediate pair cannot
 -- be hidden by a matching endpoint and move count.
@@ -1296,6 +1331,46 @@ theorem runWalk_spec (c : Grid) (a b : Nat) :
   exact ⟨x, y, n, r, w, len, edge, by omega⟩
 
 
+theorem zero_fuel_rejected (c : Grid) {a b i j : Nat}
+    (hi : i < a) (hj : j < b) (x y : Nat) :
+    ¬ Route c a b i j (runWalk c a b 0 i j) x y := by
+  intro r
+  obtain ⟨n, w, len⟩ := route_walk r
+  have hn : n = 0 := by
+    change 1 = n + 1 at len
+    omega
+  subst n
+  cases w with
+  | stop _ _ edge => omega
+
+theorem fuel_required :
+    runWalk (fun _ _ => 0) 1 1 0 0 0 = [(0, 0)] ∧
+    runWalk (fun _ _ => 0) 1 1 2 0 0 = [(0, 0), (1, 1)] := by decide
+
+-- Changing only the last axial comparison to ≤ chooses the wrong winner.
+def changedTie (d r e : Nat) : Move :=
+  if r < d then
+    if e ≤ r then .estimate else .reference
+  else
+    if e < d then .estimate else .diagonal
+
+theorem tie_mutation :
+    choose 2 1 1 = .reference ∧ changedTie 2 1 1 = .estimate ∧
+    ¬ Preferred 2 1 1 (changedTie 2 1 1) := by
+  refine ⟨by decide, by decide, ?_⟩
+  change ¬ (1 < 2 ∧ 1 < 1)
+  decide
+
+-- On a 1×2 grid a forced move to the far corner violates the edge rule.
+theorem forced_tail_rejected (c : Grid) :
+    Walk c 0 1 0 0 0 0 0 ∧ ¬ Step c 0 1 0 0 0 1 := by
+  constructor
+  · exact .stop (by decide) (by decide) (Or.inl rfl)
+  · intro s
+    exact (Nat.lt_irrefl 0) s.1
+
+
+-- An admissible path enters from the origin and never uses another border cell.
 def adjacentCell (x y i j : Nat) : Prop :=
   (i = x + 1 ∧ j = y + 1) ∨ (i = x + 1 ∧ j = y) ∨ (i = x ∧ j = y + 1)
 

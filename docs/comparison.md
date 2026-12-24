@@ -148,10 +148,9 @@ are not contiguous in memory, and spectrograms with exact and near ties.
 The public scorer refuses unequal lengths. We check that refusal and compare its internal stages
 with Google instead, so agreement there says nothing about a public call.
 
-We plant three mistakes in copies of the scorer and search each copy: one band too many in a
-mean, a tie taken the wrong way and a view read without its strides. The search must find each
+We plant four mistakes in copies of the scorer and search each copy: one band too many in a
+mean, a tie taken the wrong way in the PyTorch walk and in the CUDA kernel, and a view read without its strides. The search must find each
 one on the inputs that expose it and shorten it. The strides mistake must appear only on views.
-The planted tie is in the PyTorch walk. We plant none in the CUDA walk kernel.
 
 ## Reading a verdict
 

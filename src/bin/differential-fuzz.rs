@@ -36,7 +36,7 @@ struct Mistake {
     unseen: &'static [&'static str],
 }
 
-const MISTAKES: [Mistake; 3] = [
+const MISTAKES: [Mistake; 4] = [
     Mistake {
         // One band too many in the mean. It changes the score of any two unlike clips.
         name: "window",
@@ -54,6 +54,15 @@ const MISTAKES: [Mistake; 3] = [
         wrong: "down_only = (down <= diagonal)",
         seen: &["spectra"],
         unseen: &[],
+    },
+    Mistake {
+        // The same mistake in the CUDA kernel, which walks only grids of equal length.
+        name: "kernel",
+        file: "_alignment.py",
+        right: "if (diag <= down && diag <= right)",
+        wrong: "if (diag < down && diag <= right)",
+        seen: &["boundary", "channels", "spectra"],
+        unseen: &["unequal"],
     },
     Mistake {
         // Read the estimate's memory in order and ignore its strides.
@@ -348,8 +357,8 @@ fn missing(cases: &[Case]) -> Vec<String> {
     need("only views that are not contiguous", of("views").all(|c| c.contiguous == Some(false)));
     need("an exact tie", of("spectra").any(|c| c.exact_tie == Some(true)));
     need(
-        "a near tie",
-        of("spectra").any(|c| c.smallest_margin.is_some_and(|m| m > 0.0 && m < 1e-6)),
+        "a near tie between spectrograms of equal length",
+        of("spectra").any(|c| c.shapes[0] == c.shapes[1] && c.smallest_margin.is_some_and(|m| m > 0.0 && m < 1e-6)),
     );
     gaps
 }
@@ -506,7 +515,7 @@ mod tests {
             _ => samples,
         };
         let shapes = if surface == "spectra" {
-            json!([[2 + index, 128], [3, 128]])
+            json!([[2 + index, 128], [2 + index, 128]])
         } else {
             json!([[channels, samples], [channels, estimate]])
         };
@@ -614,7 +623,7 @@ mod tests {
 
     #[test]
     fn a_planted_mistake_must_be_found_where_expected_and_shortened() {
-        let strides = &MISTAKES[2];
+        let strides = MISTAKES.iter().find(|m| m.name == "strides").unwrap();
         let wrong = |surface: &str, index| {
             let mut case = case(surface, index);
             case["torch"]["cpu/torch"][0] = row(0.5);

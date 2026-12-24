@@ -94,6 +94,7 @@ help: maintenance-help
 maintenance-help:
 	@echo "make rust-tests runs the ordinary Rust tests on a Linux devbox with the pinned toolchain, checked by SHA-256."
 	@echo "make release-verify runs offline Rust tests, Lean model/checks, extraction and native smoke on a Linux devbox and writes a SHA-256-pinned receipt."
+	@echo "make cli-reuse reproduces the repeated rows and reused reference of Google's compare command on a Linux devbox."
 	@echo "make verify-extraction reads the separate hosted proof on changes to the alignment walk."
 	@echo "make check-deps checks update rules. make audit queries GitHub and OSV for advisories."
 	@echo "make cite prints BibTeX for this commit. make update-citation refreshes the citation."
@@ -159,9 +160,16 @@ differential-fuzz:
 	$(call fetch_crates,Cargo.toml)
 	@cargo build --quiet --locked --offline --bin differential-fuzz
 	@cargo run --quiet --locked --offline --bin differential-fuzz -- mutate "$(TORCH)/src/torchzimtohrli" "$(OUT)/mistakes"
-	@cd "$(TORCH)" && uv run --script tools/pyohrli_fuzz/modal_fuzz.py --run --mode shrink --cpu 4 --memory 16384 --timeout 3600 \
+	@cd "$(TORCH)" && uv run --script tools/pyohrli_fuzz/modal_fuzz.py --run --mode shrink --cpu 5 --memory 16384 --timeout 3600 \
 	    --shrink-examples "$(EXAMPLES)" $(if $(SEED),--seed "$(SEED)") --mutants "$(abspath $(OUT))/mistakes" --output "$(abspath $(OUT))/observations"
 	@cargo run --quiet --locked --offline --bin differential-fuzz -- check "$(TORCH)/src/torchzimtohrli" "$(OUT)/observations" cuda
 help: differential-fuzz-help
 differential-fuzz-help:
 	@echo "make differential-fuzz TORCH=CHECKOUT OUT=NEW_DIR [EXAMPLES=200] [SEED=N] rents an L4 and searches for shrinkable differences from pinned Google."
+
+.PHONY: cli-reuse
+cli-reuse:
+	@test "$$(uname -s)" = "Linux" || { echo "BLOCKED make cli-reuse runs on a Linux devbox; run it through devbox run" >&2; exit 2; }
+	@mkdir -p target
+	@$(RUSTC) --edition=2024 scripts/cli_reuse.rs -o target/cli_reuse
+	@target/cli_reuse
