@@ -7,6 +7,7 @@ on:
       - src/bin/score-laws.rs
       - src/bin/walk-paths.rs
       - src/bin/front-end-gradient.rs
+      - src/bin/negated-cotangent.rs
       - src/alignment_step.rs
       - src/alignment.rs
       - src/gradient.rs
@@ -115,7 +116,7 @@ jobs:
           rustc --version --verbose | grep -Fx "release: $rust"
       - name: Build the pinned claims and score replay
         working-directory: verifier
-        run: cargo build --locked --bin autograd-edges-claims --bin metric-state-claims --bin score-laws --bin installed-gradient --bin walk-paths --bin front-end-gradient
+        run: cargo build --locked --bin autograd-edges-claims --bin metric-state-claims --bin score-laws --bin installed-gradient --bin walk-paths --bin front-end-gradient --bin negated-cotangent
       - name: Run planted negative controls for both claim binaries
         working-directory: verifier
         run: >-
@@ -185,6 +186,24 @@ jobs:
           sparse-checkout: |
             /tools/verification/observe_front_end_gradient.py
             /tools/verification/verify_wheel.py
+          persist-credentials: false
+      - name: Get the separately pinned negated-cotangent observer and installation helper
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torchzimtohrli
+          ref: 20d520c04e4608f88e783725ae9833a900427780
+          path: cotangent-observer
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tools/verification/observe_negated_cotangent.py
+            /tools/verification/verify_wheel.py
+          persist-credentials: false
+      - name: Get the torchzimtohrli source that resolves negated cotangents
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torchzimtohrli
+          ref: 3cea608abe868e3b5f0b3efe25f55dec051f1cf1
+          path: cotangent-product
           persist-credentials: false
       - name: Get the torchzimtohrli main source for the path and gradient comparisons
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -338,6 +357,18 @@ jobs:
         run: >-
           wheel=torchzimtohrli-0.9.5-py3-none-any.whl &&
           "$GITHUB_WORKSPACE/verifier/target/debug/front-end-gradient" "$GITHUB_WORKSPACE/front-end-observer/tools/verification" "$wheel" &&
+          rm "env/$wheel"
+      - name: Check the memory the CUDA adjoint hands its kernels, and reject the removed fix
+        working-directory: ${{ runner.temp }}
+        env:
+          VIRTUAL_ENV: ${{ runner.temp }}/env
+          OMP_NUM_THREADS: "1"
+          MKL_NUM_THREADS: "1"
+        run: >-
+          wheel=torchzimtohrli-0.9.5-py3-none-any.whl &&
+          uv build --no-sources --wheel --out-dir "$VIRTUAL_ENV" "$GITHUB_WORKSPACE/cotangent-product" &&
+          uv pip install --python env/bin/python --no-deps --no-index --reinstall "env/$wheel" &&
+          "$GITHUB_WORKSPACE/verifier/target/debug/negated-cotangent" "$GITHUB_WORKSPACE/cotangent-observer/tools/verification" "$wheel" &&
           rm "env/$wheel"
       - name: Fetch, verify and install the pinned torchzimtohrli 0.9.3 wheel
         working-directory: ${{ runner.temp }}

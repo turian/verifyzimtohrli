@@ -61,7 +61,8 @@ jobs:
   mutations:
     name: Mutation audit with nextest (${{ matrix.scope }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    # The walk scope has taken 21 minutes on a slow runner.
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -74,7 +75,7 @@ jobs:
             select: -f src/alignment_step.rs
             functions: step order_key walk
             survivors: ""
-          # The caller supplies the neighbors, comparisons and loop guard to the step.
+          # The walk reads the neighbors, compares them and stops itself. We audit its caller.
           - scope: walk
             tests: --test=alignment --test=stress_alignment
             select: -f src/alignment.rs --re from_costs|valid_path|check_grid
@@ -85,18 +86,13 @@ jobs:
             tests: --bin=walk-paths
             select: -f src/bin/walk-paths.rs --re wrong_path|uneven
             functions: wrong_path uneven
-            survivors: |
-              src/bin/walk-paths.rs: replace || with && in uneven
-              src/bin/walk-paths.rs: replace > with >= in uneven
+            survivors: ""
           # We compare the hand-written gradient of an installed wheel with our own.
           - scope: front-end gradient
             tests: --bin=front-end-gradient
             select: -f src/bin/front-end-gradient.rs --re pull_back|worst_error|error
             functions: pull_back worst_error error
-            survivors: |
-              src/bin/front-end-gradient.rs: replace / with * in error
-              src/bin/front-end-gradient.rs: replace / with % in worst_error
-              src/bin/front-end-gradient.rs: replace / with * in worst_error
+            survivors: ""
           # The gradient check and the rules that turn its numbers into a verdict.
           - scope: gradient probe
             tests: --lib --test=gradient

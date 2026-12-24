@@ -1,8 +1,9 @@
 //! `make fuzz TARGET=... [RUNS=...]`: one bounded libFuzzer run of a verdict reader.
 //!
-//! We download nothing. A missing tool or unstaged crate prints one `BLOCKED` line and
-//! exits 2. Before the run, the same target is built with a planted mistake, which its
-//! seeds must expose. See fuzz/harness.rs for what each target claims.
+//! The `Makefile` fetches the crates of both lockfiles first; this driver downloads
+//! nothing. A missing tool or crate prints one `BLOCKED` line and exits 2. Before the
+//! run, the same target is built with a planted mistake, which its seeds must expose.
+//! See fuzz/harness.rs for what each target claims.
 use std::io::{BufRead, BufReader};
 use std::process::{Command, ExitCode, Stdio};
 use std::{env, fs};
