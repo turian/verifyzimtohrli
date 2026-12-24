@@ -131,8 +131,6 @@ jobs:
             functions: valid_distance checked_google_rank_key effective_tolerance check_policy
             survivors: |
               src/compare.rs: replace || with && in check_policy
-              src/compare.rs: replace || with && in check_policy
-              src/compare.rs: replace || with && in check_policy
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
