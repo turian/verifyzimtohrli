@@ -135,7 +135,8 @@ aligns the recordings and check the tests used to validate it.
     accepts invalid audio without an error. It returns NaN for NaN or infinite samples
     and a finite score for out-of-range ones.
   - A metric with `sync_on_compute=False` can return [a stale mean](docs/reference-bugs.md#torchzimtohrli-returns-a-cached-mean-after-a-manual-sync)
-    after a manual `sync()`, as can one whose `reset()` or `unsync()` was interrupted.
+    after a manual `sync()`. Separately, Ctrl-C during `reset()` or `unsync()` can leave a sum
+    and count that do not match, so later means are wrong.
   - Second derivatives taken as [`jvp` of `jvp`](docs/reference-bugs.md#torchzimtohrli-loses-second-derivatives-of-forward-mode)
     are wrong. This fault leaves scores and first derivatives right.
 
