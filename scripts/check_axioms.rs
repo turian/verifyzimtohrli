@@ -336,18 +336,60 @@ fn config_controls(name: &str, raw: &str, mut config: Value) -> Audit<()> {
         check_config(name, &unknown_key),
         &format!("{name}: {UNKNOWN_KEY_ERROR}: extra_key"),
     )?;
+    let original: Value = serde_json::from_str(raw).map_err(|e| format!("{name}: {e}"))?;
+    for (key, value) in [
+        ("theorem_names", json!([])),
+        ("solution_module", original["challenge_module"].clone()),
+    ] {
+        let mut altered = original.clone();
+        altered[key] = value;
+        require_rejection(
+            check_config(name, &altered.to_string()),
+            &format!("{name}: {CONFIG_ERROR}"),
+        )?;
+    }
     check_config(name, raw)?;
-    println!("{name}: rejected 7 policy and schema changes and rechecked the original");
+    println!("{name}: rejected 9 policy and schema changes and rechecked the original");
     Ok(())
+}
+
+const THEOREM_ERROR: &str = "theorem name repeated or outside the audited inventory";
+
+// Comparator checks exactly the listed names, so each must be one we audit.
+fn check_theorems(name: &str, config: &Value, audited: &[&str]) -> Audit<()> {
+    let mut seen = std::collections::BTreeSet::new();
+    if config["theorem_names"]
+        .as_array()
+        .is_some_and(|names| {
+            names.iter().all(|v| {
+                v.as_str()
+                    .is_some_and(|s| audited.contains(&s) && seen.insert(s))
+            })
+        })
+    {
+        Ok(())
+    } else {
+        Err(format!("{name}: {THEOREM_ERROR}"))
+    }
 }
 
 fn check_configs(staged: Option<&Path>) -> Audit<()> {
     // Comparator runs in a disposable directory. Always audit the checkout
     // as well, resolving only the staged path against the caller's directory.
-    for name in CONFIGS {
+    for (name, audited) in CONFIGS.into_iter().zip([CHALLENGE_CLAIMS, EXTRACTION_CLAIMS]) {
         let raw = read(&Path::new(env!("CARGO_MANIFEST_DIR")).join(name))?;
         let config = check_config(name, &raw)?;
+        check_theorems(name, &config, audited)?;
         if staged.is_none() {
+            let first = &config["theorem_names"][0];
+            for names in [json!([first, first]), json!([first, "VerifyZimtohrli.unaudited"])] {
+                let mut altered = config.clone();
+                altered["theorem_names"] = names;
+                require_rejection(
+                    check_theorems(name, &altered, audited),
+                    &format!("{name}: {THEOREM_ERROR}"),
+                )?;
+            }
             config_controls(name, &raw, config)?;
         }
     }
