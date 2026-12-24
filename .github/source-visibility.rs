@@ -29,12 +29,23 @@ fn visibility() -> io::Result<String> {
     )
 }
 
+fn full_sha(text: &str) -> bool {
+    text.len() == 40 && text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn require(holds: bool, message: &str) {
+    if !holds {
+        eprintln!("FAIL {message}");
+        process::exit(1);
+    }
+}
+
 fn reviewed_commit(args: &[String]) -> Result<Option<&str>, i32> {
     match args.first().map(String::as_str).unwrap_or("") {
         "" | "check" => Ok(None),
-        "apply" if args.len() == 2 => Ok(Some(&args[1])),
+        "apply" if args.len() == 2 && full_sha(&args[1]) => Ok(Some(&args[1])),
         "apply" => {
-            eprintln!("Supply the reviewed main commit after apply");
+            eprintln!("Supply the full 40-character reviewed main commit after apply");
             Err(2)
         }
         _ => Err(2),
@@ -49,12 +60,18 @@ fn main() -> io::Result<()> {
             env::set_current_dir(root)?;
         }
         let main = format!("repos/{REPO}/commits/main");
-        if read("git", &["rev-parse", "HEAD"])? != commit
-            || read("gh", &["api", &main, "--jq", ".sha"])? != commit
-            || !read("git", &["status", "--porcelain"])?.is_empty()
-        {
-            process::exit(1);
-        }
+        require(
+            read("git", &["rev-parse", "HEAD"])? == commit,
+            "this checkout is not at the reviewed commit",
+        );
+        require(
+            read("gh", &["api", &main, "--jq", ".sha"])? == commit,
+            "main on GitHub is not at the reviewed commit",
+        );
+        require(
+            read("git", &["status", "--porcelain"])?.is_empty(),
+            "this checkout has uncommitted files",
+        );
         if visibility()? == "private" {
             require_success(
                 Command::new("gh")
@@ -84,7 +101,11 @@ fn only_explicit_apply_with_one_commit_requests_a_change() {
     assert_eq!(reviewed_commit(&["check".into()]), Ok(None));
     assert_eq!(reviewed_commit(&["other".into()]), Err(2));
     assert_eq!(reviewed_commit(&["apply".into()]), Err(2));
-    let args = ["apply".into(), "sha".into(), "extra".into()];
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    let args = ["apply".into(), sha.into(), "extra".into()];
     assert_eq!(reviewed_commit(&args), Err(2));
-    assert_eq!(reviewed_commit(&args[..2]), Ok(Some("sha")));
+    assert_eq!(reviewed_commit(&args[..2]), Ok(Some(sha)));
+    for short in ["sha", &sha[..12], &sha.to_uppercase()] {
+        assert_eq!(reviewed_commit(&["apply".into(), short.into()]), Err(2));
+    }
 }
