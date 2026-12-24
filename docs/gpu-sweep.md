@@ -158,5 +158,13 @@ submitted B300 observation.
   isolation, the old-runtime job and the driver-580 controls. We accept
   no reuse claim. A PyPI reinstall and periodic monitoring remain separate.
 
+## Who rents the GPUs?
+
+The [shared plan](https://github.com/turian/verifyzimtohrli/issues/300) names a Go dispatcher
+and a Python probe. We keep both in torchzimtohrli, outside the package, because verifier code
+here is Rust and Lean only. Its [release guide](https://github.com/turian/torchzimtohrli/blob/matrix-dispatch/docs/release.md#dispatching-the-four-checks)
+maps the four custom-CUDA checks to what runs. We do not read the dispatcher's verdict or its
+probe records. They are torchzimtohrli's own qualification and supply no evidence to this sweep.
+
 We exercise the reader and its negative controls with
 `cargo test --locked --bin release gpu_sweep`.
