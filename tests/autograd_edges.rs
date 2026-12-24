@@ -178,14 +178,14 @@ fn check_cli_rejects_tampered_installation_helper_and_missing_provenance() {
         format!("{:x}", Sha256::digest(&ag_recipe_out.stdout))
     };
     let ag_obs = format!(
-        r#"{{"schema":"autograd-edges-observation-v1","recipe_sha256":"{ag_recipe_sha}","python":"3.13.18","torch":"2.14.1+cpu","torchzimtohrli_version":"0.9.4","results":[]}}"#
+        r#"{{"schema":"autograd-edges-observation-v1","recipe_sha256":"{ag_recipe_sha}","python":"3.13.18","torch":"2.14.1+cpu","torchzimtohrli_version":"0.9.5","results":[]}}"#
     );
     let res_ag = run_with_stdin(
         AUTOGRAD_BIN,
         &[
             "check",
             "--wheel-sha256",
-            "3b2d98b407a057cbdade2dfde1fb3719484bd83d6afc34a3d22853cfa9d70cd1",
+            "1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645",
             "--observer",
             observer.to_str().unwrap(),
         ],

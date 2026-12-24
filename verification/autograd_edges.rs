@@ -32,15 +32,15 @@ mod compiled_jacobian;
 const RECIPE_SCHEMA: &str = "autograd-edges-recipe-v1";
 const OBSERVATION_SCHEMA: &str = "autograd-edges-observation-v1";
 
-const PINNED_VERSION: &str = "0.9.4";
+const PINNED_VERSION: &str = "0.9.5";
 const PINNED_WHEEL_SHA256: &str =
-    "3b2d98b407a057cbdade2dfde1fb3719484bd83d6afc34a3d22853cfa9d70cd1";
+    "1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645";
 const PINNED_OBSERVER_SHA256: &str =
     "52a2ac750f482866b8a4b9e058c837414f09cadc097978c0c04ee691778a861e";
 #[cfg(test)]
 const PINNED_OBSERVER_COMMIT: &str = "cd87c3f6cce86aaaae960f4f4425b67f2b7d10f2";
 const PINNED_INSTALLATION_HELPER_SHA256: &str =
-    "37378fab58afa182f42a425715e311781dd1d1f54ebcf235986147abe05658bd";
+    "171b29634c3c18ff128652cb959dbd2f632f5c622e054040701f0859f8940d9e";
 /// Releases whose `_TrailingSum` loses the outer tangent of `jvp(jvp)`, so our probe returns zero.
 /// Our observer cannot run on earlier releases. Leave this list alone when the pin moves:
 /// every later release must be right.

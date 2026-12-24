@@ -4,6 +4,7 @@ on:
   pull_request:
     paths: &inputs
       - src/bin/installed-gradient.rs
+      - src/bin/installed-examples.rs
       - src/bin/score-laws.rs
       - src/bin/walk-paths.rs
       - src/bin/front-end-gradient.rs
@@ -115,7 +116,7 @@ jobs:
           rustc --version --verbose | grep -Fx "release: $rust"
       - name: Build the pinned claims and score replay
         working-directory: verifier
-        run: cargo build --locked --bin autograd-edges-claims --bin metric-state-claims --bin jit-trace-claims --bin score-laws --bin installed-gradient --bin walk-paths --bin front-end-gradient --bin negated-cotangent
+        run: cargo build --locked --bin autograd-edges-claims --bin metric-state-claims --bin jit-trace-claims --bin score-laws --bin installed-gradient --bin walk-paths --bin front-end-gradient --bin negated-cotangent --bin installed-examples
       - name: Run planted negative controls for both claim binaries
         working-directory: verifier
         run: >-
@@ -229,6 +230,17 @@ jobs:
           ref: 140914dcc7a490745886630b7d040cda241db859
           path: tie-product
           persist-credentials: false
+      - name: Get the torchzimtohrli 0.9.5 release tag for its README and examples
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torchzimtohrli
+          ref: 5d192ee0eb952347ec6b2514fb761290f69247a9
+          path: release-source
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /README.md
+            /examples/
+          persist-credentials: false
       - name: Verify the autograd observer
         run: >-
           echo '52a2ac750f482866b8a4b9e058c837414f09cadc097978c0c04ee691778a861e  edge-observer/tools/autograd_edges.py' |
@@ -262,53 +274,6 @@ jobs:
           env/bin/python -IB "$helper" "$observer" < metric-v2-recipe.json |
           "$claims" check --allow-candidate-pins --wheel "$wheel" --observer "$observer" --installation-helper "$helper" &&
           rm "$wheel"
-      - name: Fetch, verify and install the pinned 0.9.4 wheel
-        working-directory: ${{ runner.temp }}
-        env:
-          VIRTUAL_ENV: ${{ runner.temp }}/env
-          ZIMT_WHEEL_SHA256: 3b2d98b407a057cbdade2dfde1fb3719484bd83d6afc34a3d22853cfa9d70cd1
-        run: >-
-          set -o pipefail &&
-          wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.4-py3-none-any.whl" &&
-          curl --proto '=https' -fsS --retry 2 -o "$wheel" https://files.pythonhosted.org/packages/ec/3a/0fe35685204c3163e1f65174d89fea6206896be5290f7772fadd7846c7a2/torchzimtohrli-0.9.4-py3-none-any.whl &&
-          echo "$ZIMT_WHEEL_SHA256  $wheel" | sha256sum --strict --check &&
-          uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel"
-      - name: Replay metric-state v2 on the pinned 0.9.4 wheel
-        working-directory: ${{ runner.temp }}
-        env:
-          VIRTUAL_ENV: ${{ runner.temp }}/env
-          ZIMT_WHEEL_SHA256: 3b2d98b407a057cbdade2dfde1fb3719484bd83d6afc34a3d22853cfa9d70cd1
-        run: >-
-          set -o pipefail &&
-          wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.4-py3-none-any.whl" &&
-          observer="$GITHUB_WORKSPACE/metric-observer/tools/observe_metric_state_v2.py" &&
-          helper="$GITHUB_WORKSPACE/metric-observer/tools/verification/verify_wheel.py" &&
-          claims="$GITHUB_WORKSPACE/verifier/target/debug/metric-state-claims" &&
-          env/bin/python -IB "$helper" "$observer" < metric-v2-recipe.json |
-          tee metric-v2-obs.json |
-          "$claims" check --wheel "$wheel" --observer "$observer" --installation-helper "$helper" &&
-          (! "$claims" check --wheel "$wheel" --observer "$GITHUB_WORKSPACE/observers/tools/observe_metric_state.py" --installation-helper "$helper" < metric-v2-obs.json 2> wrong-observer.txt) &&
-          grep -F 'observer_sha256 mismatch' wrong-observer.txt
-      - name: Replay the autograd edge cases on the pinned 0.9.4 wheel
-        working-directory: ${{ runner.temp }}
-        env:
-          VIRTUAL_ENV: ${{ runner.temp }}/env
-          ZIMT_WHEEL_SHA256: 3b2d98b407a057cbdade2dfde1fb3719484bd83d6afc34a3d22853cfa9d70cd1
-        run: >-
-          set -o pipefail &&
-          wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.4-py3-none-any.whl" &&
-          observer="$GITHUB_WORKSPACE/edge-observer/tools/autograd_edges.py" &&
-          helper="$GITHUB_WORKSPACE/metric-observer/tools/verification/verify_wheel.py" &&
-          claims="$GITHUB_WORKSPACE/verifier/target/debug/autograd-edges-claims" &&
-          "$claims" inputs |
-          env/bin/python -IB "$helper" "$observer" |
-          tee edges.json |
-          "$claims" check --wheel "$wheel" --observer "$observer" --installation-helper "$helper" &&
-          (! "$claims" check --wheel "$wheel" --observer "$GITHUB_WORKSPACE/metric-observer/tools/observe_metric_state_v2.py" --installation-helper "$helper" < edges.json 2> wrong-edge-observer.txt) &&
-          grep -F 'observer_sha256 mismatch between CLI' wrong-edge-observer.txt
-      - name: Remove the 0.9.4 wheel archive
-        working-directory: ${{ runner.temp }}
-        run: rm env/torchzimtohrli-0.9.4-py3-none-any.whl
       - name: Fetch, verify and install the pinned 0.9.5 wheel
         working-directory: ${{ runner.temp }}
         env:
@@ -327,6 +292,49 @@ jobs:
         run: >-
           "$GITHUB_WORKSPACE/verifier/target/debug/score-laws"
           "$GITHUB_WORKSPACE/law-observer/tools/verification"
+      - name: Replay metric-state v2 on the pinned 0.9.5 wheel
+        working-directory: ${{ runner.temp }}
+        env:
+          VIRTUAL_ENV: ${{ runner.temp }}/env
+          ZIMT_WHEEL_SHA256: 1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645
+        run: >-
+          set -o pipefail &&
+          wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.5-py3-none-any.whl" &&
+          observer="$GITHUB_WORKSPACE/metric-observer/tools/observe_metric_state_v2.py" &&
+          helper="$GITHUB_WORKSPACE/gradient-observer/tools/verification/verify_wheel.py" &&
+          claims="$GITHUB_WORKSPACE/verifier/target/debug/metric-state-claims" &&
+          env/bin/python -IB "$helper" "$observer" < metric-v2-recipe.json |
+          tee metric-v2-obs.json |
+          "$claims" check --wheel "$wheel" --observer "$observer" --installation-helper "$helper" &&
+          (! "$claims" check --wheel "$wheel" --observer "$GITHUB_WORKSPACE/observers/tools/observe_metric_state.py" --installation-helper "$helper" < metric-v2-obs.json 2> wrong-observer.txt) &&
+          grep -F 'observer_sha256 mismatch' wrong-observer.txt
+      - name: Replay the autograd edge cases on the pinned 0.9.5 wheel
+        working-directory: ${{ runner.temp }}
+        env:
+          VIRTUAL_ENV: ${{ runner.temp }}/env
+          ZIMT_WHEEL_SHA256: 1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645
+        run: >-
+          set -o pipefail &&
+          wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.5-py3-none-any.whl" &&
+          observer="$GITHUB_WORKSPACE/edge-observer/tools/autograd_edges.py" &&
+          helper="$GITHUB_WORKSPACE/gradient-observer/tools/verification/verify_wheel.py" &&
+          claims="$GITHUB_WORKSPACE/verifier/target/debug/autograd-edges-claims" &&
+          "$claims" inputs |
+          env/bin/python -IB "$helper" "$observer" |
+          tee edges.json |
+          "$claims" check --wheel "$wheel" --observer "$observer" --installation-helper "$helper" &&
+          (! "$claims" check --wheel "$wheel" --observer "$GITHUB_WORKSPACE/metric-observer/tools/observe_metric_state_v2.py" --installation-helper "$helper" < edges.json 2> wrong-edge-observer.txt) &&
+          grep -F 'observer_sha256 mismatch between CLI' wrong-edge-observer.txt
+      - name: Run the 0.9.5 README blocks and CPU examples on the published wheel, and reject three faulty wheels
+        working-directory: ${{ runner.temp }}
+        env:
+          VIRTUAL_ENV: ${{ runner.temp }}/env
+          OMP_NUM_THREADS: "1"
+          MKL_NUM_THREADS: "1"
+        run: >-
+          "$GITHUB_WORKSPACE/verifier/target/debug/installed-examples"
+          "$GITHUB_WORKSPACE/release-source"
+          "$GITHUB_WORKSPACE/gradient-observer/tools/verification/verify_wheel.py"
       - name: Replay a manual sync and an interrupted reset, known failures in 0.9.5
         working-directory: ${{ runner.temp }}
         env:

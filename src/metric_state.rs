@@ -299,11 +299,11 @@ const V1_RELEASE: ReleasePins = ReleasePins {
 };
 
 const V2_RELEASE: ReleasePins = ReleasePins {
-    version: "0.9.4",
-    wheel: "3b2d98b407a057cbdade2dfde1fb3719484bd83d6afc34a3d22853cfa9d70cd1",
+    version: "0.9.5",
+    wheel: "1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645",
     observer: "061f4ae20857ed2b9babcb03a3dbd04c27e0476a53c179e7fd3fb0f7d78c1f79",
-    module: Some("04876d3d3d6196ea8c272170244ec5d50dd34184a479ad47442a0d6d76a62f03"),
-    helper: PINNED_INSTALLATION_HELPER_SHA256,
+    module: Some("5dda36361c802f2241b60eca7967bcbf05991da92c974cdb229b1567b6e2e600"),
+    helper: "171b29634c3c18ff128652cb959dbd2f632f5c622e054040701f0859f8940d9e",
 };
 
 fn verify_provenance(
@@ -1322,7 +1322,7 @@ pub fn run_controls() -> Result<(usize, usize), String> {
     let v2_prov = ProvenanceInput {
         wheel_sha256: Some(V2_RELEASE.wheel.into()),
         observer_sha256: Some(V2_RELEASE.observer.into()),
-        installation_helper_sha256: Some(PINNED_INSTALLATION_HELPER_SHA256.into()),
+        installation_helper_sha256: Some(V2_RELEASE.helper.into()),
     };
     let mut published = v2_baseline.clone();
     published["torchzimtohrli_version"] = json!(V2_RELEASE.version);
@@ -1720,7 +1720,7 @@ pub fn run_controls() -> Result<(usize, usize), String> {
         (
             "/torchzimtohrli_version",
             json!(V2_RELEASE.version),
-            "expected 1 compute groups in 0.9.4",
+            "expected 1 compute groups in 0.9.5",
         ),
     ] {
         let mut bad = v2_baseline.clone();
