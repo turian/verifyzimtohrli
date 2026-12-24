@@ -551,6 +551,14 @@ fn control_config(config: &str, changed: &str) -> Result<String> {
     ))
 }
 
+// The trimmed challenge decides which theorems we compare. The solution can
+// hold more: the changed selector keeps every theorem before the axial one.
+fn control_challenge(challenge: &str, config: &str, name: &str) -> Result<(String, String)> {
+    let independent = control_module(challenge, name)?;
+    let selected = control_config(config, &independent)?;
+    Ok((independent, selected))
+}
+
 fn write_control(
     sandbox: &Path,
     check_axioms: &Path,
@@ -558,9 +566,12 @@ fn write_control(
     altered: &str,
 ) -> Result {
     let challenge = sandbox.join("Challenge.lean");
-    let independent = control_module(&fs::read_to_string(&challenge)?, name)?;
     let config = sandbox.join("comparator.json");
-    let selected = control_config(&fs::read_to_string(&config)?, altered)?;
+    let (independent, selected) = control_challenge(
+        &fs::read_to_string(&challenge)?,
+        &fs::read_to_string(&config)?,
+        name,
+    )?;
     if !selected.contains(&format!("\"VerifyZimtohrli.{name}\"")) {
         return Err(format!("missing control for {name}").into());
     }
@@ -851,7 +862,19 @@ fn independent_mutations() {
     let original = include_str!("../VerifyZimtohrli.lean");
     let changed = changed_selector(original).unwrap();
     let config = include_str!("../comparator.json");
-    let selector = control_config(config, &changed).unwrap();
+    let (selector_challenge, selector) = control_challenge(
+        include_str!("../Challenge.lean"),
+        config,
+        "diagonal_priority",
+    )
+    .unwrap();
+    for &(name, _, _) in WEAKENINGS {
+        if selector.contains(&format!("\"VerifyZimtohrli.{name}\"")) {
+            let declaration = format!("theorem {name} ");
+            assert!(selector_challenge.contains(&declaration), "challenge lacks {name}");
+            assert!(changed.contains(&declaration), "changed selector lacks {name}");
+        }
+    }
     for &(name, anchor, hypothesis) in WEAKENINGS {
         let module = control_module(original, name).unwrap();
         let challenge = control_module(include_str!("../Challenge.lean"), name).unwrap();
@@ -866,10 +889,6 @@ fn independent_mutations() {
         assert_eq!(weak.replace(hypothesis, ""), module);
         assert!(weaker(&original.repeat(2), anchor, hypothesis).is_err());
         assert!(original.contains(&format!("theorem {name} ")));
-        assert_eq!(
-            selector.contains(&format!("\"VerifyZimtohrli.{name}\"")),
-            changed.contains(&format!("theorem {name} "))
-        );
     }
     assert!(changed.contains("if reference < diagonal then\n    .reference\n"));
     assert!(changed.contains("example : choose 3 2 1 = .reference := by decide"));
