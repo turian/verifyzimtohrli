@@ -136,6 +136,15 @@ const CHALLENGE_CLAIMS: &[&str] = &[
     "VerifyZimtohrli.metric_state_consistency_preserved",
     "VerifyZimtohrli.metric_state_checked_addition_contract",
     "VerifyZimtohrli.metric_rank_prefix_bound",
+    "VerifyZimtohrli.choose_spec",
+    "VerifyZimtohrli.preferred_unique",
+    "VerifyZimtohrli.step_unique",
+    "VerifyZimtohrli.step_bounds",
+    "VerifyZimtohrli.walk_bounds",
+    "VerifyZimtohrli.route_unique",
+    "VerifyZimtohrli.route_walk",
+    "VerifyZimtohrli.runWalk_route",
+    "VerifyZimtohrli.runWalk_spec",
 ];
 
 const EXTRACTION_CLAIMS: &[&str] = &[

@@ -13,6 +13,8 @@ use verifyzimtohrli::gradient::{
 };
 use verifyzimtohrli::json::parse_record;
 
+#[path = "../../verification/restore_report.rs"]
+mod restore_report;
 #[path = "../../verification/wheel_edit.rs"]
 mod wheel_edit;
 
@@ -368,10 +370,13 @@ fn main() -> Result<()> {
         Ok(())
     })();
     // Always restore, even if a mutant failed to install or observe.
-    replay.install(&original)?;
-    check(&cases, &replay.observe(WHEEL_PIN)?)?;
-    println!("Restored the published wheel and reproduced its verdicts");
-    controls
+    let restored = (|| -> Result<()> {
+        replay.install(&original)?;
+        check(&cases, &replay.observe(WHEEL_PIN)?)?;
+        println!("Restored the published wheel and reproduced its verdicts");
+        Ok(())
+    })();
+    restore_report::join(controls, restored)
 }
 
 #[cfg(test)]

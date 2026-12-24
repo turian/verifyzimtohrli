@@ -22,8 +22,9 @@ at matching times to align, both references picked the same recording.
 estimates perceptual dissimilarity between two audio recordings.
 Alakuijala et al. describe it as a psychoacoustic audio similarity metric in the
 evaluation sense, while Google’s C++ and Python APIs (`Zimtohrli::Distance` and
-`Pyohrli.distance`) name `1 - NSIM` as a distance to mean lower-is-closer
-dissimilarity. It aligns short audio frames before comparing them. Our frozen
+`Pyohrli.distance`) name `1 - NSIM` a distance. We read that name as
+lower-is-closer dissimilarity; this is our interpretation. §3.3 of the paper
+also speaks of "distances" without defining them. Zimtohrli aligns short audio frames before comparing them. Our frozen
 [publication specification](docs/publication/specification.md) covers `arXiv:2509.26133v1`.
 The October 2026 *JASA Express Letters* article adds explicit nonlinear resonator
 equations (Eqs. 3–4), which still differ from Google’s pinned C++ revision `bca3c9cd`.
@@ -51,14 +52,15 @@ violate the triangle inequality. Perceptual dissimilarity need not vary monotoni
 time-domain sample MSE.
 
 We still check these properties as **downstream engineering guardrails**.
-Machine-learning and audio engineers routinely plug perceptual scores into training losses,
-nearest-neighbor retrieval, or symmetry-assuming benchmarks. In those settings non-symmetry,
+§5 of the paper proposes a differentiable version of Zimtohrli as a training loss.
+Machine-learning and audio engineers may also use perceptual scores in
+nearest-neighbor retrieval or symmetry-assuming benchmarks. In those settings non-symmetry,
 ranking cycles, or non-monotonic error scaling silently break downstream assumptions.
 
 The table below covers Zimtohrli’s
 [per-channel dissimilarity](https://github.com/turian/verifyzimtohrli/issues/212#results-on-the-score-axioms)
-$d(x,y)$, returned by `Zimtohrli::Distance`, `Pyohrli.distance`, and
-`torchzimtohrli.distance()`. Lower values indicate greater similarity. We mark properties that
+$d(x,y)$, returned by `Zimtohrli::Distance`, `Pyohrli.distance`, and the
+`channel_distances` of `torchzimtohrli.zimtohrli_details()`. Lower values indicate greater similarity. We mark properties that
 psychoacoustic models in general need not satisfy with `ℹ️`, and genuine algorithmic and
 premetric defects in the implementation with `🔴`/`⚠️`. The numerical
 witnesses establish score and alignment behavior only. Listener audibility and causal

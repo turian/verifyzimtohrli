@@ -270,6 +270,17 @@ const WEAKENINGS: &[(&str, &str, &str)] = &[
     ("nsim_rounding_threshold", "(_nonempty : 0 < low + same)", " (_no_tie : low ≠ same)"),
     ("polarity_energy", "(signal : X)", " (_mono : re signal = im signal)"),
     ("diagonal_priority", THEOREM, " (_same : r = e)"),
+    // `a` and `b` are fixed throughout the induction on the first route.
+    (
+        "route_unique",
+        "\ntheorem route_unique {c : Grid} {a b i j x y : Nat} {ps : List (Nat × Nat)}\n    (p : Route c a b i j ps x y)",
+        " (_square : a = b)",
+    ),
+    (
+        "runWalk_spec",
+        "\ntheorem runWalk_spec (c : Grid) (a b : Nat)",
+        " (_square : a = b)",
+    ),
     (
         "forward_walk_incomplete_and_suboptimal",
         "\ntheorem forward_walk_incomplete_and_suboptimal (diagWeight axialWeight : Nat)",
@@ -367,7 +378,7 @@ fn changed_selector(source: &str) -> Result<String> {
 
 // Keep one provable mutation per clean sandbox. The original and restored
 // runs check the full modules. For each negative control we trim both files
-// independently to avoid compiling unrelated proofs 17 times. The new
+// independently to avoid compiling unrelated proofs once per weakening. The new
 // statements use only Move through pathCost and their own definitions.
 fn control_module(source: &str, name: &str) -> Result<String> {
     let (original, additions) = source
