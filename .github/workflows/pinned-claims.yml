@@ -323,15 +323,6 @@ jobs:
           curl --proto '=https' -fsS --retry 2 -o "$wheel" https://files.pythonhosted.org/packages/a7/a6/e1c766d7ead5171a21b5ec64a68e75d40833f321a8317747125ac69893b0/torchzimtohrli-0.9.5-py3-none-any.whl &&
           echo "$WHEEL_SHA  $wheel" | sha256sum --strict --check &&
           uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel"
-      - name: Replay score laws, reject four installed faults and restore the 0.9.5 wheel
-        working-directory: ${{ runner.temp }}
-        env:
-          VIRTUAL_ENV: ${{ runner.temp }}/env
-          OMP_NUM_THREADS: "1"
-          MKL_NUM_THREADS: "1"
-        run: >-
-          "$GITHUB_WORKSPACE/verifier/target/debug/score-laws"
-          "$GITHUB_WORKSPACE/law-observer/tools/verification"
       - name: Replay a manual sync and an interrupted reset, known failures in 0.9.5
         working-directory: ${{ runner.temp }}
         env:
@@ -360,40 +351,56 @@ jobs:
           "$claims" inputs |
           env/bin/python -IB "$helper" "$observer" |
           "$claims" check --wheel "$wheel" --observer "$observer" --installation-helper "$helper"
-      - name: Check gradients from the published 0.9.5 wheel and reject three faulty gradient paths
+      - name: Give the score laws and the gradient checks their own copies of the environment
+        working-directory: observers
+        run: |
+          for lane in laws gradients; do
+            UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/$lane/env" uv sync --locked --extra metrics --no-default-groups --no-install-project --python 3.13.18
+            cp "$RUNNER_TEMP/env/torchzimtohrli-0.9.5-py3-none-any.whl" "$RUNNER_TEMP/$lane/env/"
+            uv pip install --python "$RUNNER_TEMP/$lane/env/bin/python" --no-deps --no-index --reinstall "$RUNNER_TEMP/$lane/env/torchzimtohrli-0.9.5-py3-none-any.whl"
+          done
+      # Each lane computes on one thread, so three lanes fit on one runner.
+      # Every lane runs to its end and prints its whole log, and one failure fails the step.
+      - name: Reject the planted score, gradient and path faults in installed wheels
         working-directory: ${{ runner.temp }}
         env:
-          VIRTUAL_ENV: ${{ runner.temp }}/env
           OMP_NUM_THREADS: "1"
           MKL_NUM_THREADS: "1"
-        run: >-
-          wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.5-py3-none-any.whl" &&
-          "$GITHUB_WORKSPACE/verifier/target/debug/installed-gradient" "$GITHUB_WORKSPACE/gradient-observer/tools"
-      - name: Compare installed paths with the proved walk on 0.9.5 and on main, and reject four wrong walks
-        working-directory: ${{ runner.temp }}
-        env:
-          VIRTUAL_ENV: ${{ runner.temp }}/env
-          OMP_NUM_THREADS: "1"
-          MKL_NUM_THREADS: "1"
-        run: >-
-          wheel=torchzimtohrli-0.9.5-py3-none-any.whl &&
-          paths="$GITHUB_WORKSPACE/verifier/target/debug/walk-paths" &&
-          tools="$GITHUB_WORKSPACE/path-observer/tools/verification" &&
-          "$paths" "$tools" "$wheel" &&
-          rm "env/$wheel" &&
-          uv build --no-sources --wheel --out-dir "$VIRTUAL_ENV" "$GITHUB_WORKSPACE/path-product" &&
-          uv pip install --python env/bin/python --no-deps --no-index --reinstall "env/$wheel" &&
-          "$paths" "$tools" "$wheel"
-      - name: Compare the hand-written front-end gradient on main with our own, and reject five wrong gradients
-        working-directory: ${{ runner.temp }}
-        env:
-          VIRTUAL_ENV: ${{ runner.temp }}/env
-          OMP_NUM_THREADS: "1"
-          MKL_NUM_THREADS: "1"
-        run: >-
-          wheel=torchzimtohrli-0.9.5-py3-none-any.whl &&
-          "$GITHUB_WORKSPACE/verifier/target/debug/front-end-gradient" "$GITHUB_WORKSPACE/front-end-observer/tools/verification" "$wheel" &&
-          rm "env/$wheel"
+        run: |
+          bin="$GITHUB_WORKSPACE/verifier/target/debug"
+          # Replay score laws, reject four installed faults and restore the 0.9.5 wheel.
+          laws() {
+            VIRTUAL_ENV="$RUNNER_TEMP/laws/env" RUNNER_TEMP="$RUNNER_TEMP/laws" "$bin/score-laws" "$GITHUB_WORKSPACE/law-observer/tools/verification"
+          }
+          # Check gradients from the published 0.9.5 wheel and reject three faulty gradient paths.
+          gradients() {
+            VIRTUAL_ENV="$RUNNER_TEMP/gradients/env" RUNNER_TEMP="$RUNNER_TEMP/gradients" "$bin/installed-gradient" "$GITHUB_WORKSPACE/gradient-observer/tools"
+          }
+          # Compare installed paths with the proved walk on 0.9.5 and on main, and reject four wrong
+          # walks. Then compare the hand-written front-end gradient on main with our own, and reject
+          # five wrong gradients.
+          paths() {
+            export VIRTUAL_ENV="$RUNNER_TEMP/env"
+            wheel=torchzimtohrli-0.9.5-py3-none-any.whl &&
+            tools="$GITHUB_WORKSPACE/path-observer/tools/verification" &&
+            "$bin/walk-paths" "$tools" "$wheel" &&
+            rm "env/$wheel" &&
+            uv build --no-sources --wheel --out-dir "$VIRTUAL_ENV" "$GITHUB_WORKSPACE/path-product" &&
+            uv pip install --python env/bin/python --no-deps --no-index --reinstall "env/$wheel" &&
+            "$bin/walk-paths" "$tools" "$wheel" &&
+            "$bin/front-end-gradient" "$GITHUB_WORKSPACE/front-end-observer/tools/verification" "$wheel" &&
+            rm "env/$wheel"
+          }
+          laws > laws.log 2>&1 & laws=$!
+          gradients > gradients.log 2>&1 & gradients=$!
+          paths > paths.log 2>&1 & paths=$!
+          failed=
+          for lane in laws gradients paths; do
+            wait "${!lane}" && verdict=passed || { verdict="FAILED with exit $?"; failed=1; }
+            echo "::group::$lane"; cat "$lane.log"; echo "::endgroup::"; echo "$lane $verdict"
+          done
+          test -z "$failed"
+          rm -r laws gradients
       - name: Require equal one-cell alignment costs on PyTorch 2.16.0 and reject the old code
         working-directory: ${{ runner.temp }}
         env:
