@@ -386,7 +386,7 @@ name = \"Consumer\"\n"
 }
 
 fn check_consumer_manifest(text: &str, expected_rev: &str) -> Result {
-    let manifest: Value = serde_json::from_str(text)?;
+    let manifest = parse_unique_str(text)?;
     let packages = manifest["packages"]
         .as_array()
         .ok_or("consumer lake-manifest.json missing packages array")?;
@@ -1220,6 +1220,11 @@ mod tests {
         assert!(
             check_consumer_manifest(r#"{"version":"1.3.0","packages":[]}"#, rev).is_err()
         );
+        let repeated = replace_once(&good_manifest, "\"rev\"", "\"rev\":\"\",\"rev\"").unwrap();
+        let err = check_consumer_manifest(&repeated, rev)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("duplicate JSON key"), "{err}");
 
         let rejected = Output {
             status: ExitStatus::from_raw(1 << 8),
