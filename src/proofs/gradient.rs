@@ -47,6 +47,8 @@ fn probe_slopes_and_budgets_are_finite() {
     kani::cover!(minus != plus);
 }
 
+// `stable_with` compares `[usize; 2]` fields byte by byte, so the two
+// classification harnesses must unwind past 16 bytes.
 type Classify = fn(
     &Observation,
     &[Difference],
@@ -98,14 +100,14 @@ fn classification_claim(classify: Classify) {
 }
 
 #[kani::proof]
-#[kani::unwind(4)]
+#[kani::unwind(18)]
 fn classification_rule() {
     classification_claim(classify_verdict);
 }
 
 /// The mistake: a gap check written as "greater than" lets NaN through.
 #[kani::proof]
-#[kani::unwind(4)]
+#[kani::unwind(18)]
 fn planted_nan_gap_agrees() {
     classification_claim(|original, all, fine, agreements, gap, gap_budget, signal| {
         let gap = if gap.is_nan() { 0.0 } else { gap };
