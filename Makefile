@@ -35,6 +35,32 @@ rust-tests:
 	@$(RUSTC) --edition=2024 scripts/rust_tests.rs -o target/rust_tests
 	@target/rust_tests
 
+# Offline checks. A missing or wrong-version tool or input prints BLOCKED and exits 2.
+# lean-proof builds the default Lean targets and Stress and audits their axioms.
+# reference-differential needs REFERENCE_INPUTS, a directory of pre-staged pinned inputs.
+# Set SEED and CASES to replay. PLANT=1 plants a mistake that must fail either target.
+.PHONY: lean lean-proof reference-differential offline-help
+help: offline-help
+offline-help:
+	@echo "make lean-proof (or lean) builds the Lean targets and Stress offline and audits their axioms."
+	@echo "make reference-differential compares the pinned wheel with pinned Google on fresh inputs from REFERENCE_INPUTS."
+
+lean: lean-proof
+
+lean-proof:
+	@command -v $(RUSTC) >/dev/null || { echo "BLOCKED make lean-proof: missing tool $(RUSTC)" >&2; exit 2; }
+	@mkdir -p target
+	@RUSTUP_AUTO_INSTALL=0 $(RUSTC) --edition=2024 scripts/lean_proof.rs -o target/lean_proof
+	@PLANT="$(PLANT)" target/lean_proof
+
+reference-differential:
+	@command -v cargo >/dev/null || { echo "BLOCKED make reference-differential: missing tool cargo" >&2; exit 2; }
+	@RUSTUP_AUTO_INSTALL=0 cargo fetch --quiet --locked --offline --target x86_64-unknown-linux-gnu || \
+	    { echo "BLOCKED make reference-differential: missing Rust toolchain or crate cache for Cargo.lock" >&2; exit 2; }
+	@RUSTUP_AUTO_INSTALL=0 cargo build --quiet --locked --offline --bin build_reference --bin reference_differential
+	@REFERENCE_INPUTS="$(REFERENCE_INPUTS)" SEED="$(SEED)" CASES="$(CASES)" PLANT="$(PLANT)" \
+	    target/debug/reference_differential
+
 .PHONY: maintenance-help
 help: maintenance-help
 maintenance-help:

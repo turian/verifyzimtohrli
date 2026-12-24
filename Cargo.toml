@@ -104,6 +104,10 @@ name = "check_extraction"
 path = "extraction/check.rs"
 
 [[bin]]
+name = "reference_differential"
+path = "scripts/reference_differential.rs"
+
+[[bin]]
 name = "check_adapters"
 path = "scripts/check_adapters.rs"
 
