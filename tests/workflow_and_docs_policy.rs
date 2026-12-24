@@ -294,7 +294,7 @@ fn docs_match_live_code_and_evidence_matrix_with_negative_controls() {
     .is_err());
 }
 
-/// Add `file` and every source it compiles in outside its test module.
+/// Add `file` and every source it compiles in outside its test and Kani modules.
 fn compiled_sources(root: &Path, file: &Path, sources: &mut BTreeSet<PathBuf>) {
     if !sources.insert(file.to_owned()) || file.extension().is_none_or(|e| e != "rs") {
         return;
@@ -331,7 +331,13 @@ fn compiled_sources(root: &Path, file: &Path, sources: &mut BTreeSet<PathBuf>) {
         }
     }
     let mut path_attribute = None;
+    // Only Kani compiles a `#[cfg(kani)]` module, not the programs these filters are for.
+    let mut kani_only = false;
     for line in code.lines().map(str::trim) {
+        if line == "#[cfg(kani)]" {
+            kani_only = true;
+            continue;
+        }
         if let Some(path) = line.strip_prefix("#[path = \"").and_then(|l| l.strip_suffix("\"]")) {
             path_attribute = Some(path.to_owned());
             continue;
@@ -340,7 +346,7 @@ fn compiled_sources(root: &Path, file: &Path, sources: &mut BTreeSet<PathBuf>) {
             .strip_prefix("mod ")
             .or_else(|| line.strip_prefix("pub mod "))
             .and_then(|l| l.strip_suffix(';'));
-        if let Some(name) = module {
+        if let Some(name) = module.filter(|_| !kani_only) {
             let child = match path_attribute.take() {
                 Some(path) => join(&path),
                 None => {
@@ -355,6 +361,7 @@ fn compiled_sources(root: &Path, file: &Path, sources: &mut BTreeSet<PathBuf>) {
             compiled_sources(root, &child, sources);
         }
         path_attribute = None;
+        kani_only = false;
         for mac in ["include_str!(\"", "include_bytes!(\""] {
             for tail in line.split(mac).skip(1) {
                 compiled_sources(root, &join(tail.split('"').next().unwrap()), sources);
@@ -483,8 +490,9 @@ fn path_filtered_workflows_run_when_their_programs_change() {
         check(workflow, extra, included);
     }
 
-    // The weekly mutation audits compile the library on a schedule. On pull requests we
-    // require only what the property, fuzz and bounded checks compile from it.
+    // The weekly workflow also compiles the library, in its mutation audits and `make kani`.
+    // Its pull request filter need not cover those. We require only what the property,
+    // fuzz and `weekly/bounds.rs` checks compile by path.
     let weekly = include_str!("../.github/workflows/weekly.yml");
     let programs = ["weekly/src/lib.rs", "weekly/bounds.rs"];
     verify_path_filter(weekly, &programs).unwrap();
