@@ -2,6 +2,7 @@
 #[path = "../adapters/odaq/crosscheck.rs"]
 mod crosscheck;
 mod odaq_calls;
+mod pinned_inputs;
 #[allow(dead_code)]
 #[path = "../verification/wav.rs"]
 mod wav;
@@ -233,7 +234,7 @@ impl Sandbox {
             let path = venv.join(name);
             readonly(&path, &path);
         }
-        readonly(&self.workspace.join("candidate/benchmarks/odaq.py"), Path::new("/odaq.py"));
+        readonly(&self.workspace.join(pinned_inputs::ODAQ.0), Path::new("/odaq.py"));
         readonly(&root.join("blind-input"), Path::new("/input"));
         docker.arg("--mount").arg(format!(
             "type=bind,src={},dst=/output", root.join("blind-output").display()
@@ -257,6 +258,8 @@ fn readable(cmd: &mut Command, path: &Path) -> Result<bool> {
 fn predict(root: &Path, wheel: &str, device: &str, blind_pin: &str) -> Result {
     let venv = root.join("candidate-wheel");
     let sandbox = Sandbox::new(&venv)?;
+    let (odaq, pin) = pinned_inputs::ODAQ;
+    pinned_inputs::check_file(&sandbox.workspace.join(odaq), Some(pin))?;
     let container = || sandbox.container(root, wheel, device);
     let output = root.join("blind-output");
     fs::DirBuilder::new().mode(0o700).create(&output)?;
@@ -692,6 +695,9 @@ mod tests {
             assert_eq!(args.contains(&"--gpus"), device == "cuda");
             assert!(args.contains(&"--network=none"));
             assert!(args.contains(&"type=bind,src=/worker/blind-input,dst=/input,readonly"));
+            assert!(args.contains(
+                &"type=bind,src=/repo/input-observers/benchmarks/odaq.py,dst=/odaq.py,readonly"
+            ));
             let mounts: Vec<_> = args.iter().filter(|a| a.starts_with("type=bind")).collect();
             assert_eq!(mounts.len(), 10);
             assert_eq!(mounts.iter().filter(|a| !a.ends_with(",readonly")).count(), 1);

@@ -341,6 +341,8 @@ mod tests {
             ("/0/reso_fir/0/0", "whole silence sample 0 reso_fir"),
             ("/1/drive/4/564", "split final sample 564 drive"),
             ("/1/x_after/2/563", "split delayed sample 563 x_after"),
+            ("/0/linear_fir/0/0", "whole silence sample 0 linear_fir"),
+            ("/1/y_after/3/564", "split negative sample 564 y_after"),
         ] {
             let mut changed = original.clone();
             let slot = changed.pointer_mut(pointer).unwrap();
