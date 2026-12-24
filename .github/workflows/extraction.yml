@@ -38,7 +38,7 @@ permissions:
 
 jobs:
   extract:
-    name: Check the extracted Rust step and its mutation in Lean
+    name: Check the extracted Rust walk and its mutations in Lean
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     defaults:

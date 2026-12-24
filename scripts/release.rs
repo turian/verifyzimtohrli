@@ -40,7 +40,7 @@ const EXTRACTION: Gate = Gate {
     workflow: "extraction.yml",
     name: "Rust alignment step extraction",
     jobs: &[(
-        "Check the extracted Rust step and its mutation in Lean",
+        "Check the extracted Rust walk and its mutations in Lean",
         &["Regenerate the step and check the refinement and controls"],
     )],
 };
