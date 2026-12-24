@@ -95,7 +95,8 @@ fn require_cache(dir: &Path) -> Result {
     }
 }
 
-fn preflight() -> Result {
+/// Returns the sandbox whose version we checked, so that the proof uses that one.
+fn preflight() -> Result<String> {
     if env::consts::OS != "linux" {
         return Err("it runs on a Linux devbox".into());
     }
@@ -147,6 +148,15 @@ fn preflight() -> Result {
             }
         });
     require_bwrap(&version(&bwrap)?)?;
+    let bwrap = if bwrap.contains('/') {
+        bwrap
+    } else {
+        env::split_paths(&env::var_os("PATH").unwrap_or_default())
+            .map(|dir| dir.join(&bwrap))
+            .find(|path| path.is_file())
+            .and_then(|path| path.to_str().map(str::to_owned))
+            .ok_or("missing tool bwrap")?
+    };
 
     let data = input_dir("DEVBOX_DATA_DIR", "the pinned archive export of this commit")?;
     if !data.join("pinned-archives.receipt.json").is_file() {
@@ -155,7 +165,8 @@ fn preflight() -> Result {
     require_cache(&input_dir(
         "MATHLIB_CACHE_DIR",
         "the Mathlib .ltar cache",
-    )?)
+    )?)?;
+    Ok(bwrap)
 }
 
 fn cargo(args: &[&str]) -> Command {
@@ -189,10 +200,11 @@ fn build() -> Result {
 }
 
 fn main() -> ExitCode {
-    let ready = preflight().and_then(|()| build());
-    let status = ready.and_then(|()| {
+    let ready = preflight().and_then(|bwrap| build().map(|()| bwrap));
+    let status = ready.and_then(|bwrap| {
         command("target/debug/release_verify")
             .arg("--extraction")
+            .env("COMPARATOR_BWRAP", bwrap)
             .env_remove("RUSTUP_TOOLCHAIN")
             .status()
             .map_err(|e| format!("release_verify did not start: {e}"))
