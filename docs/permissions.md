@@ -96,7 +96,9 @@ reviewed list for each destination in the format above. We accept the
 sdist paths relative to `torchzimtohrli-0.9.0/`, `torchzimtohrli-0.9.1/`,
 `torchzimtohrli-0.9.2/`, `torchzimtohrli-0.9.3/`, `torchzimtohrli-0.9.4/` or `torchzimtohrli-0.9.5/`.
 We use the archive digest from the freeze and the inventory digest from
-the rights review.
+the rights review. A wheel must also agree with its own file name: every
+`.dist-info` directory it holds must name that version, and its `METADATA`,
+when the inventory lists one, must give it in exactly one `Version` header.
 
 ```sh
 cargo build --locked --offline --bin holdout --bin check_permissions

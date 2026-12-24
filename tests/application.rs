@@ -29,6 +29,13 @@ fn wave(left: f32) -> Vec<u8> {
     bytes
 }
 
+// The same one-frame stereo file with both channels replaced.
+fn stereo(left: f32, right: f32) -> Vec<u8> {
+    let mut bytes = wave(left);
+    bytes[62..66].copy_from_slice(&right.to_le_bytes());
+    bytes
+}
+
 fn jsonl(rows: &[Value]) -> String {
     // Leading whitespace distinguishes the input bytes from reserialized rows.
     rows.iter().map(|row| format!(" {row}\n")).collect()
@@ -39,9 +46,11 @@ fn recount_worker_blocks_in_manifest_order_and_preserve_unequal_channels() {
     let scratch = Scratch::new();
     let root = &scratch.0;
     let digest = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
-    let outside = wave(-1.25);
+    // Two samples outside, with the peak in the last one.
+    let outside = stereo(-1.25, 1.5);
     fs::write(root.join("a.wav"), STEREO).unwrap();
     fs::write(root.join("b.wav"), &outside).unwrap();
+    fs::write(root.join("c.wav"), stereo(0.5, -0.25)).unwrap();
     let pair = |key: &str, reference: &str, estimate: &str| {
         let hash = |path: &str| digest(&fs::read(root.join(path)).unwrap());
         json!({
@@ -53,7 +62,7 @@ fn recount_worker_blocks_in_manifest_order_and_preserve_unequal_channels() {
     let pairs = [
         pair("private/key", "a.wav", "a.wav"),
         pair("both", "b.wav", "b.wav"),
-        pair("estimate", "a.wav", "b.wav"),
+        pair("estimate", "c.wav", "b.wav"),
     ];
     let manifest = jsonl(&pairs);
     let stage = |text: &str| {
@@ -63,12 +72,12 @@ fn recount_worker_blocks_in_manifest_order_and_preserve_unequal_channels() {
     };
     stage(&manifest);
     // Each pair's raw (peak, count above 1) for its reference and estimate, by
-    // hand: a.wav holds 1.0 and 0.0, b.wav -1.25 and 0.0. A magnitude of
-    // exactly 1 is inside the range. Python's worker writes the count as a float.
+    // hand: a.wav holds 1.0 and 0.0, b.wav -1.25 and 1.5, c.wav 0.5 and -0.25.
+    // A magnitude of exactly 1 is inside the range. Python's worker writes the count as a float.
     let sides = [
         [(1.0, 0.0), (1.0, 0.0)],
-        [(1.25, 1.0), (1.25, 1.0)],
-        [(1.0, 0.0), (1.25, 1.0)],
+        [(1.5, 2.0), (1.5, 2.0)],
+        [(0.5, 0.0), (1.5, 2.0)],
     ];
     let scored = |x: f64| json!({"status":"scored", "value":x, "reason":null});
     // Since audio-factors #7795 every pair is scored, out-of-range sides clipped.
@@ -228,7 +237,8 @@ fn recount_worker_blocks_in_manifest_order_and_preserve_unequal_channels() {
         let ineligible = json!({"status":"ineligible", "value":null,
                                 "reason":format!("{reason}_samples_outside_unit_range")});
         old_rule[index]["outputs"]["channel_distances"] = json!([ineligible, ineligible]);
-        reject(file, jsonl(&old_rule).as_bytes(), "missing worker measurement");
+        let why = "ineligible row from a worker that does not clip";
+        reject(file, jsonl(&old_rule).as_bytes(), why);
     }
     // An output nobody declared is still refused, on either worker, as is a
     // level written as null instead of left out.
@@ -244,13 +254,19 @@ fn recount_worker_blocks_in_manifest_order_and_preserve_unequal_channels() {
     // Each level is recounted from the staged bytes, never taken from the
     // worker: one float32 step on a peak, one sample on a count, a missing or
     // unscored level, on either native block, is refused.
-    let peak_up = f64::from(1.25_f32.next_up());
+    // The right value still fails with another status, with a reason, or moved
+    // by one binary64 step.
+    let peak_up = f64::from(1.5_f32.next_up());
+    let binary64_up = f64::from_bits(1.5_f64.to_bits() + 1);
     let tampered_levels = [
         ("reference_peak_absolute", scored(peak_up)),
-        ("estimate_peak_absolute", scored(f64::from(1.25_f32.next_down()))),
-        ("reference_samples_outside_unit_range", scored(2.0)),
+        ("estimate_peak_absolute", scored(f64::from(1.5_f32.next_down()))),
+        ("reference_samples_outside_unit_range", scored(1.0)),
         ("estimate_samples_outside_unit_range", scored(0.0)),
         ("reference_peak_absolute", json!({"status":"failed", "value":null, "reason":"x"})),
+        ("reference_peak_absolute", json!({"status":"failed", "value":1.5, "reason":null})),
+        ("reference_peak_absolute", json!({"status":"scored", "value":1.5, "reason":"x"})),
+        ("reference_peak_absolute", scored(binary64_up)),
     ];
     for index in [1, 4] {
         for (output, value) in &tampered_levels {
@@ -261,6 +277,11 @@ fn recount_worker_blocks_in_manifest_order_and_preserve_unequal_channels() {
         let mut missing = native.clone();
         missing[index]["outputs"].as_object_mut().unwrap().remove("estimate_peak_absolute");
         reject("native", jsonl(&missing).as_bytes(), "worker level");
+    }
+    // One native block with all four levels does not excuse the other.
+    for [first, second] in [[true, false], [false, true]] {
+        let mixed = [block(CHALLENGE, [0.0, 0.0], first), block(GOOGLE, [0.0, 1.0], second)];
+        reject("native", jsonl(&mixed.concat()).as_bytes(), "worker level");
     }
     // A 0.9.1 candidate may report the same four levels; then they are checked too.
     let leveled = block(TORCH, [0.0, 1.0], true);
@@ -333,11 +354,18 @@ fn recount_worker_blocks_in_manifest_order_and_preserve_unequal_channels() {
         stage(&frozen);
         blocked(&frozen, reason);
     };
-    for offset in [0, 20, 22, 24, 32, 38, 46, 50, 54] {
+    // Each header field, including the high byte of the 16-bit ones.
+    for offset in [0, 4, 8, 16, 20, 21, 22, 23, 24, 28, 32, 34, 36, 37, 38, 42, 46, 50, 54] {
         let mut malformed = STEREO.to_vec();
         malformed[offset] ^= 1;
         reject_wave(&malformed, "unsupported staged WAV");
     }
+    // Half a stereo frame more data than the frame count covers.
+    let mut ragged = STEREO.to_vec();
+    ragged.extend([0; 4]);
+    ragged[4..8].copy_from_slice(&62_u32.to_le_bytes());
+    ragged[54..58].copy_from_slice(&12_u32.to_le_bytes());
+    reject_wave(&ragged, "unsupported staged WAV");
     for value in [f32::NAN, f32::INFINITY] {
         reject_wave(&wave(value), "unsupported staged WAV");
     }

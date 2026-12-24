@@ -235,6 +235,7 @@ The [tests](../tests/alignment.rs) include these distinguishing cases.
 | Change tie priority | On the 3×3 zero grid all three choices at (1,1) cost zero. Diagonal wins. Selecting (2,1) instead preserves the scalar on zero frames. |
 | Backtrack on a square | The first disagreement is the 3×3 grid with only the last interior cost set to one. Forward ends at (2,1), reverse at (2,2). |
 | Remove the diagonal discount | Interior costs (0, 0.95, 0.95, 1) switch the last choice from diagonal to A-only. |
+| Fuse the diagonal cost | With $k$ the discount and $\varepsilon=2^{-52}$, interior costs $(1, 2, k+2\varepsilon, 1+3\varepsilon)$ tie the diagonal and A-only successors in binary64. A fused multiply-add rounds the diagonal one step higher and A-only wins. |
 | Change the window denominator | A leading 4 in a 2×2 window gives initial mean 1. Dividing by the observed count gives 4. |
 
 We apply the [modified NSIM](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L229-L392)

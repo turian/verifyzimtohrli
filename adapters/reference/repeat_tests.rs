@@ -26,6 +26,8 @@ fn sample() -> (Vec<Value>, Value, Value) {
     (inputs, header, first)
 }
 
+use BaselineApplicability::{Applicable, Unsupported};
+
 #[test]
 fn missing_audio_is_distinct_from_silence() {
     let observed = json!({"shapes":{"0":[0,128],"1":[1,128],"564":[1,128],"565":[2,128]},
@@ -243,7 +245,7 @@ fn common_score_change_survives_repeat_but_changes_fingerprint() {
     let check = |report: &Value| {
         let compared = compare(report, report, &header, &inputs).unwrap();
         assert!(compared["first_difference"].is_null());
-        cross_run(&scores(&compared), true, &expected).unwrap()
+        cross_run_with_applicability(&scores(&compared), Applicable, &expected).unwrap()
     };
     let good = check(&first);
     assert_eq!(good["status"], "MATCH");
@@ -286,16 +288,16 @@ fn historical_scope_and_unsupported_configuration() {
     assert!(!scope(&runner, &changed_hash));
     assert!(scope(&runner, &digest));
     let mut scores = baseline_scores();
-    let check = |s: &Value, supported| {
-        cross_run(s, supported, &baseline_scores()).unwrap()["status"].clone()
+    let check = |s: &Value, scope| {
+        cross_run_with_applicability(s, scope, &baseline_scores()).unwrap()["status"].clone()
     };
-    assert_eq!(check(&scores, true), "MATCH");
-    assert_eq!(check(&scores, false), "UNSUPPORTED");
+    assert_eq!(check(&scores, Applicable), "MATCH");
+    assert_eq!(check(&scores, Unsupported), "UNSUPPORTED");
     scores[NEW] = json!("0".repeat(64));
-    assert_eq!(check(&scores, false), "UNSUPPORTED");
-    assert_eq!(check(&scores, true), "MISMATCH");
+    assert_eq!(check(&scores, Unsupported), "UNSUPPORTED");
+    assert_eq!(check(&scores, Applicable), "MISMATCH");
     take(&mut scores, OLD).unwrap();
-    assert!(cross_run(&scores, true, &baseline_scores()).is_err());
+    assert!(cross_run_with_applicability(&scores, Applicable, &baseline_scores()).is_err());
 }
 
 #[test]

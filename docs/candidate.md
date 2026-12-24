@@ -45,7 +45,9 @@ metadata and inventory profiles.
 
 - The published 0.9.0 profile requires
   `>=3.12,<3.16` and `torch>=2.14.1`, omits `provides_extra`, requires
-  `torchmetrics>=1.9` unconditionally and omits `py.typed`.
+  `torchmetrics>=1.9` unconditionally and omits `py.typed`. For 0.9.0 alone we
+  also accept the optional `metrics` extra with `py.typed`, the profile of the
+  unpublished development build.
 - The 0.9.1 and 0.9.2 profile requires `>=3.12,<3.16`, `torch>=2.14.1`, `provides_extra:
   ["metrics"]`, `torchmetrics>=1.9` gated solely under `extra == "metrics"` or
   `extra == 'metrics'`, and ships `src/torchzimtohrli/py.typed` in the sdist

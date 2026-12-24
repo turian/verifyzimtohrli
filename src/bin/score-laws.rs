@@ -18,6 +18,8 @@ mod wheel_control;
 use inputs::MARGIN;
 use tied_pairs::TIED_PAIRS;
 use wheel_control::Fault;
+#[path = "../../verification/restore_report.rs"]
+mod restore_report;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const VERSION: &str = "0.9.4";
@@ -48,6 +50,9 @@ fn recipe(full: bool) -> Vec<u8> {
             "short": inputs::padding(2),
             "padded": inputs::padding(3),
         });
+        for case in inputs::classified() {
+            recipe["waves"][case.name] = json!(case.waves);
+        }
         // Two copies of the estimate make a batch of three. The observer also scores one alone.
         for pair in &TIED_PAIRS {
             let [reference, estimate] = pair.waves();
@@ -115,10 +120,12 @@ fn check_scores(scores: Value) -> Result<()> {
         ("short", 2),
         ("padded", 2),
     ];
-    if groups.len() != shapes.len() {
+    let classified = inputs::classified();
+    if groups.len() != shapes.len() + classified.len() {
         return Err("unexpected score groups".into());
     }
-    for (name, size) in shapes {
+    let sizes = classified.iter().map(|c| (c.name, c.waves.len()));
+    for (name, size) in shapes.into_iter().chain(sizes) {
         let group = groups.get(name).ok_or_else(|| format!("missing {name}"))?;
         let rows = &group.rows;
         if rows.len() != size
@@ -129,6 +136,10 @@ fn check_scores(scores: Value) -> Result<()> {
         {
             return Err(format!("{name} shape, range, permutation or singleton disagrees").into());
         }
+    }
+    for case in &classified {
+        inputs::check_classified(&groups[case.name].rows, case.torch)
+            .map_err(|e| format!("{}: {e}", case.name))?;
     }
     let d = &groups["triangles"].rows;
     if !(d[3][1] == 0.0 && d[1][5] == 0.0 && d[3][5] > MARGIN) {
@@ -293,12 +304,15 @@ fn main() -> Result<()> {
         Ok(())
     })();
     // Always restore, even if a mutant failed to install or observe.
-    replay.install(&original)?;
-    if replay.positive()? != pristine {
-        return Err("restored scores differ from pristine".into());
-    }
-    println!("Restored the published wheel and reproduced all pristine scores");
-    controls
+    let restored = (|| -> Result<()> {
+        replay.install(&original)?;
+        if replay.positive()? != pristine {
+            return Err("restored scores differ from pristine".into());
+        }
+        println!("Restored the published wheel and reproduced all pristine scores");
+        Ok(())
+    })();
+    restore_report::join(controls, restored)
 }
 
 #[cfg(test)]
@@ -376,7 +390,7 @@ mod tests {
         d[3][5] = 0.25;
         d[0][5] = 0.5;
         d[2][3] = 0.5;
-        let scores = json!({
+        let mut scores = json!({
             "triangles": group(d),
             "cycle": group(vec![
                 vec![0.0, 0.25, 0.5],
@@ -387,7 +401,16 @@ mod tests {
             "short": group(vec![vec![0.0; 2]; 2]),
             "padded": group(vec![vec![0.0, 0.25], vec![0.25, 0.0]]),
         });
+        for case in inputs::classified() {
+            let rows = case.torch.iter();
+            let rows = rows.map(|r| r.iter().map(|&n| f64::from(n) * inputs::STEP).collect());
+            scores[case.name] = group(rows.collect());
+        }
         check_scores(scores.clone()).unwrap();
+        // One step is within the numerical budget but is no longer an exact zero.
+        let mut broken = scores.clone();
+        broken["gain_pair"]["rows"][1][0] = json!(inputs::STEP);
+        assert!(check_scores(broken).is_err());
         for (name, i, j) in [
             ("triangles", 3, 5),
             ("triangles", 2, 3),

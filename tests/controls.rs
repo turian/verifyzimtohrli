@@ -32,8 +32,13 @@ fn dummy_receipts(path: &std::path::Path) -> (Value, Value) {
     header["profiles"] =
         json!({"google_latest":{"exit_status":0},"challenge_era":{"exit_status":0}});
     let comparison = adapter::compare(&native, &native, &header, &inputs).unwrap();
-    let mut report =
-        adapter::finish(comparison, [&digest, &digest], adapter::BASELINE_PINS, true).unwrap();
+    let mut report = adapter::finish_with_applicability(
+        comparison,
+        [&digest, &digest],
+        adapter::BASELINE_PINS,
+        adapter::BaselineApplicability::Applicable,
+    )
+    .unwrap();
     assert_eq!(report["result"], "BLOCKED");
     let candidate = report["profiles"]["google_latest"]["score_sha256"].clone();
     // Known answers for the inventory in channel order with all scored words zero.
@@ -585,6 +590,20 @@ fn installed_check_reads_regular_python_files_without_importing_them() {
     };
     fs::write(root.0.join("unexpected.py"), b"raise RuntimeError").unwrap();
     check(&root.0, "installed module hashes");
+    // Missing or extra arguments must not fall through to the four-file comparison.
+    // Three paths make four arguments, the shape of that comparison.
+    for paths in [0, 2, 3] {
+        let out = Command::new(env!("CARGO_BIN_EXE_controls"))
+            .arg("check-installed")
+            .args(std::iter::repeat_n(&root.0, paths))
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{paths} paths");
+        assert_eq!(
+            out.stderr,
+            b"BLOCKED usage: controls check-installed PACKAGE_DIR\n"
+        );
+    }
     for file in [
         "metric.pyc",
         "metric.abi3.so",
