@@ -21,7 +21,7 @@ mod wheel_replay;
 use filter_tables::{K_FREQ_HZ, LINEAR_KERNEL, RESO_KERNEL};
 use wheel_replay::{Replay, version};
 
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+pub(crate) type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const OBSERVER_PIN: &str = "5d084267798ff16d4c45848deafff9a5790ecc2420b42fe3645a9794744cba02";
 const BLOCK: usize = 564;
@@ -363,10 +363,10 @@ struct Observed {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Report {
+pub(crate) struct Report {
     input_sha256: String,
-    torch: String,
-    device: String,
+    pub(crate) torch: String,
+    pub(crate) device: String,
     cases: Vec<Observed>,
 }
 
@@ -521,29 +521,52 @@ fn accept(expected: &[Vec<f64>], report: &Report) -> Result<()> {
     Ok(())
 }
 
+/// Our inputs and our own gradient of each case.
+pub(crate) struct Ours {
+    pub(crate) raw: Vec<u8>,
+    pub(crate) expected: Vec<Vec<f64>>,
+}
+
+impl Ours {
+    pub(crate) fn new() -> Result<Self> {
+        let recipe = Recipe { cases: cases() };
+        Ok(Self {
+            raw: serde_json::to_vec(&recipe)?,
+            expected: recipe.cases.iter().map(expected).collect::<Result<_>>()?,
+        })
+    }
+
+    /// Whether the observer read what `inputs` prints, which ends with a newline.
+    pub(crate) fn read_by(&self, report: &Report) -> bool {
+        report.input_sha256 == sha256(&[self.raw.as_slice(), b"\n"].concat())
+    }
+
+    pub(crate) fn accept(&self, report: &Report) -> Result<()> {
+        accept(&self.expected, report)
+    }
+}
+
 fn main() -> Result<()> {
-    let recipe = Recipe { cases: cases() };
-    let raw = serde_json::to_vec(&recipe)?;
-    let expected: Vec<_> = recipe.cases.iter().map(expected).collect::<Result<_>>()?;
+    let ours = Ours::new()?;
     let args: Vec<_> = env::args().skip(1).collect();
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     let (dir, name) = match args.as_slice() {
         // Write the inputs, or judge a report from a machine without this program.
         ["inputs"] => {
-            println!("{}", String::from_utf8(raw)?);
+            println!("{}", String::from_utf8(ours.raw)?);
             return Ok(());
         }
         ["check", report] => {
             let report: Report = parse_record(&fs::read(report)?)?;
-            // `inputs` ends with a newline, which the observer hashed too.
-            if report.input_sha256 != sha256(&[raw.as_slice(), b"\n"].concat()) {
+            if !ours.read_by(&report) {
                 return Err("the observer read different inputs".into());
             }
-            return accept(&expected, &report);
+            return ours.accept(&report);
         }
         [dir, name] => (*dir, *name),
         _ => return Err("usage: front-end-gradient OBSERVER_DIR WHEEL_NAME".into()),
     };
+    let Ours { raw, expected } = ours;
     let version = version(name).ok_or("unexpected wheel name")?;
     let replay = Replay::new(
         Path::new(dir),

@@ -97,6 +97,20 @@ pub(crate) fn check(bytes: &[u8]) -> Result<(), &'static str> {
     current
 }
 
+/// Whether the loader defines exactly the three forward kernels of releases up to 0.9.5.
+/// Any other wheel, including an unreadable one, owes gradient evidence.
+pub(crate) fn forward_only(bytes: &[u8]) -> bool {
+    let Ok(mut wheel) = ZipArchive::new(Cursor::new(bytes)) else {
+        return false;
+    };
+    let mut code = String::new();
+    !wheel.has_duplicate_names()
+        && wheel
+            .by_name("torchzimtohrli/_cuda_fused.py")
+            .is_ok_and(|file| file.take(1 << 20).read_to_string(&mut code).is_ok())
+        && source("_cuda_fused.py", &code, FORWARD_ONLY.1).is_ok()
+}
+
 fn inspect(bytes: &[u8], (manifest, fused): Profile) -> Result<(), &'static str> {
     let invalid = "invalid GPU wheel";
     let mut wheel = ZipArchive::new(Cursor::new(bytes)).map_err(|_| invalid)?;
@@ -236,4 +250,9 @@ fn manifest_must_declare_the_gradient_kernels() {
         files.insert(loader, forward.into());
     });
     check(&released).unwrap();
+    // Only that wheel may omit gradient evidence, whatever a manifest says.
+    assert!(forward_only(&released));
+    assert!(!forward_only(&understated));
+    assert!(!forward_only(&fixture(|_| {})));
+    assert!(!forward_only(b"not a wheel"));
 }

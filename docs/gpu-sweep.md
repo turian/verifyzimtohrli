@@ -20,8 +20,7 @@ and the canonical `torchzimtohrli/gpu-capabilities.json` document.
 The [source scan](../scripts/gpu_sweep/capabilities.rs) checks
 the custom tier and the expected CUDA definitions in their owning modules.
 The manifest must declare exactly those kernels: six with the two gradient
-kernels, or four for the published 0.9.5 wheel. The observations below do not
-execute the gradient kernels.
+kernels, or four for the published 0.9.5 wheel.
 We reject extra files and recognized kernel or loader markers in other
 modules. This lexical check can miss dynamically constructed code. It
 cannot establish what PyTorch loads at runtime or replace package integrity
@@ -106,6 +105,32 @@ we obtained 0.02804654836654663 against 0.028046607971191406, exactly
 ```sh
 cargo run --locked --bin release -- verify-gpu-sweep verification/quiet-bands-0.9.5 a2ceddb9619f30202102566a6ee511e1382cb6e8b89a3272ee69ae0f7101e9cf "$WHEEL" --observations-only
 ```
+
+## Did the gradient kernels run?
+
+Scores never run the two gradient kernels, so a wheel that ships them owes a second
+record per architecture, `$SKU.gradient.json`. Without it the sweep is **BLOCKED**, even
+with `--observations-only`. We exempt only a wheel whose loader source defines exactly the
+three forward kernels, as the 0.9.5 wheel does, and the historical example above, which
+always exits 2.
+
+```sh
+cargo run --locked --bin front-end-gradient -- inputs > recipe.json
+python -I "$OBSERVERS/observe_gpu_gradient.py" "$WHEEL" < recipe.json > "$SKU.gradient.json"
+```
+
+We take the [observer](https://github.com/turian/torchzimtohrli/blob/cc628aa59e3132bcdea72f0464b91d5283f88caa/tools/verification/observe_gpu_gradient.py)
+and the two files beside it from that commit, set `gradient_observer_commit` in the index
+to `cc628aa59e3132bcdea72f0464b91d5283f88caa`, and pin each record in `files`.
+
+The [gradient reader](../scripts/gpu_sweep/gradient.rs) requires the same device as the
+loader record, one native binary for the forward kernels and one for the gradient kernels,
+and exactly one completed launch of each of the five kernels in each of the four cases. It
+compares every gradient with [our own](gradient.md#checking-the-hand-written-filter-gradient)
+within the same allowance. The name of the graph node is not enough, because its backward
+pass can fall back to recorded operations. The cases are one waveform each, up to 1,500 samples.
+
+**No GPU has produced such a record yet (`UNMEASURED`).** Our tests use synthetic records.
 
 ## How to interpret a new result
 
