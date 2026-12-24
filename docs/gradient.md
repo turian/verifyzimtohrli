@@ -398,6 +398,7 @@ We also start each empty-state operation with a fresh instance and record
 the state before calling `compute()`, which can cache NaN. We compare
 standalone and collected metrics on mono and stereo batches. With
 `compute_groups=False`, the mono metric counts six and stereo counts
-four. With grouping enabled, TorchMetrics groups the matching mono states
-and the stereo count becomes six. This is a discrimination control for
-the pinned versions. We make no claim that automatic grouping is safe.
+four. With grouping enabled, the published releases let TorchMetrics merge
+the matching mono states, and the stereo count becomes six. We report that as
+[a known failure](reference-bugs.md#torchzimtohrli-merges-differently-configured-metrics-in-one-collection)
+and require separate, right results from any later release.

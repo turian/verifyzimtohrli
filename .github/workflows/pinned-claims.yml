@@ -20,6 +20,7 @@ on:
       - src/claim_provenance.rs
       - src/json.rs
       - src/metric_state.rs
+      - src/metric_state/sync_reset.rs
       - verification/autograd_edges.rs
       - verification/metric_state.rs
       - tests/autograd_edges.rs
@@ -143,6 +144,16 @@ jobs:
           sparse-checkout: |
             /tools/autograd_edges.py
           persist-credentials: false
+      - name: Get the separately pinned sync and reset observer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torchzimtohrli
+          ref: 81a0a7aa958091918d629d2794096d0b0134f302
+          path: sync-observer
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tools/verification/observe_metric_sync_reset.py
+          persist-credentials: false
       - name: Verify the autograd observer
         run: >-
           echo '52a2ac750f482866b8a4b9e058c837414f09cadc097978c0c04ee691778a861e  edge-observer/tools/autograd_edges.py' |
@@ -232,18 +243,37 @@ jobs:
       - name: Remove the 0.9.4 wheel archive
         working-directory: ${{ runner.temp }}
         run: rm env/torchzimtohrli-0.9.4-py3-none-any.whl
+      - name: Fetch, verify and install the pinned 0.9.5 wheel
+        working-directory: ${{ runner.temp }}
+        env:
+          WHEEL_SHA: 1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645
+        run: >-
+          wheel=env/torchzimtohrli-0.9.5-py3-none-any.whl &&
+          curl --proto '=https' -fsS --retry 2 -o "$wheel" https://files.pythonhosted.org/packages/a7/a6/e1c766d7ead5171a21b5ec64a68e75d40833f321a8317747125ac69893b0/torchzimtohrli-0.9.5-py3-none-any.whl &&
+          echo "$WHEEL_SHA  $wheel" | sha256sum --strict --check &&
+          uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel"
+      - name: Replay a manual sync and an interrupted reset, known failures in 0.9.5
+        working-directory: ${{ runner.temp }}
+        env:
+          VIRTUAL_ENV: ${{ runner.temp }}/env
+          ZIMT_WHEEL_SHA256: 1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645
+        run: >-
+          set -o pipefail &&
+          wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.5-py3-none-any.whl" &&
+          observer="$GITHUB_WORKSPACE/sync-observer/tools/verification/observe_metric_sync_reset.py" &&
+          helper="$GITHUB_WORKSPACE/gradient-observer/tools/verification/verify_wheel.py" &&
+          claims="$GITHUB_WORKSPACE/verifier/target/debug/metric-state-claims" &&
+          "$claims" inputs --contract sync-reset |
+          env/bin/python -IB "$helper" "$observer" |
+          "$claims" check --wheel "$wheel" --observer "$observer" --installation-helper "$helper"
       - name: Check gradients from the published 0.9.5 wheel and reject two cut gradient paths
         working-directory: ${{ runner.temp }}
         env:
           VIRTUAL_ENV: ${{ runner.temp }}/env
-          WHEEL_SHA: 1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645
           OMP_NUM_THREADS: "1"
           MKL_NUM_THREADS: "1"
         run: >-
           wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.5-py3-none-any.whl" &&
-          curl --proto '=https' -fsS --retry 2 -o "$wheel" https://files.pythonhosted.org/packages/a7/a6/e1c766d7ead5171a21b5ec64a68e75d40833f321a8317747125ac69893b0/torchzimtohrli-0.9.5-py3-none-any.whl &&
-          echo "$WHEEL_SHA  $wheel" | sha256sum --strict --check &&
-          uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel" &&
           "$GITHUB_WORKSPACE/verifier/target/debug/installed-gradient" "$GITHUB_WORKSPACE/gradient-observer/tools" &&
           rm "$wheel"
       - name: Fetch, verify and install the pinned torchzimtohrli 0.9.3 wheel

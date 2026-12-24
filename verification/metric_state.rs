@@ -5,8 +5,8 @@ use std::io::{self, Read, Write};
 use std::process::ExitCode;
 use verifyzimtohrli::claim_provenance::{parse_check_args, resolve_cli_provenance};
 use verifyzimtohrli::metric_state::{
-    CONTRACT_V2_OBSERVATION_SCHEMA, OBSERVATION_SCHEMA, canonical_contract_v2_recipe_json,
-    canonical_recipe_json, run_controls, verify_observation_dispatch,
+    canonical_contract_v2_recipe_json, canonical_recipe_json, run_controls, sync_reset_recipe,
+    verify_observation_dispatch,
 };
 
 fn main() -> ExitCode {
@@ -24,6 +24,13 @@ fn main() -> ExitCode {
         ["inputs", "--contract", "v2"] => {
             let recipe = canonical_contract_v2_recipe_json();
             if let Err(err) = io::stdout().write_all(recipe.as_bytes()) {
+                eprintln!("write recipe failed: {err}");
+                return ExitCode::from(1);
+            }
+            ExitCode::SUCCESS
+        }
+        ["inputs", "--contract", "sync-reset"] => {
+            if let Err(err) = io::stdout().write_all(&sync_reset_recipe()) {
                 eprintln!("write recipe failed: {err}");
                 return ExitCode::from(1);
             }
@@ -62,21 +69,10 @@ fn main() -> ExitCode {
                 return ExitCode::from(1);
             }
             match verify_observation_dispatch(&buf, &prov, opts.pin_policy) {
-                Ok(OBSERVATION_SCHEMA) => {
-                    println!(
-                        "Verified metric-state-observation-v1 (3 witnesses, policy={:?}).",
-                        opts.pin_policy
-                    );
+                Ok(message) => {
+                    println!("{message}");
                     ExitCode::SUCCESS
                 }
-                Ok(CONTRACT_V2_OBSERVATION_SCHEMA) => {
-                    println!(
-                        "Verified metric-state-observation-v2 (4 contract invariants, policy={:?}).",
-                        opts.pin_policy
-                    );
-                    ExitCode::SUCCESS
-                }
-                Ok(_) => unreachable!("verified schema must be v1 or v2"),
                 Err(err) => {
                     eprintln!("metric-state-claims check failed: {err}");
                     ExitCode::from(1)
@@ -85,7 +81,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "usage: metric-state-claims <inputs [--contract v1|v2] | --controls | check [--wheel <path>|--wheel-sha256 <hex>] [--observer <path>|--observer-sha256 <hex>] [--installation-helper <path>|--installation-sha256 <hex>] [--allow-candidate-pins]>"
+                "usage: metric-state-claims <inputs [--contract v1|v2|sync-reset] | --controls | check [--wheel <path>|--wheel-sha256 <hex>] [--observer <path>|--observer-sha256 <hex>] [--installation-helper <path>|--installation-sha256 <hex>] [--allow-candidate-pins]>"
             );
             ExitCode::from(2)
         }
