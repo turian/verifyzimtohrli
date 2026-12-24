@@ -11,12 +11,19 @@ use verifyzimtohrli::json::{parse_unique_value, record_from_value};
 
 #[path = "../../verification/score_law_inputs.rs"]
 mod inputs;
+#[path = "../../verification/tied_pairs.rs"]
+mod tied_pairs;
 #[path = "../../verification/wheel_control.rs"]
 mod wheel_control;
 use inputs::MARGIN;
+use tied_pairs::TIED_PAIRS;
 use wheel_control::Fault;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+const VERSION: &str = "0.9.4";
+/// CPU releases that round equal alignment costs differently by position.
+/// See "Equal alignment costs" in docs/reference-bugs.md. Never add a later release.
+const WRONG_TIES: [&str; 6] = ["0.9.0", "0.9.1", "0.9.2", "0.9.3", "0.9.4", "0.9.5"];
 const WHEEL_PIN: &str = "3b2d98b407a057cbdade2dfde1fb3719484bd83d6afc34a3d22853cfa9d70cd1";
 const OBSERVER_PIN: &str = "2368083bd41f5423b9fcc18c4b20f65b4f2ca8efe862819fb70013beb0b668da";
 const HELPER_PIN: &str = "37378fab58afa182f42a425715e311781dd1d1f54ebcf235986147abe05658bd";
@@ -41,6 +48,11 @@ fn recipe(full: bool) -> Vec<u8> {
             "short": inputs::padding(2),
             "padded": inputs::padding(3),
         });
+        // Two copies of the estimate make a batch of three. The observer also scores one alone.
+        for pair in &TIED_PAIRS {
+            let [reference, estimate] = pair.waves();
+            recipe["waves"][pair.name] = json!([reference, estimate, estimate]);
+        }
     }
     recipe.to_string().into_bytes()
 }
@@ -140,6 +152,47 @@ fn check_scores(scores: Value) -> Result<()> {
     Ok(())
 }
 
+/// Compare the tied pairs with Google. A fixed release must agree everywhere.
+/// An affected release must fail in one of the two ways we measured, by CPU instruction set.
+fn check_ties(version: &str, scores: &mut Value) -> Result<()> {
+    let mut wrong = [[false; 3]; 3];
+    for (pair, wrong) in TIED_PAIRS.iter().zip(&mut wrong) {
+        let group = scores
+            .as_object_mut()
+            .and_then(|groups| groups.remove(pair.name))
+            .ok_or_else(|| format!("missing {}", pair.name))?;
+        let group: Scores = record_from_value(group)?;
+        if group.rows.len() != 3 || group.rows.iter().any(|row| row.len() != 3) {
+            return Err(format!("{} has the wrong shape", pair.name).into());
+        }
+        let near = |x: f64, y: f64| (x - y).abs() < 1e-6;
+        let observed = [group.rows[0][1], group.rows[0][2], group.single];
+        for (slot, &score) in wrong.iter_mut().zip(&observed) {
+            *slot = near(score, pair.wrong);
+            if !*slot && !near(score, pair.google) {
+                return Err(format!("{} gives an unknown score {score}", pair.name).into());
+            }
+        }
+        println!("{} batch and single scores {observed:?}, wrong path {wrong:?}", pair.name);
+    }
+    // Rows follow TIED_PAIRS. Columns are the second and third batch entries, then alone.
+    let batch = [false, true, false];
+    let alone = [false, true, true];
+    let avx2 = [batch, alone, [false; 3]];
+    let avx512 = [batch, [false; 3], alone];
+    if !WRONG_TIES.contains(&version) {
+        if wrong != [[false; 3]; 3] {
+            return Err(format!("{version} takes a wrong path on equal alignment costs").into());
+        }
+        println!("Equal alignment costs follow Google's path");
+    } else if wrong == avx2 || wrong == avx512 {
+        println!("Known failure in {version}: equal alignment costs take a wrong path");
+    } else {
+        return Err(format!("{version} no longer shows its known wrong paths: {wrong:?}").into());
+    }
+    Ok(())
+}
+
 struct Replay {
     wheel: PathBuf,
     python: PathBuf,
@@ -199,7 +252,9 @@ impl Replay {
             .ok_or("missing score observations")?;
         let scores = std::mem::replace(slot, json!({}));
         operations(&raw, &result)?;
-        check_scores(scores.clone())?;
+        let mut laws = scores.clone();
+        check_ties(VERSION, &mut laws)?;
+        check_scores(laws)?;
         Ok(scores)
     }
 }
@@ -212,7 +267,7 @@ fn main() -> Result<()> {
         return Err("requires the disposable runner venv".into());
     }
     let replay = Replay {
-        wheel: venv.join("torchzimtohrli-0.9.4-py3-none-any.whl"),
+        wheel: venv.join(format!("torchzimtohrli-{VERSION}-py3-none-any.whl")),
         python: venv.join("bin/python"),
         observer: dir.join("observe_score_laws.py"),
         helper: dir.join("verify_wheel.py"),
@@ -262,6 +317,50 @@ mod tests {
             bad["input_sha256"] = json!("wrong recipe");
             assert!(rejection(&raw, &bad, fault).is_err());
         }
+    }
+
+    #[test]
+    fn a_later_release_cannot_keep_the_wrong_paths() {
+        // Whether the second copy, the third copy and the lone pair take the wrong path.
+        fn scores(wrong: [[bool; 3]; 3]) -> Value {
+            let mut groups = json!({});
+            for (pair, wrong) in TIED_PAIRS.iter().zip(wrong) {
+                let [second, third, single] = wrong.map(|w| if w { pair.wrong } else { pair.google });
+                groups[pair.name] = json!({
+                    "rows": [[0.0, second, third], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+                    "reverse_first": [third, second, 0.0],
+                    "single": single
+                });
+            }
+            groups
+        }
+        let check = |version: &str, mut scores: Value| check_ties(version, &mut scores);
+        let good = [[false; 3]; 3];
+        let batch = [false, true, false];
+        let alone = [false, true, true];
+        for known in [[batch, alone, [false; 3]], [batch, [false; 3], alone]] {
+            for version in WRONG_TIES {
+                check(version, scores(known)).unwrap();
+            }
+            assert!(check("0.9.6", scores(known)).is_err());
+        }
+        check("0.9.6", scores(good)).unwrap();
+        assert!(check("0.9.4", scores(good)).is_err());
+        // One wrong score stops a fixed release, and is not a known failure of an affected one.
+        for i in 0..3 {
+            for j in 0..3 {
+                let mut one = good;
+                one[i][j] = true;
+                assert!(check("0.9.6", scores(one)).is_err());
+                assert!(check("0.9.4", scores(one)).is_err());
+            }
+        }
+        let mut unknown = scores(good);
+        unknown["tied_batch"]["single"] = json!(0.5);
+        assert!(check("0.9.6", unknown).is_err());
+        let mut missing = scores(good);
+        missing.as_object_mut().unwrap().remove("tied_batch");
+        assert!(check("0.9.6", missing).is_err());
     }
 
     #[test]
