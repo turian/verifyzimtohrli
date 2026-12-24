@@ -131,6 +131,14 @@ updated value. We inject the new drive into the first accumulator only
 after computing the other two. We split the third accumulator's squared
 magnitude between the current and pending frames with weights $w$ and $1-w$.
 
+One drive sample therefore leaves $T(k)\,d^k$ times its phasor in the
+third accumulator $k$ samples later, where $T(k) = k(k+1)/2$ and $d$ is
+the decay. The sample does not contribute to its own energy. We check
+this form in [exact integers](../tests/impulse_response.rs) against the
+update order above, and show that driving the first accumulator early
+shifts every coefficient by one sample. The check leaves out rounding,
+the phasor recurrence and its renormalization.
+
 We carry the pending energy across the full block and [flush](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.h#L288-L325)
 the last sample's pending contribution into the partial frame. We read the
 [noise slopes and multipliers](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L687-L725)
