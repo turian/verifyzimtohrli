@@ -408,6 +408,10 @@ fn check_scorer(search: &Search) -> Result {
 
 fn check_mistake(search: &Search, mistake: &Mistake) -> Result {
     let found = differences(search);
+    // A crash or a nonfinite score does not show that the search can see a wrong score.
+    if let Some((surface, entry)) = found.iter().find(|(_, entry)| matches!(entry.2, Finding::Withheld)) {
+        return Err(failed(format!("planted mistake {}: {}", mistake.name, describe(surface, entry))));
+    }
     for surface in mistake.seen {
         if !found.contains_key(surface) {
             return Err(failed(format!("the search missed the planted mistake {} in {surface}", mistake.name)));
@@ -458,12 +462,13 @@ fn check(package: &Path, observations: &Path, cuda: bool) -> Result {
         "{} inputs, {scores} scores, {exact} identical, largest difference {largest:e} (budget {BUDGET:e})",
         search.cases.len()
     );
+    check_scorer(&search)?;
     for mistake in &MISTAKES {
         let planted = read(mistake.name)?;
         check_header(&planted.header, &package_sha256(&mutate(&files, mistake)?), cuda)?;
         check_mistake(&planted, mistake)?;
     }
-    check_scorer(&search)
+    Ok(())
 }
 
 fn main() -> ExitCode {
@@ -634,6 +639,18 @@ mod tests {
         assert!(run(vec![]).contains("missed the planted mistake"));
         assert!(run(vec![wrong("views", 90)]).contains("did not shorten"));
         assert!(run(vec![wrong("views", 90), wrong("views", 7), wrong("short", 9)]).contains("short"));
+        for (key, value) in [("error", json!("ProtocolError")), ("google", json!([row(f32::NAN), row(0.25), row(0.25)]))] {
+            let crash = |index| {
+                let mut case = case("views", index);
+                case["recipe"] = json!("SECRET");
+                case[key] = value.clone();
+                case
+            };
+            for extra in [vec![crash(90), crash(7)], vec![wrong("views", 90), crash(8), wrong("views", 7)]] {
+                let text = run(extra);
+                assert!(text.contains("views: withheld") && !text.contains("SECRET"), "{text}");
+            }
+        }
     }
 
     #[test]
