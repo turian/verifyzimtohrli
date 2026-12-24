@@ -738,10 +738,10 @@ fn replay(
     let order = root.join("candidate-controls-batched.json.batch-order.json");
     let native = root.join("zimt/fixtures.json");
     let repeat = root.join("zimt/repeat.json");
-    let (native, receipt) = read_native(&native, &repeat, google_pin)?;
     check_distinct(&first, &second)?;
     check_distinct(&first, &batched)?;
     check_distinct(&second, &batched)?;
+    let (native, receipt) = read_native(&native, &repeat, google_pin)?;
     let (scalar, same) = compare_with_native(&native, &receipt, &first, &second, google_pin)?;
     let (batch, permuted) = compare_with_native(&native, &receipt, &first, &batched, google_pin)?;
     let sidecar = check_batches(&batched, &order)?;
@@ -1718,6 +1718,24 @@ mod tests {
                 Some("CPU wheel identity"),
                 "archive {pointer}"
             );
+        }
+        // A repeated receipt is reported before the native rows are read.
+        {
+            let pin = write_session(&archive, &base_session);
+            let second = root.join("candidate-controls-second.json");
+            let kept = fs::read(&second).unwrap();
+            fs::remove_file(&second).unwrap();
+            fs::hard_link(root.join("candidate-controls-first.json"), &second).unwrap();
+            let native = root.join("zimt/fixtures.json");
+            let rows = fs::read(&native).unwrap();
+            fs::remove_file(&native).unwrap();
+            assert_eq!(
+                replay(root, &verifier, &wheel, &pin, &dummy_pin).err(),
+                Some("expected two candidate receipts")
+            );
+            fs::remove_file(&second).unwrap();
+            fs::write(&second, kept).unwrap();
+            fs::write(&native, rows).unwrap();
         }
         // Session archive disagrees with match.json.
         {

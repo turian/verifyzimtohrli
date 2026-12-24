@@ -22,6 +22,9 @@ on:
       - src/json.rs
       - VerifyZimtohrli.lean
       - scripts/check_axioms.rs
+      - scripts/check_lake.rs
+      - lakefile.toml
+      - lake-manifest.json
   push:
     branches: [main]
     paths: *inputs
@@ -48,7 +51,8 @@ jobs:
 
       - name: Read the extraction pins separately from the core toolchains
         run: |
-          cargo build --locked --bin toolchains --bin stage-bubblewrap --bin check_extraction --bin check_axioms --bin check_kernels
+          cargo build --locked --bin toolchains --bin stage-bubblewrap --bin check_extraction --bin check_axioms --bin check_kernels --bin check_lake
+          target/debug/check_lake --metadata
           target/debug/toolchains pins >> "$GITHUB_ENV"
 
       - name: Stage the sandbox for the independent statement check

@@ -125,6 +125,26 @@ fn padding_and_malformed_layouts() {
 }
 
 #[test]
+fn a_rank_mismatch_is_rejected_before_coordinates_are_paired() {
+    let original = example().cases[0].fixture.reference.clone();
+    original.validate().unwrap();
+    // The comparison pairs axis names with coordinates, so no list may be short or long.
+    let changes: [fn(&mut verifyzimtohrli::schema::Array); 6] = [
+        |a| drop(a.axes.pop()),
+        |a| a.axes.push("extra".into()),
+        |a| drop(a.origin.pop()),
+        |a| a.origin.push(0),
+        |a| drop(a.valid.pop()),
+        |a| a.valid.push(1),
+    ];
+    for change in changes {
+        let mut array = original.clone();
+        change(&mut array);
+        assert!(array.validate().unwrap_err().starts_with("rank differs"));
+    }
+}
+
+#[test]
 fn incompatible_wire_formats_require_explicit_migration() {
     use serde_json::Value;
     use verifyzimtohrli::compare::{compare, Verdict};

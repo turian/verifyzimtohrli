@@ -267,7 +267,8 @@ we also require nonempty trimmed `challenge_module` and `solution_module`
 names that differ from each other, and a nonempty `theorem_names` array of
 nonempty trimmed strings (`expected distinct modules and nonempty theorem list`),
 checked by unit tests alongside the policy mutations. For the axiom policy
-we try removing, adding and repeating a name, substituting an object for
+we try removing, adding and repeating a name, replacing one name with
+`sorryAx` at the same list length, substituting an object for
 the list and repeating the policy key in each configuration. We also insert
 an unknown top-level key. Only `challenge_module`, `solution_module`,
 `theorem_names` and `permitted_axioms` are allowed. We require rejection of
@@ -419,8 +420,10 @@ file to reproduce the build.
 
 [`check_lake`](../scripts/check_lake.rs) builds the package and such a consumer
 with `lake --wfail` inside bubblewrap, so warnings fail and the build has no
-network. It reads the sandbox's interface table and requires loopback alone, and
-requires the manifest to name `lakefile.toml` as the file Lake read. CI requires
-the sandbox. Elsewhere, a machine without bubblewrap needs
-`CHECK_LAKE_UNSANDBOXED=1`, which builds with network access. The [proof review](proof-review.md) explains
-which statements and assumptions we check.
+network. It requires the sandbox to refuse a loopback connection that succeeds
+outside it, and requires the manifest to name `lakefile.toml` as the file Lake
+read. CI requires the sandbox. Elsewhere, a machine without bubblewrap needs
+`CHECK_LAKE_UNSANDBOXED=1`, which builds with network access.
+
+The [proof review](proof-review.md) explains which statements and assumptions we
+check.

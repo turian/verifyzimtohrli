@@ -166,7 +166,7 @@ fn check_pin_summary_rejects_case_count_overflow_and_single_field_mutations() {
         assert_eq!(actual, expected_err, "unexpected error for {label}");
     };
 
-    // Regression test for cargo-fuzz usize addition overflow in mirror.cpu_cases + mirror.cuda_cases:
+    // Regression test for cargo-fuzz addition overflow in mirror.cpu_cases + mirror.cuda_cases:
     // both overflow-checked (panic) and unchecked release (wraparound) paths must fail closed.
     let mut overflow_zero = base.clone();
     overflow_zero["lanes"]["bidirectional_torch_mirror"]["cpu_cases"] = json!(1_u64 << 63);
@@ -187,6 +187,19 @@ fn check_pin_summary_rejects_case_count_overflow_and_single_field_mutations() {
         "bidirectional torchzimtohrli mirror lane did not pass",
         "mirror_case_count_overflow_wraparound",
     );
+
+    // One empty device whose counts still add up: only the zero check can reject it here.
+    let total = &base["lanes"]["bidirectional_torch_mirror"]["cases_total"];
+    for (empty, full) in [("cpu_cases", "cuda_cases"), ("cuda_cases", "cpu_cases")] {
+        let mut m = base.clone();
+        m["lanes"]["bidirectional_torch_mirror"][empty] = json!(0);
+        m["lanes"]["bidirectional_torch_mirror"][full] = total.clone();
+        assert_rejects(
+            &m,
+            "bidirectional torchzimtohrli mirror lane did not pass",
+            &format!("mirror {empty} empty with a consistent sum"),
+        );
+    }
 
     // Hex digest validation (length + lowercase hex character class).
     for (field, bad_val) in [

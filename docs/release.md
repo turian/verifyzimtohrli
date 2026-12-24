@@ -14,8 +14,9 @@ qualification. A partial replay cannot authorize a release.
 
 ## Coordinate the pair
 
-For [0.9.5 preparation](https://github.com/turian/verifyzimtohrli/issues/481)
-we keep the citation undated until the release decision. We check the
+The latest release is
+[0.9.5](https://github.com/turian/verifyzimtohrli/releases/tag/v0.9.5), and the
+[citation](../CITATION.cff) names it with its release date. We check the
 [split Python requirements and GPU declaration](candidate.md) independently
 in each archive. The installed loader probe remains bound to the supplied
 wheel digest. The [application recount](application.md) continues to require
@@ -295,7 +296,13 @@ The reader gives BLOCKED 2 when `HEAD` differs from `$REF`, or when evidence is
 absent, mistyped or bound to other inputs. This includes a report without
 `source_modules_checked: 11`. A recorded failure in a reader exit, scaling or
 rank count, repeat flag, named check, loader probe or review verdict gives
-FAIL 1. The suite receipts are read first, as described below. The
+FAIL 1. The suite receipts are read first, as described below.
+
+`review.json` is compact JSON with schema `v20-review-v2`. It names `ref`, and
+it repeats the suite evidence that this run read. On the hosted path `ci` and
+`native` hold the run URLs that the reader prints. With `--tag`, `extraction`
+holds the extraction run URL as well. With `--devbox-receipt`,
+`devbox_receipt_sha256` takes the place of these URLs. The
 [reader fixture](../scripts/release.rs),
 `review_binds_the_installed_wheel_and_both_fresh_device_runs`, shows the layout
 of the directory.

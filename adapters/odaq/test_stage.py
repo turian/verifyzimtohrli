@@ -294,7 +294,8 @@ class Study(unittest.TestCase):
             self.assertRaisesRegex(ValueError, "unexpected stdout"),
         ):
             stage.run_strict_ffmpeg(["ffmpeg"])
-        self.assertEqual(stdout_buf.getvalue(), "unexpected")
+        self.assertEqual(stdout_buf.getvalue(), "")
+        self.assertEqual(stderr_buf.getvalue(), "unexpected")
 
     @patch.object(stage, "NOTICES", NOTICE_PINS)
     def test_verify_receipt_rejects_non_finite_out_of_range_and_truncated_f32le(self):

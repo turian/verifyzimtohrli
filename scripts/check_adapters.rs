@@ -174,6 +174,22 @@ fn inputs(root: &Path, pin: &str) -> Result<String> {
     Ok(format!("{:x}", Sha256::digest(&blind)))
 }
 
+fn pinned_image(image: &str) -> bool {
+    image.split_once("@sha256:").is_some_and(|(name, digest)| {
+        !name.is_empty()
+            && digest.len() == 64
+            && digest.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+// Docker splits a --mount argument at commas, so a path holding one could add options.
+fn mountable(path: &Path) -> Result {
+    if path.to_str().is_none_or(|p| p.contains(',')) {
+        return Err("mount paths must be UTF-8 without commas".into());
+    }
+    Ok(())
+}
+
 // Use the same pinned image and device selection as run_controls, without
 // the diagnostic native answers or traces. The launcher checks the absolute
 // venv and wheel origins. Mount only the selected interpreter and venv parts.
@@ -194,14 +210,18 @@ impl Sandbox {
             .canonicalize()?;
         let python = venv.join("bin/python").canonicalize()?;
         let runtime = python.parent().and_then(Path::parent).ok_or("Python home")?;
-        if uid == "0" || runtime.parent() != Some(managed.as_path()) || !image.contains("@sha256:") {
+        if uid == "0" || runtime.parent() != Some(managed.as_path()) || !pinned_image(image) {
             return Err("expected non-root worker, managed Python and pinned image".into());
+        }
+        let workspace = env::current_dir()?;
+        for path in [venv, runtime, &workspace] {
+            mountable(path)?;
         }
         Ok(Self {
             image: image.into(),
             user: format!("{uid}:{gid}"),
             runtime: runtime.into(),
-            workspace: env::current_dir()?,
+            workspace,
         })
     }
 
@@ -287,7 +307,7 @@ fn predict(root: &Path, wheel: &str, device: &str, blind_pin: &str) -> Result {
     if !readable(&mut container(), Path::new("/input/manifest.json"))? {
         return Err("ODAQ input unavailable".into());
     }
-    eprintln!("ODAQ {device} file access controls passed. Network disabled separately.");
+    eprintln!("ODAQ {device} file access controls passed. Network configured off, denial not measured.");
     silent(
         container()
             .arg(venv.join("bin/python"))
@@ -695,7 +715,39 @@ mod tests {
         }
         assert!(freeze(&big_dir.0, &big_out).is_err());
         assert!(!big_dir.0.join("torch.pending").exists());
+
+        // A directory, a FIFO or a link in place of an output is refused before any read.
+        for kind in ["directory", "fifo", "link"] {
+            let dir = support::Scratch::new();
+            let out = dir.0.join("out");
+            fs::create_dir(&out)?;
+            let source = out.join("torch.pending");
+            match kind {
+                "directory" => fs::create_dir(&source)?,
+                "fifo" => assert!(Command::new("mkfifo").arg(&source).status()?.success()),
+                _ => std::os::unix::fs::symlink(ok_out.join("torch.pending"), &source)?,
+            }
+            assert!(freeze(&dir.0, &out).is_err(), "{kind}");
+            assert!(!dir.0.join("torch.pending").exists(), "{kind}");
+        }
         Ok(())
+    }
+
+    #[test]
+    fn mounts_need_a_full_image_digest_and_comma_free_paths() {
+        let digest = "a".repeat(64);
+        assert!(pinned_image(&format!("rust@sha256:{digest}")));
+        for bad in [
+            "rust:latest".to_owned(),
+            "rust@sha256:".to_owned(),
+            format!("@sha256:{digest}"),
+            format!("rust@sha256:{}", &digest[1..]),
+            format!("rust@sha256:{}", digest.to_uppercase()),
+        ] {
+            assert!(!pinned_image(&bad), "{bad}");
+        }
+        assert!(mountable(Path::new("/worker/venv")).is_ok());
+        assert!(mountable(Path::new("/worker,dst=/input")).is_err());
     }
 
     #[test]
