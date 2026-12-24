@@ -110,10 +110,8 @@ We run the [candidate workflow](../.github/workflows/candidate.yml) on
 changes to the reader, its tests, Cargo inputs, Rust toolchain or workflow.
 We can also dispatch it manually. The workflow pins the producer commit
 and lock digest in `PRODUCER` and `LOCK`. At that revision we follow
-[`docs/packaging.md`](https://github.com/turian/torchzimtohrli/blob/2e3c6877d30f416f13edb465ca9b5ca0592b4a1c/docs/packaging.md) and run
-[`tools/check_dist.py`](https://github.com/turian/torchzimtohrli/blob/2e3c6877d30f416f13edb465ca9b5ca0592b4a1c/tools/check_dist.py). Both links show one fixed
-revision. The clean wheel check
-includes the 96-sample CPU derivative probe.
+[`docs/packaging.md`](https://github.com/turian/torchzimtohrli/blob/330367e8c072aeb00b1a2e993ad3c383202dcaff/docs/packaging.md) and run
+[`tools/check_dist.py`](https://github.com/turian/torchzimtohrli/blob/330367e8c072aeb00b1a2e993ad3c383202dcaff/tools/check_dist.py). The clean wheel check includes the 96-sample CPU derivative probe.
 We record the Rust toolchain, build the sdist and its wheel and check that
 both digests survive the producer’s installation tests. The Linux x86-64
 CPU workflow uses Python 3.13.18, `torch==2.14.1+cpu`, `torchmetrics==1.9.0`
