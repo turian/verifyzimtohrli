@@ -327,7 +327,7 @@ mod tests {
             for (pair, wrong) in TIED_PAIRS.iter().zip(wrong) {
                 let [second, third, single] = wrong.map(|w| if w { pair.wrong } else { pair.google });
                 groups[pair.name] = json!({
-                    "rows": [[0.0, second, third], [0.0; 3], [0.0; 3]],
+                    "rows": [[0.0, second, third], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
                     "reverse_first": [third, second, 0.0],
                     "single": single
                 });
