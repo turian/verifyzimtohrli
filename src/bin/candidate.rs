@@ -103,7 +103,6 @@ const MODULES: [&str; 11] = [
 const LICENSES: [&str; 2] = ["LICENSE", "THIRD_PARTY_NOTICES.md"];
 const PY_TYPED: &str = "py.typed";
 const CAPABILITIES: &str = "gpu-capabilities.json";
-const MANIFEST: &[u8] = include_bytes!("../../scripts/gpu_sweep/manifest.json");
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -370,10 +369,13 @@ fn check_source(
         empty_marker(dir, PY_TYPED)?;
     }
     if capabilities {
+        // The loader matched its declared digest in the loop above.
+        let loader = fs::read(dir.join("_cuda_fused.py")).map_err(|_| "unreadable loader")?;
+        let manifest = archive_requirements::declaration(&loader);
         pinned(
             dir,
             CAPABILITIES,
-            &format!("{:x}", Sha256::digest(MANIFEST)),
+            &format!("{:x}", Sha256::digest(manifest)),
         )?;
     }
     Ok(())

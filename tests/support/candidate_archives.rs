@@ -11,6 +11,15 @@ pub fn write(
     name: &str,
     edit: impl FnOnce(&mut String, &mut Option<String>),
 ) -> String {
+    write_with_loader(root, name, "__global__ void bank(", edit)
+}
+
+pub fn write_with_loader(
+    root: &Path,
+    name: &str,
+    loader: &str,
+    edit: impl FnOnce(&mut String, &mut Option<String>),
+) -> String {
     let mut metadata = "Metadata-Version: 2.4
 Name: torchzimtohrli
 Version: 0.9.5
@@ -23,7 +32,7 @@ Provides-Extra: metrics
 # torchzimtohrli
 "
     .to_owned();
-    let mut gpu = Some(include_str!("../../scripts/gpu_sweep/manifest.json").to_owned());
+    let mut gpu = Some(include_str!("../../scripts/gpu_sweep/manifest-four-kernels.json").to_owned());
     edit(&mut metadata, &mut gpu);
     let bytes = if name.ends_with(".whl") {
         let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
@@ -31,6 +40,9 @@ Provides-Extra: metrics
         zip.start_file("torchzimtohrli-0.9.5.dist-info/METADATA", options)
             .unwrap();
         zip.write_all(metadata.as_bytes()).unwrap();
+        zip.start_file("torchzimtohrli/_cuda_fused.py", options)
+            .unwrap();
+        zip.write_all(loader.as_bytes()).unwrap();
         if let Some(text) = gpu {
             zip.start_file("torchzimtohrli/gpu-capabilities.json", options)
                 .unwrap();
@@ -43,6 +55,7 @@ Provides-Extra: metrics
         for (file, text) in [
             ("PKG-INFO", Some(metadata)),
             ("src/torchzimtohrli/gpu-capabilities.json", gpu),
+            ("src/torchzimtohrli/_cuda_fused.py", Some(loader.to_owned())),
         ] {
             if let Some(text) = text {
                 let mut header = tar::Header::new_gnu();

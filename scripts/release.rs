@@ -6,6 +6,7 @@ mod ci_jobs;
 mod candidate_archives;
 #[allow(dead_code)]
 mod devbox_receipt;
+mod devbox_run;
 mod gpu_loader;
 mod reviewed;
 use serde_json::Value;
@@ -493,6 +494,7 @@ struct Args<'a> {
     devbox_receipt: Option<&'a str>,
     devbox_receipt_sha256: Option<&'a str>,
     devbox_run_id: Option<&'a str>,
+    devbox_run_receipt: Option<&'a str>,
     check_receipt_structure: bool,
     tag: Option<&'a str>,
     suite_only: bool,
@@ -532,6 +534,30 @@ fn load_revision_pins(run: &mut Runner, revision: &str) -> Result<devbox_receipt
     .map_err(|_| Read("PinsError"))
 }
 
+fn match_run_record(
+    path: &Path,
+    revision: &str,
+    digest: &str,
+    identity: &devbox_receipt::RunIdentity,
+) -> std::result::Result<devbox_run::Matched, String> {
+    // scripts/release_verify.rs prints this line after it writes the receipt.
+    let result_line = format!(
+        "release-verify: PASS 0 ref={revision} run_id={} sha256={digest} ",
+        identity.run_id
+    );
+    let expected = devbox_run::Expected {
+        repository: REPO,
+        commit: revision,
+        target: "release-verify",
+        result_line: &result_line,
+        window: Some((&identity.started_utc, &identity.finished_utc)),
+        server: identity.host(),
+    };
+    devbox_run::check(path, &expected, |raw| {
+        verifyzimtohrli::json::parse_unique_value(raw).map_err(|e| e.to_string())
+    })
+}
+
 fn check(args: &Args, run: &mut Runner, stage: &mut &'static str) -> Result<Status> {
     let revision = args.revision;
     let suite_evidence = if let Some(receipt_path) = args.devbox_receipt {
@@ -566,15 +592,31 @@ fn check(args: &Args, run: &mut Runner, stage: &mut &'static str) -> Result<Stat
         };
         println!(
             "devbox-receipt {} {} ref={revision}",
-            status.label(),
+            // The receipt alone never earns a PASS: its author can supply this digest.
+            if status == Pass { "MATCHED_PINS" } else { status.label() },
             verified.detail
         );
         if status != Pass {
             return Ok(status);
         }
-        let Some(digest) = verified.sha256 else {
+        let (Some(digest), Some(identity)) = (verified.sha256, verified.run) else {
             return Ok(Blocked);
         };
+        *stage = "devbox-run-record";
+        let matched = match args.devbox_run_receipt {
+            None => Err("missing --devbox-run-receipt, so nothing ties the receipt to a run".into()),
+            Some(path) => match_run_record(Path::new(path), revision, &digest, &identity),
+        };
+        match matched {
+            Ok(files) => println!(
+                "devbox-run-record MATCH authenticated=no record_sha256={} log_sha256={} ref={revision}",
+                files.record_sha256, files.log_sha256
+            ),
+            Err(reason) => {
+                println!("devbox-run-record BLOCKED {reason} ref={revision}");
+                return Ok(Blocked);
+            }
+        }
         OwnedSuiteEvidence::Devbox(digest)
     } else {
         let mut gates = vec![(revision, &CORE, args.run), (revision, &NATIVE, None)];
@@ -630,7 +672,11 @@ fn check(args: &Args, run: &mut Runner, stage: &mut &'static str) -> Result<Stat
         return Ok(Blocked);
     }
     if args.suite_only {
-        *stage = "complete";
+        // devbox signs nothing, so this PASS never reads like the hosted one.
+        *stage = match suite_evidence {
+            OwnedSuiteEvidence::Hosted(_) => "complete",
+            OwnedSuiteEvidence::Devbox(_) => "unsigned-devbox-record",
+        };
         return Ok(Pass);
     }
     *stage = "exact-wheel";
@@ -671,20 +717,25 @@ fn check_structure(
 
 /// Only this stage may report the reviewed wheel's digest.
 const WHEEL_REVIEW_STAGE: &str = "exact-wheel-review";
-const USAGE: &str = "usage: release --ref REF [--run RUN | --devbox-receipt PATH --devbox-receipt-sha256 SHA256 [--devbox-run-id RUN_ID] | --devbox-receipt PATH --check-receipt-structure [--devbox-receipt-sha256 SHA256] [--devbox-run-id RUN_ID]] [--tag TAG] [--cpu-replay DIR WHEEL_SHA256 REPLAY_SHA256 | --v20 DIR WHEEL_SHA256 REVIEW_SHA256 | --suite-only]";
+const USAGE: &str = "usage: release --ref REF [--run RUN | --devbox-receipt PATH --devbox-receipt-sha256 SHA256 --devbox-run-receipt PATH [--devbox-run-id RUN_ID] | --devbox-receipt PATH --check-receipt-structure [--devbox-receipt-sha256 SHA256] [--devbox-run-id RUN_ID]] [--tag TAG] [--cpu-replay DIR WHEEL_SHA256 REPLAY_SHA256 | --v20 DIR WHEEL_SHA256 REVIEW_SHA256 | --suite-only]";
 const HELP: &str = "Read the suite's exact-main CI receipts or an externally pinned devbox receipt and identify the next release handoff.
 
   --ref REF          full merged verifier commit on main
   --run RUN          pin the main ci.yml push run ID
   --devbox-receipt PATH
                      verify a devbox release-verify receipt instead of GitHub Actions
-                     (requires --devbox-receipt-sha256 for authoritative verification)
+                     (requires --devbox-receipt-sha256 and --devbox-run-receipt)
   --devbox-receipt-sha256 SHA256
                      pin the expected SHA-256 of release-verify.json from an independent record
                      (required with --devbox-receipt unless --check-receipt-structure is set)
   --devbox-run-id RUN_ID
                      pin the expected devbox run_id from the independent run record
                      (required for authoritative verification when receipt records an external run_id)
+  --devbox-run-receipt PATH
+                     the JSON that devbox run saved for this run, with its .log beside it,
+                     copied from the machine that started the run. devbox signs neither, so
+                     a match shows agreement between records and does not authenticate them
+                     (without it the verdict is BLOCKED)
   --check-receipt-structure
                      non-authoritative structural validation of --devbox-receipt only
                      (never returns authoritative PASS: a well-formed receipt exits 4,
@@ -718,6 +769,9 @@ fn parse<'a>(argv: &[&'a str]) -> std::result::Result<Option<Args<'a>>, &'static
                 args.devbox_receipt_sha256 = Some(inline.map_or_else(&mut next, Ok)?)
             }
             "--devbox-run-id" => args.devbox_run_id = Some(inline.map_or_else(&mut next, Ok)?),
+            "--devbox-run-receipt" => {
+                args.devbox_run_receipt = Some(inline.map_or_else(&mut next, Ok)?)
+            }
             "--check-receipt-structure" if inline.is_none() => args.check_receipt_structure = true,
             "--run" => {
                 args.run = Some(
@@ -752,6 +806,11 @@ fn parse<'a>(argv: &[&'a str]) -> std::result::Result<Option<Args<'a>>, &'static
     }
     if args.devbox_run_id.is_some() && args.devbox_receipt.is_none() {
         return Err("--devbox-run-id requires --devbox-receipt");
+    }
+    if args.devbox_run_receipt.is_some()
+        && (args.devbox_receipt.is_none() || args.check_receipt_structure)
+    {
+        return Err("--devbox-run-receipt requires --devbox-receipt without --check-receipt-structure");
     }
     if args.devbox_receipt.is_some()
         && !args.check_receipt_structure
@@ -1909,6 +1968,67 @@ mod tests {
         write_devbox_raw(dir, canonical.as_bytes())
     }
 
+    /// Save the record devbox would hold for the run that wrote the receipt in `dir`.
+    fn write_run_record(dir: &Path, digest: &str) -> String {
+        let raw = fs::read(dir.join(devbox_receipt::RECEIPT_FILE)).unwrap();
+        let receipt: Value = serde_json::from_slice(&raw).unwrap();
+        let text = |key: &str| receipt[key].as_str().unwrap();
+        let expected = devbox_run::Expected {
+            repository: REPO,
+            commit: text("commit"),
+            target: "release-verify",
+            result_line: &format!(
+                "release-verify: PASS 0 ref={} run_id={} sha256={digest} receipt=/out/release-verify.json",
+                text("commit"),
+                text("run_id")
+            ),
+            window: Some((text("started_utc"), text("finished_utc"))),
+            server: text("run_id").strip_prefix("box:").and_then(|id| id.split(':').next()),
+        };
+        let path = devbox_run::fixture::write(dir, &expected, |_, _| ());
+        path.to_str().unwrap().to_owned()
+    }
+
+    #[test]
+    fn a_hand_written_receipt_needs_the_record_of_the_run_that_wrote_it() {
+        let pins = devbox_pins();
+        let verdict = |dir: &Path, digest: &str, record: Option<&str>| {
+            let mut args = vec!["--devbox-receipt", dir.to_str().unwrap()];
+            args.extend(["--devbox-receipt-sha256", digest, "--suite-only"]);
+            args.extend(record.iter().flat_map(|path| ["--devbox-run-receipt", path]));
+            invoke(&args, vec![], &mut |p, a| run_devbox_git(true, p, a))
+        };
+        let blocked = (
+            2,
+            format!("suite-devbox BLOCKED 2 ref={REF} stage=devbox-run-record wheel=UNMEASURED"),
+        );
+
+        let real = support::Scratch::new();
+        let mut receipt = valid_devbox_receipt(REF, &pins);
+        receipt["run_id"] = json!("box:devbox-vm-py-265dc17fcd8d:2026-12-17T06:00:00Z:42");
+        let real_digest = write_devbox_value(&real.0, &receipt);
+        let record = write_run_record(&real.0, &real_digest);
+
+        // Planted mistake: nobody ran this receipt, and its author supplies its true digest.
+        let forged = support::Scratch::new();
+        receipt["setup_duration_s"] = json!(10.75);
+        receipt["total_duration_s"] = json!(29.5);
+        let digest = write_devbox_value(&forged.0, &receipt);
+        let alone = devbox_receipt::verify_receipt(&forged.0, REF, &pins, &digest, None);
+        assert_eq!(alone.verdict, devbox_receipt::Verdict::Pass, "{}", alone.detail);
+        assert_eq!(verdict(&forged.0, &digest, None), blocked);
+        // A real run's record does not cover it: that log reports another digest.
+        assert_eq!(verdict(&forged.0, &digest, Some(&record)), blocked);
+
+        assert_eq!(
+            verdict(&real.0, &real_digest, Some(&record)),
+            (
+                0,
+                format!("suite-devbox PASS 0 ref={REF} stage=unsigned-devbox-record wheel=UNMEASURED")
+            )
+        );
+    }
+
     #[test]
     fn devbox_receipt_passes_suite_only_checks_main_and_stops_at_wheel_review_without_wheel() {
         let pins = devbox_pins();
@@ -1918,6 +2038,7 @@ mod tests {
         let dir_str = dir.to_str().unwrap();
         let file_path = dir.join(devbox_receipt::RECEIPT_FILE);
         let file_str = file_path.to_str().unwrap();
+        let record = write_run_record(dir, &digest);
 
         // Authoritative verification requires an externally supplied --devbox-receipt-sha256
         // (and --devbox-run-id when the receipt records an external run_id).
@@ -1929,6 +2050,8 @@ mod tests {
                 digest.as_str(),
                 "--devbox-run-id",
                 RUN_ID,
+                "--devbox-run-receipt",
+                record.as_str(),
                 "--suite-only",
             ],
             vec![
@@ -1938,6 +2061,8 @@ mod tests {
                 digest.as_str(),
                 "--devbox-run-id",
                 RUN_ID,
+                "--devbox-run-receipt",
+                record.as_str(),
                 "--suite-only",
             ],
         ] {
@@ -1946,7 +2071,7 @@ mod tests {
                 result,
                 (
                     0,
-                    format!("suite-devbox PASS 0 ref={REF} stage=complete wheel=UNMEASURED")
+                    format!("suite-devbox PASS 0 ref={REF} stage=unsigned-devbox-record wheel=UNMEASURED")
                 )
             );
         }
@@ -1992,13 +2117,13 @@ mod tests {
             checked_missing_run.detail
         );
 
-        // Derived local `box:...` run_id passes authoritative verification with external --devbox-receipt-sha256 alone,
-        // yet still refuses omitting --devbox-receipt-sha256.
+        // A derived `box:...` run_id needs no --devbox-run-id, yet still needs --devbox-receipt-sha256.
         let box_tmp = support::Scratch::new();
         let mut box_receipt = valid_devbox_receipt(REF, &pins);
         box_receipt["run_id"] = json!("box:devbox-linux:2026-12-17T06:00:00Z:42");
         let box_digest = write_devbox_value(&box_tmp.0, &box_receipt);
         let box_dir_str = box_tmp.0.to_str().unwrap();
+        let box_record = write_run_record(&box_tmp.0, &box_digest);
         assert_eq!(
             invoke(
                 &[
@@ -2006,6 +2131,8 @@ mod tests {
                     box_dir_str,
                     "--devbox-receipt-sha256",
                     box_digest.as_str(),
+                    "--devbox-run-receipt",
+                    box_record.as_str(),
                     "--suite-only",
                 ],
                 vec![],
@@ -2013,7 +2140,7 @@ mod tests {
             ),
             (
                 0,
-                format!("suite-devbox PASS 0 ref={REF} stage=complete wheel=UNMEASURED")
+                format!("suite-devbox PASS 0 ref={REF} stage=unsigned-devbox-record wheel=UNMEASURED")
             )
         );
         assert_eq!(
@@ -2098,6 +2225,8 @@ mod tests {
                 digest.as_str(),
                 "--devbox-run-id",
                 RUN_ID,
+                "--devbox-run-receipt",
+                record.as_str(),
             ],
             vec![],
             &mut |p, a| run_devbox_git(true, p, a),
@@ -2123,6 +2252,8 @@ mod tests {
                 digest.as_str(),
                 "--devbox-run-id",
                 RUN_ID,
+                "--devbox-run-receipt",
+                record.as_str(),
                 "--tag",
                 "v0.9.1",
                 "--suite-only",
@@ -2160,7 +2291,7 @@ mod tests {
             tagged,
             (
                 0,
-                format!("suite-tag PASS 0 ref={REF} stage=complete wheel=UNMEASURED")
+                format!("suite-tag PASS 0 ref={REF} stage=unsigned-devbox-record wheel=UNMEASURED")
             )
         );
     }
@@ -2169,7 +2300,10 @@ mod tests {
     fn local_main_never_replaces_a_missing_origin_main() {
         let tmp = support::Scratch::new();
         let digest = write_devbox_value(&tmp.0, &valid_devbox_receipt(REF, &devbox_pins()));
+        let record = write_run_record(&tmp.0, &digest);
         let args = [
+            "--devbox-run-receipt",
+            record.as_str(),
             "--devbox-receipt",
             tmp.0.to_str().unwrap(),
             "--devbox-receipt-sha256",
