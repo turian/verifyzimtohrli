@@ -192,6 +192,7 @@ fn pack_archive(archive: &Path, fault: &str) {
         entries.push((format!("{prefix}THIRD_PARTY_NOTICES.md"), notice));
     }
     match fault {
+        "absolute" => entries.push((format!("/{prefix}private.wav"), b"restricted control")),
         "extra" => entries.push((format!("{prefix}private.wav"), b"restricted control")),
         "unsafe" => entries.push((format!("{prefix}../private.wav"), b"restricted control")),
         "duplicate" => {
@@ -388,7 +389,7 @@ fn pack_archive(archive: &Path, fault: &str) {
                 data = b"";
             }
             // The high-level path setter correctly refuses the traversal control.
-            if name.contains("../") {
+            if name.contains("../") || name.starts_with('/') {
                 header.as_mut_bytes()[..name.len()].copy_from_slice(name.as_bytes());
             } else {
                 header.set_path(&name).unwrap();
@@ -399,6 +400,27 @@ fn pack_archive(archive: &Path, fault: &str) {
             }
             header.set_cksum();
             tar.append(&header, data).unwrap();
+        }
+        if fault == "hard-link" || fault == "pax-global" {
+            let mut header = tar::Header::new_ustar();
+            header.set_entry_type(if fault == "hard-link" {
+                tar::EntryType::Link
+            } else {
+                tar::EntryType::XGlobalHeader
+            });
+            header.set_path(format!("{prefix}extra")).unwrap();
+            header.set_size(0);
+            header.set_cksum();
+            tar.append(&header, &b""[..]).unwrap();
+        }
+        if fault == "pax-nul" {
+            tar.append_pax_extensions([("path", &b"LICENSE\0hidden"[..])])
+                .unwrap();
+            let mut header = tar::Header::new_ustar();
+            header.set_path(format!("{prefix}extra")).unwrap();
+            header.set_size(0);
+            header.set_cksum();
+            tar.append(&header, &b""[..]).unwrap();
         }
         if fault == "orphan-pax" {
             let mut pax = tar::Header::new_ustar();
@@ -562,6 +584,7 @@ fn private_archives_require_unique_regular_members_and_reviewed_notice_bytes() {
             ("duplicate-dir", "duplicate member"),
             ("unexpected-dir", "unexpected directory"),
             ("unsafe", "invalid member path"),
+            ("absolute", "invalid member path"),
             ("link", invalid),
             ("missing", "private inventory check failed"),
             ("changed", "private inventory check failed"),
@@ -598,6 +621,9 @@ fn private_archives_require_unique_regular_members_and_reviewed_notice_bytes() {
             reject("gzip-fcomment", "invalid gzip header");
             reject("gzip-fname", "invalid gzip header");
             reject("orphan-pax", "unreadable archive or inventory");
+            reject("hard-link", "invalid tar member");
+            reject("pax-global", "invalid tar member");
+            reject("pax-nul", "invalid member path");
         }
     }
 }
@@ -663,6 +689,18 @@ fn wheel_extra_fields_zip64_and_end_records() {
 
     let base = build_wheel(FullFileOptions::default());
     run(&base, None);
+
+    // Directory entries are optional.
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, data) in [
+        ("LICENSE", include_bytes!("../LICENSE").as_slice()),
+        ("THIRD_PARTY_NOTICES.md", include_bytes!("../THIRD_PARTY_NOTICES.md")),
+    ] {
+        zip.start_file(format!("{prefix}{name}"), SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(data).unwrap();
+    }
+    run(&zip.finish().unwrap().into_inner(), None);
     let target = format!("{prefix}LICENSE");
 
     // Positive controls: valid Extended Timestamp (0x5455), valid Info-ZIP Unix (0x7875),

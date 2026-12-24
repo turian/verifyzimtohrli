@@ -361,10 +361,11 @@ fn check_replay_rejects_repeated_keys_in_match_and_session() {
         assert_eq!(out.stderr, format!("BLOCKED {reason}\n").as_bytes());
     };
 
-    // Baseline: both receipts parse and pass identity/context checks before reading native rows.
+    // Baseline: both receipts parse and pass identity/context checks before reading the
+    // candidate receipts, which this fixture omits.
     fs::write(root.join("match.json"), &archive_text).unwrap();
     fs::write(root.join("candidate-wheel-replay.json"), &session_text).unwrap();
-    blocked(&pin, "missing native rows");
+    blocked(&pin, "expected regular candidate receipts");
 
     // Control: MISMATCH written once in match.json fails wheel identity.
     let mismatch = archive_text.replacen(r#""identity":"MATCH""#, r#""identity":"MISMATCH""#, 1);
@@ -399,7 +400,7 @@ fn check_replay_rejects_repeated_keys_in_match_and_session() {
     }
 
     fs::write(root.join("candidate-wheel-replay.json"), &session_text).unwrap();
-    blocked(&pin, "missing native rows");
+    blocked(&pin, "expected regular candidate receipts");
 }
 
 // Only the order check can succeed with dummy scores. The separate native
