@@ -105,47 +105,8 @@ const STRESS_CLAIMS: &[&str] = &[
     "VerifyZimtohrli.Stress.runWalk_fuel_stable",
 ];
 
-const CHALLENGE_CLAIMS: &[&str] = &[
-    "VerifyZimtohrli.nsim_rounding_threshold",
-    "VerifyZimtohrli.polarity_energy",
-    "VerifyZimtohrli.mutual_zero_substitution",
-    "VerifyZimtohrli.ranking_cycle_obstruction",
-    "VerifyZimtohrli.backward_minimum",
-    "VerifyZimtohrli.transpose_law",
-    "VerifyZimtohrli.stability_gap",
-    "VerifyZimtohrli.rolling_refinement",
-    "VerifyZimtohrli.triangle_violation",
-    "VerifyZimtohrli.resonator_bounds",
-    "VerifyZimtohrli.causal_suffix",
-    "VerifyZimtohrli.product_and_step",
-    "VerifyZimtohrli.finite_candidates",
-    "VerifyZimtohrli.diagonal_priority",
-    "VerifyZimtohrli.forward_walk_incomplete_endpoint",
-    "VerifyZimtohrli.forward_walk_strictly_suboptimal",
-    "VerifyZimtohrli.forward_walk_incomplete_and_suboptimal",
-    "VerifyZimtohrli.gammatone_decay_strict_bounds_and_monotone",
-    "VerifyZimtohrli.glasberg_moore_erb_strict_order",
-    "VerifyZimtohrli.level_norm_contraction_vs_reversal",
-    "VerifyZimtohrli.dtw_lp_quasinorm_and_exponent_separation",
-    "VerifyZimtohrli.dtw_diagonal_discount_unique_minimizer",
-    "VerifyZimtohrli.monotone_path_full_diagonal_unique",
-    "VerifyZimtohrli.nsim_structural_clamp_kink",
-    "VerifyZimtohrli.unit_interval_f32_boundary_contract",
-    "VerifyZimtohrli.jasa_and_unit_interval_claims",
-    "VerifyZimtohrli.checked_int64_add_precondition",
-    "VerifyZimtohrli.metric_state_consistency_preserved",
-    "VerifyZimtohrli.metric_state_checked_addition_contract",
-    "VerifyZimtohrli.metric_rank_prefix_bound",
-    "VerifyZimtohrli.choose_spec",
-    "VerifyZimtohrli.preferred_unique",
-    "VerifyZimtohrli.step_unique",
-    "VerifyZimtohrli.step_bounds",
-    "VerifyZimtohrli.walk_bounds",
-    "VerifyZimtohrli.route_unique",
-    "VerifyZimtohrli.route_walk",
-    "VerifyZimtohrli.runWalk_route",
-    "VerifyZimtohrli.runWalk_spec",
-];
+// Every required model theorem has a frozen statement, so the two cannot drift apart.
+const CHALLENGE_CLAIMS: &[&str] = REQUIRED;
 
 const EXTRACTION_CLAIMS: &[&str] = &[
     "VerifyZimtohrli.Extracted.step_interior",
@@ -336,18 +297,60 @@ fn config_controls(name: &str, raw: &str, mut config: Value) -> Audit<()> {
         check_config(name, &unknown_key),
         &format!("{name}: {UNKNOWN_KEY_ERROR}: extra_key"),
     )?;
+    let original: Value = serde_json::from_str(raw).map_err(|e| format!("{name}: {e}"))?;
+    for (key, value) in [
+        ("theorem_names", json!([])),
+        ("solution_module", original["challenge_module"].clone()),
+    ] {
+        let mut altered = original.clone();
+        altered[key] = value;
+        require_rejection(
+            check_config(name, &altered.to_string()),
+            &format!("{name}: {CONFIG_ERROR}"),
+        )?;
+    }
     check_config(name, raw)?;
-    println!("{name}: rejected 7 policy and schema changes and rechecked the original");
+    println!("{name}: rejected 9 policy and schema changes and rechecked the original");
     Ok(())
+}
+
+const THEOREM_ERROR: &str = "theorem name repeated or outside the audited inventory";
+
+// Comparator checks exactly the listed names, so each must be one we audit.
+fn check_theorems(name: &str, config: &Value, audited: &[&str]) -> Audit<()> {
+    let mut seen = std::collections::BTreeSet::new();
+    if config["theorem_names"]
+        .as_array()
+        .is_some_and(|names| {
+            names.iter().all(|v| {
+                v.as_str()
+                    .is_some_and(|s| audited.contains(&s) && seen.insert(s))
+            })
+        })
+    {
+        Ok(())
+    } else {
+        Err(format!("{name}: {THEOREM_ERROR}"))
+    }
 }
 
 fn check_configs(staged: Option<&Path>) -> Audit<()> {
     // Comparator runs in a disposable directory. Always audit the checkout
     // as well, resolving only the staged path against the caller's directory.
-    for name in CONFIGS {
+    for (name, audited) in CONFIGS.into_iter().zip([CHALLENGE_CLAIMS, EXTRACTION_CLAIMS]) {
         let raw = read(&Path::new(env!("CARGO_MANIFEST_DIR")).join(name))?;
         let config = check_config(name, &raw)?;
+        check_theorems(name, &config, audited)?;
         if staged.is_none() {
+            let first = &config["theorem_names"][0];
+            for names in [json!([first, first]), json!([first, "VerifyZimtohrli.unaudited"])] {
+                let mut altered = config.clone();
+                altered["theorem_names"] = names;
+                require_rejection(
+                    check_theorems(name, &altered, audited),
+                    &format!("{name}: {THEOREM_ERROR}"),
+                )?;
+            }
             config_controls(name, &raw, config)?;
         }
     }

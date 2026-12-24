@@ -40,15 +40,41 @@ fn yaml(text: &str) -> Result<Value> {
     Ok(serde_json::to_value(document)?)
 }
 
-// Separate product and observer checkouts keep their own pins.
-fn workspace_checkout(step: &Value) -> bool {
-    const REPO: &str = concat!("turian/", env!("CARGO_PKG_NAME"));
+fn checkout(step: &Value) -> bool {
     step["uses"]
         .as_str()
         .is_some_and(|s| s.to_ascii_lowercase().starts_with("actions/checkout@"))
+}
+
+// Separate product and observer checkouts keep their own pins.
+fn workspace_checkout(step: &Value) -> bool {
+    const REPO: &str = concat!("turian/", env!("CARGO_PKG_NAME"));
+    checkout(step)
         && step["with"]["repository"].as_str().is_none_or(|repo| {
             repo == "${{ github.repository }}" || repo.eq_ignore_ascii_case(REPO)
         })
+}
+
+// Without a full commit, another repository's checkout follows a branch or tag.
+// A ref may name one `env` entry; the innermost definition wins.
+fn pinned_ref(step: &Value, job: &Value, document: &Value) -> bool {
+    let Some(mut reference) = step["with"]["ref"].as_str() else {
+        return false;
+    };
+    if let Some(name) = reference
+        .strip_prefix("${{ env.")
+        .and_then(|s| s.strip_suffix(" }}"))
+    {
+        reference = [step, job, document]
+            .iter()
+            .find_map(|scope| scope["env"].get(name))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+    }
+    reference.len() == 40
+        && reference
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn check_policy(text: &str, expected: &Coverage) -> Result<()> {
@@ -406,6 +432,9 @@ impl Inventory {
             if let Some(steps) = job.get("steps") {
                 for step in array(steps)? {
                     self.action(step, job)?;
+                    if checkout(step) && !workspace_checkout(step) && !pinned_ref(step, job, &doc) {
+                        return Err("another repository's checkout must name a full commit".into());
+                    }
                     if tests_pull_request
                         && workspace_checkout(step)
                         && let Some(reference) = step["with"].get("ref")
@@ -883,6 +912,31 @@ mod tests {
     }
 
     #[test]
+    fn other_repository_checkouts_name_a_commit() {
+        let workflow = format!(
+            "env: {{PIN: main}}\njobs:\n  check:\n    env: {{PIN: {SHA}}}\n    steps:\n      - uses: actions/checkout@{SHA}\n        with:\n          repository: other/observer\n          ref: {SHA}\n"
+        );
+        let literal = format!("ref: {SHA}");
+        let named = workflow.replace(&literal, "ref: ${{ env.PIN }}");
+        for good in [&workflow, &named] {
+            Inventory::default().workflow(good).unwrap();
+        }
+        for planted in [
+            workflow.replace(&format!("          {literal}\n"), ""),
+            workflow.replace(&literal, "ref: main"),
+            workflow.replace(&literal, "ref: v1.2.3"),
+            workflow.replace(&literal, &format!("ref: {}", &SHA[..12])),
+            workflow.replace(&literal, "ref: ${{ inputs.ref }}"),
+            named.replace("env.PIN", "env.ABSENT"),
+            // Without the job's value, the workflow's branch name applies.
+            named.replace(&format!("    env: {{PIN: {SHA}}}\n"), ""),
+        ] {
+            let error = Inventory::default().workflow(&planted).unwrap_err();
+            assert!(error.to_string().contains("full commit"), "{planted}");
+        }
+    }
+
+    #[test]
     fn require_complete_unique_weekly_coverage() {
         let expected = Coverage::from([("cargo".into(), "/tools".into())]);
         let entry = r#"
@@ -1113,6 +1167,10 @@ mod tests {
 
     #[test]
     fn matrix_exclude_filters_combinations_and_fails_closed() {
+        let rejected = |text: &str, expected: &str| {
+            let error = Inventory::default().workflow(text).unwrap_err().to_string();
+            assert!(error.contains(expected), "expected {expected:?}, got {error:?}");
+        };
         // Excluding an un-checksummed axis combination leaves only rows covered by matrix.include.
         let excluded_valid = format!(
             r#"jobs:
@@ -1141,11 +1199,7 @@ mod tests {
 
         // Planted negative control: excluding a non-matching OS leaves macos-15 without uv_checksum.
         let non_matching_exclude = excluded_valid.replace("- os: macos-15", "- os: windows-2025");
-        assert!(
-            Inventory::default()
-                .workflow(&non_matching_exclude)
-                .is_err()
-        );
+        rejected(&non_matching_exclude, "value for every matrix row");
 
         // Planted negative control: excluding only one bad (os, uv_checksum) pair leaves the other
         // bad pair live and must fail closed; excluding all bad pairs passes.
@@ -1165,11 +1219,7 @@ mod tests {
           version: '0.13.10'
           checksum: ${{{{ matrix.uv_checksum }}}}"#
         );
-        assert!(
-            Inventory::default()
-                .workflow(&partial_bad_exclude)
-                .is_err()
-        );
+        rejected(&partial_bad_exclude, "value for every matrix row");
 
         let full_bad_exclude = format!(
             r#"jobs:
@@ -1190,11 +1240,7 @@ mod tests {
 
         // Planted negative control: empty mapping in matrix.exclude fails closed.
         let empty_exclude_entry = excluded_valid.replace("- os: macos-15", "- {}");
-        assert!(
-            Inventory::default()
-                .workflow(&empty_exclude_entry)
-                .is_err()
-        );
+        rejected(&empty_exclude_entry, "expected a list of non-empty mappings in matrix.exclude");
 
         // Planted negative control: excluding every combination with no include leaves an empty matrix.
         let exclude_all = format!(
@@ -1212,7 +1258,7 @@ mod tests {
           version: '0.13.10'
           checksum: ${{{{ matrix.uv_checksum }}}}"#
         );
-        assert!(Inventory::default().workflow(&exclude_all).is_err());
+        rejected(&exclude_all, "empty strategy matrix for setup-uv checksum");
     }
 
     #[test]

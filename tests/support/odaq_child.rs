@@ -7,6 +7,8 @@ fn main() {
     let fault = env::var("FAULT").unwrap();
     match name {
         "id" => return println!("1000"),
+        // Downloads succeed and fetch nothing; the test plants its own files.
+        "curl" => return,
         "uv" => return println!("."),
         "docker" if args.iter().any(|s| s == "/usr/bin/head") => {
             if let Some(file) = args.last().unwrap().strip_prefix("/input/")

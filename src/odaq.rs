@@ -12,29 +12,6 @@ pub const EXPLICIT_ZENODO_SOURCE: &str = "zenodo";
 const PER_TRIAL: usize = 7;
 const GOOGLE_SCALE: f64 = (1 << 24) as f64;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OdaqSource {
-    Hub,
-    Zenodo,
-}
-
-pub fn is_valid_hub_revision(revision: &str) -> bool {
-    revision.len() == 40
-        && revision
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-}
-
-pub fn select_source(odaq_source: &str) -> Result<OdaqSource, &'static str> {
-    if odaq_source == EXPLICIT_ZENODO_SOURCE {
-        Ok(OdaqSource::Zenodo)
-    } else if is_valid_hub_revision(odaq_source) {
-        Ok(OdaqSource::Hub)
-    } else {
-        Err("bad_revision")
-    }
-}
-
 /// Both profiles promise binary32. Google returns 1 - s for clamped binary32
 /// similarity s. For s >= 1/2, s is a multiple of 2^-24 and subtraction is
 /// exact (Sterbenz). Otherwise rounding to nearest puts the result in
@@ -153,10 +130,7 @@ pub fn score_policy(raw: &[u8]) -> Result<ScorePolicy, &'static str> {
     let mut reduced = None;
     for b in p.budgets {
         if b.units != "dimensionless"
-            || !b.absolute.is_finite()
-            || !b.relative.is_finite()
-            || b.absolute.is_sign_negative()
-            || b.relative.is_sign_negative()
+            || !Budget::valid_allowance(b.absolute, b.relative)
         {
             return Err("invalid score units or allowance");
         }
@@ -173,18 +147,50 @@ pub fn score_policy(raw: &[u8]) -> Result<ScorePolicy, &'static str> {
     })
 }
 
+#[cfg(kani)]
+#[path = "proofs/odaq.rs"]
+mod proofs;
+
 #[cfg(test)]
 mod tests {
     use super::{
         DEFAULT_HUB_DATASET, DEFAULT_HUB_REVISION, DEFAULT_HUB_TAG, EXPLICIT_ZENODO_SOURCE,
-        Manifest, OdaqSource, Pair, VERSION, checked_google_rank_key, is_valid_hub_revision,
-        score_policy, select_source, valid_distance, validate_manifest,
+        Manifest, Pair, VERSION, checked_google_rank_key, score_policy, valid_distance,
+        validate_manifest,
     };
     use std::fs;
     use std::process::Command;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    const STUDY_GATE: &str = "(inputs.full_odaq || inputs.google_variation)";
+    // Whole conditions, so that an added `|| true` or a dropped clause fails.
+    const HUB_IF: &str = "(inputs.full_odaq || inputs.google_variation) && steps.odaq_source.outputs.source == 'hub'";
+    const ZENODO_IF: &str = "(inputs.full_odaq || inputs.google_variation) && steps.odaq_source.outputs.source == 'zenodo'";
+    const HISTORICAL_MANIFEST: &str =
+        "42ad571d4e6d04da2bc067e900d860efbe989fd999d06a306703d695ffc5ab6d";
+
+    // The workflow's bash guard decides this. These mirror it for the default.
+    #[derive(Debug, PartialEq, Eq)]
+    enum OdaqSource {
+        Hub,
+        Zenodo,
+    }
+
+    fn is_valid_hub_revision(revision: &str) -> bool {
+        revision.len() == 40
+            && revision
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    }
+
+    fn select_source(odaq_source: &str) -> Result<OdaqSource, &'static str> {
+        if odaq_source == EXPLICIT_ZENODO_SOURCE {
+            Ok(OdaqSource::Zenodo)
+        } else if is_valid_hub_revision(odaq_source) {
+            Ok(OdaqSource::Hub)
+        } else {
+            Err("bad_revision")
+        }
+    }
 
     fn reads_unvalidated_source(value: &serde_json::Value) -> bool {
         use serde_json::Value;
@@ -306,10 +312,7 @@ mod tests {
                 source_validate_index = Some(index);
             }
             if run.contains("benchmarks/odaq_collection.py") {
-                if !cond.contains(STUDY_GATE)
-                    || !cond.contains("steps.odaq_source.outputs.source == 'hub'")
-                    || cond.contains("steps.odaq_source.outputs.source == 'zenodo'")
-                {
+                if cond != HUB_IF {
                     return Err(
                         "Hub reader fetch must be gated on study and validated source == 'hub'"
                             .to_owned(),
@@ -318,10 +321,7 @@ mod tests {
                 hub_fetch_index = Some(index);
             }
             if run.contains("python3 -I collection.py") {
-                if !cond.contains(STUDY_GATE)
-                    || !cond.contains("steps.odaq_source.outputs.source == 'hub'")
-                    || cond.contains("steps.odaq_source.outputs.source == 'zenodo'")
-                {
+                if cond != HUB_IF {
                     return Err(
                         "Hub staging must be gated on study and validated source == 'hub'"
                             .to_owned(),
@@ -339,10 +339,8 @@ mod tests {
                 }
                 hub_stage_index = Some(index);
             }
-            if run.contains("42ad571d4e6d04da2bc067e900d860efbe989fd999d06a306703d695ffc5ab6d") {
-                if !cond.contains(STUDY_GATE)
-                    || !cond.contains("steps.odaq_source.outputs.source == 'hub'")
-                {
+            if run.contains(&format!("echo '{HISTORICAL_MANIFEST}' > manifest.sha256")) {
+                if cond != HUB_IF {
                     return Err(
                         "Hub manifest pin must be gated on study and validated source == 'hub'"
                             .to_owned(),
@@ -351,9 +349,7 @@ mod tests {
                 hub_manifest_index = Some(index);
             }
             if run.contains("--verify-receipt odaq") && run.contains("2>>stage.stderr") {
-                if !cond.contains(STUDY_GATE)
-                    || !cond.contains("steps.odaq_source.outputs.source == 'hub'")
-                {
+                if cond != HUB_IF {
                     return Err(
                         "Hub receipt verification must be gated on study and validated source == 'hub'"
                             .to_owned(),
@@ -362,14 +358,16 @@ mod tests {
                 hub_verify_index = Some(index);
             }
             if run.contains("https://zenodo.org/") || run.contains("ODAQ.zip BSU.zip odaq") {
-                if !cond.contains(STUDY_GATE)
-                    || !cond.contains("steps.odaq_source.outputs.source == 'zenodo'")
-                    || cond.contains("steps.odaq_source.outputs.source == 'hub'")
-                {
+                if cond != ZENODO_IF {
                     return Err(
                         "Zenodo staging must require study and validated source == 'zenodo'"
                             .to_owned(),
                     );
+                }
+                if !run.contains(&format!(
+                    "echo '{HISTORICAL_MANIFEST}  odaq/manifest.json' | sha256sum -c -"
+                )) {
+                    return Err("Zenodo staging must check the historical manifest".to_owned());
                 }
                 zenodo_index = Some(index);
             }
@@ -559,6 +557,17 @@ mod tests {
                 "ODAQ acquisition failed: other",
                 1,
             ),
+            workflow.replacen(
+                "steps.odaq_source.outputs.source == 'zenodo'",
+                "steps.odaq_source.outputs.source == 'zenodo' || true",
+                1,
+            ),
+            workflow.replacen(
+                "steps.odaq_source.outputs.source == 'hub'",
+                "steps.odaq_source.outputs.source == 'hub' || true",
+                1,
+            ),
+            workflow.replacen("  odaq/manifest.json' | sha256sum -c -", "'", 1),
         ] {
             assert_ne!(mutated, workflow);
             assert!(verify_reference_workflow_source_policy(&mutated).is_err());

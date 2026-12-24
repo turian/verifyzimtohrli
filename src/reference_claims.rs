@@ -24,6 +24,9 @@ pub const DEFAULT_GUARDED_MAX_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 /// Expected schema identifier for the pin-keyed reference characterization summary.
 pub const SUMMARY_SCHEMA: &str = "reference-characterization-summary-v1";
 
+// The whole string, not required tokens: GCC lets a later flag override an earlier one.
+const REVIEWED_CXXFLAGS: &str = "-O3 -march=x86-64 -ffp-contract=off -DHWY_COMPILE_ONLY_STATIC";
+
 /// Binary32 bit pattern of `2^-24` (`5.960464477539063e-8_f32`), the exact
 /// nonzero result of `fmaf(1 + 2^-12, 1 + 2^-12, -(1 + 2^-11))`.
 pub const FMA_CANARY_CONTRACTED_BITS: u32 = 0x3380_0000;
@@ -146,9 +149,9 @@ pub struct TorchMirrorLane {
     pub torchzimtohrli_commit: String,
     pub devices: Vec<String>,
     pub backends: Vec<String>,
-    pub cases_total: usize,
-    pub cpu_cases: usize,
-    pub cuda_cases: usize,
+    pub cases_total: u64,
+    pub cpu_cases: u64,
+    pub cuda_cases: u64,
     pub public_cases_rejected_or_bounded: bool,
     pub public_hangs_or_ooms: usize,
     pub public_unexpected_nans: usize,
@@ -230,11 +233,8 @@ pub fn check_pin_summary(
         return Err("summary pin metadata disagrees with adapters/reference/pins.json");
     }
 
-    let flags: Vec<&str> = pins.cxxflags.split_ascii_whitespace().collect();
-    for required in ["-ffp-contract=off", "-march=x86-64", "-DHWY_COMPILE_ONLY_STATIC"] {
-        if !flags.contains(&required) {
-            return Err("pins.json cxxflags missing required static SSE2 / no-FMA flag");
-        }
+    if pins.cxxflags != REVIEWED_CXXFLAGS {
+        return Err("pins.json cxxflags differ from the reviewed static SSE2 / no-FMA flags");
     }
 
     let cross = &summary.lanes.cross_isa_and_fma;

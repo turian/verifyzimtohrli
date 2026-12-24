@@ -146,13 +146,13 @@ fn replay_requires_original_scores_build_and_independent_receipt_pin() {
     write("input-observers/benchmarks/odaq.py", b"changed scorer");
     let changed = replay();
     assert!(!changed.status.success());
-    assert!(String::from_utf8_lossy(&changed.stderr).contains("differs from its pinned revision"));
+    assert_eq!(changed.stderr, b"Private ODAQ replay failed during scorer pin\n");
     assert!(!root.join("blind-output").exists());
     fs::remove_dir_all(root.join("blind-input")).unwrap();
     write("input-observers/benchmarks/odaq.py", b"pinned scorer");
     let adapter = replay();
     assert!(adapter.status.success(), "{adapter:?}");
-    assert_eq!(adapter.stderr, b"ODAQ cpu file access controls passed. Network disabled separately.\n");
+    assert_eq!(adapter.stderr, b"ODAQ cpu file access controls passed. Network configured off, denial not measured.\n");
     assert_eq!(serde_json::from_slice::<Value>(&adapter.stdout).unwrap()["channels"], 420);
     assert_eq!(fs::read(root.join("torch-join.json")).unwrap(), join.to_string().as_bytes());
     let reject = || {

@@ -68,7 +68,9 @@ the build even when the versions coincide. A match leaves qualification
 unmeasured.
 
 We require `gpu-capabilities.json` in both 0.9.5 inventories and compare
-its source bytes with the [independent declaration](../scripts/gpu_sweep/manifest.json).
+its source bytes with an independent declaration. A loader with the gradient
+kernels requires the [six-kernel declaration](../scripts/gpu_sweep/manifest.json),
+and one without them the [four-kernel declaration](../scripts/gpu_sweep/manifest-four-kernels.json).
 After authenticating each archive, the candidate and release readers
 [inspect the embedded bytes](../scripts/archive_requirements.rs). We check
 `PKG-INFO` in the sdist and `METADATA` in the wheel for the pinned version,
@@ -112,8 +114,8 @@ We run the [candidate workflow](../.github/workflows/candidate.yml) on
 changes to the reader, its tests, Cargo inputs, Rust toolchain or workflow.
 We can also dispatch it manually. The workflow pins the producer commit
 and lock digest in `PRODUCER` and `LOCK`. At that revision we follow
-`docs/packaging.md` and run `tools/check_dist.py`. The clean wheel check
-includes the 96-sample CPU derivative probe.
+[`docs/packaging.md`](https://github.com/turian/torchzimtohrli/blob/330367e8c072aeb00b1a2e993ad3c383202dcaff/docs/packaging.md) and run
+[`tools/check_dist.py`](https://github.com/turian/torchzimtohrli/blob/330367e8c072aeb00b1a2e993ad3c383202dcaff/tools/check_dist.py). The clean wheel check includes the 96-sample CPU derivative probe.
 We record the Rust toolchain, build the sdist and its wheel and check that
 both digests survive the producer’s installation tests. The Linux x86-64
 CPU workflow uses Python 3.13.18, `torch==2.14.1+cpu`, `torchmetrics==1.9.0`

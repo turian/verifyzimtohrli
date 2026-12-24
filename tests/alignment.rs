@@ -304,3 +304,17 @@ fn identical_supplied_spectrogram_can_yield_nonzero_nsim_self_distance() {
     assert_eq!(score.distance.to_bits(), 0x3380_0000);
     assert!(score.distance > 0.0);
 }
+
+#[test]
+fn a_long_path_keeps_its_bounds_and_coordinates() {
+    // Three frames leave the walk one row change, so it can run along the long
+    // axis. Zeros in interior row 1 and ones in row 2 keep it on row 1.
+    let cols = 1365;
+    let mut interior = vec![0.0; cols - 1];
+    interior.resize(2 * (cols - 1), 1.0);
+    let path = from_costs(3, cols, &interior).unwrap().path;
+    let expected: Vec<_> = std::iter::once((0, 0))
+        .chain((1..cols).map(|j| (1, j)))
+        .collect();
+    assert_eq!(path, expected);
+}

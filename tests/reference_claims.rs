@@ -58,8 +58,28 @@ fn pin_keyed_summary_matches_pins_json_and_rejects_stale_bumps() {
     let bad_flags_bytes = serde_json::to_vec(&forged_summary).unwrap();
     assert_eq!(
         check_pin_summary(&mutated_pins_bytes, &bad_flags_bytes).unwrap_err(),
-        "pins.json cxxflags missing required static SSE2 / no-FMA flag"
+        "pins.json cxxflags differ from the reviewed static SSE2 / no-FMA flags"
     );
+
+    // Planted-mistake negative control: GCC lets a later flag override an earlier one, so an
+    // appended flag fails even with every reviewed flag present and both files in agreement.
+    let reviewed = serde_json::from_slice::<Value>(PINS_BYTES).unwrap()["cxxflags"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for extra in ["-ffp-contract=fast", "-march=haswell", "-ffast-math", "-Ofast"] {
+        let mut pins: Value = serde_json::from_slice(PINS_BYTES).unwrap();
+        pins["cxxflags"] = json!(format!("{reviewed} {extra}"));
+        let pins_bytes = serde_json::to_vec(&pins).unwrap();
+        let mut summary: Value = serde_json::from_slice(SUMMARY_BYTES).unwrap();
+        summary["cxxflags"] = pins["cxxflags"].clone();
+        summary["pins_sha256"] = json!(format!("{:x}", Sha256::digest(&pins_bytes)));
+        assert_eq!(
+            check_pin_summary(&pins_bytes, &serde_json::to_vec(&summary).unwrap()).err(),
+            Some("pins.json cxxflags differ from the reviewed static SSE2 / no-FMA flags"),
+            "{extra}"
+        );
+    }
 
     // Planted-mistake negative control 4: stale lane status fails.
     let mut stale_lane: Value = serde_json::from_slice(SUMMARY_BYTES).unwrap();
@@ -166,7 +186,7 @@ fn check_pin_summary_rejects_case_count_overflow_and_single_field_mutations() {
         assert_eq!(actual, expected_err, "unexpected error for {label}");
     };
 
-    // Regression test for cargo-fuzz usize addition overflow in mirror.cpu_cases + mirror.cuda_cases:
+    // Regression test for cargo-fuzz addition overflow in mirror.cpu_cases + mirror.cuda_cases:
     // both overflow-checked (panic) and unchecked release (wraparound) paths must fail closed.
     let mut overflow_zero = base.clone();
     overflow_zero["lanes"]["bidirectional_torch_mirror"]["cpu_cases"] = json!(1_u64 << 63);

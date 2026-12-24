@@ -370,9 +370,7 @@ struct ObservedCall {
 
 // Join the candidate's distances to the native rows outside its container.
 fn assemble(native: &[Row], raw: &[u8], batched: bool, pin: &str) -> Check<Value> {
-    parse_unique_value(raw).map_err(|_| "control observation format")?;
-    let observed: Observation =
-        serde_json::from_slice(raw).map_err(|_| "control observation format")?;
+    let observed: Observation = parse_record(raw).map_err(|_| "control observation format")?;
     let pairs = inventory()?;
     let plan = call_plan(&pairs, batched);
     if observed.calls.len() != plan.len() {
@@ -740,10 +738,10 @@ fn replay(
     let order = root.join("candidate-controls-batched.json.batch-order.json");
     let native = root.join("zimt/fixtures.json");
     let repeat = root.join("zimt/repeat.json");
-    let (native, receipt) = read_native(&native, &repeat, google_pin)?;
     check_distinct(&first, &second)?;
     check_distinct(&first, &batched)?;
     check_distinct(&second, &batched)?;
+    let (native, receipt) = read_native(&native, &repeat, google_pin)?;
     let (scalar, same) = compare_with_native(&native, &receipt, &first, &second, google_pin)?;
     let (batch, permuted) = compare_with_native(&native, &receipt, &first, &batched, google_pin)?;
     let sidecar = check_batches(&batched, &order)?;
@@ -1243,6 +1241,24 @@ mod tests {
                 assert!(result["order"].is_null());
             }
 
+            // Serde alone reads these arrays as the observation and its first call.
+            let call = &observed["calls"][0];
+            let mut unnamed_call = observed.clone();
+            unnamed_call["calls"][0] = json!([
+                call["shape"],
+                call["output_shape"],
+                call["reference_sha256"],
+                call["estimate_sha256"],
+                call["distances"],
+            ]);
+            for unnamed in [
+                json!([observed["environment"], observed["calls"]]),
+                unnamed_call,
+            ] {
+                assert!(serde_json::from_str::<Observation>(&unnamed.to_string()).is_ok());
+                assert_eq!(run(&unnamed).err(), Some("control observation format"));
+            }
+
             let mut swapped = observed.clone();
             let calls = swapped["calls"].as_array_mut().unwrap();
             let first = calls[0]["reference_sha256"].take();
@@ -1702,6 +1718,24 @@ mod tests {
                 Some("CPU wheel identity"),
                 "archive {pointer}"
             );
+        }
+        // A repeated receipt is reported before the native rows are read.
+        {
+            let pin = write_session(&archive, &base_session);
+            let second = root.join("candidate-controls-second.json");
+            let kept = fs::read(&second).unwrap();
+            fs::remove_file(&second).unwrap();
+            fs::hard_link(root.join("candidate-controls-first.json"), &second).unwrap();
+            let native = root.join("zimt/fixtures.json");
+            let rows = fs::read(&native).unwrap();
+            fs::remove_file(&native).unwrap();
+            assert_eq!(
+                replay(root, &verifier, &wheel, &pin, &dummy_pin).err(),
+                Some("expected two candidate receipts")
+            );
+            fs::remove_file(&second).unwrap();
+            fs::write(&second, kept).unwrap();
+            fs::write(&native, rows).unwrap();
         }
         // Session archive disagrees with match.json.
         {

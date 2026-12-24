@@ -125,10 +125,14 @@ Linux devbox or approved Linux worker, `make release-verify` takes these steps.
    and hashes its binary before any Lean check, and stages the pinned Lean/Lake
    toolchain. It also stages the pinned CFF 1.2.0 schema and `jsonschema-cli 0.61.2`,
    and the pinned Charon, Aeneas and Mathlib extraction backend while writing
-   and checking `backend.sha256` for `lake-manifest.json`.
+   and checking `backend.sha256` for `lake-manifest.json`. The receipt states
+   the pinned archive digests, so setup always unpacks Lean, the validator and
+   Aeneas from archives it has hashed. It ignores preinstalled or preset copies.
 3. It runs five timed verification phases in exact order (`rust_tests`, `lean_build`,
    `lean_checks`, `extraction` and `native_smoke`).
-4. It rechecks that `HEAD` and the working tree stayed clean.
+4. It rechecks that `HEAD` and the working tree stayed clean. Before the first
+   phase, `release_verify` also exits `2` `BLOCKED` when it was built from another
+   commit or from a modified tree, so an old executable run by hand signs nothing.
 5. It writes canonical JSON `release-verify.json`
    (schema `devbox-release-verify-v1`) plus `release-verify.sha256` into `OUT_DIR`,
    `DEVBOX_OUT_DIR`, `DEVBOX_DATA_OUT` or `target/release-verify` (in that order).
@@ -193,11 +197,14 @@ We run `make verify` to follow the hosted checks. While we wait, stderr
 shows the active workflow, completed count and elapsed time every 30 seconds.
 The final `suite: PASS 0` covers hosted checks only.
 
-In the hosted Lean log we count `N + 4` phases for the `N` theorem names in
-[`comparator.json`](../comparator.json). We use [the statement checker](../scripts/check_statement.rs)
-to check the original, reject one weakening per target, a changed selector
-and an extra axiom, then recheck the original. We estimate the time left from the first completed
-phase onward.
+The hosted Lean replay runs as two jobs, each with its own log. Between them
+they count `N + 4` phases for the `N` theorem names in
+[`comparator.json`](../comparator.json): 3 in `restore` and `N + 1` in
+`statements`. We use [the statement checker](../scripts/check_statement.rs).
+In `restore` it rejects an extra axiom, rechecks the restored original and
+rejects a changed selector. In `statements` it checks the original and rejects
+one weakening per target. Each log estimates the time left from its first
+completed phase onward.
 For [standalone Torch scoring](https://github.com/turian/torchzimtohrli/blob/main/docs/odaq.md#diagnose-a-private-run)
 we use `--progress` when redirecting stderr. The private replay stays silent.
 
@@ -296,7 +303,13 @@ The reader gives BLOCKED 2 when `HEAD` differs from `$REF`, or when evidence is
 absent, mistyped or bound to other inputs. This includes a report without
 `source_modules_checked: 11`. A recorded failure in a reader exit, scaling or
 rank count, repeat flag, named check, loader probe or review verdict gives
-FAIL 1. The suite receipts are read first, as described below. The
+FAIL 1. The suite receipts are read first, as described below.
+
+`review.json` is compact JSON with schema `v20-review-v2`. It names `ref`, and
+it repeats the suite evidence that this run read. On the hosted path `ci` and
+`native` hold the run URLs that the reader prints. With `--tag`, `extraction`
+holds the extraction run URL as well. With `--devbox-receipt`,
+`devbox_receipt_sha256` takes the place of these URLs. The
 [reader fixture](../scripts/release.rs),
 `review_binds_the_installed_wheel_and_both_fresh_device_runs`, shows the layout
 of the directory.

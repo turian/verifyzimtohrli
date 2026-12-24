@@ -2,6 +2,11 @@ mod support;
 #[path = "support/odaq_hosted.rs"]
 mod hosted;
 
+#[test]
+fn hosted_odaq_failures_keep_both_streams_private() {
+    hosted::failures_keep_both_streams_private();
+}
+
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -259,7 +264,8 @@ fn private_comparison_aligns_channels_and_rejects_incomplete_or_misbound_inputs(
     );
     assert_eq!(
         original.1,
-        json!({"manifest_sha256": pin, "channel": null, "rms": null, "rms_checked": false})
+        json!({"manifest_sha256": pin, "channel": null, "rms": null, "rms_checked": false,
+               "first_split": null, "first_reversal": null})
     );
 
     // A channel exchange changes both raw values while preserving RMS.
@@ -308,6 +314,16 @@ fn private_comparison_aligns_channels_and_rejects_incomplete_or_misbound_inputs(
         json!({
             "manifest_sha256": pin, "channel": {"id": "private0/file0.wav", "index": 0},
             "rms": {"id": "private0/file1.wav"}, "rms_checked": false,
+            // The locator alone names the rows: one of Google's ties that Torch
+            // splits, and the exchanged pair that reverses.
+            "first_split": {
+                "ids": ["private0/file1.wav", "private0/file2.wav"],
+                "google": [0.25, 0.25], "torch": [0.75, 0.25],
+            },
+            "first_reversal": {
+                "ids": ["private0/file0.wav", "private0/file1.wav"],
+                "google": [0.5_f64.sqrt(), 0.25], "torch": [0.5_f64.sqrt(), 0.75],
+            },
         })
     );
 
@@ -882,6 +898,11 @@ fn signed_zero_channel_counts_as_different_and_fails_zero_tolerance() {
     assert_eq!(compare_report["different_channels"], 1);
     assert_eq!(compare_report["different_rms"], 0);
     assert_eq!(compare_report["max_abs_channel"], 0.0);
+    let locator: Value = serde_json::from_slice(&fs::read(root.join("locator")).unwrap()).unwrap();
+    assert_eq!(
+        locator["channel"],
+        json!({"id": "private0/file0.wav", "index": 0})
+    );
     fs::remove_file(root.join("locator")).unwrap();
 
     // Under a zero-tolerance channel budget, +0.0 vs -0.0 fails; under a positive budget, it passes.

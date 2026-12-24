@@ -174,6 +174,22 @@ fn inputs(root: &Path, pin: &str) -> Result<String> {
     Ok(format!("{:x}", Sha256::digest(&blind)))
 }
 
+fn pinned_image(image: &str) -> bool {
+    image.split_once("@sha256:").is_some_and(|(name, digest)| {
+        !name.is_empty()
+            && digest.len() == 64
+            && digest.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+// Docker splits a --mount argument at commas, so a path holding one could add options.
+fn mountable(path: &Path) -> Result {
+    if path.to_str().is_none_or(|p| p.contains(',')) {
+        return Err("mount paths must be UTF-8 without commas".into());
+    }
+    Ok(())
+}
+
 // Use the same pinned image and device selection as run_controls, without
 // the diagnostic native answers or traces. The launcher checks the absolute
 // venv and wheel origins. Mount only the selected interpreter and venv parts.
@@ -194,14 +210,18 @@ impl Sandbox {
             .canonicalize()?;
         let python = venv.join("bin/python").canonicalize()?;
         let runtime = python.parent().and_then(Path::parent).ok_or("Python home")?;
-        if uid == "0" || runtime.parent() != Some(managed.as_path()) || !image.contains("@sha256:") {
+        if uid == "0" || runtime.parent() != Some(managed.as_path()) || !pinned_image(image) {
             return Err("expected non-root worker, managed Python and pinned image".into());
+        }
+        let workspace = env::current_dir()?;
+        for path in [venv, runtime, &workspace] {
+            mountable(path)?;
         }
         Ok(Self {
             image: image.into(),
             user: format!("{uid}:{gid}"),
             runtime: runtime.into(),
-            workspace: env::current_dir()?,
+            workspace,
         })
     }
 
@@ -255,11 +275,9 @@ fn readable(cmd: &mut Command, path: &Path) -> Result<bool> {
     }
 }
 
-fn predict(root: &Path, wheel: &str, device: &str, blind_pin: &str, odaq_pin: &str) -> Result {
+fn predict(root: &Path, wheel: &str, device: &str, blind_pin: &str) -> Result {
     let venv = root.join("candidate-wheel");
     let sandbox = Sandbox::new(&venv)?;
-    // The caller pins the bytes, as it does for the other inputs.
-    pinned_inputs::check_file(&sandbox.workspace.join(pinned_inputs::ODAQ.0), Some(odaq_pin))?;
     let container = || sandbox.container(root, wheel, device);
     let output = root.join("blind-output");
     fs::DirBuilder::new().mode(0o700).create(&output)?;
@@ -289,7 +307,7 @@ fn predict(root: &Path, wheel: &str, device: &str, blind_pin: &str, odaq_pin: &s
     if !readable(&mut container(), Path::new("/input/manifest.json"))? {
         return Err("ODAQ input unavailable".into());
     }
-    eprintln!("ODAQ {device} file access controls passed. Network disabled separately.");
+    eprintln!("ODAQ {device} file access controls passed. Network configured off, denial not measured.");
     silent(
         container()
             .arg(venv.join("bin/python"))
@@ -336,13 +354,24 @@ fn wheel_sha256(root: &Path) -> Result<String> {
         .to_owned())
 }
 
-fn torch(root: &Path, device: &str, odaq_pin: &str) -> Result {
-    let pin = fs::read_to_string(root.join("manifest.sha256"))?;
+// Decoder, JSON and file errors can quote private values, and the job log is public.
+// Report only which phase failed. The private evidence stays on the worker.
+fn torch(root: &Path, device: &str, odaq_pin: &str) -> std::result::Result<(), &'static str> {
+    let pin = fs::read_to_string(root.join("manifest.sha256")).map_err(|_| "manifest pin")?;
     let pin = pin.trim_end_matches('\n');
-    let wheel = wheel_sha256(root)?;
-    let blind_pin = inputs(root, pin)?;
-    predict(root, &wheel, device, &blind_pin, odaq_pin)?;
-    join(root, pin, &blind_pin, &wheel, device)?;
+    let wheel = wheel_sha256(root).map_err(|_| "wheel identity")?;
+    let blind_pin = inputs(root, pin).map_err(|_| "input staging")?;
+    // The caller pins the scorer bytes, as it does for the other inputs. Recheck them
+    // just before mounting. A refusal here names only this public file's phase.
+    env::current_dir()
+        .and_then(|dir| pinned_inputs::check_file(&dir.join(pinned_inputs::ODAQ.0), Some(odaq_pin)))
+        .map_err(|_| "scorer pin")?;
+    predict(root, &wheel, device, &blind_pin).map_err(|_| "scoring")?;
+    join(root, pin, &blind_pin, &wheel, device).map_err(|_| "score join")?;
+    evaluate(root, pin).map_err(|_| "evaluation")
+}
+
+fn evaluate(root: &Path, pin: &str) -> Result {
     let manifest = root.join("odaq/manifest.json");
     let score = root.join("torch.json");
     checked(
@@ -388,7 +417,10 @@ fn main() -> Result<ExitCode> {
             let odaq_pin = env::args()
                 .nth(2)
                 .ok_or("usage: check_adapters torch|torch-cuda ODAQ_SHA256")?;
-            torch(&root.canonicalize()?, device, &odaq_pin)?;
+            if let Err(phase) = torch(&root.canonicalize()?, device, &odaq_pin) {
+                eprintln!("Private ODAQ replay failed during {phase}");
+                return Ok(ExitCode::FAILURE);
+            }
         }
         Some("crosscheck") => {
             if let Err(reason) = crosscheck::check(
@@ -683,7 +715,39 @@ mod tests {
         }
         assert!(freeze(&big_dir.0, &big_out).is_err());
         assert!(!big_dir.0.join("torch.pending").exists());
+
+        // A directory, a FIFO or a link in place of an output is refused before any read.
+        for kind in ["directory", "fifo", "link"] {
+            let dir = support::Scratch::new();
+            let out = dir.0.join("out");
+            fs::create_dir(&out)?;
+            let source = out.join("torch.pending");
+            match kind {
+                "directory" => fs::create_dir(&source)?,
+                "fifo" => assert!(Command::new("mkfifo").arg(&source).status()?.success()),
+                _ => std::os::unix::fs::symlink(ok_out.join("torch.pending"), &source)?,
+            }
+            assert!(freeze(&dir.0, &out).is_err(), "{kind}");
+            assert!(!dir.0.join("torch.pending").exists(), "{kind}");
+        }
         Ok(())
+    }
+
+    #[test]
+    fn mounts_need_a_full_image_digest_and_comma_free_paths() {
+        let digest = "a".repeat(64);
+        assert!(pinned_image(&format!("rust@sha256:{digest}")));
+        for bad in [
+            "rust:latest".to_owned(),
+            "rust@sha256:".to_owned(),
+            format!("@sha256:{digest}"),
+            format!("rust@sha256:{}", &digest[1..]),
+            format!("rust@sha256:{}", digest.to_uppercase()),
+        ] {
+            assert!(!pinned_image(&bad), "{bad}");
+        }
+        assert!(mountable(Path::new("/worker/venv")).is_ok());
+        assert!(mountable(Path::new("/worker,dst=/input")).is_err());
     }
 
     #[test]
@@ -732,6 +796,27 @@ mod tests {
                 ok
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn private_replay_reports_only_the_failed_phase() -> Result {
+        let dir = support::Scratch::new();
+        let root = &dir.0;
+        assert_eq!(torch(root, "cpu", ""), Err("manifest pin"));
+        fs::create_dir(root.join("odaq"))?;
+        let manifest = root.join("odaq/manifest.json");
+        let canary = "private-trial-canary";
+        fs::write(
+            &manifest,
+            json!({"version":"odaq-v1-bsu", "sample_rate":canary, "pairs":[]}).to_string(),
+        )?;
+        let pin = digest(&manifest)?;
+        fs::write(root.join("manifest.sha256"), &pin)?;
+        fs::write(root.join("match.json"), r#"{"wheel_sha256":"wheel"}"#)?;
+        // Without the wrapper the decoder's error quotes the value it rejected.
+        assert!(inputs(root, &pin).unwrap_err().to_string().contains(canary));
+        assert_eq!(torch(root, "cpu", ""), Err("input staging"));
         Ok(())
     }
 

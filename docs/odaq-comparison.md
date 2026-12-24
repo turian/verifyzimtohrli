@@ -33,9 +33,10 @@ we completed the comparison, with no claim of parity or qualification.
 
 The private file binds `manifest_sha256` to `rms_checked`, the worst
 `channel` (ID and zero-based index) and `rms` (ID).
-Ties use manifest order, then channel order. A null entry means every
-corresponding absolute difference was zero, even if a sign flip on zero
-incremented `different_channels`.
+Ties use manifest order, then channel order. A null `channel` means all
+corresponding channel bits match. If only the sign of zero differs, `channel`
+names the first such flip and `max_abs_channel` is zero. A null `rms` means every
+RMS absolute difference was zero.
 
 In budgeted mode both the summary and the private locator also include
 `device`, `registration_sha256`, `policy_sha256` and `rms_budget`
@@ -46,7 +47,9 @@ violation in manifest order with `id`, `index` (zero-based channel or
 null for RMS), `google`, `torch`, `absolute_difference` and `limit`.
 On a budget failure we write the locator and report violation counts
 instead of a successful summary. We keep the locator off the logs and
-discard it with the predictions.
+discard it with the predictions. The locator also names the first split tie
+and the first reversal as `first_split` and `first_reversal`, each with both
+rows' IDs and RMS values, or null when there is none.
 
 ## Do different distances change the ranking?
 
