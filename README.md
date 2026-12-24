@@ -380,6 +380,18 @@ For speed comparisons, see the
 and [Google CPU measurements](docs/profiling.md). We report timings on generated
 inputs separately from the listening study.
 
+| Google C++ work at 48 kHz | Portable x86-64 | Built for the host | Source |
+| --- | ---: | ---: | --- |
+| One 2 s mono pair, C++, one logical CPU | 27.8 ms | | [Method and hardware](docs/profiling.md#the-same-workload-on-one-logical-cpu) |
+| One 10 s mono pair, via Python | 0.305 s | 0.166 s | [Commands](docs/profiling.md#replay-one-build-at-a-time) |
+| One 10 s stereo pair, via Python | 0.603 s | 0.336 s | [Commands](docs/profiling.md#replay-one-build-at-a-time) |
+| 14 stereo pairs of 8 s, one worker | | 3.645 s | [Receipt](https://github.com/turian/torchzimtohrli/issues/89#issuecomment-7731459786) |
+| 14 stereo pairs of 8 s, four workers | | 1.098 s | [Receipt](https://github.com/turian/torchzimtohrli/issues/89#issuecomment-7731459786) |
+
+The paper reports 1.01 s for 10 s via Python on an i9-9900K, with build and
+channel count unstated. Our hosts were virtual machines, so compare rows from
+one environment and not across processors.
+
 ## Why intermediate alignments matter
 
 Google’s [alignment code](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L567-L618)
