@@ -3,8 +3,10 @@
 //! A proof must verify and reach every case it names. A planted mistake must fail
 //! on the named assertion. We never download anything.
 use std::env;
+use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
+use std::time::Instant;
 
 const VERSION: &str = "0.68.0";
 
@@ -34,6 +36,23 @@ const HARNESSES: &[(&str, Expect)] = &[
     ("owned_gradients_are_finite_and_do_not_leak", Proof(2)),
 ];
 
+/// Harnesses that admit infinities on purpose, so IEEE-754 makes NaN inside the
+/// code under test. Kani reports each NaN it sees as a failure unless we pass
+/// `--no-overflow-checks`, which in 0.68.0 drops the NaN and C division checks.
+/// That hides no defect we care about here: making a NaN is neither a panic nor
+/// undefined behaviour, the harnesses assert what each result may be, and Rust's
+/// own integer overflow and bounds panics are still checked.
+const NAN_OPERANDS: [&str; 3] =
+    ["tolerance_is_finite_or_refused", "operand_rule", "classification_rule"];
+
+fn arguments(name: &str) -> Vec<&str> {
+    let mut args = vec!["kani", "--lib", "--harness", name];
+    if NAN_OPERANDS.contains(&name) {
+        args.push("--no-overflow-checks");
+    }
+    args
+}
+
 fn judge(expect: &Expect, succeeded: bool, log: &str) -> Result<(), &'static str> {
     let has = |wanted: &str| log.lines().any(|line| line.trim() == wanted);
     match *expect {
@@ -49,10 +68,11 @@ fn judge(expect: &Expect, succeeded: bool, log: &str) -> Result<(), &'static str
             }
         }
         Planted(message) => {
+            // Kani's `assert!` reports a literal message as source text, quotes included.
             if succeeded
                 || !has("VERIFICATION:- FAILED")
                 || !has("Complete - 0 successfully verified harnesses, 1 failures, 1 total.")
-                || !has(&format!("Failed Checks: {message}"))
+                || !has(&format!("Failed Checks: \"{message}\""))
             {
                 return Err("the planted mistake did not fail on its assertion");
             }
@@ -61,35 +81,55 @@ fn judge(expect: &Expect, succeeded: bool, log: &str) -> Result<(), &'static str
     Ok(())
 }
 
-/// The reason we cannot run, if any.
-fn blocked() -> Option<String> {
-    // `cargo kani` downloads its bundle when it is missing, so look first.
+/// Whether cargo's install record lists this launcher version.
+fn recorded(crates: &str) -> bool {
+    crates.lines().any(|line| {
+        line.starts_with(&format!("\"kani-verifier {VERSION} (")) && line.contains("\"cargo-kani\"")
+    })
+}
+
+/// The launcher to run, or the reason we cannot.
+///
+/// A launcher downloads the bundle of its own version when that is missing, even
+/// for `--version`. So we read its version from the record `cargo install` keeps
+/// beside it, and check that the bundle is there, before we run it.
+fn launcher() -> Result<PathBuf, String> {
     let home = env::var_os("KANI_HOME")
         .map(PathBuf::from)
         .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".kani")));
     let bundle = home.map(|h| h.join(format!("kani-{VERSION}")));
     if !bundle.as_ref().is_some_and(|b| b.is_dir()) {
-        return Some(format!(
-            "the Kani {VERSION} bundle is not staged under KANI_HOME or ~/.kani"
+        return Err(format!("the Kani {VERSION} bundle is not staged under KANI_HOME or ~/.kani"));
+    }
+    let path = env::var_os("PATH").unwrap_or_default();
+    let found = env::split_paths(&path).map(|d| d.join("cargo-kani")).find(|f| f.is_file());
+    let Some(found) = found else {
+        return Err("cargo-kani is not on PATH".into());
+    };
+    let record = found.parent().and_then(|bin| bin.parent()).map(|root| root.join(".crates.toml"));
+    if !record.and_then(|r| fs::read_to_string(r).ok()).is_some_and(|r| recorded(&r)) {
+        return Err(format!(
+            "cargo's install record does not show {} to be kani-verifier {VERSION}",
+            found.display()
         ));
     }
-    let found = Command::new("cargo").args(["kani", "--version"]).output().is_ok_and(|out| {
-        out.status.success()
-            && String::from_utf8_lossy(&out.stdout).split_whitespace().any(|w| w == VERSION)
-    });
-    (!found).then(|| format!("cargo kani {VERSION} is not on PATH"))
+    Ok(found)
 }
 
 fn main() -> ExitCode {
-    if let Some(why) = blocked() {
-        eprintln!("BLOCKED make kani: {why}");
-        return ExitCode::from(2);
-    }
+    let launcher = match launcher() {
+        Ok(path) => path,
+        Err(why) => {
+            eprintln!("BLOCKED make kani: {why}");
+            return ExitCode::from(2);
+        }
+    };
     let mut failures = Vec::new();
     for (name, expect) in HARNESSES {
         println!("== {name}");
-        let output = Command::new("cargo")
-            .args(["kani", "--lib", "--harness", name])
+        let started = Instant::now();
+        let output = Command::new(&launcher)
+            .args(arguments(name))
             .env("CARGO_NET_OFFLINE", "true")
             .output();
         let verdict = match output {
@@ -98,8 +138,11 @@ fn main() -> ExitCode {
                 print!("{log}{}", String::from_utf8_lossy(&out.stderr));
                 judge(expect, out.status.success(), &log)
             }
-            Err(_) => Err("cargo did not start"),
+            Err(_) => Err("cargo-kani did not start"),
         };
+        let seconds = started.elapsed().as_secs();
+        let word = if verdict.is_ok() { "as expected" } else { "UNEXPECTED" };
+        println!("-- {name}: {word} after {seconds} s");
         if let Err(why) = verdict {
             failures.push(format!("{name}: {why}"));
         }
@@ -114,7 +157,7 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{Expect, HARNESSES, Planted, Proof, judge};
+    use super::{Expect, HARNESSES, NAN_OPERANDS, Planted, Proof, arguments, judge, recorded};
 
     #[test]
     fn the_gate_runs_every_harness_once() {
@@ -146,6 +189,25 @@ mod tests {
     }
 
     #[test]
+    fn only_the_listed_harnesses_drop_the_nan_check() {
+        let dropped: Vec<_> = HARNESSES
+            .iter()
+            .filter(|(name, _)| arguments(name).contains(&"--no-overflow-checks"))
+            .map(|(name, _)| *name)
+            .collect();
+        assert_eq!(dropped, NAN_OPERANDS);
+    }
+
+    #[test]
+    fn only_the_recorded_launcher_version_counts() {
+        let line = r#""kani-verifier 0.68.0 (registry+x)" = ["cargo-kani", "kani"]"#;
+        assert!(recorded(&format!("[v1]\n{line}\n")));
+        assert!(!recorded(&line.replace("0.68.0", "0.67.0")));
+        assert!(!recorded(&line.replace("\"cargo-kani\", ", "")));
+        assert!(!recorded(""));
+    }
+
+    #[test]
     fn only_the_expected_report_passes() {
         let good = "VERIFICATION:- SUCCESSFUL\n ** 2 of 2 cover properties satisfied\n\
                     Complete - 1 successfully verified harnesses, 0 failures, 1 total.\n";
@@ -156,7 +218,7 @@ mod tests {
         assert!(judge(&proof, true, &good.replace("2 of 2", "1 of 2")).is_err());
         assert!(judge(&proof, true, &good.replace("1 total", "2 total")).is_err());
 
-        let bad = "Failed Checks: a NaN gap never agrees\nVERIFICATION:- FAILED\n\
+        let bad = "Failed Checks: \"a NaN gap never agrees\"\nVERIFICATION:- FAILED\n\
                    Complete - 0 successfully verified harnesses, 1 failures, 1 total.\n";
         let planted = Planted("a NaN gap never agrees");
         assert!(judge(&planted, false, bad).is_ok());
@@ -165,5 +227,6 @@ mod tests {
         // A compile error or another failed assertion is no evidence.
         assert!(judge(&planted, false, "error: could not compile").is_err());
         assert!(judge(&planted, false, &bad.replace("NaN gap", "other")).is_err());
+        assert!(judge(&planted, false, &bad.replace('"', "")).is_err());
     }
 }
