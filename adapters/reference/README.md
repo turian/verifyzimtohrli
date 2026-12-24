@@ -10,6 +10,9 @@ The [download lock](pins.json) identifies seven inputs from the
 Access to that repository is unnecessary for reproduction. We check each
 archive before extraction. We pin the Debian userspace, GCC 14.2 and C++17,
 disable floating-point contraction and select Highway's static SSE2 target.
+We require `cosf`, `sinf`, `logf`, `expf` and `pow` to be glibc imports, because
+other versions [can change scores](../../docs/budgets.md#frontend-simd-fma-and-glibc-trig-rounding-floor).
+A planted program with its own `logf` must be rejected.
 We compile Google's unpatched [binding](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/setup.py)
 with its own build command, retaining the object files for the direct C++
 probe. We cannot infer the compiler or active CPU target of the original

@@ -17,6 +17,9 @@
 //! (8-lane vs SSE2 4-lane `Dot32`, fused `addcmul`/`__fmaf_rn` vs unfused SSE2
 //! `MulAdd`, and binary64-rounded `cos`/`sin` vs glibc 2.36 `cosf`/`sinf` on
 //! bands 46, 80, and 123).
+//!
+//! That range describes one sweep. A later pair differs by five steps, and glibc's
+//! `logf` and Highway's `Pow` are two rarer causes. See `docs/budgets.md`.
 
 use sha2::{Digest, Sha256};
 
@@ -519,4 +522,111 @@ fn recorded_same_path_witnesses_quantize_in_steps_of_two_to_the_minus_24() {
         step_err.contains("quantization mismatch"),
         "unexpected step-count error: {step_err}"
     );
+}
+
+#[derive(serde::Deserialize)]
+struct FiveSteps {
+    estimate_runs: String,
+    waveform_sha256: [String; 2],
+    google: Scored,
+    torch: Scored,
+}
+
+#[derive(serde::Deserialize)]
+struct Scored {
+    distance: String,
+    frames: [String; 2],
+}
+
+fn word(hex: &str) -> f32 {
+    f32::from_bits(u32::from_str_radix(hex, 16).unwrap())
+}
+
+/// Google's similarity for one frame against one frame, with correctly rounded powers.
+fn one_frame_distance(frames: &[String; 2]) -> f32 {
+    fn mean(value: &dyn Fn(usize) -> f32) -> [f32; 128] {
+        let mut prefix = [0.0_f32; 128];
+        let mut sum = 0.0;
+        for (k, slot) in prefix.iter_mut().enumerate() {
+            sum += value(k);
+            *slot = sum;
+        }
+        let window = |k: usize| if k < 5 { prefix[k] } else { prefix[k] - prefix[k - 5] };
+        std::array::from_fn(|k| window(k) * 0.2)
+    }
+    let power = |x: f32, p: f32| f64::from(x).powf(f64::from(p)) as f32;
+    let [a, b] = frames.each_ref().map(|hex| {
+        assert_eq!(hex.len(), 128 * 8);
+        std::array::from_fn::<f32, 128, _>(|k| word(&hex[8 * k..8 * k + 8]))
+    });
+    let (u, v) = (mean(&|k| a[k]), mean(&|k| b[k]));
+    let da = |k: usize| a[k] - u[k];
+    let db = |k: usize| b[k] - v[k];
+    let (var_a, var_b) = (mean(&|k| da(k) * da(k)), mean(&|k| db(k) * db(k)));
+    let covariance = mean(&|k| da(k) * db(k));
+    let (c1, c3) = (26.426389124321354_f32, 1.9522719384622791_f32);
+    let mut sum = 0.0_f64;
+    for k in 0..128 {
+        let intensity = (2.0 * (u[k] * v[k]).sqrt() + c1) / (u[k].abs() + v[k].abs() + c1);
+        let structure = (covariance[k] + c3) / (var_a[k].sqrt() * var_b[k].sqrt() + c3);
+        sum += f64::from(power(intensity, INTENSITY_POWER))
+            * f64::from(power(structure.max(0.6325126087671703), STRUCTURE_POWER));
+    }
+    1.0 - (sum / 128.0) as f32
+}
+
+/// https://github.com/turian/verifyzimtohrli/issues/518
+#[test]
+fn recorded_frames_reproduce_the_five_step_score_difference() {
+    let case: FiveSteps =
+        serde_json::from_str(include_str!("../fixtures/alignment/five-steps.json")).unwrap();
+    // The reference is all ones. The estimate alternates between +1 and -1 in these runs.
+    let estimate: Vec<f32> = case
+        .estimate_runs
+        .bytes()
+        .enumerate()
+        .flat_map(|(i, run)| {
+            std::iter::repeat_n(if i % 2 == 0 { 1.0 } else { -1.0 }, usize::from(run - b'0'))
+        })
+        .collect();
+    assert_eq!(sha256_f32_le(&[1.0; 271]), case.waveform_sha256[0]);
+    assert_eq!(sha256_f32_le(&estimate), case.waveform_sha256[1]);
+
+    // Each clip is one frame, so the only path is (0, 0). The same similarity code gives
+    // both scores, so the whole difference is already in the frames.
+    let [google, torch] = [&case.google, &case.torch].map(|scored| {
+        let distance = one_frame_distance(&scored.frames);
+        assert_eq!(distance.to_bits(), word(&scored.distance).to_bits());
+        distance
+    });
+    assert_eq!((google - torch) / QUANTUM_2_MINUS_24, 5.0);
+
+    // Planted mistake: with Google's estimate frame, PyTorch's score is not reproduced.
+    let mixed = [case.torch.frames[0].clone(), case.google.frames[1].clone()];
+    assert_ne!(one_frame_distance(&mixed).to_bits(), torch.to_bits());
+}
+
+const INTENSITY_POWER: f32 = 1.0500187278772866;
+const STRUCTURE_POWER: f32 = 0.25808223975919764;
+
+/// PyTorch returns the correctly rounded word on these inputs. glibc's `logf` and
+/// Highway's `Pow` return its neighbor.
+#[test]
+fn glibc_logf_and_highway_pow_miss_the_rounded_word_by_one_step() {
+    let ln = |x: f64| x.ln();
+    let intensity = |x: f64| x.powf(f64::from(INTENSITY_POWER));
+    let structure = |x: f64| x.powf(f64::from(STRUCTURE_POWER));
+    let witnesses: [(&dyn Fn(f64) -> f64, u32, u32, u32); 3] = [
+        (&ln, 0x4938_4ddf, 0x4158_8cb6, 0x4158_8cb7),
+        (&intensity, 0x3f4a_fa9e, 0x3f48_a2eb, 0x3f48_a2ea),
+        (&structure, 0x3eec_494c, 0x3f51_af6b, 0x3f51_af6c),
+    ];
+    for (function, input, torch, google) in witnesses {
+        let exact = function(f64::from(f32::from_bits(input)));
+        let error = |bits: u32| (f64::from(f32::from_bits(bits)) - exact).abs();
+        assert_eq!((exact as f32).to_bits(), torch);
+        assert_eq!(torch.abs_diff(google), 1);
+        // Planted mistake: Google's word is not the closest one.
+        assert!(error(google) > error(torch));
+    }
 }

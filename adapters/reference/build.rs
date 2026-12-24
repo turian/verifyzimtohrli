@@ -159,6 +159,36 @@ fn command(program: &str) -> Command {
     cmd
 }
 
+// Google's recorded scores depend on how glibc rounds these functions. A build that
+// links its own copies scores differently, so each must be an import from glibc.
+fn missing_glibc_imports(symbols: &str) -> Vec<&'static str> {
+    let imported = |name: &str| {
+        symbols.lines().any(|line| {
+            let mut words = line.split_whitespace();
+            words.next() == Some("U")
+                && words
+                    .next()
+                    .and_then(|symbol| symbol.split_once("@GLIBC_"))
+                    .is_some_and(|(symbol, _)| symbol == name)
+        })
+    };
+    // GCC can merge a sine and a cosine of the same angle.
+    let merged = imported("sincosf");
+    ["cosf", "sinf", "logf", "expf", "pow"]
+        .into_iter()
+        .filter(|name| !imported(name) && !(merged && matches!(*name, "cosf" | "sinf")))
+        .collect()
+}
+
+#[track_caller]
+fn missing_imports_of(path: &Path) -> Vec<&'static str> {
+    let output = must(command("nm").args(["-D", "--undefined-only"]).arg(path).output());
+    if !output.status.success() {
+        fail(output.status, 1);
+    }
+    missing_glibc_imports(must(std::str::from_utf8(&output.stdout)))
+}
+
 #[track_caller]
 fn adapter(args: &[&str]) {
     run(command(PYTHON).args(["-I", "-B"]).args(args));
@@ -295,6 +325,33 @@ int main() {
         "-o",
         "/stage/native",
     ]));
+    let extension = must(fs::read_dir("/stage/google_latest"))
+        .map(|entry| must(entry).path())
+        .find(|path| path.extension().is_some_and(|suffix| suffix == "so"));
+    let Some(extension) = extension else {
+        fail("missing extension", 1);
+    };
+    for path in [extension.as_path(), Path::new("/stage/native")] {
+        let missing = missing_imports_of(path);
+        if !missing.is_empty() {
+            fail(format!("{}: not imported from glibc: {missing:?}", path.display()), 1);
+        }
+    }
+    // The planted mistake: a program with its own logf must be caught.
+    must(fs::write(
+        "/tmp/own-logf.cc",
+        r#"#include <cmath>
+extern "C" float logf(float x) noexcept { return x; }
+int main(int n, char**) {
+  const float x = n;
+  return std::cos(x) + std::sin(x + 1) + std::log(x) + std::exp(x) + std::pow(double(x), 0.3) > 9;
+}
+"#,
+    ));
+    run(compile().args(["/tmp/own-logf.cc", "-o", "/tmp/own-logf"]));
+    if missing_imports_of(Path::new("/tmp/own-logf")) != ["logf"] {
+        fail("the import check accepted a program with its own logf", 1);
+    }
     run(command(PYTHON)
         .args(["-I", "-B", "/adapter/dispatch.py"])
         .args(&compiler));
@@ -364,6 +421,20 @@ mod tests {
             common,
             ["build/a.o", "build/other-zimtohrli.o", "build/z.o"]
         );
+    }
+
+    #[test]
+    fn math_functions_must_be_glibc_imports() {
+        let imports = "U cosf@GLIBC_2.2.5\n U sinf@GLIBC_2.2.5\n U logf@GLIBC_2.27\n \
+                       U expf@GLIBC_2.27\n U pow@GLIBC_2.29\n";
+        assert!(missing_glibc_imports(imports).is_empty());
+        let merged = imports.replace("cosf", "sincosf").replace("U sinf@GLIBC_2.2.5\n", "");
+        assert!(missing_glibc_imports(&merged).is_empty());
+
+        // Planted mistakes: a bundled function, another C library, and no imports at all.
+        assert_eq!(missing_glibc_imports(&imports.replace("U logf", "T logf")), ["logf"]);
+        assert_eq!(missing_glibc_imports(&imports.replace("expf@GLIBC_2.27", "expf")), ["expf"]);
+        assert_eq!(missing_glibc_imports(""), ["cosf", "sinf", "logf", "expf", "pow"]);
     }
 
     #[test]
