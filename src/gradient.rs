@@ -276,6 +276,13 @@ fn within_budget(projection_num: ExactSum, span: f64, slope: f64, budget: f64) -
     Some(cmp_unsigned(&diff.magnitude().1, &limit.magnitude().1) != Ordering::Greater)
 }
 
+/// The centered slope between two distances a step `h` either side, and the
+/// error we allow it.
+fn centered_slope(minus: f32, plus: f32, h: f32) -> (f64, f64) {
+    let slope = (f64::from(plus) - f64::from(minus)) / (2.0 * f64::from(h));
+    (slope, 2.0 * EPS / f64::from(h) + 0.005 * slope.abs())
+}
+
 fn classify_verdict(
     original: &Observation,
     differences: &[Difference],
@@ -522,12 +529,11 @@ pub fn probe(
         let minus = evaluate(&a)?.checked()?;
         let plus = evaluate(&b)?.checked()?;
         let span = 2.0 * f64::from(h);
-        let slope = (f64::from(plus.distance) - f64::from(minus.distance)) / span;
+        let (slope, budget) = centered_slope(minus.distance, plus.distance, h);
         let center = f64::from(original.distance);
         let one_sided_gap = ((f64::from(plus.distance) - center)
             - (center - f64::from(minus.distance)))
             / f64::from(h);
-        let budget = 2.0 * EPS / f64::from(h) + 0.005 * slope.abs();
         // Project onto the chord actually representable in binary32 using exact
         // dyadic accumulation over the exact binary32 products g_i * r_i - g_i * l_i.
         let projection_num = exact_dot_diff(g, &b, &a);
@@ -848,6 +854,10 @@ pub fn residual(
         first_worst,
     }))
 }
+
+#[cfg(kani)]
+#[path = "proofs/gradient.rs"]
+mod proofs;
 
 #[cfg(test)]
 mod tests {

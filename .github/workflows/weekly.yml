@@ -83,7 +83,7 @@ jobs:
           # The gradient check and the rules that turn its numbers into a verdict.
           - scope: gradient probe
             tests: --lib --test=gradient
-            select: -f src/gradient.rs --re probe|exact_dot_diff
+            select: -f src/gradient.rs --re probe|exact_dot_diff|centered_slope
           - scope: gradient rules
             tests: --lib --test=gradient
             select: -f src/gradient.rs --re classify_verdict|stable_with|validate|valid_input|owned_vjp
@@ -92,7 +92,7 @@ jobs:
             select: -f src/bin/installed-gradient.rs --re same|judge|check|corrupted_gradients
           - scope: rank keys and tolerances
             tests: --lib --bin=odaq --test=odaq_compare --test=compare
-            select: -f src/odaq.rs -f src/compare.rs --re valid_distance|checked_google_rank_key|effective_tolerance|check_policy
+            select: -f src/odaq.rs -f src/compare.rs --re valid_distance|checked_google_rank_key|effective_tolerance|valid_allowance|operand_agrees|check_policy
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

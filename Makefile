@@ -56,3 +56,22 @@ check-deps:
 
 audit:
 	@cargo run --quiet --locked --bin dependencies -- --audit
+
+# Checks of the verdict rules. Both need tools already staged on the worker.
+.PHONY: kani mutants verdict-help
+kani:
+	@command -v $(RUSTC) >/dev/null || { echo "BLOCKED make kani: rustc is not on PATH" >&2; exit 2; }
+	@mkdir -p target
+	@$(RUSTC) --edition=2024 scripts/kani_gate.rs -o target/kani_gate
+	@target/kani_gate
+
+mutants:
+	@command -v $(RUSTC) >/dev/null || { echo "BLOCKED make mutants: rustc is not on PATH" >&2; exit 2; }
+	@mkdir -p target
+	@$(RUSTC) --edition=2024 scripts/mutants_gate.rs -o target/mutants_gate
+	@target/mutants_gate $(FILES)
+
+help: verdict-help
+verdict-help:
+	@echo "make kani proves the verdict rules on non-finite, subnormal and zero inputs with Kani 0.68.0; planted mistakes must fail."
+	@echo "make mutants FILES='src/compare.rs ...' audits those files with cargo-mutants 27.1.0; survivors, timeouts and zero caught mutants fail."
