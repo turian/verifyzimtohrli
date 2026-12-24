@@ -194,6 +194,8 @@ struct Case {
     torch: BTreeMap<String, Vec<Observed>>,
     contiguous: Option<bool>,
     public_refusal: Option<BTreeMap<String, Option<String>>>,
+    exact_tie: Option<bool>,
+    /// Leaves out exact ties.
     smallest_margin: Option<f64>,
 }
 
@@ -344,7 +346,7 @@ fn missing(cases: &[Case]) -> Vec<String> {
         need(&format!("the layout {layout}"), of("views").any(|c| c.recipe["layout"] == layout));
     }
     need("only views that are not contiguous", of("views").all(|c| c.contiguous == Some(false)));
-    need("an exact tie", of("spectra").any(|c| c.smallest_margin == Some(0.0)));
+    need("an exact tie", of("spectra").any(|c| c.exact_tie == Some(true)));
     need(
         "a near tie",
         of("spectra").any(|c| c.smallest_margin.is_some_and(|m| m > 0.0 && m < 1e-6)),
@@ -513,7 +515,7 @@ mod tests {
             "surface": surface, "recipe": {"layout": LAYOUTS[index % 4], "seed": index},
             "shapes": shapes, "samples_sha256": [format!("{surface}{index}"), "b"],
             "google": rows, "torch": {BACKENDS[0]: rows, BACKENDS[1]: rows},
-            "contiguous": false, "smallest_margin": if index.is_multiple_of(2) { 0.0 } else { 1e-9 },
+            "contiguous": false, "exact_tie": true, "smallest_margin": 1e-9,
             "public_refusal": {BACKENDS[0]: "RuntimeError", BACKENDS[1]: "RuntimeError"},
         })
     }
@@ -599,7 +601,8 @@ mod tests {
         }
         for (place, value, gap) in [
             ("contiguous", json!(true), "not contiguous"),
-            ("smallest_margin", json!(0.5), "tie"),
+            ("smallest_margin", json!(0.5), "a near tie"),
+            ("exact_tie", json!(false), "an exact tie"),
         ] {
             let mut cases = all();
             for case in &mut cases {
