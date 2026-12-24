@@ -133,7 +133,7 @@ const NO_CLAIMS: &[&str] = &[];
 // attributes. `_parser` covers every parser attribute, such as `term_parser`.
 // `doc.verso` runs code blocks in comments, and a simproc is code Lean runs.
 // This is a list of the words we know, not a proof that no other way exists.
-const ESCAPES: [&str; 60] = [
+const ESCAPES: [&str; 70] = [
     "verso",
     "simproc",
     "grind_propagator",
@@ -194,15 +194,29 @@ const ESCAPES: [&str; 60] = [
     "html",
     "jsx",
     "Jsx",
+    "run_",
+    "register_",
+    "declare_",
+    "preprocess",
+    "oracle",
+    "aesop",
+    "linarith",
+    "polyrith",
+    "Linarith",
+    "Lean",
 ];
 
-// We refuse these anywhere, as in `term_parser` or `dsimproc_decl`. In a
-// syntax quotation, HTML or JSX, a parser may read a bare quote as plain text.
-const ESCAPE_PARTS: [&str; 7] = [
-    "`(", "html", "jsx", "Jsx", "_parser", "simproc", "grind_propagator",
+// We refuse these anywhere, as in `term_parser` or `run_tacq`. In a syntax
+// quotation, HTML or JSX, a parser may read a bare quote as plain text. Some
+// tactics, such as `aesop` and `linarith`, run code that their caller supplies.
+const ESCAPE_PARTS: [&str; 17] = [
+    "`(", "html", "jsx", "Jsx", "_parser", "simproc", "grind_propagator", "by_elab", "run_",
+    "register_", "declare_", "preprocess", "oracle", "aesop", "linarith", "polyrith", "Linarith",
 ];
 
-// An imported library can add syntax. We accept these and our own modules.
+// An imported library can add syntax and commands that run code. We trust that the
+// accepted libraries offer no such command beyond the words above. We read some of
+// their sources to choose those words, so the list is not proof.
 const ALLOWED_IMPORTS: [&str; 5] = [
     "Std",
     "WalkStep",
@@ -436,6 +450,16 @@ fn ambiguous_token(s: &str, prev: Option<char>) -> bool {
     if s.starts_with("'\n'") {
         return true;
     }
+    // Lean reads `0' '` as a numeral and a character. We would read the quotes as
+    // part of a name, and then a later quote as the start of a character.
+    if prev.is_some_and(word)
+        && let Some(rest) = s.strip_prefix('\'')
+        && let Some(c) = rest.chars().next()
+        && !word(c)
+        && rest[c.len_utf8()..].starts_with('\'')
+    {
+        return true;
+    }
     // A literal that could open a string, identifier or brace must stand apart.
     let literal = ["'\"", "'\\\"", "'«", "'{'", "'}'"]
         .iter()
@@ -597,8 +621,9 @@ fn scan_code<'a>(
                 mask(code, &text[..len]);
             } else {
                 // Unwrap guillemets without re-lexing inner punctuation as comments or strings.
+                // A bracket in a quoted name must not end an attribute list.
                 code.push(' ');
-                code.push_str(inner);
+                code.extend(inner.chars().map(|c| if c == ']' { '\u{fffd}' } else { c }));
                 code.push(' ');
             }
             boundary = true;
@@ -941,6 +966,9 @@ fn escape_free_with_challenge_theorems(
     challenge_theorems: Option<&[&str]>,
 ) -> Audit<()> {
     let code = strip_noncode(text, false)?;
+    if !imports_allowed(&code) {
+        return Err(format!("{name}: {IMPORT_ERROR}"));
+    }
     for escape in ESCAPES {
         if escape == "sorry"
             && let Some(expected) = challenge_theorems
@@ -957,9 +985,6 @@ fn escape_free_with_challenge_theorems(
     }
     if has_hash_eval(&code) {
         return Err(format!("{name}: uses #eval"));
-    }
-    if !imports_allowed(&code) {
-        return Err(format!("{name}: {IMPORT_ERROR}"));
     }
     if !attributes_allowed(&code) {
         return Err(format!("{name}: {ATTRIBUTE_ERROR}"));
@@ -1612,6 +1637,14 @@ mod tests {
             "/--/ \" -/\nunsafe def _b := 0 -- \"",
             "def _a : Id Int := do let x <--sorry",
             "def _c := '\n'",
+            "def _a := 0' '\"'\"\nunsafe def _b := 0\n-- \"",
+            "def _a := 0'('\"'\"\nunsafe def _b := 0\n-- \"",
+            "def _a := 0'['\"'\"\nunsafe def _b := 0\n-- \"",
+            "def _a := 0'⟨'\"'\"\nunsafe def _b := 0\n-- \"",
+            "def _a := 0','\"'\"\nunsafe def _b := 0\n-- \"",
+            "#check' '\"'\"\nunsafe def _b := 0\n-- \"",
+            "def _a := 0x1' '\"'\"\nunsafe def _b := 0\n-- \"",
+            "def _a := _x.1' '\"'\"\nunsafe def _b := 0\n-- \"",
             "-- comment\runsafe def _b := 0",
         ] {
             require_rejection(escape_free("t", source), AMBIGUOUS_TOKEN).unwrap();
@@ -1750,6 +1783,19 @@ mod tests {
             ("builtin_grind_propagator _p ↑And := fun _ => _g", "grind_propagator"),
             ("postprocess_traces _g in\ndef _a := 0", "postprocess_traces"),
             ("def _a := idbg 0", "idbg"),
+            ("def _a : Nat := by_elabq return _g", "by_elab"),
+            ("theorem _a : True := by run_tacq _g", "run_"),
+            ("theorem _a : _p := by conv => run_conv _g", "run_"),
+            ("theorem _a : _p := by aesop (add safe _g)", "aesop"),
+            ("theorem _a : _p := by linarith (config := ⟨_g⟩)", "linarith"),
+            ("theorem _a : _p := by nlinarith (preprocessors := _g)", "preprocess"),
+            ("def _a := { oracle := _g }", "oracle"),
+            ("theorem _a : _p := by polyrith", "polyrith"),
+            ("open Mathlib.Tactic.Linarith", "Linarith"),
+            ("#register_spec_info _g", "register_"),
+            ("declare_config_elab _a _g", "declare_"),
+            ("open Lean Meta", "Lean"),
+            ("def _a : «Lean».MetaM Unit := _g", "Lean"),
             ("register_option _o : Bool := _g", "register_option"),
             ("register_builtin_option _o : Bool := _g", "register_builtin_option"),
         ] {
@@ -1760,6 +1806,7 @@ mod tests {
             "@[try_suggestion] def _a := _g",
             "@[simp, delab app._f] def _a := _g",
             "@[«delab» app._f] def _a := _g",
+            "@[«simp» «]», delab app._f] def _a := _g",
             "attribute [local delab app._f] _a",
             "attribute\n [try_suggestion] _a",
             "@[simp] def _a := 0",
