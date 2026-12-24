@@ -1,8 +1,8 @@
-//! Build the Lean targets and audit their axioms without a network: `make lean-proof`.
+//! Build the Lean targets and audit their axioms offline: `make lean-proof`.
 //!
-//! Nothing here reaches github.com. The package has no Lake dependencies, and we
-//! refuse to start if it gains one, because Lake would clone it. We do not run
-//! Comparator: `check_statement` needs a bubblewrap that CI downloads from GitHub.
+//! The `Makefile` fetches the crates of `Cargo.lock` first. Nothing here reaches github.com.
+//! The package has no Lake dependencies, and we refuse to start if it gains one,
+//! because Lake would clone it. We do not run Comparator: `check_statement` needs a bubblewrap that CI downloads from GitHub.
 //! Exit 2 means BLOCKED, exit 1 a failed check.
 //!
 //! `PLANT=1` adds a false theorem to a copy of the model, which must fail.
