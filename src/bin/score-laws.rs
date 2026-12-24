@@ -22,11 +22,11 @@ use wheel_control::Fault;
 mod restore_report;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const VERSION: &str = "0.9.4";
+const VERSION: &str = "0.9.5";
 /// CPU releases that round equal alignment costs differently by position.
 /// See "Equal alignment costs" in docs/reference-bugs.md. Never add a later release.
 const WRONG_TIES: [&str; 6] = ["0.9.0", "0.9.1", "0.9.2", "0.9.3", "0.9.4", "0.9.5"];
-const WHEEL_PIN: &str = "3b2d98b407a057cbdade2dfde1fb3719484bd83d6afc34a3d22853cfa9d70cd1";
+const WHEEL_PIN: &str = "1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645";
 const OBSERVER_PIN: &str = "2368083bd41f5423b9fcc18c4b20f65b4f2ca8efe862819fb70013beb0b668da";
 const HELPER_PIN: &str = "37378fab58afa182f42a425715e311781dd1d1f54ebcf235986147abe05658bd";
 

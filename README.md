@@ -126,12 +126,24 @@ aligns the recordings and check the tests used to validate it.
 - **Google’s CPU scorer can be faster.** For [one generated eight-second stereo pair](https://github.com/turian/torchzimtohrli/issues/11#issuecomment-7734305783),
   one Google CPU worker took 0.254 s and our L4 took 0.967 s. Four CPU
   workers also beat the L4 at 14 and 16 pairs. The L4 was faster at 32.
+- **Version 0.9.5 has known faults that `main` has fixed.** On
+  [three pairs we constructed](docs/reference-bugs.md#equal-alignment-costs-rounded-differently-by-position),
+  CPU scores differ from Google’s by up to 0.00148 because equal alignment costs round
+  differently. [Traced programs skip the input checks](docs/reference-bugs.md#torchjittrace-drops-torchzimtohrlis-input-checks),
+  [a manual metric sync can return a stale mean](docs/reference-bugs.md#torchzimtohrli-returns-a-cached-mean-after-a-manual-sync)
+  and [forward-over-forward second derivatives are wrong](docs/reference-bugs.md#torchzimtohrli-loses-second-derivatives-of-forward-mode).
+  We replay the first three on the published wheel in [CI](.github/workflows/pinned-claims.yml)
+  and require each failure to appear. We have not measured these four on CUDA.
 
 **Release evidence.** We track release-wheel qualification, including
 [alignment](#one-float32-step-can-change-the-alignment) and [ODAQ compatibility](docs/odaq.md),
 from the [0.9.0 qualification record](https://github.com/turian/verifyzimtohrli/issues/9)
-through the [0.9.4 installed wheel](https://github.com/turian/verifyzimtohrli/issues/9#issuecomment-7878203306).
-We checked [both published archives and the examples](https://github.com/turian/torchzimtohrli/issues/12#issuecomment-7879848849).
+through the [0.9.5 installed wheel](https://github.com/turian/verifyzimtohrli/issues/9#issuecomment-7903882779).
+We [reinstalled 0.9.5 from PyPI](https://github.com/turian/torchzimtohrli/issues/12#issuecomment-7904095780)
+and checked its dependencies, tensor scoring and stereo WAV example on Linux.
+We have not qualified any 1.0.0 files. The product’s
+[support matrix](https://github.com/turian/torchzimtohrli/blob/main/docs/support-matrix.md)
+lists each interpreter, Torch version and GPU with the check it passed.
 The [migration guide](https://github.com/turian/torchzimtohrli/blob/v0.9.4/COMPATIBILITY.md) covers the removal of the reference-first functions.
 For the [triangle counterexample](https://github.com/turian/verifyzimtohrli/issues/215),
 we proved [the result for supplied features](docs/lean.md) under explicit
@@ -374,7 +386,7 @@ for the later 0.9.4 ODAQ comparison.
 | Earlier synthetic CUDA check | On one NVIDIA L4, float32, all 28 synthetic channel paths matched CPU and 18 raw dissimilarity scores differed, with a maximum difference of 2.98023 × 10⁻⁷ (rounded). [CUDA 13.0 and Torch 2.14.1 receipt](https://github.com/turian/torchzimtohrli/issues/22#issuecomment-7727599518) | These controls contribute zero real benchmark pairs. |
 | Development Torch backward on CPU and L4 | A 96-sample directional derivative agreed with finite differences on both devices. Both 1,137-sample directions remained unresolved on each. [Case, environment and step results](https://github.com/turian/torchzimtohrli/issues/8#issuecomment-7730292674) | We [check the 0.9.5 CPU wheel separately](docs/gradient.md#checking-an-installed-wheel). Training utility is unmeasured. |
 | Rust and Lean | We compared complete routes on 689 grids. We check the extracted Rust forward walk against its Lean specification ([what the proof covers](docs/extraction.md)). [Grid replay](https://github.com/turian/verifyzimtohrli/issues/10#issuecomment-7729415397) · [Earlier extraction run, one step only](https://github.com/turian/verifyzimtohrli/actions/runs/49514288474) | The proof covers the walk over ordered integer keys for the costs. Floating-point front ends and framework gradients remain outside it. |
-| Exact release wheel, CPU and CUDA | On the [0.9.4 wheel](https://github.com/turian/verifyzimtohrli/issues/9#issuecomment-7878203306), CPU and A100 CUDA each differed from Google on 47 of 210 ODAQ stereo RMS scores by at most 3.09 × 10⁻⁸. All 21,945 pairwise orderings and ties agreed. Changing one channel by 2⁻¹⁰ broke agreement. | These trials concern the exposed ODAQ set. We report [short-window gradients](docs/gradient.md) separately. |
+| Exact release wheel, CPU and CUDA | On the [0.9.5 wheel](https://github.com/turian/verifyzimtohrli/issues/9#issuecomment-7903882779), CPU and A100 CUDA scores differed from Google’s by at most 2⁻²⁴ per channel and 3.09 × 10⁻⁸ in stereo RMS over 210 ODAQ trials. All 21,945 pairwise orderings and ties agreed. In the [0.9.4 replay](https://github.com/turian/verifyzimtohrli/issues/9#issuecomment-7878203306), changing one channel by 2⁻¹⁰ broke agreement. | These trials concern the exposed ODAQ set. We report [short-window gradients](docs/gradient.md) separately. |
 
 For speed comparisons, see the
 [L4 GPU and 8-vCPU speed/memory frontier](docs/scientific-findings.md#speed-memory-and-operational-caps-48-khz-mono-modal-l4--8-vcpu-measured),
