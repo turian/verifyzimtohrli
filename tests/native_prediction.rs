@@ -152,7 +152,7 @@ fn replay_requires_original_scores_build_and_independent_receipt_pin() {
     write("input-observers/benchmarks/odaq.py", b"pinned scorer");
     let adapter = replay();
     assert!(adapter.status.success(), "{adapter:?}");
-    assert_eq!(adapter.stderr, b"ODAQ cpu file access controls passed. Network disabled separately.\n");
+    assert_eq!(adapter.stderr, b"ODAQ cpu file access controls passed. Network configured off, denial not measured.\n");
     assert_eq!(serde_json::from_slice::<Value>(&adapter.stdout).unwrap()["channels"], 420);
     assert_eq!(fs::read(root.join("torch-join.json")).unwrap(), join.to_string().as_bytes());
     let reject = || {

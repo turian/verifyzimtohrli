@@ -13,7 +13,7 @@ mod bubblewrap;
 
 #[path = "../verification/score_law_inputs.rs"]
 mod inputs;
-use inputs::{GRID, MARGIN};
+use inputs::{GRID, MARGIN, STEP, check_classified, classes, classified, within_budget};
 
 const WORKER_RLIMIT_AS_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const WORKER_TIMEOUT_SECS: u64 = 120;
@@ -515,6 +515,51 @@ fn common_zero_padding_changes_a_mutual_zero() {
     }
 }
 
+// https://github.com/turian/verifyzimtohrli/issues/239
+#[test]
+#[ignore = "requires the staged Google scorer in the native reference job"]
+fn moving_gain_away_from_the_reference_can_lower_the_distance() {
+    const TONE: [i64; 8] = [0, 340, 480, 340, 0, -340, -480, -340];
+    let counts: Vec<i64> = (0..5640_u64)
+        .map(|i| {
+            if i < 2820 {
+                let noise = ((1_103_515_245 * (i + 1) + 12345) >> 16) % 961;
+                (noise as i64 - 480).div_euclid(8)
+            } else {
+                TONE[(i % 8) as usize]
+            }
+        })
+        .collect();
+    // The reference has gain 2, so gain 64 is farther than gain 32 in every sample.
+    let waves = [2, 32, 64].map(|gain| {
+        let x: Vec<f32> = counts.iter().map(|&c| (gain * c) as f32 / 32768.0).collect();
+        assert!(x.iter().all(|s| s.abs() < 1.0));
+        Array::waveform(1, &x).unwrap()
+    });
+    let d = observe("gain-order", &waves);
+    println!("gain 32 and 64 distances {:?}", d[0]);
+    for (near, far) in [(d[0][1], d[0][2]), (d[1][0], d[2][0])] {
+        assert!(near - far > MARGIN);
+    }
+}
+
+#[test]
+#[ignore = "requires the staged Google scorer in the native reference job"]
+fn time_reversal_changes_a_mutual_zero() {
+    let mut a = vec![0.0; 8556];
+    a[31] = 0.875;
+    let mut b = a.clone();
+    for (i, x) in b[8491..8555].iter_mut().enumerate() {
+        *x = if i / 8 % 2 == 0 { 0.03125 } else { -0.03125 };
+    }
+    let back = |x: &[f32]| x.iter().rev().copied().collect::<Vec<_>>();
+    let waves = [a.clone(), b.clone(), back(&a), back(&b)].map(|x| Array::waveform(1, &x).unwrap());
+    let d = observe("reversed-silence", &waves);
+    println!("forward {} reversed {}", d[0][1], d[2][3]);
+    assert_eq!((d[0][1], d[1][0]), (0.0, 0.0));
+    assert!(d[2][3] > MARGIN && d[3][2] > MARGIN);
+}
+
 // https://github.com/turian/verifyzimtohrli/issues/220
 #[test]
 #[ignore = "requires the staged Google scorer in the native reference job"]
@@ -578,4 +623,54 @@ fn halving_orthogonal_error() {
     assert_eq!(d[0][0], 0.0);
     assert!(d[0][2] > d[0][1]);
     assert!(d[0][4] < d[0][3]);
+}
+
+// https://github.com/turian/verifyzimtohrli/issues/242
+#[test]
+fn a_zero_classification_fails_where_the_numerical_comparison_passes() {
+    for case in classified() {
+        assert_eq!(case.waves.len(), case.sha256.len());
+        for (wave, digest) in case.waves.iter().zip(case.sha256) {
+            assert_eq!(&Array::waveform(1, wave).unwrap().sha256, digest, "{}", case.name);
+        }
+        for steps in [case.google, case.torch] {
+            let observed: Vec<Vec<f64>> = steps
+                .iter()
+                .map(|row| row.iter().map(|&n| f64::from(n) * STEP).collect())
+                .collect();
+            check_classified(&observed, steps).unwrap();
+            // Change one observed zero to 2^-24 in a copy.
+            let mut copy = observed.clone();
+            copy[0][0] = STEP;
+            assert!(within_budget(&copy, steps));
+            assert!(check_classified(&copy, steps).unwrap_err().contains("classes"));
+        }
+    }
+    // The builds disagree on the classification of each case.
+    for case in classified() {
+        let scores = |steps: &[&[u32]]| -> Vec<Vec<f64>> {
+            steps.iter().map(|r| r.iter().map(|&n| f64::from(n) * STEP).collect()).collect()
+        };
+        assert_ne!(classes(&scores(case.google)).0, classes(&scores(case.torch)).0);
+    }
+    // Both builds exceed the triangle bound on the gain triple, by different amounts.
+    let triple = &classified()[0];
+    for (steps, excess) in [(triple.google, 6), (triple.torch, 9)] {
+        let d: Vec<Vec<f64>> =
+            steps.iter().map(|r| r.iter().map(|&n| f64::from(n) * STEP).collect()).collect();
+        let worst = classes(&d).1.into_iter().fold(0.0, f64::max);
+        assert_eq!(worst, f64::from(excess) * STEP);
+    }
+}
+
+#[test]
+#[ignore = "requires the staged Google scorer in the native reference job"]
+fn frozen_zero_and_triangle_classifications() {
+    for case in classified() {
+        let waves: Vec<Array> =
+            case.waves.iter().map(|x| Array::waveform(1, x).unwrap()).collect();
+        let d = observe(case.name, &waves);
+        println!("{} {d:?}", case.name);
+        check_classified(&d, case.google).unwrap();
+    }
 }

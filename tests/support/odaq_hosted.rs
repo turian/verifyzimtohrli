@@ -14,15 +14,20 @@ fn step(command: &str) -> String {
         serde_yaml_ng::from_str(include_str!("../../.github/workflows/reference.yml")).unwrap();
     let job = &workflow["jobs"]["smoke"];
     assert_eq!(job["defaults"]["run"]["shell"], "bash");
-    let mut scripts = job["steps"]
+    let mut steps = job["steps"]
         .as_array()
         .unwrap()
         .iter()
-        .filter_map(|s| s["run"].as_str())
-        .filter(|body| body.contains(command));
-    let script = scripts.next().expect("missing hosted command");
-    assert!(scripts.next().is_none(), "ambiguous hosted command");
-    script.to_owned()
+        .filter(|s| s["run"].as_str().is_some_and(|body| body.contains(command)));
+    let found = steps.next().expect("missing hosted command");
+    assert!(steps.next().is_none(), "ambiguous hosted command");
+    // `run` below uses the job's bash in one directory. A step that overrides
+    // either would be replayed differently from how the worker runs it.
+    assert!(matches!(found["shell"].as_str(), None | Some("bash")), "{command}");
+    if command != "python3 -I collection.py" {
+        assert!(found["working-directory"].is_null(), "{command}");
+    }
+    found["run"].as_str().unwrap().to_owned()
 }
 
 fn executable(name: &str) -> PathBuf {
@@ -60,7 +65,7 @@ fn private_log(root: &Path, name: &str, marker: &str) {
 }
 
 fn staging(root: &Path, child: &Path) {
-    symlink(executable("true"), root.join("bin/curl")).unwrap();
+    symlink(child, root.join("bin/curl")).unwrap();
     symlink(executable("python3"), root.join("bin/python3")).unwrap();
     symlink(env!("CARGO_BIN_EXE_wav-guard"), root.join("bin/wav-guard")).unwrap();
     symlink(env!("CARGO_BIN_EXE_check_stage"), root.join("bin/check_stage")).unwrap();
@@ -86,9 +91,19 @@ fn staging(root: &Path, child: &Path) {
          Study.test_two_pass_control_preserves_the_shared_manifest"
     );
     quiet(run(root, &decode, "ffmpeg"), 1);
-    private_log(root, "stage.stdout", "private-ffmpeg-stdout");
+    private_log(root, "stage.stderr", "private-ffmpeg-stdout");
     private_log(root, "stage.stderr", "private-ffmpeg-stderr");
     private_log(root, "stage.stderr", "returned non-zero exit status 37");
+    // The Hub step leaves stdout public for the reader's progress and redirects
+    // only stderr. A decoder that writes to stdout must not reach the public log.
+    let hub = step("python3 -I collection.py");
+    assert!(hub.contains("2>stage.stderr") && !hub.contains(">stage.stdout"));
+    let hub_like = String::from(
+        "umask 077 && python3 -I -B \"$GITHUB_WORKSPACE/adapters/odaq/test_stage.py\" \
+         Study.test_two_pass_control_preserves_the_shared_manifest 2>stage.stderr"
+    );
+    quiet(run(root, &hub_like, "ffmpeg"), 1);
+    private_log(root, "stage.stderr", "private-ffmpeg-stdout");
     quiet(run(root, pin, ""), 0);
     assert_eq!(fs::read_to_string(root.join("decoder.sha256")).unwrap(), digest);
 }
@@ -122,6 +137,13 @@ fn native(root: &Path, child: &Path) {
     fs::write(&path, bad.to_string()).unwrap();
     quiet(run(root, &google, ""), 1);
     private_log(root, "google.stderr", "ODAQ comparison failed: missing score");
+    let mut duplicate = scores.clone();
+    duplicate["rows"][1] = duplicate["rows"][0].clone();
+    for text in [duplicate.to_string(), "{\"private-canary\"".to_owned()] {
+        fs::write(&path, text).unwrap();
+        quiet(run(root, &google, ""), 1);
+        private_log(root, "google.stderr", "ODAQ comparison failed: ");
+    }
     fs::write(&path, scores.to_string()).unwrap();
     quiet(run(root, &google, ""), 0);
     private_log(root, "google-summary.json", &pin);
@@ -236,8 +258,7 @@ fn source_guard(root: &Path) {
     fs::remove_file(&out_file).unwrap();
 }
 
-#[test]
-fn hosted_odaq_failures_keep_both_streams_private() {
+pub fn failures_keep_both_streams_private() {
     let scratch = Scratch::new();
     let root = scratch.0.join("private-canary");
     fs::create_dir_all(root.join("bin")).unwrap();
@@ -247,7 +268,9 @@ fn hosted_odaq_failures_keep_both_streams_private() {
     }
     let child = root.join("child");
     assert!(Command::new("rustc")
-        .args(["--edition=2024", "tests/support/odaq_child.rs", "-o"])
+        .arg("--edition=2024")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/odaq_child.rs"))
+        .arg("-o")
         .arg(&child)
         .status()
         .unwrap()

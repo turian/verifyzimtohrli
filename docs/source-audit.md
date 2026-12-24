@@ -68,6 +68,10 @@ verifier's compiler flags describe a separate build.
    Any absolute sample above 1 makes the entire pair ineligible. The reference
    takes precedence when both exceed the limit. This worker applies no gain,
    clipping, resampling or channel mix.
+   This is the reading of 6de41a16. After
+   [audio-factors #7795](https://github.com/turian-2027/audio-factors/issues/7795)
+   the worker instead clips each side to [-1, 1] and scores the pair
+   ([`unit_range.py` lines 42-54](https://github.com/turian-2027/audio-factors/blob/c51dd342b248ff88ad715777991c3e2c6c0861d6/metric_environments/zimtohrli/unit_range.py#L42-L54)).
 3. We get one raw distance per corresponding channel, reference first.
    `zimtohrli_challenge_era` uses `zimtohrli.Pyohrli().distance` and
    `zimtohrli_google_latest` uses `pyohrli.Pyohrli().distance`. Neither

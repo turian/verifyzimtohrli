@@ -119,3 +119,7 @@ and the same public waveform distance in all three observations. This
 experiment returned to the unchanged installation in a fresh interpreter.
 A fresh reinstall of the original archive is a separate check. A development
 build labelled 0.9.0 still requires independent release qualification.
+
+The [reader](../src/bin/tie.rs) accepts observations labelled `0.9.0` through
+`0.9.5` under one rule. It applies no per-version metadata profile and identifies
+the observed code by the alignment module's SHA-256.

@@ -22,7 +22,7 @@ jobs:
   core:
     name: Offline Rust tests and Lean model
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -60,9 +60,22 @@ jobs:
           cargo run --locked --offline --bin walk_bridge > "$RUNNER_TEMP/walks.txt"
           lake env lean -DautoImplicit=false -DrelaxedAutoImplicit=false --run scripts/WalkBridge.lean "$RUNNER_TEMP/walks.txt"
           git diff --exit-code -- Cargo.lock lake-manifest.json
-      - name: Check Lake package metadata and independent consumer import
+      # The default run is 64-bit debug. Optimized code must keep the overflow
+      # checks, and 32-bit usize overflows much earlier.
+      - name: Install the 32-bit target and linker support
+        run: |
+          rustup target add i686-unknown-linux-gnu
+          sources=$(mktemp -d)
+          cp /etc/apt/sources.list.d/ubuntu.sources "$sources/"
+          sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list -o Dir::Etc::sourceparts="$sources" -o APT::Get::List-Cleanup=0 -qq update
+          sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list -o Dir::Etc::sourceparts="$sources" -o APT::Get::List-Cleanup=0 -qy install --no-install-recommends gcc-multilib
+      - name: Run the Rust tests with release overflow checks and on i686
         env:
           CARGO_NET_OFFLINE: "true"
+        run: |
+          RUSTFLAGS="-C overflow-checks=yes" cargo test --workspace --release --locked --offline
+          cargo test --workspace --target i686-unknown-linux-gnu --locked --offline
+      - name: Check Lake package metadata and independent consumer import
         run: target/debug/check_lake
       - name: Replay the model and reject a weaker theorem in a clean sandbox
         run: target/debug/check_statement

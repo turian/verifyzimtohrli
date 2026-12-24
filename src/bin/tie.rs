@@ -226,3 +226,14 @@ fn main() -> ExitCode {
     println!("{report}");
     status
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn accepted_versions_are_pinned() {
+        assert_eq!(
+            super::ACCEPTED_VERSIONS,
+            ["0.9.0", "0.9.1", "0.9.2", "0.9.3", "0.9.4", "0.9.5"]
+        );
+    }
+}

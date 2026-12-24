@@ -14,8 +14,9 @@ qualification. A partial replay cannot authorize a release.
 
 ## Coordinate the pair
 
-For [0.9.5 preparation](https://github.com/turian/verifyzimtohrli/issues/481)
-we keep the citation undated until the release decision. We check the
+The latest release is
+[0.9.5](https://github.com/turian/verifyzimtohrli/releases/tag/v0.9.5), and the
+[citation](../CITATION.cff) names it with its release date. We check the
 [split Python requirements and GPU declaration](candidate.md) independently
 in each archive. The installed loader probe remains bound to the supplied
 wheel digest. The [application recount](application.md) continues to require
@@ -79,28 +80,33 @@ take it from the `release-verify.sha256` sidecar shipped next to
 `release-verify.json`. That sidecar only checks transfer integrity, so using it
 here would be circular.
 
-Authoritative verification requires `--devbox-receipt-sha256`, and omitting it
-fails closed with exit `2`. Whenever the receipt records an external (non-`box:`)
+Authoritative verification requires `--devbox-receipt-sha256`. Omitting it
+fails while the command line is parsed, with a usage error on stderr, exit `2`
+and no `BLOCKED` line on stdout. Whenever the receipt records an external (non-`box:`)
 run identity, authoritative verification also requires `--devbox-run-id` to match
 it. When installed `devbox` does not export `DEVBOX_RUN_ID` or `DEVBOX_TRACE_ID`,
 `make release-verify` derives `box:<hostname>:<started_utc>:<pid>`. That identity
 accepts `--devbox-receipt-sha256` alone until
 [verifyzimtohrli#298](https://github.com/turian/verifyzimtohrli/issues/298)
 binds the receipt to `devbox`'s own run receipt. We then verify the receipt.
+We pass `--devbox-run-id` only when `DEVBOX_RUN_ID` is set, so that a `box:`
+run does not stop `set -u` on an unbound variable.
 
 ```sh
 cargo run --locked --bin release -- \
   --ref "$REF" \
   --devbox-receipt "$OUT" \
   --devbox-receipt-sha256 "$RECEIPT_SHA256" \
-  --devbox-run-id "$DEVBOX_RUN_ID" \
+  ${DEVBOX_RUN_ID:+--devbox-run-id "$DEVBOX_RUN_ID"} \
   --suite-only
 ```
 
 To inspect receipt formatting, pins, step ordering and timing consistency
 without an independent execution digest, we use `--check-receipt-structure`.
-This check is non-authoritative. It prints `receipt-structure STRUCTURE_ONLY`
-and never returns authoritative `PASS`.
+This check is non-authoritative. A well-formed receipt prints
+`receipt-structure STRUCTURE_ONLY` and exits 4, which no verdict uses (0 is
+PASS, 1 FAIL, 2 BLOCKED and 3 PENDING). A failed step exits 1 and missing or
+inconsistent evidence exits 2. It never returns authoritative `PASS`.
 
 ```sh
 cargo run --locked --bin release -- \
@@ -290,7 +296,13 @@ The reader gives BLOCKED 2 when `HEAD` differs from `$REF`, or when evidence is
 absent, mistyped or bound to other inputs. This includes a report without
 `source_modules_checked: 11`. A recorded failure in a reader exit, scaling or
 rank count, repeat flag, named check, loader probe or review verdict gives
-FAIL 1. The suite receipts are read first, as described below. The
+FAIL 1. The suite receipts are read first, as described below.
+
+`review.json` is compact JSON with schema `v20-review-v2`. It names `ref`, and
+it repeats the suite evidence that this run read. On the hosted path `ci` and
+`native` hold the run URLs that the reader prints. With `--tag`, `extraction`
+holds the extraction run URL as well. With `--devbox-receipt`,
+`devbox_receipt_sha256` takes the place of these URLs. The
 [reader fixture](../scripts/release.rs),
 `review_binds_the_installed_wheel_and_both_fresh_device_runs`, shows the layout
 of the directory.
@@ -344,7 +356,7 @@ cargo run --locked --bin release -- \
   --ref "$REF" \
   --devbox-receipt "$OUT" \
   --devbox-receipt-sha256 "$RECEIPT_SHA256" \
-  --devbox-run-id "$DEVBOX_RUN_ID"
+  ${DEVBOX_RUN_ID:+--devbox-run-id "$DEVBOX_RUN_ID"}
 ```
 
 A failed, signal-terminated or timed-out step or `FAIL` verdict gives FAIL 1.
@@ -389,7 +401,8 @@ the receipt records a non-`box:` external run identity. It then performs these c
 Structural inspection without an independent execution digest uses
 `--check-receipt-structure`. That mode is mutually exclusive with release
 qualification flags (`--suite-only`, `--tag`, `--v20`, `--cpu-replay`) and
-reports `receipt-structure STRUCTURE_ONLY`, never an authoritative `PASS`.
+reports `receipt-structure STRUCTURE_ONLY` with exit 4, never an authoritative
+`PASS`.
 With `--v20`, `review.json` binds the verified `devbox_receipt_sha256` in place
 of hosted workflow URLs.
 
@@ -453,7 +466,7 @@ make cite && cargo run --locked --bin release -- \
   --ref "$REF" \
   --devbox-receipt "$OUT" \
   --devbox-receipt-sha256 "$RECEIPT_SHA256" \
-  --devbox-run-id "$DEVBOX_RUN_ID" \
+  ${DEVBOX_RUN_ID:+--devbox-run-id "$DEVBOX_RUN_ID"} \
   --tag "$TAG" \
   --suite-only
 ```

@@ -20,7 +20,7 @@ We use one Torch CPU thread, Python 3.13.18 and Torch 2.14.1+cpu.
 Before starting the scorer, the [launcher](../scripts/run_controls.rs)
 runs the following independent check on the host. We require the pinned
 package directory to contain only the eleven allowlisted regular Python source
-files, plus the empty regular PEP 561 `py.typed` marker on `0.9.1+` releases
+files, plus the empty regular PEP 561 `py.typed` marker on the pinned `0.9.1`, `0.9.2` and `0.9.3` releases
 (and no `py.typed` on `0.9.0`). We reject a linked package root, linked or
 non-empty markers, linked modules, subdirectories, cached bytecode, compiled
 extensions and unexpected files before import. Python’s `-B` prevents cache

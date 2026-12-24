@@ -45,7 +45,9 @@ metadata and inventory profiles.
 
 - The published 0.9.0 profile requires
   `>=3.12,<3.16` and `torch>=2.14.1`, omits `provides_extra`, requires
-  `torchmetrics>=1.9` unconditionally and omits `py.typed`.
+  `torchmetrics>=1.9` unconditionally and omits `py.typed`. For 0.9.0 alone we
+  also accept the optional `metrics` extra with `py.typed`, the profile of the
+  unpublished development build.
 - The 0.9.1 and 0.9.2 profile requires `>=3.12,<3.16`, `torch>=2.14.1`, `provides_extra:
   ["metrics"]`, `torchmetrics>=1.9` gated solely under `extra == "metrics"` or
   `extra == 'metrics'`, and ships `src/torchzimtohrli/py.typed` in the sdist
@@ -110,8 +112,8 @@ We run the [candidate workflow](../.github/workflows/candidate.yml) on
 changes to the reader, its tests, Cargo inputs, Rust toolchain or workflow.
 We can also dispatch it manually. The workflow pins the producer commit
 and lock digest in `PRODUCER` and `LOCK`. At that revision we follow
-`docs/packaging.md` and run `tools/check_dist.py`. The clean wheel check
-includes the 96-sample CPU derivative probe.
+[`docs/packaging.md`](https://github.com/turian/torchzimtohrli/blob/330367e8c072aeb00b1a2e993ad3c383202dcaff/docs/packaging.md) and run
+[`tools/check_dist.py`](https://github.com/turian/torchzimtohrli/blob/330367e8c072aeb00b1a2e993ad3c383202dcaff/tools/check_dist.py). The clean wheel check includes the 96-sample CPU derivative probe.
 We record the Rust toolchain, build the sdist and its wheel and check that
 both digests survive the producer’s installation tests. The Linux x86-64
 CPU workflow uses Python 3.13.18, `torch==2.14.1+cpu`, `torchmetrics==1.9.0`
