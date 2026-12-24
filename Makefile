@@ -80,3 +80,10 @@ fuzz:
 help: fuzz-help
 fuzz-help:
 	@echo "make fuzz TARGET=comparison|receipt|reference_summary|test_tally [RUNS=100000] fuzzes one verdict reader on a Linux devbox."
+
+.PHONY: cli-reuse
+cli-reuse:
+	@test "$$(uname -s)" = "Linux" || { echo "BLOCKED make cli-reuse runs on a Linux devbox; run it through devbox run" >&2; exit 2; }
+	@mkdir -p target
+	@$(RUSTC) --edition=2024 scripts/cli_reuse.rs -o target/cli_reuse
+	@target/cli_reuse
