@@ -606,7 +606,7 @@ fn check(args: &Args, run: &mut Runner, stage: &mut &'static str) -> Result<Stat
         OwnedSuiteEvidence::Hosted(pushes)
     };
     if let Some(input) = args.reviewed {
-        *stage = "exact-wheel-review";
+        *stage = WHEEL_REVIEW_STAGE;
         if git(run, &["rev-parse", "HEAD"])? != revision {
             return Ok(Blocked);
         }
@@ -674,6 +674,8 @@ fn check_structure(
     Ok((code, label))
 }
 
+/// Only this stage may report the reviewed wheel's digest.
+const WHEEL_REVIEW_STAGE: &str = "exact-wheel-review";
 const USAGE: &str = "usage: release --ref REF [--run RUN | --devbox-receipt PATH --devbox-receipt-sha256 SHA256 [--devbox-run-id RUN_ID] | --devbox-receipt PATH --check-receipt-structure [--devbox-receipt-sha256 SHA256] [--devbox-run-id RUN_ID]] [--tag TAG] [--cpu-replay DIR WHEEL_SHA256 REPLAY_SHA256 | --v20 DIR WHEEL_SHA256 REVIEW_SHA256 | --suite-only]";
 const HELP: &str = "Read the suite's exact-main CI receipts or an externally pinned devbox receipt and identify the next release handoff.
 
@@ -831,7 +833,7 @@ fn cli(argv: &[&str], run: &mut Runner) -> (u8, String) {
         "suite-ci"
     };
     let wheel = match (args.reviewed, stage, status) {
-        (Some([_, wheel, _]), "exact-wheel-review", Pass | Fail) => wheel,
+        (Some([_, wheel, _]), WHEEL_REVIEW_STAGE, Pass | Fail) => wheel,
         _ => "UNMEASURED",
     };
     let code = status as u8;
@@ -1856,7 +1858,7 @@ mod tests {
     }
 
     #[test]
-    fn devbox_receipt_passes_suite_only_checks_main_and_stops_at_v20_without_wheel() {
+    fn devbox_receipt_passes_suite_only_checks_main_and_stops_at_wheel_review_without_wheel() {
         let pins = devbox_pins();
         let tmp = support::Scratch::new();
         let dir = &tmp.0;
