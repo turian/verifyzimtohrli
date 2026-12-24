@@ -112,6 +112,7 @@ We record the minimum gap between winner and runner-up or to a threshold,
 divided by the larger of one and their absolute magnitudes. We retain
 individual margins and operand locations in the source trace.
 
+A producer writes a tie as +0.0. We reject a −0.0 margin as an invalid trace.
 Any changed decision or zero margin marks the sweep unstable. The probe
 retains both branch fingerprints at each step. For each *h* we compare
 `minus` and `plus` separately with the original. We count differing entries
@@ -364,7 +365,11 @@ the rounding and the package's code exactly as open as before.
 **On a GPU (`UNMEASURED`).** The CUDA gradient kernels merged in
 [torchzimtohrli PR 456](https://github.com/turian/torchzimtohrli/pull/456). On a machine with the
 wheel installed, `$OBSERVER` set to the observer pinned in the workflow and `$HELPER` to its
-`verify_wheel.py`, we would run:
+`verify_wheel.py`, we would run the command below. **It fails today.** On an NVIDIA L4 it stopped
+before computing a gradient, with `ValueError: cuda_fused requires nonempty pairs of
+waveforms`. The observer sends one waveform, and the CUDA front end of torchzimtohrli `main`
+refuses an odd number of lanes. The command needs an observer that sends a pair, and then the
+new observer's commit and digest in the workflow and the program.
 
 ```sh
 target/debug/front-end-gradient inputs > recipe.json

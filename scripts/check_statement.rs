@@ -205,8 +205,16 @@ fn reject(
     )?;
     eprintln!("[{}] reject {action} took {:.1}s", sandbox_label(sandbox), started.elapsed().as_secs_f64());
     let output = fs::read_to_string(path)?;
-    emit_log(io_lock, &output);
+    emit_log(io_lock, &rejection_block(sandbox, action, status, &output));
     require_rejection(status, action, &output, expected)
+}
+
+// Progress lines from other workers interleave on stderr, so each block names its sandbox.
+fn rejection_block(sandbox: &Path, action: &str, status: ExitStatus, output: &str) -> String {
+    format!(
+        "=== [{}] lake {action} (expected rejection, {status}) ===\n{output}",
+        sandbox_label(sandbox)
+    )
 }
 
 fn require_rejection(status: ExitStatus, action: &str, output: &str, expected: &str) -> Result {
