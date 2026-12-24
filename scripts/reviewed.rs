@@ -15,6 +15,16 @@ fn missing(name: &str) -> Error {
     Read("exact-wheel")
 }
 
+// An absent or mistyped count leaves a run unmeasured. Only a recorded count can
+// fail it, so we read every key before judging.
+fn all_zero(record: &Value, keys: [&str; 4], name: &str) -> Result<bool> {
+    let mut zero = true;
+    for key in keys {
+        zero &= record[key].as_u64().ok_or_else(|| missing(name))? == 0;
+    }
+    Ok(zero)
+}
+
 pub(super) enum SuiteEvidence<'a> {
     Hosted(&'a [String]),
     Devbox(&'a str),
@@ -76,6 +86,7 @@ pub(super) fn check(
         || identity["commit"] != pins["product"]
         || identity["wheel_sha256"] != wheel
         || identity["sdist_sha256"] != archives[0]["sha256"]
+        || identity["source_modules_checked"] != 11
         || manifest["schema"] != "torchzimtohrli-distributions-v1"
         || !archives.as_array().is_some_and(|a| a.len() == 2)
     {
@@ -147,33 +158,47 @@ pub(super) fn check(
             {
                 return Err(missing(device));
             }
-            if capture["reader"]["exit"] != 0
-                || capture["rank_changes"]
-                    != serde_json::json!({"reversals":0,"new_ties":0,"split_ties":0,"changed_midranks":0})
-                || [
+            let exit = capture["reader"]["exit"]
+                .as_i64()
+                .ok_or_else(|| missing(&audit))?;
+            let ranks = &capture["rank_changes"];
+            if ranks.as_object().is_none_or(|keys| keys.len() != 4) {
+                return Err(missing(&audit));
+            }
+            let same_ranks = all_zero(
+                ranks,
+                ["reversals", "new_ties", "split_ties", "changed_midranks"],
+                &audit,
+            )?;
+            let same_scaling = all_zero(
+                scale,
+                [
                     "changed_branches",
                     "changed_guards",
                     "changed_peak_indices",
                     "changed_shape_pairs",
-                ]
-                .iter()
-                .any(|k| scale[k] != 0)
-            {
+                ],
+                &audit,
+            )?;
+            if exit != 0 || !same_ranks || !same_scaling {
                 eprintln!("Failed {audit}");
                 result = Fail;
             }
         }
-        if [
+        let mut repeated = true;
+        for key in [
             "torch.pending",
             "torch.pending.paths",
             "torch.pending.calls.json",
             "torch.pending.installed.json",
             "independent",
             "dispatch",
-        ]
-        .iter()
-        .any(|k| run["repeat"][k] != true)
-        {
+        ] {
+            repeated &= run["repeat"][key]
+                .as_bool()
+                .ok_or_else(|| missing(device))?;
+        }
+        if !repeated {
             eprintln!("Failed {device} repeat");
             result = Fail;
         }
@@ -271,7 +296,8 @@ mod tests {
         let mut report = json!({
             "archive": {
                 "identity": "MATCH", "commit": SOURCE, "manifest_sha256": dist,
-                "sdist_sha256": manifest["artifacts"][0]["sha256"], "wheel_sha256": wheel
+                "sdist_sha256": manifest["artifacts"][0]["sha256"], "wheel_sha256": wheel,
+                "source_modules_checked": 11
             },
             "pins": {
                 "product": SOURCE, "verifier": REF, "observer": SOURCE, "wheel": wheel,

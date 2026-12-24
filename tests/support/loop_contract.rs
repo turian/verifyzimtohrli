@@ -1,4 +1,4 @@
-//! What the caller of `step` owes on a supplied prefix matrix. We read the matrix
+//! What the caller of `walk` owes on a supplied prefix matrix. We read the matrix
 //! as given and leave its floating-point recurrence to other checks.
 //! `tests/alignment_loop.rs` also compiles this file beside each altered caller.
 

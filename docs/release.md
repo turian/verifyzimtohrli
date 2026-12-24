@@ -276,6 +276,32 @@ about downstream compatibility. Before adopting the wheel, we run the
 [application replay](application.md) in
 [audio-factors](https://github.com/turian-2027/audio-factors/issues/7315).
 
+### How do we read the private review?
+
+We run the reader from a clean checkout at `$REF`, with the private directory
+kept immutable and `REVIEW_SHA256` taken from an independent record of the
+review.
+
+```sh
+cargo run --locked --bin release -- --ref "$REF" --v20 "$DIR" "$WHEEL_SHA256" "$REVIEW_SHA256"
+```
+
+The reader gives BLOCKED 2 when `HEAD` differs from `$REF`, or when evidence is
+absent, mistyped or bound to other inputs. This includes a report without
+`source_modules_checked: 11`. A recorded failure in a reader exit, scaling or
+rank count, repeat flag, named check, loader probe or review verdict gives
+FAIL 1. The suite receipts are read first, as described below. The
+[reader fixture](../scripts/release.rs),
+`review_binds_the_installed_wheel_and_both_fresh_device_runs`, shows the layout
+of the directory.
+
+Attachment integrity differs from independent judgment. The reader checks that
+the audit archives and the inventory, reference, controls, gradient and timing
+attachments are non-empty files with their recorded digests, and that each
+named check records a run and a verdict. It does not read their contents or
+establish that the review was independent. A PASS supplies no missing device,
+timing result, application replay or approval.
+
 We record the freeze pins, suite and reference revisions, inventory and
 policy digests, environments, run IDs and first outstanding step on the
 [exact-wheel qualification issue](https://github.com/turian/verifyzimtohrli/issues/9). We keep restricted

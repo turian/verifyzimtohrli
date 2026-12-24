@@ -193,14 +193,16 @@ jobs:
           ref: ${{ env.PRODUCER }}
           path: candidate
           persist-credentials: false
-      - name: Fetch the inputs-only control observers independently of the producer
+      - name: Fetch the inputs-only observers and ODAQ scorer independently of the producer
         if: inputs.full_odaq || inputs.torch_controls
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: turian/torchzimtohrli
           ref: 77858984a1774defb83da328ab7aaefecd43513c
           path: input-observers
-          sparse-checkout: tools/verification
+          sparse-checkout: |
+            tools/verification
+            benchmarks
           persist-credentials: false
       - name: Build and challenge the pinned development archives
         if: inputs.full_odaq || inputs.torch_controls
@@ -240,7 +242,7 @@ jobs:
         run: |
           umask 077
           target/debug/native_prediction check "$NATIVE_SHA256"
-          target/debug/check_adapters torch > "$RUNNER_TEMP/diagnostic-comparison.json"
+          target/debug/check_adapters torch c91f355f4e8a492ec57762c69f2db52bfef8220fd58cdbe1f517770719bed4a0 > "$RUNNER_TEMP/diagnostic-comparison.json"
           target/debug/native_prediction compare "$NATIVE_SHA256" > "$RUNNER_TEMP/bound-comparison.json"
           cmp -s "$RUNNER_TEMP/diagnostic-comparison.json" "$RUNNER_TEMP/bound-comparison.json"
           target/debug/check_adapters crosscheck

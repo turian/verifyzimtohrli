@@ -5,6 +5,9 @@ on:
     paths: &inputs
       - src/bin/installed-gradient.rs
       - src/bin/score-laws.rs
+      - src/bin/walk-paths.rs
+      - src/bin/front-end-gradient.rs
+      - src/alignment_step.rs
       - src/alignment.rs
       - src/gradient.rs
       - tests/triangle.rs
@@ -12,6 +15,8 @@ on:
       - verification/tied_pairs.rs
       - verification/wheel_control.rs
       - verification/wheel_edit.rs
+      - verification/wheel_replay.rs
+      - verification/filter_tables.rs
       - .github/workflows/pinned-claims.yml
       - Cargo.toml
       - Cargo.lock
@@ -20,6 +25,7 @@ on:
       - src/claim_provenance.rs
       - src/json.rs
       - src/metric_state.rs
+      - src/metric_state/sync_reset.rs
       - verification/autograd_edges.rs
       - verification/metric_state.rs
       - tests/autograd_edges.rs
@@ -104,7 +110,7 @@ jobs:
           rustc --version --verbose | grep -Fx "release: $rust"
       - name: Build the pinned claims and score replay
         working-directory: verifier
-        run: cargo build --locked --bin autograd-edges-claims --bin metric-state-claims --bin score-laws --bin installed-gradient
+        run: cargo build --locked --bin autograd-edges-claims --bin metric-state-claims --bin score-laws --bin installed-gradient --bin walk-paths --bin front-end-gradient
       - name: Run planted negative controls for both claim binaries
         working-directory: verifier
         run: >-
@@ -142,6 +148,45 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /tools/autograd_edges.py
+          persist-credentials: false
+      - name: Get the separately pinned sync and reset observer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torchzimtohrli
+          ref: 81a0a7aa958091918d629d2794096d0b0134f302
+          path: sync-observer
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tools/verification/observe_metric_sync_reset.py
+          persist-credentials: false
+      - name: Get the separately pinned path observer and installation helper
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torchzimtohrli
+          ref: 841683811b34a59863cbab352dbf2fac7426eff4
+          path: path-observer
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tools/verification/observe_walk_paths.py
+            /tools/verification/verify_wheel.py
+          persist-credentials: false
+      - name: Get the separately pinned front-end gradient observer and installation helper
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torchzimtohrli
+          ref: 990c08ce2e66ada8fc689a17127ace66eb4e3570
+          path: front-end-observer
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tools/verification/observe_front_end_gradient.py
+            /tools/verification/verify_wheel.py
+          persist-credentials: false
+      - name: Get the torchzimtohrli main source for the path and gradient comparisons
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torchzimtohrli
+          ref: 8c3a9b91789cc938fa40684ebb7f9bcdb725a300
+          path: path-product
           persist-credentials: false
       - name: Verify the autograd observer
         run: >-
@@ -232,20 +277,63 @@ jobs:
       - name: Remove the 0.9.4 wheel archive
         working-directory: ${{ runner.temp }}
         run: rm env/torchzimtohrli-0.9.4-py3-none-any.whl
+      - name: Fetch, verify and install the pinned 0.9.5 wheel
+        working-directory: ${{ runner.temp }}
+        env:
+          WHEEL_SHA: 1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645
+        run: >-
+          wheel=env/torchzimtohrli-0.9.5-py3-none-any.whl &&
+          curl --proto '=https' -fsS --retry 2 -o "$wheel" https://files.pythonhosted.org/packages/a7/a6/e1c766d7ead5171a21b5ec64a68e75d40833f321a8317747125ac69893b0/torchzimtohrli-0.9.5-py3-none-any.whl &&
+          echo "$WHEEL_SHA  $wheel" | sha256sum --strict --check &&
+          uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel"
+      - name: Replay a manual sync and an interrupted reset, known failures in 0.9.5
+        working-directory: ${{ runner.temp }}
+        env:
+          VIRTUAL_ENV: ${{ runner.temp }}/env
+          ZIMT_WHEEL_SHA256: 1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645
+        run: >-
+          set -o pipefail &&
+          wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.5-py3-none-any.whl" &&
+          observer="$GITHUB_WORKSPACE/sync-observer/tools/verification/observe_metric_sync_reset.py" &&
+          helper="$GITHUB_WORKSPACE/gradient-observer/tools/verification/verify_wheel.py" &&
+          claims="$GITHUB_WORKSPACE/verifier/target/debug/metric-state-claims" &&
+          "$claims" inputs --contract sync-reset |
+          env/bin/python -IB "$helper" "$observer" |
+          "$claims" check --wheel "$wheel" --observer "$observer" --installation-helper "$helper"
       - name: Check gradients from the published 0.9.5 wheel and reject two cut gradient paths
         working-directory: ${{ runner.temp }}
         env:
           VIRTUAL_ENV: ${{ runner.temp }}/env
-          WHEEL_SHA: 1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645
           OMP_NUM_THREADS: "1"
           MKL_NUM_THREADS: "1"
         run: >-
           wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.5-py3-none-any.whl" &&
-          curl --proto '=https' -fsS --retry 2 -o "$wheel" https://files.pythonhosted.org/packages/a7/a6/e1c766d7ead5171a21b5ec64a68e75d40833f321a8317747125ac69893b0/torchzimtohrli-0.9.5-py3-none-any.whl &&
-          echo "$WHEEL_SHA  $wheel" | sha256sum --strict --check &&
-          uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel" &&
-          "$GITHUB_WORKSPACE/verifier/target/debug/installed-gradient" "$GITHUB_WORKSPACE/gradient-observer/tools" &&
-          rm "$wheel"
+          "$GITHUB_WORKSPACE/verifier/target/debug/installed-gradient" "$GITHUB_WORKSPACE/gradient-observer/tools"
+      - name: Compare installed paths with the proved walk on 0.9.5 and on main, and reject four wrong walks
+        working-directory: ${{ runner.temp }}
+        env:
+          VIRTUAL_ENV: ${{ runner.temp }}/env
+          OMP_NUM_THREADS: "1"
+          MKL_NUM_THREADS: "1"
+        run: >-
+          wheel=torchzimtohrli-0.9.5-py3-none-any.whl &&
+          paths="$GITHUB_WORKSPACE/verifier/target/debug/walk-paths" &&
+          tools="$GITHUB_WORKSPACE/path-observer/tools/verification" &&
+          "$paths" "$tools" "$wheel" &&
+          rm "env/$wheel" &&
+          uv build --no-sources --wheel --out-dir "$VIRTUAL_ENV" "$GITHUB_WORKSPACE/path-product" &&
+          uv pip install --python env/bin/python --no-deps --no-index --reinstall "env/$wheel" &&
+          "$paths" "$tools" "$wheel"
+      - name: Compare the hand-written front-end gradient on main with our own, and reject five wrong gradients
+        working-directory: ${{ runner.temp }}
+        env:
+          VIRTUAL_ENV: ${{ runner.temp }}/env
+          OMP_NUM_THREADS: "1"
+          MKL_NUM_THREADS: "1"
+        run: >-
+          wheel=torchzimtohrli-0.9.5-py3-none-any.whl &&
+          "$GITHUB_WORKSPACE/verifier/target/debug/front-end-gradient" "$GITHUB_WORKSPACE/front-end-observer/tools/verification" "$wheel" &&
+          rm "env/$wheel"
       - name: Fetch, verify and install the pinned torchzimtohrli 0.9.3 wheel
         working-directory: ${{ runner.temp }}
         env:

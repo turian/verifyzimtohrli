@@ -1218,6 +1218,18 @@ mod tests {
             assert_eq!(result["report"]["rows"], json!(native));
             if batched {
                 check_order(&serde_json::to_vec(&result["order"]).unwrap(), &pin).unwrap();
+                // A candidate that ignores the rotation returns each group in inventory order.
+                let mut unrotated = observed.clone();
+                for call in unrotated["calls"].as_array_mut().unwrap() {
+                    let channels = call["shape"][1].as_u64().unwrap() as usize;
+                    for key in ["reference_sha256", "estimate_sha256", "distances"] {
+                        call[key].as_array_mut().unwrap().rotate_right(channels);
+                    }
+                }
+                assert_eq!(
+                    run(&unrotated).err(),
+                    Some("control identity, order or samples")
+                );
             } else {
                 assert!(result["order"].is_null());
             }

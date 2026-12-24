@@ -303,6 +303,73 @@ pass all three directions. We cover one mono signal family and first
 derivatives on CPU. Stereo, batches, CUDA and longer clips remain unmeasured
 here.
 
+## Checking the hand-written filter gradient
+
+On CPU, torchzimtohrli's `main` no longer lets PyTorch record every filter
+update. It computes the filter gradient with hand-written backward passes. A slip in one
+would leave every score unchanged and quietly mislead training.
+
+[Our check](../src/bin/front-end-gradient.rs) writes the filters twice in binary64,
+from Google's definition and [its tables](../verification/filter_tables.rs), not from
+the package. Forward, it moves the outputs when the waveform changes by $v$, which we call
+$Jv$. Backward, it pulls output weights $w$ to the waveform, which we call $J^{T}w$. These
+must satisfy $\langle Jv,w\rangle=\langle v,J^{T}w\rangle$ for every change and every
+weight. We require our own pair to agree within $10^{-10}$, and
+[a unit test](../src/bin/front-end-gradient.rs) compares our gradient with exact central
+differences. We then compare the installed package's gradient with ours, entry by entry.
+
+We use one lane and four lengths: 40, 564, 1,128 and 1,500 samples. They cover a partial frame,
+exact frames and a third partial frame, and they carry filter state across frames. We weight every
+drive sample and every band of every frame. We run the gradient once in ordinary
+reverse mode, where we require the hand-written graph nodes, and once under a
+non-reentrant checkpoint that stands alone. On `main` that checkpoint uses PyTorch's recorded
+graph. The `checkpoint-adjoint` branch gives it a hand-written pass and is not on `main` yet.
+The output names the one that ran.
+
+**The allowed error comes from the arithmetic.** For $n$ samples we allow
+$\sqrt{128}\,\sqrt{10n+150}\;2^{-24}$ of the largest gradient entry, which is $8\times10^{-5}$ at
+1,500 samples. The path from an output weight to an input sample passes over the samples
+at most twice, with at most five roundings each, and under 150 more in the FIRs and sums.
+The feedbacks all decay, so early errors do not grow. Independent roundings add up like the square root of their
+number. The factor $\sqrt{128}$ covers bands whose values cancel while their errors do
+not. This is a statistical estimate, not a worst-case bound, so we would first examine the arithmetic
+after a result just above it. A uniform error of 0.05% fails.
+
+In [pinned-claims.yml](../.github/workflows/pinned-claims.yml) we build a wheel from a pinned
+commit of `main`, [8c3a9b9](https://github.com/turian/torchzimtohrli/commit/8c3a9b91789cc938fa40684ebb7f9bcdb725a300),
+check it, and plant five mistakes in its backward passes. One drops
+the state carried to the previous sample, one flips the sign of the part from the energies, one reads
+the previous frame's weights, one reads the window weight of the neighboring sample, and one skips a decay. Each must fail, and the restored
+wheel must pass.
+
+The published 0.9.5 has no hand-written pass, so we do not run this check on it. After the
+next torchzimtohrli release, build or download that wheel in this step in place of the pinned commit, with its
+version and digest.
+
+This is an executable comparison on four inputs, not a proof. It leaves open longer
+recordings, batches, other PyTorch versions, and whether rounding matters more on quiet or
+nearly cancelling inputs. We did not write a Lean theorem about the transposed recurrence.
+It would hold for exact numbers in a model that no code here runs, and would leave
+the rounding and the package's code exactly as open as before.
+
+**On a GPU (`UNMEASURED`).** The CUDA gradient kernels merged in
+[torchzimtohrli PR 456](https://github.com/turian/torchzimtohrli/pull/456). On a machine with the
+wheel installed, `$OBSERVER` set to the observer pinned in the workflow and `$HELPER` to its
+`verify_wheel.py`, we would run:
+
+```sh
+target/debug/front-end-gradient inputs > recipe.json
+ZIMT_WHEEL_SHA256=... python -IB "$HELPER" "$OBSERVER" cuda:0 < recipe.json > gpu.json
+target/debug/front-end-gradient check gpu.json
+```
+
+A pass prints one line and exits 0. A wrong gradient, or a run that did not use the
+CUDA gradient kernels, exits nonzero:
+
+```text
+largest error as a share of what we allow: <plain> plain, <checkpointed> checkpointed (recorded graph); torch=<version> device=<GPU name>
+```
+
 ## Can a nonfinite component escape a maximum?
 
 We checked the three explicit `f64::max` folds. [Gradient conditioning](../src/gradient.rs)
@@ -398,6 +465,7 @@ We also start each empty-state operation with a fresh instance and record
 the state before calling `compute()`, which can cache NaN. We compare
 standalone and collected metrics on mono and stereo batches. With
 `compute_groups=False`, the mono metric counts six and stereo counts
-four. With grouping enabled, TorchMetrics groups the matching mono states
-and the stereo count becomes six. This is a discrimination control for
-the pinned versions. We make no claim that automatic grouping is safe.
+four. With grouping enabled, the published releases let TorchMetrics merge
+the matching mono states, and the stereo count becomes six. We report that as
+[a known failure](reference-bugs.md#torchzimtohrli-merges-differently-configured-metrics-in-one-collection)
+and require separate, right results from any later release.

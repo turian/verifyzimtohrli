@@ -1,5 +1,5 @@
-//! The loop around `step` in src/alignment.rs: does its contract notice a mistake
-//! planted in the caller's own source, with the step left untouched?
+//! The caller around the proved walk in src/alignment.rs: does its contract notice
+//! a mistake planted in the code that the Lean proof does not cover?
 //! Tracked in https://github.com/turian/verifyzimtohrli/issues/498.
 
 #[path = "support/loop_contract.rs"]
@@ -7,7 +7,7 @@ mod loop_contract;
 
 use std::path::PathBuf;
 use std::process::Command;
-use verifyzimtohrli::alignment::{from_costs, nsim};
+use verifyzimtohrli::alignment::from_costs;
 
 const CALLER: &str = include_str!("../src/alignment.rs");
 const STEP: &str = include_str!("../src/alignment_step.rs");
@@ -46,8 +46,7 @@ fn the_production_loop_keeps_the_contract() {
 }
 
 // Runs inside each altered copy. Over the ordered binary inventory it prints the
-// first grid that breaks any clause, the first whose route changes or whose caller
-// panics, and then the path on the 3x3 zero grid.
+// first grid that breaks a clause or whose caller panics.
 const MAIN: &str = r#"#![allow(dead_code)]
 mod alignment;
 mod alignment_step;
@@ -65,7 +64,7 @@ fn run(rows: usize, cols: usize, mask: usize) -> Result<(), String> {
     contract::check(&trace.prefix, &walk, &trace.path)
 }
 
-fn first(wanted: fn(&str) -> bool) -> String {
+fn first() -> String {
     for rows in 1..=4 {
         for cols in 1..=4 {
             for mask in 0..(1_usize << ((rows - 1) * (cols - 1))) {
@@ -77,9 +76,7 @@ fn first(wanted: fn(&str) -> bool) -> String {
                         format!("caller panicked: {}", message.lines().next().unwrap())
                     }
                 };
-                if wanted(&broken) {
-                    return format!("{rows}x{cols} mask {mask}: {broken}");
-                }
+                return format!("{rows}x{cols} mask {mask}: {broken}");
             }
         }
     }
@@ -88,10 +85,7 @@ fn first(wanted: fn(&str) -> bool) -> String {
 
 fn main() {
     std::panic::set_hook(Box::new(|_| {}));
-    println!("{}", first(|_| true));
-    println!("{}", first(|broken| !broken.starts_with("decision")));
-    let zeros = std::panic::catch_unwind(|| alignment::from_costs(3, 3, &[0.0; 4]).unwrap().path);
-    println!("{:?}", zeros.ok());
+    println!("{}", first());
 }
 "#;
 
@@ -105,7 +99,7 @@ fn replace_once(source: &str, from: &str, to: &str) -> String {
 }
 
 /// Compile a copy of the caller with these substitutions and run it.
-fn replay(name: &str, changes: &[(&str, &str)]) -> [String; 3] {
+fn replay(name: &str, changes: &[(&str, &str)]) -> String {
     let mut caller = replace_once(CALLER, "use serde::Serialize;\n", "");
     caller = caller.replace("#[derive(Debug, Serialize)]", "#[derive(Debug)]");
     for &(from, to) in changes {
@@ -139,132 +133,74 @@ fn replay(name: &str, changes: &[(&str, &str)]) -> [String; 3] {
     assert!(ran.status.success(), "{name}: {ran:?}");
     std::fs::remove_dir_all(&dir).unwrap();
     let text = String::from_utf8(ran.stdout).unwrap();
-    let lines: Vec<_> = text.lines().map(String::from).collect();
-    lines.try_into().unwrap()
+    text.trim_end().into()
 }
 
+const BOUNDS: &str = "((rows - 1) as u32, (cols - 1) as u32)";
+const PATH: &str = "(i as usize, j as usize)";
 const READS: &str = "let costs = next.map(|(r, c)| prefix[r][c]);";
-const FLAGS: &str = "r < d, e < r, e < d";
-const GUARD: &str = "while i + 1 < rows && j + 1 < cols {";
+const RECORDS: &str = "for pair in path.windows(2) {\n        let [(i, j), selected]";
+const MARGIN: &str = "margin: costs[order[1]] - costs[order[0]],";
 const RETURN: &str = "    Ok(Alignment {\n";
-// The caller's own tie check would stop a changed comparison first. Turning
-// it into an unused tuple shows what the contract sees without it.
-const SELF_CHECK: (&str, &str) = (
-    "assert_eq!(\n            selected,",
-    "let _ = (\n            selected,",
-);
 
 #[test]
 fn every_planted_caller_mistake_breaks_the_contract() {
-    let zero_path = "Some([(0, 0), (1, 1), (2, 2)])";
-    let clean = ["none", "none", zero_path].map(String::from);
-    assert_eq!(replay("clean", &[]), clean);
+    assert_eq!(replay("clean", &[]), "none");
 
-    // Wrong neighbor. The recorded costs agree with the flags, so the
-    // caller's own check stays silent.
     let reference = "let costs = [next[0], next[0], next[2]].map(|(r, c)| prefix[r][c]);";
     let estimate = "let costs = [next[0], next[1], next[1]].map(|(r, c)| prefix[r][c]);";
-    // Forced tail: append cells after the loop until both last indices.
-    let tail = "    while i + 1 < rows || j + 1 < cols {\n        \
-                (i, j) = ((i + 1).min(rows - 1), (j + 1).min(cols - 1));\n        \
-                path.push((i, j));\n    }\n    Ok(Alignment {\n";
-    let row_tail = "    while i + 1 < rows {\n        i += 1;\n        \
-                    path.push((i, j));\n    }\n    Ok(Alignment {\n";
+    // Extend the path after the caller has checked it.
+    let tail = "    let mut path = path;\n    let &(i, j) = path.last().unwrap();\n    \
+                if i + 1 < rows {\n        path.push((i + 1, j));\n    }\n    Ok(Alignment {\n";
 
-    // Per alteration: the smallest grid that breaks any clause, then the
-    // smallest that changes the route or stops the caller. Interiors are binary,
-    // row-major from the least significant bit; border costs are f64::MAX.
-    let both = |found: &'static str| [found, found];
-    let cases: [(&str, &[(&str, &str)], [&str; 2]); 12] = [
+    // Per alteration: the first grid that breaks a clause or stops the caller.
+    // Interiors are binary, row-major from the least significant bit; border
+    // costs are f64::MAX.
+    let cases: [(&str, &[(&str, &str)], &str); 7] = [
         (
-            "reference-read",
+            "swapped-bounds",
+            &[(BOUNDS, "((cols - 1) as u32, (rows - 1) as u32)")],
+            "3x4 mask 16: caller panicked: index out of bounds: the len is 3 but the index is 3",
+        ),
+        (
+            "transposed-path",
+            &[(PATH, "(j as usize, i as usize)")],
+            "3x3 mask 8: caller panicked: assertion `left == right` failed: walk at (1, 1), \
+             costs [0.9039478621445176, 0.0, 0.0]",
+        ),
+        (
+            "reference-record",
             &[(READS, reference)],
-            [
-                "2x2 mask 0: decision 0: read [0.0, 0.0, 1.7976931348623157e308], \
-                 successors [0.0, 1.7976931348623157e308, 1.7976931348623157e308]",
-                "3x3 mask 8: path[2]: expected Some((2, 1)), got Some((1, 2))",
-            ],
+            "2x2 mask 0: decision 0: read [0.0, 0.0, 1.7976931348623157e308], \
+             successors [0.0, 1.7976931348623157e308, 1.7976931348623157e308]",
         ),
         (
-            "estimate-read",
+            "estimate-record",
             &[(READS, estimate)],
-            [
-                "3x3 mask 2: decision 1: read [0.0, 0.0, 0.0], successors [0.0, 0.0, 1.0]",
-                "3x3 mask 12: path[2]: expected Some((1, 2)), got Some((2, 2))",
-            ],
+            "3x3 mask 2: decision 1: read [0.0, 0.0, 0.0], successors [0.0, 0.0, 1.0]",
         ),
         (
-            "swapped-rd",
-            &[(FLAGS, "d < r, e < r, e < d")],
-            both(
-                "2x2 mask 0: caller panicked: assertion `left == right` failed: walk at (0, 0), \
-                 costs [0.0, 1.7976931348623157e308, 1.7976931348623157e308]",
-            ),
+            "missing-record",
+            &[(
+                RECORDS,
+                "for pair in path.windows(2).skip(1) {\n        let [(i, j), selected]",
+            )],
+            "2x2 mask 0: 0 decisions for 2 cells",
         ),
         (
-            "swapped-rd-unchecked",
-            &[(FLAGS, "d < r, e < r, e < d"), SELF_CHECK],
-            both("2x2 mask 0: path[1]: expected Some((1, 1)), got Some((1, 0))"),
+            "wrong-margin",
+            &[(MARGIN, "margin: costs[order[2]] - costs[order[0]],")],
+            "3x3 mask 2: decision 1: wrong margin 1",
         ),
-        (
-            "swapped-er-unchecked",
-            &[(FLAGS, "r < d, r < e, e < d"), SELF_CHECK],
-            both("3x3 mask 10: path[2]: expected Some((2, 1)), got Some((1, 2))"),
-        ),
-        // A tie between the cheaper axial moves.
-        (
-            "loose-er-unchecked",
-            &[(FLAGS, "r < d, e <= r, e < d"), SELF_CHECK],
-            both("3x3 mask 8: path[2]: expected Some((2, 1)), got Some((1, 2))"),
-        ),
-        // A tie with the diagonal.
-        (
-            "loose-ed-unchecked",
-            &[(FLAGS, "r < d, e < r, e <= d"), SELF_CHECK],
-            both("3x3 mask 0: path[2]: expected Some((2, 2)), got Some((1, 2))"),
-        ),
-        (
-            "early-row-stop",
-            &[(GUARD, "while i + 2 < rows && j + 1 < cols {")],
-            both("2x2 mask 0: path[1]: expected Some((1, 1)), got None"),
-        ),
-        (
-            "early-column-stop",
-            &[(GUARD, "while i + 1 < rows && j + 2 < cols {")],
-            both("2x2 mask 0: path[1]: expected Some((1, 1)), got None"),
-        ),
-        // Both singleton shapes come before any square grid.
         (
             "forced-tail",
             &[(RETURN, tail)],
-            both("1x2 mask 0: path[1]: expected None, got Some((0, 1))"),
-        ),
-        (
-            "forced-row-tail-only",
-            &[(RETURN, row_tail)],
-            both("2x1 mask 0: path[1]: expected None, got Some((1, 0))"),
-        ),
-        (
-            "dropped-origin",
-            &[("let mut path = vec![(0, 0)];", "let mut path = Vec::new();")],
-            both("1x1 mask 0: path[0]: expected Some((0, 0)), got None"),
+            "2x1 mask 0: path[1]: expected None, got Some((1, 0))",
         ),
     ];
-    let mut same_score = 0;
     for (name, changes, expected) in cases {
-        let [broken, route, zeros_path] = replay(name, changes);
-        assert_eq!([broken.as_str(), route.as_str()], expected, "{name}");
-        // A wrong route can leave the distance alone. The path still differs.
-        if name == "loose-ed-unchecked" {
-            assert_eq!(zeros_path, "Some([(0, 0), (1, 1), (1, 2)])");
-            let zeros = vec![vec![0.0_f32]; 3];
-            for route in [[(0, 0), (1, 1), (2, 2)], [(0, 0), (1, 1), (1, 2)]] {
-                assert_eq!(nsim(&zeros, &zeros, &route).unwrap().distance, 0.0);
-            }
-            same_score += 1;
-        }
+        assert_eq!(replay(name, changes), expected, "{name}");
     }
-    assert_eq!(same_score, 1);
     // The unaltered source still passes after every alteration.
-    assert_eq!(replay("restored", &[]), clean);
+    assert_eq!(replay("restored", &[]), "none");
 }
