@@ -1,0 +1,426 @@
+{
+ "schema": "fsd50k-subset-v1",
+ "repository": "Fhrozen/FSD50k",
+ "revision": "ccf1acaff12f3f4a4c10052dddafbb6d22152c9b",
+ "metadata_sha256": "ced921d00c4f7ace86b92c259689a1a40a8452808e93235021165ad2d8b77e6c",
+ "split": "eval",
+ "licence_page_checked": "2026-12-24",
+ "clips": [
+  {
+   "id": "19437",
+   "title": "rim_shot_open.aif",
+   "uploader": "Heigh-hoo",
+   "license": "CC0-1.0",
+   "license_url": "http://creativecommons.org/publicdomain/zero/1.0/",
+   "freesound_url": "https://freesound.org/people/Heigh-hoo/sounds/19437/",
+   "freesound_page_licences": [
+    "publicdomain/zero/1.0"
+   ],
+   "bytes": 210582,
+   "sha256": "e090c95b4874629cefe8d35028cd63f2aa1c13a0152d6ef312de34f4b05e9029"
+  },
+  {
+   "id": "38117",
+   "title": "badschrank.wav",
+   "uploader": "swuing",
+   "license": "CC-BY-3.0",
+   "license_url": "http://creativecommons.org/licenses/by/3.0/",
+   "freesound_url": "https://freesound.org/people/swuing/sounds/38117/",
+   "freesound_page_licences": [
+    "licenses/by/4.0"
+   ],
+   "bytes": 329090,
+   "sha256": "884277f24b91463682c4aea35a20dd8d3ff411b38a004a49a769c16d8980e4f7"
+  },
+  {
+   "id": "55082",
+   "title": "feebleefforts.wav",
+   "uploader": "james duckett",
+   "license": "CC-BY-3.0",
+   "license_url": "http://creativecommons.org/licenses/by/3.0/",
+   "freesound_url": "https://freesound.org/people/james%20duckett/sounds/55082/",
+   "freesound_page_licences": [
+    "licenses/by/4.0"
+   ],
+   "bytes": 561500,
+   "sha256": "0c1b2673538193273d8c7197f2351f312d24f0479705cb6b7fd4d61b085c0f2f"
+  },
+  {
+   "id": "55438",
+   "title": "sol#.wav",
+   "uploader": "josemaria",
+   "license": "CC-BY-3.0",
+   "license_url": "http://creativecommons.org/licenses/by/3.0/",
+   "freesound_url": "https://freesound.org/people/EL.......RUIDERO/sounds/55438/",
+   "freesound_page_licences": [
+    "licenses/by/4.0"
+   ],
+   "bytes": 217914,
+   "sha256": "bef877d421ab2e6ae4776b78189a741f58e8636985bf707229e8a2ab085ee825"
+  },
+  {
+   "id": "62476",
+   "title": "train_record.wav",
+   "uploader": "bsumusictech",
+   "license": "CC0-1.0",
+   "license_url": "http://creativecommons.org/publicdomain/zero/1.0/",
+   "freesound_url": "https://freesound.org/people/bsumusictech/sounds/62476/",
+   "freesound_page_licences": [
+    "publicdomain/zero/1.0"
+   ],
+   "bytes": 427802,
+   "sha256": "c79d6f0a5a95042eb556e67ffa054e1f7a263d54e843ef77e0ce3635fae67b0b"
+  },
+  {
+   "id": "90795",
+   "title": "Water_Draining.wav",
+   "uploader": "kMoon",
+   "license": "CC-BY-3.0",
+   "license_url": "http://creativecommons.org/licenses/by/3.0/",
+   "freesound_url": "https://freesound.org/people/kMoon/sounds/90795/",
+   "freesound_page_licences": [
+    "licenses/by/3.0"
+   ],
+   "bytes": 557032,
+   "sha256": "7aa2c0f9087796bef33c09a917df33b798fb30fe834771516ea6b367196a8f85"
+  },
+  {
+   "id": "149395",
+   "title": "Tambourine",
+   "uploader": "GR3AVE5Y",
+   "license": "CC-BY-3.0",
+   "license_url": "http://creativecommons.org/licenses/by/3.0/",
+   "freesound_url": "https://freesound.org/people/GR3AVE5Y/sounds/149395/",
+   "freesound_page_licences": [
+    "licenses/by/4.0"
+   ],
+   "bytes": 881742,
+   "sha256": "d0c73f53f58a69c368c4b6dc2dd873bd6ba49b8e56e61ab2705f0091c34d6264"
+  },
+  {
+   "id": "163381",
+   "title": "Fart 3",
+   "uploader": "Under7dude",
+   "license": "CC0-1.0",
+   "license_url": "http://creativecommons.org/publicdomain/zero/1.0/",
+   "freesound_url": "https://freesound.org/people/Under7dude/sounds/163381/",
+   "freesound_page_licences": [
+    "publicdomain/zero/1.0"
+   ],
+   "bytes": 225358,
+   "sha256": "d49339687001b62984faee2376264793bf9407cd5909514bfdd00b1538bb2801"
+  },
+  {
+   "id": "165235",
+   "title": "Crash Cymbal with Reverb",
+   "uploader": "DJxM4C",
+   "license": "CC-BY-3.0",
+   "license_url": "http://creativecommons.org/licenses/by/3.0/",
+   "freesound_url": "https://freesound.org/people/DJxM4C/sounds/165235/",
+   "freesound_page_licences": [
+    "licenses/by/3.0"
+   ],
+   "bytes": 303422,
+   "sha256": "b3d5c02bb92c0379aaa860e1f1bcad1c2fded3234734cbc0dc6fcc9d63907e44"
+  },
+  {
+   "id": "171765",
+   "title": "My_son_scream.mp3",
+   "uploader": "looser99",
+   "license": "CC0-1.0",
+   "license_url": "http://creativecommons.org/publicdomain/zero/1.0/",
+   "freesound_url": "https://freesound.org/people/looser99/sounds/171765/",
+   "freesound_page_licences": [
+    "publicdomain/zero/1.0"
+   ],
+   "bytes": 211540,
+   "sha256": "cfca7da93d4c69e8f64bc71e3df99a8b385ee28cfc61d43b9f3bdf0097545930"
+  },
+  {
+   "id": "172361",
+   "title": "High heels on wooden floor, approaching",
+   "uploader": "avakas",
+   "license": "CC-BY-3.0",
+   "license_url": "http://creativecommons.org/licenses/by/3.0/",
+   "freesound_url": "https://freesound.org/people/avakas/sounds/172361/",
+   "freesound_page_licences": [
+    "licenses/by/4.0"
+   ],
+   "bytes": 598218,
+   "sha256": "5c22861a22b23c77a9f4271c8270ca2a4345fae85ed9ccda8b3c21af96fe3dbf"
+  },
+  {
+   "id": "174640",
+   "title": "Door Knocking",
+   "uploader": "altfuture",
+   "license": "CC0-1.0",
+   "license_url": "http://creativecommons.org/publicdomain/zero/1.0/",
+   "freesound_url": "https://freesound.org/people/altfuture/sounds/174640/",
+   "freesound_page_licences": [
+    "publicdomain/zero/1.0"
+   ],
+   "bytes": 795172,
+   "sha256": "29c249405baa39cfe2ea7f80dad304c7ef1b68b10b582eb564643b0f0adc80ff"
+  },
+  {
+   "id": "182509",
+   "title": "Lamb and Mother",
+   "uploader": "swiftoid",
+   "license": "CC0-1.0",
+   "license_url": "http://creativecommons.org/publicdomain/zero/1.0/",
+   "freesound_url": "https://freesound.org/people/swiftoid/sounds/182509/",
+   "freesound_page_licences": [
+    "publicdomain/zero/1.0"
+   ],
+   "bytes": 415396,
+   "sha256": "64669062da4124c1d2f0856396bdc2eabdd616b3c393d98b5c0ceb154f66dfd8"
+  },
+  {
+   "id": "185057",
+   "title": "Washing Hands.wav",
+   "uploader": "justeluis",
+   "license": "CC0-1.0",
+   "license_url": "http://creativecommons.org/publicdomain/zero/1.0/",
+   "freesound_url": "https://freesound.org/people/justeluis/sounds/185057/",
+   "freesound_page_licences": [
+    "publicdomain/zero/1.0"
+   ],
+   "bytes": 376526,
+   "sha256": "56fc21920fa2be9715b17326365dea82bf6de15d758c2307d638bafa3811ea50"
+  },
+  {
+   "id": "186374",
+   "title": "Bonfire Being Lit",
+   "uploader": "samararaine",
+   "license": "CC0-1.0",
+   "license_url": "http://creativecommons.org/publicdomain/zero/1.0/",
+   "freesound_url": "https://freesound.org/people/samararaine/sounds/186374/",
+   "freesound_page_licences": [
+    "publicdomain/zero/1.0"
+   ],
+   "bytes": 663606,
+   "sha256": "7d6ded680fbf123a9463ef1406f083e679c2c0fddb247c17a41f7bc9f14ca380"
+  },
+  {
+   "id": "193328",
+   "title": "Orchestral_Loop_with_Oriental_Touch.flac",
+   "uploader": "toam",
+   "license": "CC-BY-3.0",
+   "license_url": "http://creativecommons.org/licenses/by/3.0/",
+   "freesound_url": "https://freesound.org/people/toam/sounds/193328/",
+   "freesound_page_licences": [
+    "licenses/by/3.0"
+   ],
+   "bytes": 381518,
+   "sha256": "c6b768efb0d7d457d91bd2c8b15e97c551eb849128bf004546f85a5ae2010d79"
+  },
+  {
+   "id": "214989",
+   "title": "BaseballHitAndCrowdCheer.mp3",
+   "uploader": "AmishRob",
+   "license": "CC-BY-3.0",
+   "license_url": "http://creativecommons.org/licenses/by/3.0/",
+   "freesound_url": "https://freesound.org/people/AmishRob/sounds/214989/",
+   "freesound_page_licences": [
+    "licenses/by/4.0"
+   ],
+   "bytes": 691514,
+   "sha256": "d8c152b0b15a06e4009b12e517f04d20cc382b8374d19eba4a6b704b2fa9dceb"
+  },
+  {
+   "id": "218462",
+   "title": "ArrowHit03.mp3",
+   "uploader": "Yap_Audio_Production",
+   "license": "CC-BY-3.0",
+   "license_url": "http://creativecommons.org/licenses/by/3.0/",
+   "freesound_url": "https://freesound.org/people/Yap_Audio_Production/sounds/218462/",
+   "freesound_page_licences": [
+    "licenses/by/4.0"
+   ],
+   "bytes": 189006,
+   "sha256": "1e288e8df01738c5c809f87071a4a3047ed6b94d704f3293b0a0370ca96bc5d4"
+  },
+  {
+   "id": "231959",
+   "title": "mallarenga_petita i gafarrò.wav",
+   "uploader": "INS_Ribera_Baixa",
+   "license": "CC-BY-3.0",
+   "license_url": "http://creativecommons.org/licenses/by/3.0/",
+   "freesound_url": "https://freesound.org/people/INS_Ribera_Baixa/sounds/231959/",
+   "freesound_page_licences": [
+    "licenses/by/3.0"
+   ],
+   "bytes": 611736,
+   "sha256": "320ebd0929e03b445702efc331b21490031fb089ee0a6e0474c5eb0b413d270c"
+  },
+  {
+   "id": "245943",
+   "title": "Changing Alarm.wav",
+   "uploader": "sophiehall3535",
+   "license": "CC0-1.0",
+   "license_url": "http://creativecommons.org/publicdomain/zero/1.0/",
+   "freesound_url": "https://freesound.org/people/sophiehall3535/sounds/245943/",
+   "freesound_page_licences": [
+    "publicdomain/zero/1.0"
+   ],
+   "bytes": 534454,
+   "sha256": "0c2530afb3cc3b33aebd0c0b7faee41decf637145e052c0b6649fe9bdfc3bd71"
+  },
+  {
+   "id": "257435",
+   "title": "Microwave2.wav",
+   "uploader": "bormane",
+   "license": "CC0-1.0",
+   "license_url": "http://creativecommons.org/publicdomain/zero/1.0/",
+   "freesound_url": "https://freesound.org/people/bormane/sounds/257435/",
+   "freesound_page_licences": [
+    "publicdomain/zero/1.0"
+   ],
+   "bytes": 266028,
+   "sha256": "35640ed0d78205e0543dcef58c52aa8a0cffce1c4c169e668e44ada922221362"
+  },
+  {
+   "id": "325019",
+   "title": "TOY_GLOCK-10.wav",
+   "uploader": "kilo one nine",
+   "license": "CC-BY-3.0",
+   "license_url": "http://creativecommons.org/licenses/by/3.0/",
+   "freesound_url": "https://freesound.org/people/kilo%20one%20nine/sounds/325019/",
+   "freesound_page_licences": [
+    "licenses/by/4.0"
+   ],
+   "bytes": 705678,
+   "sha256": "81f529fcf3507b8b932c5ab30ba348b3ec16d12bbcf71e7bd8add4c314ab9339"
+  },
+  {
+   "id": "325942",
+   "title": "Zipping_Bag_Fx.wav",
+   "uploader": "YMB",
+   "license": "CC-BY-3.0",
+   "license_url": "http://creativecommons.org/licenses/by/3.0/",
+   "freesound_url": "https://freesound.org/people/YMB/sounds/325942/",
+   "freesound_page_licences": [
+    "licenses/by/3.0"
+   ],
+   "bytes": 617478,
+   "sha256": "6a89fc2bd326b201c63b01adf3c648e4a701b805f9ce3a3679daf28b9925b775"
+  },
+  {
+   "id": "328817",
+   "title": "potato chip eating.wav",
+   "uploader": "SAMAMM101",
+   "license": "CC0-1.0",
+   "license_url": "http://creativecommons.org/publicdomain/zero/1.0/",
+   "freesound_url": "https://freesound.org/people/SAMAMM101/sounds/328817/",
+   "freesound_page_licences": [
+    "publicdomain/zero/1.0"
+   ],
+   "bytes": 426462,
+   "sha256": "20b44e765ea74d96d4bf1b602bde84621b35bf1823efa41b6d9bc63fd63c0fd9"
+  },
+  {
+   "id": "329859",
+   "title": "Shell Chimes (Short sample)",
+   "uploader": "Martineerok",
+   "license": "CC-BY-3.0",
+   "license_url": "http://creativecommons.org/licenses/by/3.0/",
+   "freesound_url": "https://freesound.org/people/Martineerok/sounds/329859/",
+   "freesound_page_licences": [
+    "licenses/by/4.0"
+   ],
+   "bytes": 382418,
+   "sha256": "c996035be644cff8e6d1e42d452109f28ec19c7db55f4715aeca0214a11edda4"
+  },
+  {
+   "id": "330901",
+   "title": "DelayTap",
+   "uploader": "shadowcast303",
+   "license": "CC0-1.0",
+   "license_url": "http://creativecommons.org/publicdomain/zero/1.0/",
+   "freesound_url": "https://freesound.org/people/shadowcast303/sounds/330901/",
+   "freesound_page_licences": [
+    "publicdomain/zero/1.0"
+   ],
+   "bytes": 340558,
+   "sha256": "89ffa596617fe32bc00fae87c0bc6a1afd12bf11b5347f061834046033ff7155"
+  },
+  {
+   "id": "333632",
+   "title": "GTR_RIFF_2_JeffGreer_80bpm.wav",
+   "uploader": "jgreer",
+   "license": "CC0-1.0",
+   "license_url": "http://creativecommons.org/publicdomain/zero/1.0/",
+   "freesound_url": "https://freesound.org/people/jgreer/sounds/333632/",
+   "freesound_page_licences": [
+    "publicdomain/zero/1.0"
+   ],
+   "bytes": 727448,
+   "sha256": "88e64ad8c67a923acf9e9ab9f000013358d47888fcb905b0d0dd76fe29a1dacf"
+  },
+  {
+   "id": "338046",
+   "title": "mp 38 schmeisser (Variations) WW2.wav",
+   "uploader": "Lubini",
+   "license": "CC-BY-3.0",
+   "license_url": "http://creativecommons.org/licenses/by/3.0/",
+   "freesound_url": "https://freesound.org/people/Lubini/sounds/338046/",
+   "freesound_page_licences": [
+    "licenses/by/4.0"
+   ],
+   "bytes": 681470,
+   "sha256": "65388b94ecad84c2c4a7fe922b5afefa72f53da5b8a383f58477c0f48ac475e7"
+  },
+  {
+   "id": "340470",
+   "title": "Junk Drum Kit: Crash (Single Hit)",
+   "uploader": "daehedon",
+   "license": "CC0-1.0",
+   "license_url": "http://creativecommons.org/publicdomain/zero/1.0/",
+   "freesound_url": "https://freesound.org/people/deleted_user_5205523/sounds/340470/",
+   "freesound_page_licences": [
+    "publicdomain/zero/1.0"
+   ],
+   "bytes": 211278,
+   "sha256": "a24c07edec061cb49ef29c1915d07c83fb841c36d5ae5c1debd9e324b958b413"
+  },
+  {
+   "id": "340867",
+   "title": "BagZip_Muted_bip.wav",
+   "uploader": "passAirmangrace",
+   "license": "CC-BY-3.0",
+   "license_url": "http://creativecommons.org/licenses/by/3.0/",
+   "freesound_url": "https://freesound.org/people/passAirmangrace/sounds/340867/",
+   "freesound_page_licences": [
+    "licenses/by/3.0"
+   ],
+   "bytes": 262222,
+   "sha256": "c1df9b461af97b09475c2f25162f86bd35ee4e001b22b2984de079b8f170efc4"
+  },
+  {
+   "id": "371544",
+   "title": "ckracking a hazelnut stereo.wav",
+   "uploader": "rolle Andersson",
+   "license": "CC0-1.0",
+   "license_url": "http://creativecommons.org/publicdomain/zero/1.0/",
+   "freesound_url": "https://freesound.org/people/rolle%20Andersson/sounds/371544/",
+   "freesound_page_licences": [
+    "publicdomain/zero/1.0"
+   ],
+   "bytes": 265038,
+   "sha256": "b9e5a430faa0857aea549db66095d3ad9d43eafe438933e9e0aadc2ec0a0c3af"
+  },
+  {
+   "id": "424817",
+   "title": "ripping paper.m4a",
+   "uploader": "brunabraga",
+   "license": "CC0-1.0",
+   "license_url": "http://creativecommons.org/publicdomain/zero/1.0/",
+   "freesound_url": "https://freesound.org/people/brunabraga/sounds/424817/",
+   "freesound_page_licences": [
+    "publicdomain/zero/1.0"
+   ],
+   "bytes": 485326,
+   "sha256": "a7023ec6034874d611261c8a85f6af39aeec2e40b29e6af9cb5ceebb00b01e5c"
+  }
+ ]
+}
