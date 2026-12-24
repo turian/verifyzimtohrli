@@ -93,7 +93,8 @@ pub fn parse_unique_str(text: &str) -> Result<Value, serde_json::Error> {
     Ok(value)
 }
 
-/// Decode a typed record. Require unique keys and named fields at every depth.
+/// Decode a typed record. Require unique keys at every depth, and named fields
+/// except inside a tagged enum (see [`record_from_value`]).
 ///
 /// Derived structs also accept a positional array, and maps keep the last value of
 /// a repeated key. Either would let evidence pass without the names we document.
@@ -103,7 +104,11 @@ pub fn parse_record<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, serde_json::
     record_from_value(parse_unique_value(bytes)?)
 }
 
-/// Decode a typed record from parsed JSON, requiring named fields at every depth.
+/// Decode a typed record from parsed JSON, requiring named fields.
+///
+/// This does not reach inside an enum. Serde buffers a `#[serde(tag = "...")]` enum
+/// and decodes it with its own deserializer, which accepts positional arrays there.
+/// A caller with such a type must compare the input with the record written back out.
 pub fn record_from_value<T: DeserializeOwned>(value: Value) -> Result<T, serde_json::Error> {
     T::deserialize(Named(value))
 }
