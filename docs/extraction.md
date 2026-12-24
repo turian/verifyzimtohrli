@@ -175,7 +175,8 @@ The complete offline run has not yet run on any machine. In particular,
 `lake exe cache unpack` and the cache coverage check are untested against the
 real Mathlib cache.
 
-We stage these inputs before the job:
+The target first runs `cargo fetch --locked`, so it needs crates.io or a
+filled Cargo cache. We stage these inputs before the job:
 
 | Input | Pin |
 | --- | --- |
@@ -185,7 +186,7 @@ We stage these inputs before the job:
 | In that export, Mathlib and the eight other Lake packages | the manifest, matched against the backend's `lake-manifest.json` |
 | `MATHLIB_CACHE_DIR`, the `.ltar` files `lake exe cache get` writes in the pinned backend | Mathlib revision in [extraction.toml](../extraction.toml) |
 | Rust in rustup with `rustc-dev`, `rust-src` and `llvm-tools-preview` | `charon.rust` in [extraction.toml](../extraction.toml) |
-| Rust for the drivers and the crates in `Cargo.lock` in Cargo's cache | [rust-toolchain.toml](../rust-toolchain.toml) |
+| Rust for the drivers | [rust-toolchain.toml](../rust-toolchain.toml) |
 | bubblewrap, at `COMPARATOR_BWRAP`, `/opt/lean-check/bin/bwrap` or on `PATH` | 0.13.1 |
 
 The cache files and the installed Rust toolchains are trusted as staged. We
