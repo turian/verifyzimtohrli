@@ -52,6 +52,7 @@ help: maintenance-help
 maintenance-help:
 	@echo "make rust-tests runs the ordinary Rust tests on a Linux devbox with the pinned toolchain, checked by SHA-256."
 	@echo "make release-verify runs offline Rust tests, Lean model/checks, extraction and native smoke on a Linux devbox and writes a SHA-256-pinned receipt."
+	@echo "make cli-reuse reproduces the repeated rows and reused reference of Google's compare command on a Linux devbox."
 	@echo "make verify-extraction reads the separate hosted proof on changes to the alignment step."
 	@echo "make check-deps checks update rules. make audit queries GitHub and OSV for advisories."
 	@echo "make cite prints BibTeX for this commit. make update-citation refreshes the citation."
