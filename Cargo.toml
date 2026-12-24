@@ -10,6 +10,9 @@ rust-version = "1.93"
 license = "Apache-2.0"
 publish = false
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+
 [target.'cfg(unix)'.dependencies]
 nix = { version = "=0.32.0", features = ["signal"] }
 
@@ -54,6 +57,18 @@ path = "scripts/toolchains.rs"
 [[bin]]
 name = "rust_tests"
 path = "scripts/rust_tests.rs"
+
+[[bin]]
+name = "kani_gate"
+path = "scripts/kani_gate.rs"
+
+[[bin]]
+name = "mutants_gate"
+path = "scripts/mutants_gate.rs"
+
+[[bin]]
+name = "fuzz"
+path = "scripts/fuzz.rs"
 
 [[bin]]
 name = "source-visibility"
@@ -104,8 +119,16 @@ name = "check_extraction"
 path = "extraction/check.rs"
 
 [[bin]]
+name = "reference_differential"
+path = "scripts/reference_differential.rs"
+
+[[bin]]
 name = "check_adapters"
 path = "scripts/check_adapters.rs"
+
+[[bin]]
+name = "extraction_preflight"
+path = "scripts/extraction_preflight.rs"
 
 [[bin]]
 name = "build_reference"
@@ -118,6 +141,10 @@ path = "adapters/reference/repeat.rs"
 [[bin]]
 name = "wav-guard"
 path = "verification/wav_guard.rs"
+
+[[bin]]
+name = "jit-trace-claims"
+path = "verification/jit_trace.rs"
 
 [[bin]]
 name = "autograd-edges-claims"

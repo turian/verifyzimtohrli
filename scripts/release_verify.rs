@@ -14,6 +14,7 @@ use devbox_receipt::{
     matches_rustc_version, parse_sidecar, valid_run_id, write_receipt,
 };
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::env;
 use std::ffi::OsString;
 use std::fs;
@@ -444,15 +445,9 @@ struct StagedEnv {
 }
 
 fn stage_pinned_lean(scratch: &Path, pins: &RepoPins, archives: Option<&Path>) -> Result<(PathBuf, String, String), String> {
-    // Devbox's `lean` workload provisions this sealed tree after verifying the exact same
-    // Lean release archive SHA-256 (`2b7ab1ed…` for v4.36.0) and whole-tree SHA-256.
-    let devbox_tree =
-        PathBuf::from(format!("/usr/local/lib/devbox-trees/lean-{}-linux/bin", pins.lean_version));
-    let lean_bin = if is_executable(&devbox_tree.join("lean"))
-        && is_executable(&devbox_tree.join("lake"))
-    {
-        devbox_tree
-    } else if let Some(root) = archives {
+    // The receipt states the pinned archive digest, so we only run Lean that we
+    // unpacked from an archive with that digest, never a preinstalled tree.
+    let lean_bin = if let Some(root) = archives {
         let name = format!("lean-{}-linux", pins.lean_version);
         let archive = root.join(format!("{name}.tar.zst"));
         verify_file_digest(&archive, &pins.lean_archive_sha256, "Lean archive")?;
@@ -487,21 +482,6 @@ fn stage_pinned_lean(scratch: &Path, pins: &RepoPins, archives: Option<&Path>) -
 }
 
 fn stage_cff_validator(scratch: &Path, archives: Option<&Path>) -> Result<(PathBuf, Option<PathBuf>), String> {
-    if archives.is_none() && let Ok(existing) = env::var("CFF_SCHEMA")
-        && !existing.trim().is_empty()
-    {
-        let schema_path = PathBuf::from(existing.trim());
-        verify_file_digest(&schema_path, CFF_SCHEMA_SHA256, "CFF_SCHEMA")?;
-        let ver = first_line(
-            Command::new("jsonschema-cli").arg("--version"),
-            "jsonschema-cli",
-        )?;
-        if ver != "jsonschema-cli 0.61.2" {
-            return Err(format!("expected jsonschema-cli 0.61.2, got {ver}"));
-        }
-        return Ok((schema_path, None));
-    }
-
     let validator_dir = scratch.join("validator");
     fs::create_dir_all(&validator_dir)
         .map_err(|e| format!("create {}: {e}", validator_dir.display()))?;
@@ -564,59 +544,15 @@ fn check_backend_manifest_sha256(
     Ok(actual)
 }
 
-fn ensure_reused_backend_sha256(
-    extraction_temp: &Path,
-    backend_dir: &Path,
-) -> Result<String, String> {
-    let sha_path = extraction_temp.join(BACKEND_SHA256_FILE);
-    if !sha_path.exists() {
-        write_backend_manifest_sha256(extraction_temp, backend_dir)?;
-    }
-    check_backend_manifest_sha256(extraction_temp, backend_dir)
-}
-
 fn stage_extraction(
     scratch: &Path,
     pins: &RepoPins,
     lean_bin: &Path,
     archives: Option<&Path>,
+    mathlib_cache: Option<&Path>,
 ) -> Result<(PathBuf, PathBuf, PathBuf), String> {
     run_status(Command::new("target/debug/toolchains").arg("pins"))
         .map_err(|e| format!("toolchains pins: {}", e.message))?;
-
-    // Reuse an already-staged Aeneas backend if it satisfies extraction/check.rs's contract.
-    if archives.is_none() && let (Ok(rt), Ok(ab)) = (env::var("RUNNER_TEMP"), env::var("AENEAS_BACKEND"))
-        && !rt.trim().is_empty()
-        && !ab.trim().is_empty()
-    {
-        let rt_path = PathBuf::from(&rt);
-        let ab_path = PathBuf::from(&ab);
-        let release_dir = rt_path.join("aeneas-release");
-        if rt_path.is_absolute()
-            && ab_path == release_dir.join("backends/lean")
-            && is_executable(&release_dir.join("aeneas"))
-            && is_executable(&release_dir.join("charon"))
-            && is_executable(&release_dir.join("charon-driver"))
-        {
-            let ext_path = prepend_path(&[release_dir.as_path(), lean_bin])?;
-            run_status(
-                Command::new("target/debug/toolchains")
-                    .arg("versions")
-                    .env("PATH", &ext_path)
-                    .env("RUSTUP_TOOLCHAIN", &pins.charon_rust),
-            )
-            .map_err(|e| format!("toolchains versions: {}", e.message))?;
-            run_status(
-                Command::new("target/debug/toolchains")
-                    .arg("backend")
-                    .env("PATH", &ext_path)
-                    .env("AENEAS_BACKEND", &ab_path),
-            )
-            .map_err(|e| format!("toolchains backend: {}", e.message))?;
-            ensure_reused_backend_sha256(&rt_path, &ab_path)?;
-            return Ok((rt_path, release_dir, ab_path));
-        }
-    }
 
     let extraction_temp = fs::canonicalize(scratch)
         .map_err(|e| format!("canonicalize scratch: {e}"))?
@@ -662,21 +598,24 @@ fn stage_extraction(
     }
 
     let ext_path = prepend_path(&[release_dir.as_path(), lean_bin])?;
-    run_status(
-        Command::new("rustup")
-            .args([
-                "toolchain",
-                "install",
-                &pins.charon_rust,
-                "--no-self-update",
-                "--profile",
-                "minimal",
-                "--component",
-                "rustc-dev,rust-src,llvm-tools-preview",
-            ])
-            .env("PATH", &ext_path),
-    )
-    .map_err(|e| format!("install Charon nightly {}: {}", pins.charon_rust, e.message))?;
+    // Offline, the preflight has checked that the toolchain is already installed.
+    if mathlib_cache.is_none() {
+        run_status(
+            Command::new("rustup")
+                .args([
+                    "toolchain",
+                    "install",
+                    &pins.charon_rust,
+                    "--no-self-update",
+                    "--profile",
+                    "minimal",
+                    "--component",
+                    "rustc-dev,rust-src,llvm-tools-preview",
+                ])
+                .env("PATH", &ext_path),
+        )
+        .map_err(|e| format!("install Charon nightly {}: {}", pins.charon_rust, e.message))?;
+    }
     run_status(
         Command::new("charon")
             .arg("version")
@@ -705,13 +644,27 @@ fn stage_extraction(
         staged_archives::install_packages(root, &backend_dir)?;
     }
     let (_, before_manifest) = write_backend_manifest_sha256(&extraction_temp, &backend_dir)?;
+    // `get` downloads; `unpack` only reads MATHLIB_CACHE_DIR.
+    let fetch = if mathlib_cache.is_some() { "unpack" } else { "get" };
     run_status(
         Command::new("lake")
             .current_dir(&backend_dir)
             .env("PATH", &ext_path)
-            .args(["exe", "cache", "get"]),
+            .args(["exe", "cache", fetch]),
     )
-    .map_err(|e| format!("lake exe cache get in Aeneas backend: {}", e.message))?;
+    .map_err(|e| format!("lake exe cache {fetch} in Aeneas backend: {}", e.message))?;
+    if mathlib_cache.is_some() {
+        // Otherwise an incomplete cache would rebuild Mathlib from source for hours.
+        let modules = mathlib_imports(&backend_dir)?;
+        run_status(
+            Command::new("lake")
+                .current_dir(&backend_dir)
+                .env("PATH", &ext_path)
+                .args(["build", "--no-build"])
+                .args(modules.iter().map(|module| format!("+{module}"))),
+        )
+        .map_err(|e| format!("MATHLIB_CACHE_DIR does not cover the backend: {}", e.message))?;
+    }
     run_status(
         Command::new("lake")
             .current_dir(&backend_dir)
@@ -725,6 +678,99 @@ fn stage_extraction(
     }
 
     Ok((extraction_temp, release_dir, backend_dir))
+}
+
+/// Mathlib modules that the Aeneas backend's own sources import.
+fn mathlib_imports(backend: &Path) -> Result<BTreeSet<String>, String> {
+    fn visit(dir: &Path, found: &mut BTreeSet<String>) -> io::Result<()> {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if entry.file_type()?.is_dir() {
+                if entry.file_name() != ".lake" {
+                    visit(&path, found)?;
+                }
+            } else if path.extension().is_some_and(|ext| ext == "lean") {
+                for line in fs::read_to_string(&path)?.lines() {
+                    let mut words = line.split_whitespace();
+                    let import = words.find(|word| !matches!(*word, "public" | "meta"));
+                    if import == Some("import")
+                        && let Some(module) = words.find(|word| *word != "all")
+                        && module.starts_with("Mathlib.")
+                    {
+                        found.insert(module.to_owned());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    let mut found = BTreeSet::new();
+    visit(backend, &mut found).map_err(|e| format!("read backend imports: {e}"))?;
+    if found.is_empty() {
+        return Err("no Mathlib import in the Aeneas backend".into());
+    }
+    Ok(found)
+}
+
+/// Stage from the pinned export alone, then run the hosted extraction check.
+/// Staging failures block (exit 2). A failed check of our code exits 1.
+fn extraction_only(scratch: &Path) -> ExitCode {
+    let setup = || -> Result<(StagedEnv, RepoPins), String> {
+        check_platform(env::consts::OS)?;
+        let pins = RepoPins::load_from_dir(Path::new("."))?;
+        let head = git_clean_head(Path::new("."))?;
+        let input = env::var_os("DEVBOX_DATA_DIR").ok_or("missing input DEVBOX_DATA_DIR")?;
+        let cache = env::var_os("MATHLIB_CACHE_DIR").ok_or("missing input MATHLIB_CACHE_DIR")?;
+        let sandbox = detect_and_probe_bwrap()?;
+        let archives = scratch.join("verified-archives");
+        let receipt = staged_archives::prepare(Path::new(&input), &archives, &head)?;
+        let (lean_bin, lean, lake) = stage_pinned_lean(scratch, &pins, Some(&archives))?;
+        let (extraction_temp, aeneas_release, aeneas_backend) = stage_extraction(
+            scratch,
+            &pins,
+            &lean_bin,
+            Some(&archives),
+            Some(Path::new(&cache)),
+        )?;
+        let staged = StagedEnv {
+            archives: Some(archives),
+            archive_receipt: Some(receipt),
+            sandbox,
+            // Only a receipt records these, and this mode writes none.
+            toolchains: Toolchains {
+                rustc: String::new(),
+                cargo: String::new(),
+                lean,
+                lake,
+            },
+            lean_bin,
+            cff_schema: PathBuf::new(),
+            validator_dir: None,
+            extraction_temp,
+            aeneas_release,
+            aeneas_backend,
+        };
+        Ok((staged, pins))
+    };
+    let (staged, pins) = match setup() {
+        Ok(ready) => ready,
+        Err(reason) => {
+            let reason = reason.strip_prefix("BLOCKED ").unwrap_or(&reason);
+            eprintln!("BLOCKED make extraction: {}", reason.replace('\n', " "));
+            return ExitCode::from(2);
+        }
+    };
+    match run_extraction(&staged, &pins) {
+        Ok(()) => {
+            println!("make extraction passed");
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("make extraction FAILED ({}): {}", err.summary(), err.message);
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn run_setup(scratch: &Path, pins: &RepoPins) -> Result<StagedEnv, String> {
@@ -753,7 +799,7 @@ fn run_setup(scratch: &Path, pins: &RepoPins) -> Result<StagedEnv, String> {
     let (lean_bin, lean, lake) = stage_pinned_lean(scratch, pins, archives)?;
     let (cff_schema, validator_dir) = stage_cff_validator(scratch, archives)?;
     let (extraction_temp, aeneas_release, aeneas_backend) =
-        stage_extraction(scratch, pins, &lean_bin, archives)?;
+        stage_extraction(scratch, pins, &lean_bin, archives, None)?;
 
     Ok(StagedEnv {
         archives: archives.map(Path::to_owned),
@@ -833,11 +879,15 @@ fn run_lean_build(scratch: &Path, staged: &StagedEnv) -> Result<(), StepFailure>
             .env("PATH", &lean_path)
             .arg("--version"),
     )?;
-    run_status(Command::new("lake").env("PATH", &lean_path).arg("build"))?;
     run_status(
         Command::new("lake")
             .env("PATH", &lean_path)
-            .args(["build", "Stress"]),
+            .args(["--wfail", "build"]),
+    )?;
+    run_status(
+        Command::new("lake")
+            .env("PATH", &lean_path)
+            .args(["--wfail", "build", "Stress"]),
     )?;
     let walks = capture_stdout(
         Command::new("cargo")
@@ -876,7 +926,6 @@ fn run_lean_checks(staged: &StagedEnv) -> Result<(), StepFailure> {
     run_status(
         Command::new("target/debug/check_lake")
             .env("PATH", &lean_path)
-            .env("CARGO_NET_OFFLINE", "true")
             .env("COMPARATOR_BWRAP", &staged.sandbox.binary),
     )?;
     run_status(
@@ -1098,6 +1147,7 @@ fn parse_cli<'a>(argv: &[&'a str]) -> Result<Option<CliArgs<'a>>, &'static str> 
 }
 
 struct RunConfig {
+    build_commit: String,
     archive_receipt: Option<String>,
     os: String,
     arch: String,
@@ -1125,6 +1175,13 @@ where
             return ExitCode::from(2);
         }
     };
+    if config.build_commit != head {
+        eprintln!(
+            "BLOCKED binary was built from {}, but the checkout is at {head}; rebuild from a clean checkout",
+            config.build_commit
+        );
+        return ExitCode::from(2);
+    }
 
     let run_start = Instant::now();
     let mut steps = Vec::with_capacity(REQUIRED_STEPS.len());
@@ -1314,6 +1371,7 @@ fn run(cli: CliArgs<'_>) -> ExitCode {
     );
 
     let config = RunConfig {
+        build_commit: env!("VERIFYZIMTOHRLI_BUILD_COMMIT").to_owned(),
         archive_receipt: staged.archive_receipt.clone(),
         os: env::consts::OS.to_owned(),
         arch: env::consts::ARCH.to_owned(),
@@ -1337,6 +1395,15 @@ fn run(cli: CliArgs<'_>) -> ExitCode {
 
 fn main() -> ExitCode {
     let raw: Vec<String> = env::args().skip(1).collect();
+    if raw == ["--extraction"] {
+        return match ScratchDir::new("verifyzimtohrli-extraction") {
+            Ok(scratch) => extraction_only(scratch.path()),
+            Err(err) => {
+                eprintln!("BLOCKED make extraction: {err}");
+                ExitCode::from(2)
+            }
+        };
+    }
     let argv: Vec<&str> = raw.iter().map(String::as_str).collect();
     match parse_cli(&argv) {
         Ok(None) => {
@@ -1370,13 +1437,14 @@ mod tests {
         RepoPins::load_from_dir(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap()
     }
 
-    fn fixture_config(pins: &RepoPins) -> RunConfig {
+    fn fixture_config(pins: &RepoPins, built: &str) -> RunConfig {
         let now_secs = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_secs();
         RunConfig {
             archive_receipt: None,
+            build_commit: built.into(),
             os: "linux".into(),
             arch: "x86_64".into(),
             run_id: "devbox-run-20261217T070000Z-test".into(),
@@ -1477,7 +1545,7 @@ mod tests {
 
         let pins = fixture_pins();
         let tmp = support::Scratch::new();
-        let config = fixture_config(&pins);
+        let config = fixture_config(&pins, REF);
         let input = ReceiptInput {
             archive_receipt: Some("a".repeat(64)),
             commit: REF.into(),
@@ -1553,7 +1621,7 @@ mod tests {
         let code = verify_with_runner(
             &repo_tmp.0,
             &out_dirty.0,
-            fixture_config(&pins),
+            fixture_config(&pins, &head),
             |_, _| panic!("phase must not run on dirty tree"),
         );
         assert_eq!(code, ExitCode::from(2));
@@ -1564,16 +1632,28 @@ mod tests {
         let code = verify_with_runner(
             &repo_tmp.0,
             &out_dirty.0,
-            fixture_config(&pins),
+            fixture_config(&pins, &head),
             |_, _| panic!("phase must not run on modified tracked file"),
         );
         assert_eq!(code, ExitCode::from(2));
         fs::write(repo_tmp.0.join("tracked.txt"), "v1\n").unwrap();
 
+        // A binary built from another commit, or from a modified tree, signs nothing.
+        for built in [REF, "unknown"] {
+            let code = verify_with_runner(
+                &repo_tmp.0,
+                &out_dirty.0,
+                fixture_config(&pins, built),
+                |_, _| panic!("phase must not run in a binary built from {built}"),
+            );
+            assert_eq!(code, ExitCode::from(2));
+            assert!(!out_dirty.0.join(RECEIPT_FILE).exists());
+        }
+
         // 2. Clean repo records exact HEAD commit, separate setup/run timings, and passes verify_receipt.
         let out_pass = support::Scratch::new();
         let mut phases_seen = Vec::new();
-        let cfg = fixture_config(&pins);
+        let cfg = fixture_config(&pins, &head);
         let expected_run_id = cfg.run_id.clone();
         let code = verify_with_runner(&repo_tmp.0, &out_pass.0, cfg, |phase, seen_head| {
             assert_eq!(seen_head, head);
@@ -1599,7 +1679,7 @@ mod tests {
 
         // 3. Signal-terminated phase records signal distinctly (exit_code null, signal 9, verdict FAIL).
         let out_sig = support::Scratch::new();
-        let sig_cfg = fixture_config(&pins);
+        let sig_cfg = fixture_config(&pins, &head);
         let sig_run_id = sig_cfg.run_id.clone();
         let code = verify_with_runner(
             &repo_tmp.0,
@@ -1629,7 +1709,7 @@ mod tests {
 
         // 4. HEAD moving mid-run blocks the receipt (verdict BLOCKED, exit 2).
         let out_moved = support::Scratch::new();
-        let moved_cfg = fixture_config(&pins);
+        let moved_cfg = fixture_config(&pins, &head);
         let moved_run_id = moved_cfg.run_id.clone();
         let code = verify_with_runner(
             &repo_tmp.0,
@@ -1712,6 +1792,24 @@ mod tests {
         assert!(stage_file(staged, "https://invalid.example/schema.json", &dest).is_err());
         stage_file(staged, CFF_SCHEMA_URL, &dest).unwrap();
         assert_eq!(fs::read(&dest).unwrap(), b"verified bytes");
+    }
+
+    #[test]
+    fn mathlib_imports_skip_built_packages_and_other_libraries() {
+        let backend = ScratchDir::new("mathlib-imports").unwrap();
+        let dir = backend.path();
+        assert!(mathlib_imports(dir).is_err());
+        fs::create_dir_all(dir.join("Aeneas")).unwrap();
+        fs::create_dir_all(dir.join(".lake")).unwrap();
+        fs::write(
+            dir.join("Aeneas/A.lean"),
+            "module\nimport Mathlib.Data.List\npublic meta import Mathlib.Tactic\n\
+             public import all Mathlib.Order\nimport Aeneas.Std\n-- import Mathlib.No\n",
+        )
+        .unwrap();
+        fs::write(dir.join(".lake/B.lean"), "import Mathlib.Hidden\n").unwrap();
+        let found: Vec<_> = mathlib_imports(dir).unwrap().into_iter().collect();
+        assert_eq!(found, ["Mathlib.Data.List", "Mathlib.Order", "Mathlib.Tactic"]);
     }
 
     #[test]
@@ -1846,6 +1944,64 @@ mod tests {
         assert_eq!(info.sha256, file_sha256(&fake_pass).unwrap());
     }
 
+    /// The receipt states the pinned archive digests, so preset tools must not
+    /// stand in for the archives. The child process gets fake presets that would
+    /// satisfy a reuse path, and a `curl` that always fails.
+    #[test]
+    fn preset_tools_do_not_replace_the_digest_checked_archives() {
+        const CHILD: &str = "PRESET_TOOLS_CHILD";
+        const NAME: &str = "tests::preset_tools_do_not_replace_the_digest_checked_archives";
+        let pins = fixture_pins();
+        if let Some(root) = env::var_os(CHILD) {
+            let root = PathBuf::from(root);
+            let scratch = root.join("scratch");
+            let err = stage_extraction(&scratch, &pins, &root.join("lean"), None, None).unwrap_err();
+            assert!(err.starts_with("download ") && err.contains("/charon-pin: "), "{err}");
+            let err = stage_cff_validator(&scratch, None).unwrap_err();
+            assert!(err.starts_with(&format!("download {JSONSCHEMA_CLI_URL}: ")), "{err}");
+            // This one can only fail on a box that has a preinstalled Lean tree.
+            let name = format!("lean-{}-linux.tar.zst", pins.lean_version);
+            fs::write(root.join(name), b"not the pinned archive").unwrap();
+            let err = stage_pinned_lean(&scratch, &pins, Some(&root)).unwrap_err();
+            assert!(err.contains("Lean archive SHA-256 mismatch"), "{err}");
+            return;
+        }
+
+        let tmp = support::Scratch::new();
+        let root = fs::canonicalize(&tmp.0).unwrap();
+        let release_dir = root.join("aeneas-release");
+        let backend = release_dir.join("backends/lean");
+        for dir in [&backend, &root.join("scratch"), &root.join("bin"), &root.join("target/debug")] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(backend.join(BACKEND_MANIFEST_FILE), b"{}").unwrap();
+        fs::write(root.join("cff.json"), b"{}").unwrap();
+        // Links, not new scripts: executing a just-written file can race another test's fork.
+        let link = |target: &str, path: PathBuf| std::os::unix::fs::symlink(target, path).unwrap();
+        for bin in ["aeneas", "charon", "charon-driver"] {
+            link("/usr/bin/true", release_dir.join(bin));
+        }
+        link("/usr/bin/true", root.join("target/debug/toolchains"));
+        link("/usr/bin/false", root.join("bin/curl"));
+
+        let out = Command::new(env::current_exe().unwrap())
+            .args(["--exact", NAME, "--nocapture"])
+            .current_dir(&root)
+            .env(CHILD, &root)
+            .env("RUNNER_TEMP", &root)
+            .env("AENEAS_BACKEND", &backend)
+            .env("CFF_SCHEMA", root.join("cff.json"))
+            .env("PATH", env::join_paths([root.join("bin"), "/usr/bin".into(), "/bin".into()]).unwrap())
+            .output()
+            .unwrap();
+        let log = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(out.status.success() && log.contains("1 passed"), "{log}");
+    }
+
     #[test]
     fn extraction_backend_sha256_staging_to_receipt_verification_and_controls() {
         let pins = fixture_pins();
@@ -1880,14 +2036,7 @@ mod tests {
             check_backend_manifest_sha256(&extraction_temp, &backend_dir).unwrap_err();
         assert!(missing_err.contains("backend.sha256"), "{missing_err}");
 
-        // Reuse helper generates and verifies backend.sha256 when absent in a pre-staged directory.
-        assert_eq!(
-            ensure_reused_backend_sha256(&extraction_temp, &backend_dir).unwrap(),
-            manifest_digest
-        );
-        assert!(sha_path.is_file());
-
-        // 3. Planted negative control: tampered backend.sha256 fails closed (and reuse refuses to overwrite it).
+        // 3. Planted negative control: tampered backend.sha256 fails closed.
         fs::write(
             &sha_path,
             format!("{}  {BACKEND_MANIFEST_FILE}\n", "0".repeat(64)),
@@ -1896,12 +2045,6 @@ mod tests {
         let tampered_err =
             check_backend_manifest_sha256(&extraction_temp, &backend_dir).unwrap_err();
         assert!(tampered_err.contains("SHA-256 mismatch"), "{tampered_err}");
-        let reuse_tampered_err =
-            ensure_reused_backend_sha256(&extraction_temp, &backend_dir).unwrap_err();
-        assert!(
-            reuse_tampered_err.contains("SHA-256 mismatch"),
-            "{reuse_tampered_err}"
-        );
 
         // Malformed filename in backend.sha256 also fails closed.
         fs::write(&sha_path, format!("{manifest_digest}  other.json\n")).unwrap();
@@ -1926,7 +2069,7 @@ mod tests {
         // 5. End-to-end devbox verification flow: extraction phase runs sha256sum --check backend.sha256,
         // writes canonical receipt + sidecar, and passes external SHA-256-pinned verification.
         let out_dir = support::Scratch::new();
-        let mut cfg = fixture_config(&pins);
+        let mut cfg = fixture_config(&pins, &head);
         cfg.run_id = format!("box:devbox-test:{}:42", cfg.started_utc);
         let run_id = cfg.run_id.clone();
         let exit = verify_with_runner(&repo_tmp.0, &out_dir.0, cfg, |phase, _| {
@@ -1956,7 +2099,7 @@ mod tests {
 
         // 6. Planted negative control: host mismatch fails platform guard and fails receipt verification.
         assert!(check_platform("macos").is_err());
-        let mut wrong_host_cfg = fixture_config(&pins);
+        let mut wrong_host_cfg = fixture_config(&pins, &head);
         wrong_host_cfg.os = "macos".into();
         let wrong_host_run_id = wrong_host_cfg.run_id.clone();
         let wrong_host_out = support::Scratch::new();

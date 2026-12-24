@@ -73,6 +73,11 @@ and no ties. That makes 356 pairs and one waveform call.
 [pinned-claims.yml](../.github/workflows/pinned-claims.yml) runs this on pull requests
 and on `main`, whenever a file it reads changes. It checks two wheels: the published 0.9.5, and one built from
 torchzimtohrli `main` at [8c3a9b9](https://github.com/turian/torchzimtohrli/commit/8c3a9b91789cc938fa40684ebb7f9bcdb725a300).
+We also repeated both comparisons once outside CI with PyTorch 2.14.1 forced to AVX2
+(`ATEN_CPU_CAPABILITY=avx2`) on an AMD Ryzen 9 7950X3D, which would otherwise use
+AVX-512. Both wheels reported `dispatch=AVX2`, agreed on every path and rejected all four
+wrong walks. 0.9.5 showed the known cost failure and the `main` wheel did not.
+
 It does not follow `main`. After the next torchzimtohrli release:
 
 - Point the download step at the new wheel, with its version, URL and SHA-256 digest.
@@ -152,9 +157,43 @@ axiom before we restore and replay the original proof.
 
 The workflow records hashes and elapsed time. Run `make verify-extraction`
 to read the separate receipt on changes to the extraction files, pins,
-Rust step or caller, Lean model, audit scripts or sandbox setup. A missing
+Rust walk or caller, Lean model, audit scripts or sandbox setup. A missing
 receipt leaves [the check](https://github.com/turian/verifyzimtohrli/issues/85)
 unmeasured. Replay covers the exported proof dependencies. We still trust
 the compiler, Charon and Aeneas translation, exporter and sandbox. We
 reuse the built Aeneas library and downloaded Mathlib cache and do not
 rebuild every imported module from source.
+
+## Offline run
+
+`make extraction` asks whether the same check holds on a devbox with no access
+to GitHub. It reuses the [release driver](../scripts/release_verify.rs) for
+staging and then runs the same
+[extraction driver](../extraction/check.rs), including the changed Rust branch,
+the weaker statement and the fourth axiom. It writes no receipt. A missing or
+wrong-version tool or input prints one `BLOCKED` line, and the program exits 2.
+A verifier that does not build, or a failed translation or proof check, prints a
+`FAILED` line, and the program exits 1. `make` reports exit 2 for both, so the
+printed `BLOCKED` or `FAILED` line tells them apart.
+
+The complete offline run has not yet run on any machine. In particular,
+`lake exe cache unpack` and the cache coverage check are untested against the
+real Mathlib cache.
+
+The target first runs `cargo fetch --locked`, so it needs crates.io or a
+filled Cargo cache. We stage these inputs before the job:
+
+| Input | Pin |
+| --- | --- |
+| `DEVBOX_DATA_DIR`, the export of [the archive manifest](../.devbox/pinned-archives.json) for the tested commit | each entry by SHA-256 or Git revision and tree |
+| In that export, the Aeneas release with Charon and the Lean backend, and `charon-pin` | [extraction.toml](../extraction.toml) |
+| In that export, the Lean release archive | [extraction.toml](../extraction.toml) |
+| In that export, Mathlib and the eight other Lake packages | the manifest, matched against the backend's `lake-manifest.json` |
+| `MATHLIB_CACHE_DIR`, the `.ltar` files `lake exe cache get` writes in the pinned backend | Mathlib revision in [extraction.toml](../extraction.toml) |
+| Rust in rustup with `rustc-dev`, `rust-src` and `llvm-tools-preview` | `charon.rust` in [extraction.toml](../extraction.toml) |
+| Rust for the drivers | [rust-toolchain.toml](../rust-toolchain.toml) |
+| bubblewrap, at `COMPARATOR_BWRAP`, `/opt/lean-check/bin/bwrap` or on `PATH` | 0.13.1 |
+
+The cache files and the installed Rust toolchains are trusted as staged. We
+check their presence and version, not their bytes.
+
