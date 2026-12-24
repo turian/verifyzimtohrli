@@ -90,30 +90,46 @@ fn recorded(crates: &str) -> bool {
         .is_some_and(|(entry, _)| entry.contains("\"cargo-kani\""))
 }
 
+/// The bundle a shell launcher runs the driver from, if it is this version's.
+/// Devbox workers stage Kani this way. Such a script has no download step.
+fn scripted_bundle(script: &[u8]) -> Option<PathBuf> {
+    let text = std::str::from_utf8(script).ok().filter(|t| t.starts_with("#!"))?;
+    let runs_driver = text
+        .lines()
+        .any(|line| line.starts_with("exec ") && line.contains("\"$kani/bin/kani-driver\""));
+    let bundle = PathBuf::from(text.lines().find_map(|line| line.strip_prefix("kani="))?);
+    let named = bundle.file_name().is_some_and(|n| n == format!("kani-{VERSION}").as_str());
+    (runs_driver && named).then_some(bundle)
+}
+
 /// The launcher to run, or the reason we cannot.
 ///
-/// A launcher downloads the bundle of its own version when that is missing, even
-/// for `--version`. So we read its version from the record `cargo install` keeps
-/// beside it, and check that the bundle is there, before we run it.
+/// A `cargo install` launcher downloads the bundle of its own version when that is
+/// missing, even for `--version`. So before we run anything we require either a
+/// script that runs a staged driver of this version, or cargo's install record
+/// for this version together with its bundle.
 fn launcher() -> Result<PathBuf, String> {
-    let home = env::var_os("KANI_HOME")
-        .map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".kani")));
-    let bundle = home.map(|h| h.join(format!("kani-{VERSION}")));
-    if !bundle.as_ref().is_some_and(|b| b.is_dir()) {
-        return Err(format!("the Kani {VERSION} bundle is not staged under KANI_HOME or ~/.kani"));
-    }
     let path = env::var_os("PATH").unwrap_or_default();
     let found = env::split_paths(&path).map(|d| d.join("cargo-kani")).find(|f| f.is_file());
     let Some(found) = found else {
         return Err("cargo-kani is not on PATH".into());
     };
+    if let Some(bundle) = fs::read(&found).ok().and_then(|s| scripted_bundle(&s)) {
+        return if bundle.join("bin/kani-driver").is_file() {
+            Ok(found)
+        } else {
+            Err(format!("{} names a bundle without a driver", found.display()))
+        };
+    }
     let record = found.parent().and_then(|bin| bin.parent()).map(|root| root.join(".crates.toml"));
     if !record.and_then(|r| fs::read_to_string(r).ok()).is_some_and(|r| recorded(&r)) {
-        return Err(format!(
-            "cargo's install record does not show {} to be kani-verifier {VERSION}",
-            found.display()
-        ));
+        return Err(format!("{} is not known to be Kani {VERSION}", found.display()));
+    }
+    let home = env::var_os("KANI_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".kani")));
+    if !home.is_some_and(|h| h.join(format!("kani-{VERSION}")).is_dir()) {
+        return Err(format!("the Kani {VERSION} bundle is not staged under KANI_HOME or ~/.kani"));
     }
     Ok(found)
 }
@@ -159,7 +175,7 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{Expect, HARNESSES, NAN_OPERANDS, Planted, Proof, arguments, judge, recorded};
+    use super::{Expect, HARNESSES, NAN_OPERANDS, Planted, Proof, arguments, judge, recorded, scripted_bundle};
 
     #[test]
     fn the_gate_runs_every_harness_once() {
@@ -214,6 +230,20 @@ mod tests {
         let other = "[v1]\n\"kani-verifier 0.68.0 (x)\" = []\n\"y 1.0.0 (x)\" = [\"cargo-kani\"]\n";
         assert!(!recorded(other));
         assert!(!recorded(""));
+    }
+
+    #[test]
+    fn a_script_counts_only_if_it_runs_this_versions_driver() {
+        let script = "#!/bin/bash\nkani=/opt/kani-0.68.0\nexec -a x \"$kani/bin/kani-driver\" \"$@\"\n";
+        let bundle = scripted_bundle(script.as_bytes()).unwrap();
+        assert_eq!(bundle.to_str(), Some("/opt/kani-0.68.0"));
+        for bad in [
+            script.replace("0.68.0", "0.67.0"),
+            script.replace("#!/bin/bash", "ELF"),
+            script.replace("kani-driver", "kani-verifier"),
+        ] {
+            assert!(scripted_bundle(bad.as_bytes()).is_none(), "{bad}");
+        }
     }
 
     #[test]
