@@ -10,7 +10,7 @@
   "lanes": {
     "cross_isa_and_fma": {
       "status": "passed",
-      "evidence": "https://github.com/turian/verifyzimtohrli/issues/307#issuecomment-7803858077",
+      "evidence": "https://github.com/turian/verifyzimtohrli/issues/307#issuecomment-7824301185",
       "baseline": "gcc_SSE2_fma-off",
       "verified_targets": ["EMU128", "SSE2", "SSSE3", "SSE4", "AVX2", "AVX3"],
       "expected_compile_fail_targets": ["HWY_COMPILE_ONLY_SCALAR", "gcc_HWY_COMPILE_ONLY_EMU128"],
@@ -31,7 +31,7 @@
     },
     "sanitizer_fuzz": {
       "status": "passed",
-      "evidence": "https://github.com/turian/verifyzimtohrli/issues/307#issuecomment-7803194273",
+      "evidence": "https://github.com/turian/verifyzimtohrli/issues/307#issuecomment-7824196456",
       "compiler": "Ubuntu clang 18.1.3",
       "single_target_compile_seconds": 5.144,
       "planted_controls_caught": 3,
@@ -50,7 +50,7 @@
     },
     "numerical_stability_sanitizer": {
       "status": "passed",
-      "evidence": "https://github.com/turian/verifyzimtohrli/issues/307#issuecomment-7815940171",
+      "evidence": "https://github.com/turian/verifyzimtohrli/actions/runs/50120240852",
       "host": "ubuntu-24.04 native Linux x86_64",
       "compiler": "Ubuntu clang 20.1.2",
       "compile_seconds": 3.71,

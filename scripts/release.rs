@@ -510,18 +510,18 @@ enum OwnedSuiteEvidence {
 }
 
 fn check_main_membership(run: &mut Runner, revision: &str) -> Result<bool> {
-    for target in ["refs/remotes/origin/main", "refs/heads/main"] {
-        let spec = format!("{target}^{{commit}}");
-        let (code, tip) = run("git", &["rev-parse", "--verify", &spec])?;
-        if code == 0 {
-            if !sha(tip.trim()) {
-                return Err(Read("ValueError"));
-            }
-            let (anc_code, _) = run("git", &["merge-base", "--is-ancestor", revision, target])?;
-            return Ok(anc_code == 0);
-        }
+    // A local main branch can hold unmerged commits, so it never stands in for origin/main.
+    let target = "refs/remotes/origin/main";
+    let spec = format!("{target}^{{commit}}");
+    let (code, tip) = run("git", &["rev-parse", "--verify", &spec])?;
+    if code != 0 {
+        return Err(Read("MissingMainRef"));
     }
-    Err(Read("MissingMainRef"))
+    if !sha(tip.trim()) {
+        return Err(Read("ValueError"));
+    }
+    let (code, _) = run("git", &["merge-base", "--is-ancestor", revision, target])?;
+    Ok(code == 0)
 }
 
 fn load_revision_pins(run: &mut Runner, revision: &str) -> Result<devbox_receipt::RepoPins> {
@@ -1973,6 +1973,39 @@ mod tests {
                 format!("suite-tag PASS 0 ref={REF} stage=complete wheel=UNMEASURED")
             )
         );
+    }
+
+    #[test]
+    fn local_main_never_replaces_a_missing_origin_main() {
+        let tmp = support::Scratch::new();
+        let digest = write_devbox_value(&tmp.0, &valid_devbox_receipt(REF, &devbox_pins()));
+        let args = [
+            "--devbox-receipt",
+            tmp.0.to_str().unwrap(),
+            "--devbox-receipt-sha256",
+            digest.as_str(),
+            "--devbox-run-id",
+            RUN_ID,
+            "--suite-only",
+        ];
+        // Only local main exists, and it already holds the unmerged commit.
+        let result = invoke(&args, vec![], &mut |program, argv| match argv {
+            ["rev-parse", "--verify", "refs/remotes/origin/main^{commit}"] => {
+                Ok((128, String::new()))
+            }
+            ["rev-parse", "--verify", "refs/heads/main^{commit}"] => Ok((0, REF.into())),
+            ["merge-base", "--is-ancestor", REF, "refs/heads/main"] => Ok((0, String::new())),
+            _ => run_devbox_git(true, program, argv),
+        });
+        assert_eq!(
+            result,
+            (
+                2,
+                format!("suite-devbox BLOCKED 2 ref={REF} stage=devbox-receipt wheel=UNMEASURED")
+            )
+        );
+        // The same receipt passes once origin/main holds the commit.
+        assert_eq!(invoke(&args, vec![], &mut |p, a| run_devbox_git(true, p, a)).0, 0);
     }
 
     #[test]

@@ -333,7 +333,9 @@ When `--devbox-receipt` is supplied for authoritative verification,
 externally supplied `--devbox-receipt-sha256`, plus `--devbox-run-id` whenever
 the receipt records a non-`box:` external run identity. It then performs these checks.
 
-- It checks locally via Git that `$REF` is reachable on `main`.
+- It checks locally via Git that `$REF` is reachable on `origin/main`. Run
+  `git fetch origin main` first. Without `origin/main` it reports BLOCKED 2,
+  even if local `main` contains `$REF`.
 - It loads `rust-toolchain.toml`, `lean-toolchain`, `extraction.toml` and
   `adapters/reference/pins.json` at `$REF`.
 - It verifies the `release-verify.sha256` sidecar (transfer integrity)

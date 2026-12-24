@@ -181,10 +181,18 @@ fn is_github_comment_url(value: &str, repo_issues_prefix: &str) -> bool {
         && comment_id.bytes().all(|b| b.is_ascii_digit())
 }
 
+fn is_github_run_url(value: &str) -> bool {
+    value
+        .strip_prefix("https://github.com/turian/verifyzimtohrli/actions/runs/")
+        .is_some_and(|run| !run.is_empty() && run.bytes().all(|b| b.is_ascii_digit()))
+}
+
+mod recount;
+
 /// Validate that the committed characterization summary matches the exact bytes
 /// and key build pins of `adapters/reference/pins.json`, and that every recorded
 /// public characterization lane carries a passing result backed by durable
-/// GitHub evidence URLs.
+/// GitHub evidence URLs. The counts must match the rows recorded from that evidence.
 pub fn check_pin_summary(
     pins_bytes: &[u8],
     summary_bytes: &[u8],
@@ -275,7 +283,8 @@ pub fn check_pin_summary(
     }
 
     let nsan = &summary.lanes.numerical_stability_sanitizer;
-    if !is_github_comment_url(&nsan.evidence, VERIFY_ISSUES_PREFIX) {
+    // The comment for this lane was deleted, so we cite the run itself.
+    if !is_github_run_url(&nsan.evidence) {
         return Err("characterization lane missing valid GitHub evidence comment URL");
     }
     if nsan.status != "passed"
@@ -317,6 +326,7 @@ pub fn check_pin_summary(
         return Err("bidirectional torchzimtohrli mirror lane did not pass");
     }
 
+    recount::check(&summary)?;
     Ok(summary)
 }
 

@@ -55,24 +55,30 @@ struct CargoLock {
     package: Vec<CargoPackage>,
 }
 
+// Every setting here is one we have reviewed. Lake can act on any other setting,
+// so an unrecognized one fails until we add it.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Lakefile {
     name: String,
     version: String,
+    #[serde(rename = "description")]
+    _description: String,
+    #[serde(rename = "keywords")]
+    _keywords: Vec<String>,
+    #[serde(rename = "license")]
+    _license: String,
     #[serde(rename = "defaultTargets")]
     default_targets: Vec<String>,
     #[serde(rename = "licenseFiles", default)]
     license_files: Vec<String>,
     #[serde(rename = "leanOptions")]
     lean_options: LeanOptions,
-    #[serde(rename = "moreLeanArgs", default)]
-    more_lean_args: Option<toml::Value>,
-    #[serde(rename = "weakLeanArgs", default)]
-    weak_lean_args: Option<toml::Value>,
     lean_lib: Vec<LeanLib>,
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct LeanOptions {
     #[serde(rename = "autoImplicit")]
     auto_implicit: bool,
@@ -81,14 +87,9 @@ struct LeanOptions {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct LeanLib {
     name: String,
-    #[serde(rename = "leanOptions", default)]
-    lean_options: Option<toml::Value>,
-    #[serde(rename = "moreLeanArgs", default)]
-    more_lean_args: Option<toml::Value>,
-    #[serde(rename = "weakLeanArgs", default)]
-    weak_lean_args: Option<toml::Value>,
 }
 
 #[derive(Deserialize)]
@@ -278,37 +279,10 @@ fn check_metadata(inputs: &MetadataInputs) -> Result<MetadataSummary> {
     if lake.lean_options.relaxed_auto_implicit {
         return Err("lakefile.toml must set relaxedAutoImplicit = false".into());
     }
-    if lake.more_lean_args.is_some() {
-        return Err("lakefile.toml must not set moreLeanArgs".into());
-    }
-    if lake.weak_lean_args.is_some() {
-        return Err("lakefile.toml must not set weakLeanArgs".into());
-    }
     let mut libs = BTreeSet::new();
     for lib in &lake.lean_lib {
         if !libs.insert(lib.name.as_str()) {
             return Err(format!("duplicate lean_lib {:?} in lakefile.toml", lib.name).into());
-        }
-        if lib.lean_options.is_some() {
-            return Err(format!(
-                "lakefile.toml [[lean_lib]] {:?} must not set leanOptions",
-                lib.name
-            )
-            .into());
-        }
-        if lib.more_lean_args.is_some() {
-            return Err(format!(
-                "lakefile.toml [[lean_lib]] {:?} must not set moreLeanArgs",
-                lib.name
-            )
-            .into());
-        }
-        if lib.weak_lean_args.is_some() {
-            return Err(format!(
-                "lakefile.toml [[lean_lib]] {:?} must not set weakLeanArgs",
-                lib.name
-            )
-            .into());
         }
     }
     for target in EXPECTED_TARGETS {
@@ -1080,6 +1054,42 @@ mod tests {
         );
         let err = check_metadata(&pkg_weak_args).unwrap_err().to_string();
         assert!(err.contains("weakLeanArgs"), "unexpected: {err}");
+    }
+
+    #[test]
+    fn reject_unrecognized_lake_settings() {
+        let original = repo_inputs().lakefile;
+        let package = |line: &str| format!("{line}\n{original}");
+        let table = |text: &str| format!("{original}\n{text}\n");
+        let option = replace_once(
+            &original,
+            "\nrelaxedAutoImplicit = false\n",
+            "\nrelaxedAutoImplicit = false\nunreviewedOption = true\n",
+        )
+        .unwrap();
+        let library = replace_once(
+            &original,
+            "name = \"PaperChannels\"\n",
+            "name = \"PaperChannels\"\nunreviewedLibrarySetting = true\n",
+        )
+        .unwrap();
+        for (setting, lakefile) in [
+            ("unreviewedSetting", package("unreviewedSetting = true")),
+            ("testDriver", package("testDriver = \"Stress\"")),
+            ("lean_exe", table("[[lean_exe]]\nname = \"extra\"")),
+            ("require", table("[[require]]\nname = \"extra\"")),
+            ("unreviewedOption", option),
+            ("unreviewedLibrarySetting", library),
+        ] {
+            let mut inputs = repo_inputs();
+            inputs.lakefile = lakefile;
+            let err = check_metadata(&inputs).unwrap_err().to_string();
+            assert!(
+                err.contains(&format!("unknown field `{setting}`")),
+                "unexpected for {setting}: {err}"
+            );
+        }
+        check_metadata(&repo_inputs()).unwrap();
     }
 
     #[test]
