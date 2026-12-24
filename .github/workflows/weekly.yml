@@ -72,6 +72,14 @@ jobs:
           - scope: walk
             tests: --test=alignment --test=stress_alignment
             select: -f src/alignment.rs --re from_costs|valid_path|check_grid
+          # We compare what an installed wheel returns with the proved walk.
+          - scope: installed paths
+            tests: --bin=walk-paths
+            select: -f src/bin/walk-paths.rs --re wrong_path|uneven
+          # We compare the hand-written gradient of an installed wheel with our own.
+          - scope: front-end gradient
+            tests: --bin=front-end-gradient
+            select: -f src/bin/front-end-gradient.rs --re pull_back|worst_error|error
           # The gradient check and the rules that turn its numbers into a verdict.
           - scope: gradient probe
             tests: --lib --test=gradient
