@@ -112,7 +112,9 @@ fn run() -> Result<ExitCode, String> {
     Ok(match probe.verdict {
         Verdict::Agreement => ExitCode::SUCCESS,
         Verdict::Mismatch => ExitCode::FAILURE,
-        Verdict::Unresolved | Verdict::BranchUnstable => ExitCode::from(2),
+        Verdict::Unresolved | Verdict::BranchUnstable | Verdict::InexactDisplacement => {
+            ExitCode::from(2)
+        }
     })
 }
 
