@@ -79,7 +79,7 @@ These fixtures tell the interfaces apart.
 
 | To separate | Use | Why |
 | --- | --- | --- |
-| The wheel from everything else | `between`, or any pair of different clips here | It scores all of them differently. |
+| The wheel from everything else | `between`, `gain` or `louder` | Its score differs from every other score that we recorded for the pair. On `noise`, `asymmetric` and `permuted` it differs from each interface's ordinary score, but equals a second library `Distance` call on the same spectrograms. We have not explained that match. |
 | `compare.go` from the other Google interfaces | `gain` or `louder` | It decodes through 16-bit PCM. `between` is already on the 16-bit grid, so its score does not change. |
 | `compare.cc` from the other Google interfaces | `louder` then `gain` in one command. The other order gives the same six digits as `compare.go`. | It scores the second estimate against a [rescaled reference](reference-bugs.md#comparecc-repeats-output-rows-and-scores-later-estimates-against-a-rescaled-reference). |
 | `ChunkedAnalyzer` from the others | Identical clips (`center`) through one analyzer, flushed after each | The second clip starts with [state left by the first](reference-bugs.md#chunkedanalyzer-keeps-filter-state-after-a-flush), so the distance is 0.000479877 instead of 0. |
@@ -89,8 +89,8 @@ One ordinary call per pair cannot separate the C++ library, `ChunkedAnalyzer`,
 `compare.cc` and `Pyohrli`. They agree on all 11 channels, to the six digits
 that `compare.cc` prints.
 
-We predict most of the record without running Google's code. In
-[`src/surfaces.rs`](../src/surfaces.rs) we round the clips to 16 bits
+We take the library's scores and the wheel's as measured, and check how the
+other results must relate to them. In [`src/surfaces.rs`](../src/surfaces.rs) we round the clips to 16 bits
 ourselves, and the C++ library then returns exactly the Go command's scores.
 Truncating instead does not. We recompute both stereo folds, binary32 RMS
 in `compare.cc` and binary64 RMS in Go. We require `permuted` to exchange the

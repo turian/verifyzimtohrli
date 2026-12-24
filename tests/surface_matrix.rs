@@ -107,13 +107,17 @@ fn planted_mistakes_are_rejected() {
 
 #[test]
 fn an_interface_without_a_distinguishing_fixture_is_rejected() {
-    let mut same = record();
-    for row in &mut same.channels {
+    // Every score agrees with the library, as if the wheel held Google's pinned code.
+    let mut wheel = record();
+    for row in &mut wheel.channels {
         row.wheel = row.library.clone();
     }
-    // Without the state left in the reused analyzer, streaming would look like the wheel.
-    same.channels[0].chunked_analyzer_reused = same.channels[0].library.clone();
-    assert!(check(&same).unwrap_err().contains("no fixture separates"));
+    assert_eq!(check(&wheel).unwrap_err(), "no fixture separates (Library, Wheel)");
+
+    // Only a reused analyzer tells streaming from the library, so a clean second clip hides it.
+    let mut streaming = record();
+    streaming.channels[0].chunked_analyzer_reused = streaming.channels[0].library.clone();
+    assert_eq!(check(&streaming).unwrap_err(), "no fixture separates (Library, ChunkedAnalyzer)");
 }
 
 #[test]
