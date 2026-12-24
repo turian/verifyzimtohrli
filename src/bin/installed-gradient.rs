@@ -29,8 +29,10 @@ const EXAMPLES: usize = 2;
 const CHANNELS: usize = 2;
 const LANES: usize = EXAMPLES * CHANNELS;
 /// A lane alone and in a batch is the same arithmetic, up to how PyTorch vectorizes it.
-/// We allow this share of the lane's largest gradient entry, or of one for a distance.
+/// We allow this share of the lane's largest gradient entry.
 const LANE_TOLERANCE: f64 = 1.0 / 4096.0;
+/// Distances are small and close to each other, so we allow only this share of the lone one.
+const DISTANCE_TOLERANCE: f64 = 1.0 / 65536.0;
 
 fn sha256(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -98,7 +100,7 @@ fn cases() -> Vec<Case> {
     vec![gain, carried, signs, changed, silent]
 }
 
-/// Four different waveform pairs, frame-major by example then channel. The first is the
+/// Four different waveform pairs, example-major, then channel. The first is the
 /// `gain` case's pair, so the checked gradient also binds the first lane.
 fn lanes() -> Vec<(Vec<f32>, Vec<f32>)> {
     [0, 3, 5, 7]
@@ -262,7 +264,8 @@ fn floats(words: &[u32]) -> Vec<f32> {
 }
 
 /// Each score of a batched call must move only its own lane, exactly as that lane does alone.
-fn check_batch(lanes: &[(Vec<f32>, Vec<f32>)], report: &Report) -> Result<()> {
+/// Returns the worst gradient difference as a share of its lane's peak.
+fn check_batch(lanes: &[(Vec<f32>, Vec<f32>)], report: &Report) -> Result<f64> {
     let batch = report.batches.get("lanes").ok_or("missing batch")?;
     let samples = lanes.first().ok_or("no lanes")?.0.len();
     if report.batches.len() != 1
@@ -317,12 +320,13 @@ fn check_batch(lanes: &[(Vec<f32>, Vec<f32>)], report: &Report) -> Result<()> {
         }
         let [together, single] =
             [batch.distance_bits[lane], alone.distance_bits].map(f32::from_bits);
-        if !(f64::from(together - single).abs() <= LANE_TOLERANCE) {
+        let allowed = DISTANCE_TOLERANCE * f64::from(single);
+        if !(f64::from(together - single).abs() <= allowed) {
             return Err(format!("lane {lane}: its distance differs in the batch").into());
         }
     }
     println!("batch of {LANES} lanes matches each lane alone, worst share {worst:e}");
-    Ok(())
+    Ok(worst)
 }
 
 /// Reversing or erasing the gradient must fail on the numbers, not on a stale digest.
@@ -716,27 +720,45 @@ mod tests {
         );
     }
 
-    /// Four one-sample lanes. Lane k alone has gradient k + 1 and distance (k + 1) / 8.
+    /// Four two-sample lanes. Lane k alone has gradient (k + 1, (k + 1) / 2) and a
+    /// distance as small and as close to its neighbours as the wheel's.
     fn batch_report() -> (Vec<(Vec<f32>, Vec<f32>)>, Report) {
         let lanes: Vec<_> = (1..=4_u8)
-            .map(|k| (vec![f32::from(k) / 8.0], vec![-f32::from(k) / 8.0]))
+            .map(|k| {
+                let v = f32::from(k) / 8.0;
+                (vec![v, v / 2.0], vec![-v, -v / 2.0])
+            })
             .collect();
-        let slope = |k: usize| (k as f32 + 1.0).to_bits();
-        let distance = |k: usize| ((k as f32 + 1.0) / 8.0).to_bits();
-        let digest = |values: [f32; 4]| sha256(&bytes(&values));
+        let slopes = |k: usize| {
+            let v = k as f32 + 1.0;
+            [v.to_bits(), (v / 2.0).to_bits()]
+        };
+        let distance = |k: usize| [2.0e-4_f32, 2.1e-4, 2.5e-4, 3.0e-4][k].to_bits();
+        let digest = |side: fn(&(Vec<f32>, Vec<f32>)) -> &Vec<f32>| {
+            sha256(
+                &lanes
+                    .iter()
+                    .flat_map(|l| bytes(side(l)))
+                    .collect::<Vec<_>>(),
+            )
+        };
         let batch = Batch {
-            reference_sha256: digest([0.125, 0.25, 0.375, 0.5]),
-            estimate_sha256: digest([-0.125, -0.25, -0.375, -0.5]),
-            shape: vec![2, 2, 1],
+            reference_sha256: digest(|l| &l.0),
+            estimate_sha256: digest(|l| &l.1),
+            shape: vec![2, 2, 2],
             score_shape: vec![2, 2],
             distance_bits: (0..4).map(distance).collect(),
             gradient_bits: (0..4)
-                .map(|k| (0..4).map(|i| if i == k { slope(k) } else { 0 }).collect())
+                .map(|k| {
+                    let mut row = vec![0; 8];
+                    row[2 * k..2 * k + 2].copy_from_slice(&slopes(k));
+                    row
+                })
                 .collect(),
             alone: (0..4)
                 .map(|k| Alone {
                     distance_bits: distance(k),
-                    gradient_bits: vec![slope(k)],
+                    gradient_bits: slopes(k).to_vec(),
                 })
                 .collect(),
         };
@@ -751,7 +773,7 @@ mod tests {
         let gain = Record {
             reference_sha256: String::new(),
             gradient_sha256: String::new(),
-            gradient_bits: vec![slope(0)],
+            gradient_bits: slopes(0).to_vec(),
             gradient_call: observation,
             rows: vec![],
         };
@@ -780,30 +802,37 @@ mod tests {
         let fails = |plant: &dyn Fn(&mut Batch), message: &str| {
             assert_eq!(verdict(plant), Err(message.to_string()));
         };
-        assert_eq!(verdict(&|_| {}), Ok(()));
+        assert_eq!(verdict(&|_| {}), Ok(0.0));
         // A tiny entry in another lane is a leak, however small.
         fails(&|b| b.gradient_bits[1][0] = 1, "lane 1: Leakage(0)");
-        fails(&|b| b.gradient_bits[0][3] = 1, "lane 0: Leakage(3)");
-        fails(&|b| b.gradient_bits.swap(0, 1), "lane 0: Leakage(1)");
+        fails(&|b| b.gradient_bits[0][7] = 1, "lane 0: Leakage(7)");
+        fails(&|b| b.gradient_bits.swap(0, 1), "lane 0: Leakage(2)");
         let differs = "lane 2: its gradient differs in the batch";
         // A mean over lanes scales every gradient, and a sign can flip.
-        fails(&|b| b.gradient_bits[2][2] = 0.75_f32.to_bits(), differs);
-        fails(&|b| b.gradient_bits[2][2] = (-3.0_f32).to_bits(), differs);
-        fails(&|b| b.gradient_bits[2][2] = 0, differs);
+        fails(&|b| b.gradient_bits[2][4] = 0.75_f32.to_bits(), differs);
+        fails(&|b| b.gradient_bits[2][4] = (-3.0_f32).to_bits(), differs);
+        fails(&|b| b.gradient_bits[2][5] = 0, differs);
         // One part in 2^12 of the peak passes, twice that fails.
         let near = |k: f32| {
             move |b: &mut Batch| {
-                b.gradient_bits[2][2] = (3.0 + 3.0 * k / 4096.0_f32).to_bits();
+                b.gradient_bits[2][4] = (3.0 + 3.0 * k / 4096.0_f32).to_bits();
             }
         };
-        assert_eq!(verdict(&near(1.0)), Ok(()));
+        assert_eq!(verdict(&near(1.0)), Ok(1.0 / 4096.0));
         fails(&near(2.0), differs);
+        // Distances: the last bits may differ, another lane's value or none may not.
+        let ulps = |n: u32| move |b: &mut Batch| b.distance_bits[2] += n;
+        assert_eq!(verdict(&ulps(1)), Ok(0.0));
+        let moved = "lane 2: its distance differs in the batch";
+        fails(&ulps(1000), moved);
+        fails(&|b| b.distance_bits.swap(2, 3), moved);
+        fails(&|b| b.distance_bits[2] = 0, moved);
         fails(
-            &|b| b.distance_bits.swap(2, 3),
-            "lane 2: its distance differs in the batch",
+            &|b| b.distance_bits.rotate_left(1),
+            "lane 0: its distance differs in the batch",
         );
         fails(
-            &|b| b.alone[3].gradient_bits[0] = 0,
+            &|b| b.alone[3].gradient_bits = vec![0; 2],
             "lane 3 alone has no gradient",
         );
         let unbound = "the first lane alone differs from the checked case";
@@ -813,8 +842,8 @@ mod tests {
         );
         fails(&|b| b.alone[0].distance_bits = 0, unbound);
         let inventory = "unexpected batch inventory";
-        fails(&|b| b.shape = vec![4, 1, 1], inventory);
-        fails(&|b| b.score_shape = vec![2], inventory);
+        fails(&|b| b.shape = vec![4, 1, 2], inventory);
+        fails(&|b| b.score_shape = vec![4], inventory);
         fails(&|b| b.distance_bits.truncate(3), inventory);
         fails(&|b| b.gradient_bits.truncate(3), inventory);
         fails(&|b| b.alone.truncate(3), inventory);
@@ -822,14 +851,35 @@ mod tests {
         fails(&|b| b.reference_sha256.clear(), inputs);
         fails(&|b| b.estimate_sha256.clear(), inputs);
 
+        // A second batch, or another number of lanes, is wrong on its own.
+        let (mut lanes, mut report) = batch_report();
+        let error = |lanes: &[(Vec<f32>, Vec<f32>)], report: &Report| {
+            check_batch(lanes, report).unwrap_err().to_string()
+        };
+        lanes.push(lanes[0].clone());
+        assert_eq!(error(&lanes, &report), inventory);
+        lanes.pop();
+        let copy = report.batches["lanes"].clone();
+        report.batches.insert("other".into(), copy);
+        assert_eq!(error(&lanes, &report), inventory);
+    }
+
+    #[test]
+    fn only_a_leak_with_unchanged_scores_counts_as_caught() {
         let (lanes, pristine) = batch_report();
-        let escaped = check_leak(&lanes, &pristine, &batch_report().1, &FAULTS[2]).unwrap_err();
-        assert!(escaped.to_string().contains("escaped"));
-        let mut leaking = batch_report().1;
-        leaking.batches.get_mut("lanes").unwrap().gradient_bits[1][0] = 1;
-        assert!(check_leak(&lanes, &pristine, &leaking, &FAULTS[2]).is_ok());
-        leaking.batches.get_mut("lanes").unwrap().distance_bits[0] = 0;
-        let moved = check_leak(&lanes, &pristine, &leaking, &FAULTS[2]).unwrap_err();
-        assert!(moved.to_string().contains("changed a forward result"));
+        let run = |plant: &dyn Fn(&mut Batch)| {
+            let mut faulty = batch_report().1;
+            plant(faulty.batches.get_mut("lanes").unwrap());
+            check_leak(&lanes, &pristine, &faulty, &FAULTS[2]).map_err(|e| e.to_string())
+        };
+        assert_eq!(run(&|b| b.gradient_bits[1][0] = 1), Ok(()));
+        for plant in [(|_| {}) as fn(&mut Batch), |b| b.gradient_bits[2][4] = 0] {
+            assert!(run(&plant).unwrap_err().contains("escaped"));
+        }
+        let moved = run(&|b| {
+            b.gradient_bits[1][0] = 1;
+            b.distance_bits[0] = 0;
+        });
+        assert!(moved.unwrap_err().contains("changed a forward result"));
     }
 }

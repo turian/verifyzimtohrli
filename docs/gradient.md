@@ -297,7 +297,7 @@ samples. The estimate is 1/16 of it plus random signs of 1/256 (seed 1).
 
 These are additional development directions, separate from the frozen list
 [above](#what-we-compare). In each agreeing case we also require a reversed
-gradient and a zero gradient to fail. The two altered wheels must reproduce
+gradient and a zero gradient to fail. The first two altered wheels must reproduce
 every score and decision, so only the gradient can change a verdict.
 
 **We chose these cases after a search on the same wheel, so they are regression
@@ -314,7 +314,8 @@ A gradient can be right for one waveform and still cross examples or channels in
 We score four different 2,820-sample pairs as one public `[2, 2, T]` call, take the gradient
 of each of the four scores over the whole batch, and score each lane alone. We require every
 entry outside a score's own lane to be exactly zero. Inside it, the gradient must match the
-lane's gradient alone within 1/4096 of its largest entry, and the distance within 1/4096. The
+lane's gradient alone within 1/4096 of its largest entry, and the distance within 1/65536 of
+the lane's own. The
 first lane is the `gain` pair, whose gradient alone must equal the checked one bit for bit.
 
 The third faulty wheel adds a term to the scaled estimate that is zero for a lone lane but
