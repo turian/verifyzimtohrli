@@ -188,6 +188,19 @@ fn check_pin_summary_rejects_case_count_overflow_and_single_field_mutations() {
         "mirror_case_count_overflow_wraparound",
     );
 
+    // One empty device whose counts still add up: only the zero check can reject it here.
+    let total = &base["lanes"]["bidirectional_torch_mirror"]["cases_total"];
+    for (empty, full) in [("cpu_cases", "cuda_cases"), ("cuda_cases", "cpu_cases")] {
+        let mut m = base.clone();
+        m["lanes"]["bidirectional_torch_mirror"][empty] = json!(0);
+        m["lanes"]["bidirectional_torch_mirror"][full] = total.clone();
+        assert_rejects(
+            &m,
+            "bidirectional torchzimtohrli mirror lane did not pass",
+            &format!("mirror {empty} empty with a consistent sum"),
+        );
+    }
+
     // Hex digest validation (length + lowercase hex character class).
     for (field, bad_val) in [
         ("pins_sha256", "ABCD"),
