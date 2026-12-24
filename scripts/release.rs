@@ -606,6 +606,9 @@ fn check(args: &Args, run: &mut Runner, stage: &mut &'static str) -> Result<Stat
     };
     if let Some(input) = args.reviewed {
         *stage = "exact-wheel-review";
+        if git(run, &["rev-parse", "HEAD"])? != revision {
+            return Ok(Blocked);
+        }
         let evidence = match &suite_evidence {
             OwnedSuiteEvidence::Hosted(pushes) => reviewed::SuiteEvidence::Hosted(pushes),
             OwnedSuiteEvidence::Devbox(digest) => reviewed::SuiteEvidence::Devbox(digest),
@@ -953,7 +956,7 @@ mod tests {
         let budget = dir.join("budgets");
         fs::create_dir(&budget).unwrap();
         let (policy, _, _, _) = fixture(&budget);
-        let reg = write(&budget, "registration.json", &policy);
+        let registration = write(&budget, "registration.json", &policy);
         let url = |id| format!("https://github.com/{REPO}/actions/runs/{id}/attempts/1");
         let mut review = json!({"schema":"v20-review-v2", "ref":REF, "ci":url(11),"native":url(12),
             "verdict":"PASS","files":{},"checks":{}});
@@ -983,9 +986,10 @@ mod tests {
             review["checks"][role] = json!({"run":"fixture","verdict":"PASS"});
         }
         let mut report = json!({"archive":{"identity":"MATCH","commit":SOURCE,"manifest_sha256":dist,
-            "sdist_sha256":manifest["artifacts"][0]["sha256"],"wheel_sha256":wheel},
+            "sdist_sha256":manifest["artifacts"][0]["sha256"],"wheel_sha256":wheel,
+            "source_modules_checked":11},
             "pins":{"product":SOURCE,"verifier":REF,"observer":SOURCE,"wheel":wheel,
-            "distribution":dist,"registration":reg,"manifest":policy["manifest_sha256"]},"devices":{}});
+            "distribution":dist,"registration":registration,"manifest":policy["manifest_sha256"]},"devices":{}});
         for device in ["cpu", "cuda"] {
             let mut captures = vec![];
             for pid in [1, 2] {
@@ -993,7 +997,7 @@ mod tests {
                 fs::create_dir_all(&path).unwrap();
                 let audit = write(&path, "audit.tgz", &json!([device, pid]));
                 captures.push(json!({"pid":pid,"reader":{"exit":0,"audit_sha256":audit},
-                    "comparison":{"channels":420,"pairs":210,"registration_sha256":reg,"device":device,
+                    "comparison":{"channels":420,"pairs":210,"registration_sha256":registration,"device":device,
                         "policy_sha256":policy[format!("{device}_vs_google")]["policy_sha256"]},
                     "scaling":{"device":device,"channels":420,"peaks":840,"changed_shape_pairs":0,
                         "changed_guards":0,"changed_peak_indices":0,"changed_branches":0},
@@ -1003,15 +1007,21 @@ mod tests {
                 "repeat":{"torch.pending":true,"torch.pending.paths":true,"torch.pending.calls.json":true,
                 "torch.pending.installed.json":true,"independent":true,"dispatch":true}});
         }
+        let read_at = |head: &str, wheel: &str, pin: &str| {
+            invoke(
+                &["--v20", dir.to_str().unwrap(), wheel, pin],
+                suite(),
+                &mut |program, argv| {
+                    assert_eq!((program, argv), ("git", &["rev-parse", "HEAD"][..]));
+                    Ok((0, head.into()))
+                },
+            )
+            .0
+        };
         let run = |review: &mut Value, report: &Value, wheel: &str| {
             review["files"]["odaq-private.json"] = json!(write(dir, "odaq-private.json", report));
             let pin = write(dir, "review.json", review);
-            invoke(
-                &["--v20", dir.to_str().unwrap(), wheel, &pin],
-                suite(),
-                &mut |_, _| panic!(),
-            )
-            .0
+            read_at(REF, wheel, &pin)
         };
         assert_eq!(run(&mut review, &report, wheel), 2);
         review["gpu_loader_observer"] = json!(super::gpu_loader::OBSERVER);
@@ -1070,6 +1080,102 @@ mod tests {
         review["checks"]["gradients"]["verdict"] = json!("FAIL");
         assert_eq!(run(&mut review, &report, wheel), 1);
         review["checks"]["gradients"]["verdict"] = json!("PASS");
+
+        assert_eq!(run(&mut review, &report, wheel), 0);
+        let pin = write(dir, "review.json", &review);
+        assert_eq!(read_at(SOURCE, wheel, &pin), 2, "reviewer checkout");
+        // The same review object in other bytes, pinned as written.
+        let pretty = serde_json::to_vec_pretty(&review).unwrap();
+        fs::write(dir.join("review.json"), &pretty).unwrap();
+        let pin = format!("{:x}", Sha256::digest(&pretty));
+        assert_eq!(read_at(REF, wheel, &pin), 2, "noncanonical review");
+
+        for (field, replacement, expected) in [
+            ("/ref", json!(SOURCE), 2),
+            ("/ci", json!(url(11).replace("attempts/1", "attempts/2")), 2),
+            ("/verdict", json!("FAIL"), 1),
+            ("/verdict", Value::Null, 2),
+        ] {
+            let mut altered = review.clone();
+            *altered.pointer_mut(field).unwrap() = replacement;
+            assert_eq!(run(&mut altered, &report, wheel), expected, "{field}");
+        }
+        for (field, replacement) in [
+            ("/archive/source_modules_checked", json!(10)),
+            ("/archive/source_modules_checked", json!("11")),
+            (
+                "/devices/cuda/captures/1/comparison/policy_sha256",
+                json!("0".repeat(64)),
+            ),
+        ] {
+            let mut altered = report.clone();
+            *altered.pointer_mut(field).unwrap() = replacement;
+            assert_eq!(run(&mut review, &altered, wheel), 2, "{field}");
+        }
+        let mut unchecked = report.clone();
+        let archive = unchecked["archive"].as_object_mut().unwrap();
+        archive.remove("source_modules_checked").unwrap();
+        assert_eq!(run(&mut review, &unchecked, wheel), 2, "module count");
+
+        // A recorded mismatch fails. An absent or mistyped field blocks, even
+        // when another run has already failed.
+        let mut earlier = report.clone();
+        earlier["devices"]["cpu"]["captures"][0]["reader"]["exit"] = json!(1);
+        assert_eq!(run(&mut review, &earlier, wheel), 1);
+        let capture = "/devices/cuda/captures/1";
+        for (parent, keys, mismatch) in [
+            (format!("{capture}/reader"), &["exit"][..], json!(1)),
+            (
+                format!("{capture}/scaling"),
+                &[
+                    "changed_branches",
+                    "changed_guards",
+                    "changed_peak_indices",
+                    "changed_shape_pairs",
+                ][..],
+                json!(1),
+            ),
+            (
+                format!("{capture}/rank_changes"),
+                &["reversals", "new_ties", "split_ties", "changed_midranks"][..],
+                json!(1),
+            ),
+            (
+                "/devices/cuda/repeat".into(),
+                &[
+                    "torch.pending",
+                    "torch.pending.paths",
+                    "torch.pending.calls.json",
+                    "torch.pending.installed.json",
+                    "independent",
+                    "dispatch",
+                ][..],
+                json!(false),
+            ),
+        ] {
+            for key in keys {
+                let mut altered = report.clone();
+                altered.pointer_mut(&parent).unwrap()[*key] = mismatch.clone();
+                assert_eq!(run(&mut review, &altered, wheel), 1, "{parent} {key}");
+                altered.pointer_mut(&parent).unwrap()[*key] = json!("0");
+                assert_eq!(run(&mut review, &altered, wheel), 2, "{parent} {key}");
+                let mut absent = earlier.clone();
+                let record = absent.pointer_mut(&parent).unwrap();
+                record.as_object_mut().unwrap().remove(*key).unwrap();
+                assert_eq!(run(&mut review, &absent, wheel), 2, "{parent} {key}");
+            }
+        }
+        // Copy the first CPU audit so the repeated digest still matches its file.
+        let audit = dir.join("cuda/2/audit.tgz");
+        let original = fs::read(&audit).unwrap();
+        fs::copy(dir.join("cpu/1/audit.tgz"), &audit).unwrap();
+        let mut reused = report.clone();
+        reused["devices"]["cuda"]["captures"][1]["reader"]["audit_sha256"] =
+            report["devices"]["cpu"]["captures"][0]["reader"]["audit_sha256"].clone();
+        assert_eq!(run(&mut review, &reused, wheel), 2, "reused audit");
+        fs::write(&audit, original).unwrap();
+        assert_eq!(run(&mut review, &report, wheel), 0);
+
         fs::write(dir.join("cpu-timing"), b"changed").unwrap();
         assert_eq!(run(&mut review, &report, wheel), 2);
         assert!(parse(&["--ref", REF, "--v20", "dir", "a", "b", "--suite-only"]).is_err());
