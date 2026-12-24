@@ -96,10 +96,14 @@ fn word(c: char) -> bool {
 // The caller masks comments and literals without moving source positions.
 pub fn has_placeholder(code: &str) -> bool {
     code.split(|c| !word(c)).any(|token| {
-        matches!(
-            token,
-            "axiom" | "admit" | "sorry" | "sorryAx" | "native_decide"
-        )
+        // Lean ends a numeral without a space, as in `0sorry`.
+        ["axiom", "admit", "sorry", "sorryAx", "native_decide"]
+            .iter()
+            .any(|keyword| {
+                token.strip_suffix(keyword).is_some_and(|before| {
+                    before.is_empty() || before.contains(|c: char| c.is_ascii_digit())
+                })
+            })
     })
 }
 

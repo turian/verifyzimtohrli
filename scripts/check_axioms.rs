@@ -169,7 +169,13 @@ const NO_CLAIMS: &[&str] = &[];
 
 // Each word bypasses the kernel, hides an implementation, adds an axiom, reopens
 // auto-bound names or invokes metaprogramming commands or attributes.
-const ESCAPES: [&str; 40] = [
+const ESCAPES: [&str; 46] = [
+    "notation",
+    "infix",
+    "infixl",
+    "infixr",
+    "prefix",
+    "postfix",
     "partial",
     "unsafe",
     "implemented_by",
@@ -407,54 +413,32 @@ fn name_char(c: char) -> bool {
     word(c) || c == '.'
 }
 
-// Whether `c` continues a Lean identifier. A quote or `r` straight after one
-// belongs to the name, not to a literal. `'`, `!` and `?` cannot start a name.
-// The ranges are Lean's `isLetterLike` and `isSubScriptAlnum`.
-fn ident_rest(c: char, in_name: bool) -> bool {
-    match c {
-        '\'' | '!' | '?' => in_name,
-        'λ' | 'Π' | 'Σ' | '×' | '÷' => false,
-        '_'
-        | '\u{391}'..='\u{3a9}'
-        | '\u{3b1}'..='\u{3fb}'
-        | '\u{1f00}'..='\u{1ffe}'
-        | '\u{2100}'..='\u{214f}'
-        | '\u{1d49c}'..='\u{1d59f}'
-        | '\u{c0}'..='\u{17f}'
-        | '\u{2080}'..='\u{2089}'
-        | '\u{2090}'..='\u{209c}'
-        | '\u{1d62}'..='\u{1d6a}'
-        | '\u{2c7c}' => true,
-        _ => c.is_ascii_alphanumeric(),
-    }
+// Whether a keyword may start at byte `i`. Lean ends a numeral or `#check0`
+// without a space, so a preceding run with a digit does not rule one out.
+fn starts_token(code: &str, i: usize) -> bool {
+    let run = code[..i].rsplit(|c| !word(c)).next().unwrap_or("");
+    run.is_empty() || run.contains(|c: char| c.is_ascii_digit())
 }
 
-// Length in bytes of the numeral that starts `s`. A literal may follow a numeral
-// directly, so its digits must not be read as part of a name.
-fn numeral_len(s: &str) -> usize {
-    let bytes = s.as_bytes();
-    let run = |from: usize, digit: fn(&u8) -> bool| {
-        from + bytes[from..]
-            .iter()
-            .take_while(|&b| *b == b'_' || digit(b))
-            .count()
-    };
-    match bytes {
-        [b'0', b'x' | b'X', ..] => return run(2, u8::is_ascii_hexdigit),
-        [b'0', b'b' | b'B' | b'o' | b'O', ..] => return run(2, u8::is_ascii_digit),
-        _ => {}
+const AMBIGUOUS_TOKEN: &str = "ambiguous Lean literal or token";
+
+// We do not imitate Lean's token table. Where its reading could differ from
+// ours and hide code, we refuse the source. `prev` is the preceding character.
+fn ambiguous_token(s: &str, prev: Option<char>) -> bool {
+    // Tokens ending in `-` turn a following `-` into part of a comment opener.
+    if ["//-", "<--", "|--", "'\n'", "'\r\n'"]
+        .iter()
+        .any(|t| s.starts_with(t))
+    {
+        return true;
     }
-    let mut end = run(0, u8::is_ascii_digit);
-    if bytes.get(end) == Some(&b'.') {
-        end = run(end + 1, u8::is_ascii_digit);
-    }
-    if let Some(b'e' | b'E') = bytes.get(end) {
-        let digits = end + 1 + usize::from(matches!(bytes.get(end + 1), Some(b'+' | b'-')));
-        if bytes.get(digits).is_some_and(u8::is_ascii_digit) {
-            end = run(digits, u8::is_ascii_digit);
-        }
-    }
-    end
+    // A literal that could open a string, identifier or brace must stand apart.
+    let literal = ["'\"", "'\\\"", "'«", "'{'", "'}'"]
+        .iter()
+        .any(|t| s.starts_with(t))
+        || s.strip_prefix('r')
+            .is_some_and(|rest| rest.trim_start_matches('#').starts_with('"'));
+    literal && prev.is_some_and(|c| !c.is_whitespace() && !"([{⟨,".contains(c))
 }
 
 // Return the length in bytes of a non-code token at the cursor.
@@ -462,12 +446,17 @@ fn noncode(s: &str, boundary: bool) -> Audit<usize> {
     if s.starts_with("--") {
         return Ok(s.find('\n').unwrap_or(s.len()));
     }
+    if s.starts_with("/-/") || s.starts_with("/--/") {
+        return Err(AMBIGUOUS_TOKEN.into());
+    }
     if s.starts_with("/-") {
         let mut depth = 1;
         let mut end = 2;
         while depth > 0 {
             let rest = &s[end..];
-            if rest.starts_with("/-") {
+            if rest.starts_with("/-/") {
+                return Err(AMBIGUOUS_TOKEN.into());
+            } else if rest.starts_with("/-") {
                 depth += 1;
                 end += 2;
             } else if rest.starts_with("-/") {
@@ -575,6 +564,7 @@ fn scan_code<'a>(
 ) -> Audit<&'a str> {
     let mut boundary = true;
     let mut braces = 0usize;
+    let mut prev = None;
     while let Some(c) = text.chars().next() {
         if stop_on_brace {
             if c == '{' {
@@ -586,6 +576,9 @@ fn scan_code<'a>(
                 }
                 braces -= 1;
             }
+        }
+        if ambiguous_token(text, prev) {
+            return Err(AMBIGUOUS_TOKEN.into());
         }
         if let Some(rest) = text.strip_prefix('«')
             && let Some(end) = rest.find('»')
@@ -601,6 +594,7 @@ fn scan_code<'a>(
                 code.push(' ');
             }
             boundary = true;
+            prev = Some('»');
             text = &rest[end + '»'.len_utf8()..];
             continue;
         }
@@ -608,6 +602,7 @@ fn scan_code<'a>(
         if n > 0 {
             mask(code, &text[..n]);
             boundary = true;
+            prev = text[..n].chars().next_back();
             text = &text[n..];
         } else if text.starts_with('"') {
             let plain = scan_plain_string(text)?;
@@ -617,19 +612,11 @@ fn scan_code<'a>(
             }
             text = interp;
             boundary = true;
-        } else if boundary && c.is_ascii_digit() {
-            // After a single `.` Lean reads a projection index, digits only:
-            // `p.1.e5'` does not hold the numeral `1.e5`.
-            let len = if code.ends_with('.') && !code.ends_with("..") {
-                text.len() - text.trim_start_matches(|c: char| c.is_ascii_digit()).len()
-            } else {
-                numeral_len(text)
-            };
-            code.push_str(&text[..len]);
-            text = &text[len..];
+            prev = Some('"');
         } else {
             code.push(c);
-            boundary = !ident_rest(c, !boundary);
+            boundary = !word(c);
+            prev = Some(c);
             text = &text[c.len_utf8()..];
         }
     }
@@ -640,6 +627,10 @@ fn scan_code<'a>(
 }
 
 fn strip_noncode(text: &str, mask_multiword_guillemets: bool) -> Audit<String> {
+    // We end a line comment at a newline only.
+    if text.replace("\r\n", "\n").contains('\r') {
+        return Err(AMBIGUOUS_TOKEN.into());
+    }
     let mut code = String::with_capacity(text.len());
     scan_code(text, &mut code, false, mask_multiword_guillemets)?;
     Ok(code)
@@ -663,7 +654,7 @@ fn inventory(text: &str, required: &[&str]) -> Audit<Commands> {
     let mut declared = Vec::new();
     for (i, keyword) in code.match_indices("theorem") {
         let rest = &code[i + keyword.len()..];
-        if !code[..i].ends_with(word) && !rest.starts_with(word) {
+        if starts_token(&code, i) && !rest.starts_with(word) {
             let name = rest.trim_start().split(|c| !name_char(c)).next().unwrap();
             declared.push(name);
         }
@@ -692,7 +683,7 @@ fn has_hash_eval(code: &str) -> bool {
     for (i, _) in code.match_indices('#') {
         let rest = code[i + 1..].trim_start();
         if let Some(after) = rest.strip_prefix("eval")
-            && !after.starts_with(word)
+            && !after.starts_with(|c: char| word(c) && !c.is_ascii_digit())
         {
             return true;
         }
@@ -856,7 +847,7 @@ fn check_challenge_sorries(name: &str, code: &str, expected: &[&str]) -> Audit<(
     for (i, _) in code.match_indices("sorry") {
         let before = &code[..i];
         let after = &code[i + "sorry".len()..];
-        if !before.ends_with(word) && !after.starts_with(word) {
+        if starts_token(code, i) && !after.starts_with(word) {
             let trimmed_before = before.trim_end();
             let Some(before_by) = trimmed_before.strip_suffix("by") else {
                 return Err(format!("{name}: sorry outside challenge theorem stub"));
@@ -919,9 +910,10 @@ fn escape_free_with_challenge_theorems(
             check_challenge_sorries(name, &code, expected)?;
             continue;
         }
-        if code.match_indices(escape).any(|(i, _)| {
-            !code[..i].ends_with(word) && !code[i + escape.len()..].starts_with(word)
-        }) {
+        if code
+            .match_indices(escape)
+            .any(|(i, _)| starts_token(&code, i) && !code[i + escape.len()..].starts_with(word))
+        {
             return Err(format!("{name}: uses {escape}"));
         }
     }
@@ -1556,71 +1548,55 @@ mod tests {
     }
 
     #[test]
-    fn names_ending_in_punctuation_do_not_open_literals() {
-        // Lean reads `f!'`, `f?'` and `f℘'` as names, here divided by a character.
-        // Reading a literal there masks the `unsafe` between them.
-        for name in ["_f!'", "_f?'", "_f℘'"] {
-            let source = format!(
-                "instance : HDiv Nat Char Nat := ⟨fun a _ => a⟩\ndef {name} : Nat := 0\n\
-                 def _a := {name}/'\"'\nunsafe def _b := 0\ndef _c := {name}/'\"'"
-            );
-            require_rejection(escape_free("t", &source), "t: uses unsafe").unwrap();
-        }
-        // Likewise `f!r`, a name before a string.
-        let note = r#"@[deprecated _f!r"\"" (since := "x")]"#;
-        let source = format!(
-            "def _f!r := 0\n{note} def _a := 0\nunsafe def _b := 0\n{note} def _c := 0 -- \""
-        );
-        require_rejection(escape_free("t", &source), "t: uses unsafe").unwrap();
-        // After `!` or `?` alone, and after `λ`, a quote still opens a character.
-        for prefix in ["!", "?", "a[0]!", "λ"] {
-            let code = code_only(&format!("{prefix}'\"' sorry")).unwrap();
-            assert!(code.ends_with(" sorry"), "{prefix}: {code:?}");
-        }
-    }
-
-    #[test]
-    fn letters_lean_accepts_continue_a_name() {
-        // None of these is alphanumeric to Rust, and Lean accepts each in a name.
-        for letter in ['\u{3f6}', '\u{1fbd}', '\u{1fce}', '\u{3a2}', '\u{1d49d}'] {
-            let name = format!("_f{letter}'");
-            let source = format!(
-                "instance : HDiv Nat Char Nat := ⟨fun a _ => a⟩\ndef {name} : Nat := 0\n\
-                 def _a := {name}/'\"'\nunsafe def _b := 0\ndef _c := {name}/'\"'"
-            );
-            require_rejection(escape_free("t", &source), "t: uses unsafe").unwrap();
-        }
-    }
-
-    #[test]
-    fn a_projection_index_is_not_the_start_of_a_numeral() {
-        let source = "instance : HDiv Nat Char Nat := ⟨fun a _ => a⟩\n\
-                      structure _S where e5' : Nat\n\
-                      def _p : _S × Unit := (⟨0⟩, ())\n\
-                      def _a := _p.1.e5'/'\"'\n\
-                      unsafe def _b := 0\n\
-                      def _c := _p.1.e5'/'\"'\n\
-                      #print _b";
-        require_rejection(escape_free("t", source), "t: uses unsafe").unwrap();
-    }
-
-    #[test]
-    fn literals_may_follow_numerals() {
-        let source = "notation:65r\"\\\" => Nat.zero\nunsafe def _b := 0\ndef _c := 0 -- \"";
-        require_rejection(escape_free("t", source), "t: uses unsafe").unwrap();
-        for numeral in [
-            "1", "1_0", "0x1F", "0b1", "0o7", "1.5", "1.", "1e5", "2.5e-3", "1.e+5", "p.1",
+    fn refuse_sources_lean_could_read_differently() {
+        // Lean 4.36.0 reads each with an `unsafe` or a declaration that a
+        // scanner imitating it can mask.
+        for source in [
+            "def _a := _f!'/'\"'\nunsafe def _b := 0\ndef _c := _f!'/'\"'",
+            "@[deprecated _f!'\"' \" (since := \"x\")] def _a := 0",
+            "@[deprecated _f!r\"\\\"\" (since := \"x\")] def _a := 0",
+            "notation:65r\"\\\" => Nat.zero",
+            "def _a := _p.1.e5'/'\"'",
+            "def _a := _f\u{3f6}'/'\"'",
+            "#check'\"'",
+            "def _a : Id Char := do _u⁻¹'\"'",
+            "def _a := (#[1] : Array Nat)[0]'\"' \"",
+            "def _a := _p.1._'/'«'",
+            "def _a : {x : Int //-1 = x} := sorry",
+            "/-/- x -/\nunsafe def _b := 0\n-- -/",
+            "/- a /-/ b -/",
+            "/--/ \" -/\nunsafe def _b := 0 -- \"",
+            "def _a : Id Int := do let x <--sorry",
+            "def _c := '\n'",
+            "-- comment\runsafe def _b := 0",
         ] {
-            for literal in ["'\"'", "r\"\\\""] {
-                let code = code_only(&format!("{numeral}{literal} sorry")).unwrap();
-                assert!(code.ends_with(" sorry"), "{numeral}{literal}: {code:?}");
-            }
+            require_rejection(escape_free("t", source), AMBIGUOUS_TOKEN).unwrap();
         }
-        // A digit inside a name is not a numeral.
-        for name in ["x1'", "x_1r", "_1'"] {
-            let code = code_only(&format!("{name}\"'\" sorry")).unwrap();
-            assert!(code.ends_with(" sorry"), "{name}: {code:?}");
+        for (source, escape) in [
+            ("def _a := 0unsafe def _b := 0", "unsafe"),
+            ("def _a := 0axiom _b : False", "axiom"),
+            ("#check0xAunsafe def _b := 0", "unsafe"),
+            ("#eval0", "#eval"),
+            ("notation \"q\\\"\" => (0 : Nat)", "notation"),
+        ] {
+            require_rejection(escape_free("t", source), &format!("t: uses {escape}")).unwrap();
         }
+        require_rejection(
+            inventory("def _a := 0theorem _b : True := trivial", &[]),
+            CHANGED,
+        )
+        .unwrap();
+        require_rejection(
+            escape_free_with_challenge_theorems("t", "def _a := 0sorry", Some(&[])),
+            "t: sorry outside challenge theorem stub",
+        )
+        .unwrap();
+        // The ordinary forms still pass, including CRLF line ends.
+        escape_free(
+            "t",
+            "def a := ['\"', '{', '}']\r\ndef b := ('\"', r#\"x\"#)\ndef c' := r\"\\\"\n",
+        )
+        .unwrap();
     }
 
     #[test]
