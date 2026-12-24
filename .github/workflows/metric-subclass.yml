@@ -1,0 +1,90 @@
+name: Replay the subclass merge claim
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: &inputs
+      - .github/workflows/metric-subclass.yml
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - src/lib.rs
+      - src/claim_provenance.rs
+      - src/json.rs
+      - verification/metric_subclass_merge.rs
+  push:
+    branches: [main]
+    paths: *inputs
+permissions:
+  contents: read
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+jobs:
+  metric-subclass:
+    name: Replay the subclass merge claim
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUSTUP_AUTO_INSTALL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: verifier
+          persist-credentials: false
+      - name: Get the separately pinned observer, installation helper and lockfile
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torchzimtohrli
+          ref: acfa4e4b717d24c5f39ad384c250e1773e31c943
+          path: observers
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /README.md
+            /pyproject.toml
+            /uv.lock
+            /tools/observe_metric_subclass.py
+            /tools/verification/verify_wheel.py
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.10"
+          checksum: bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c
+          enable-cache: false
+      - name: Install and verify the pinned Rust compiler
+        working-directory: verifier
+        run: >-
+          rust=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml) &&
+          [[ "$rust" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]] &&
+          rustup toolchain install "$rust" --profile minimal --no-self-update &&
+          rustc --version --verbose | grep -Fx "release: $rust"
+      - name: Build the claim and run its planted mistakes
+        working-directory: verifier
+        run: >-
+          cargo build --locked --bin metric-subclass-claims &&
+          target/debug/metric-subclass-claims --controls
+      - name: Install the locked CPU runtime and the published 0.9.5 wheel
+        working-directory: observers
+        env:
+          UV_PROJECT_ENVIRONMENT: ${{ runner.temp }}/env
+        run: >-
+          uv sync --locked --extra metrics --no-default-groups --no-install-project --python 3.12.12 &&
+          wheel="$UV_PROJECT_ENVIRONMENT/torchzimtohrli-0.9.5-py3-none-any.whl" &&
+          curl --proto '=https' --proto-redir '=https' -fsS --retry 2 -o "$wheel" https://files.pythonhosted.org/packages/a7/a6/e1c766d7ead5171a21b5ec64a68e75d40833f321a8317747125ac69893b0/torchzimtohrli-0.9.5-py3-none-any.whl &&
+          echo "1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645  $wheel" | sha256sum --strict --check &&
+          uv pip install --python "$UV_PROJECT_ENVIRONMENT/bin/python" --no-deps --no-index "$wheel"
+      - name: Replay the subclass merge, a known failure in 0.9.5
+        working-directory: ${{ runner.temp }}
+        env:
+          VIRTUAL_ENV: ${{ runner.temp }}/env
+          ZIMT_WHEEL_SHA256: 1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645
+          OMP_NUM_THREADS: "1"
+        run: >-
+          set -o pipefail &&
+          observer="$GITHUB_WORKSPACE/observers/tools/observe_metric_subclass.py" &&
+          claims="$GITHUB_WORKSPACE/verifier/target/debug/metric-subclass-claims" &&
+          "$claims" inputs |
+          env/bin/python -IB "$GITHUB_WORKSPACE/observers/tools/verification/verify_wheel.py" "$observer" |
+          "$claims" check --wheel env/torchzimtohrli-0.9.5-py3-none-any.whl --observer "$observer"
