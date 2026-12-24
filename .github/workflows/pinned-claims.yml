@@ -137,18 +137,15 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: turian/torchzimtohrli
-          ref: 76d563b4fe0d0ee08bfaef938b88613383a53fdf
+          ref: cd87c3f6cce86aaaae960f4f4425b67f2b7d10f2
           path: edge-observer
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /tools/autograd_edges.py
-            /tools/verification/verify_wheel.py
           persist-credentials: false
-      - name: Verify the autograd observer and its installation helper
+      - name: Verify the autograd observer
         run: >-
-          printf '%s\n'
-          'd8352fcf536770f491502085d8331cbc39bdd0130664198de9a2f7b037605394  edge-observer/tools/autograd_edges.py'
-          '37378fab58afa182f42a425715e311781dd1d1f54ebcf235986147abe05658bd  edge-observer/tools/verification/verify_wheel.py' |
+          echo '52a2ac750f482866b8a4b9e058c837414f09cadc097978c0c04ee691778a861e  edge-observer/tools/autograd_edges.py' |
           sha256sum --strict --check
       - name: Check the v2 observer and build the development wheel
         run: >-
@@ -224,7 +221,7 @@ jobs:
           set -o pipefail &&
           wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.4-py3-none-any.whl" &&
           observer="$GITHUB_WORKSPACE/edge-observer/tools/autograd_edges.py" &&
-          helper="$GITHUB_WORKSPACE/edge-observer/tools/verification/verify_wheel.py" &&
+          helper="$GITHUB_WORKSPACE/metric-observer/tools/verification/verify_wheel.py" &&
           claims="$GITHUB_WORKSPACE/verifier/target/debug/autograd-edges-claims" &&
           "$claims" inputs |
           env/bin/python -IB "$helper" "$observer" |
