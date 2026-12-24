@@ -44,6 +44,7 @@ jobs:
           persist-credentials: false
       - name: Check and build the sanitizer runner and synthetic exporter
         run: |
+          rustup toolchain install
           rustup show active-toolchain
           rustc --version --verbose
           rustc --edition=2024 --test "$PWD/adapters/reference/sanitizer_run.rs" -o "$RUNNER_TEMP/sanitizer-run-test"
