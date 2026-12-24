@@ -110,12 +110,15 @@ cargo test --locked --offline --test permissions
 In the Rust archive reader we check the distribution name and both pins before reading
 members. We reject duplicate or unsafe paths, links and unlisted files.
 We accept empty directory entries only for parents of reviewed files.
-For a wheel we enable `zip` 9.9.0 duplicate-name detection (`has_duplicate_names()`)
-and local-to-central header validation (`validate_header_consistency()`). As
-defense in depth we also read the stored central and local ZIP headers directly
-from the archive bytes before staging any member. We reject the following member
-defects with `BLOCKED invalid ZIP member`, or `BLOCKED invalid ZIP directory`
-for a directory name mismatch.
+For a wheel we read the stored central and local ZIP headers directly from the
+archive bytes before staging any member. These raw-byte checks decide what we
+accept. We also run `zip` 9.9.0 duplicate-name detection (`has_duplicate_names()`),
+its local-to-central header validation (`validate_header_consistency()`) and a
+comparison of the stored offset with the offset its reader uses. Mutation showed
+that these three reject nothing that the raw checks do not already reject, so
+they are defense in depth. We reject the following member defects with
+`BLOCKED invalid ZIP member`, or `BLOCKED invalid ZIP directory` for a directory
+name mismatch.
 
 - Non-UTF-8 raw names, non-ASCII names without the UTF-8 flag (`0x0800`),
   raw-versus-decoded name mismatches and NUL bytes.

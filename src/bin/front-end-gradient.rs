@@ -198,7 +198,10 @@ fn thirds(filters: &Filters, drive: &[f64]) -> Vec<Vec<[f64; 2]>> {
         .collect()
 }
 
-/// Sum `2 a b` over both parts into the frames. With `a = b` halved this is the energy.
+/// Return, per frame and band, `factor` times the dot product of the two parts of `a`
+/// and `b`, summed over samples with each sample's share of the frame. With the third
+/// sums as both `a` and `b` and factor 1, this is the energy. With the third sums, their
+/// change and factor 2, it is the first-order change of the energy.
 fn frames(
     filters: &Filters,
     a: &[Vec<[f64; 2]>],
@@ -620,6 +623,30 @@ mod tests {
         assert!(error(&right, &right[1..]).is_err());
         assert!(error(&right, &vec![f64::NAN; right.len()]).is_err());
         assert!(error(&[0.0], &[0.0]).is_err());
+    }
+
+    #[test]
+    fn each_error_is_reported_as_a_share_of_what_we_allow() {
+        // The largest miss is 1 and the largest expected entry is 4.
+        let want = [vec![2.0, -4.0]];
+        assert_eq!(error(&want[0], &[2.0, -3.0]).unwrap(), 0.25);
+        let route = |gradient: [f64; 2]| Route {
+            gradient: gradient.into(),
+            nodes: CPU_NODES.map(String::from).into(),
+        };
+        let report = Report {
+            input_sha256: String::new(),
+            torch: String::new(),
+            device: "cpu".into(),
+            cases: vec![Observed {
+                plain: route([2.0, -3.0]),
+                checkpointed: route([2.0, -2.0]),
+            }],
+        };
+        assert_eq!(
+            worst_error(&want, &report).unwrap(),
+            [0.25 / allowed(2), 0.5 / allowed(2)]
+        );
     }
 
     #[test]
