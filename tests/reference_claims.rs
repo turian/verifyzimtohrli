@@ -111,6 +111,44 @@ fn pin_keyed_summary_matches_pins_json_and_rejects_stale_bumps() {
 }
 
 #[test]
+fn summary_counts_must_match_the_recorded_evidence() {
+    let base: Value = serde_json::from_slice(SUMMARY_BYTES).unwrap();
+    // Each edit keeps the lane passing and well formed.
+    for (lane, edits) in [
+        ("cross_isa_and_fma", json!({"identical_pair_zero_count": 11, "identical_pair_total": 11})),
+        ("cross_isa_and_fma", json!({"max_finite_step_ulp_of_one": 1})),
+        ("cross_isa_and_fma", json!({"finite_pairs_without_traps": 96})),
+        ("cross_isa_and_fma", json!({"verified_targets": ["EMU128", "SSE2", "SSSE3", "SSE4", "AVX2"]})),
+        ("cross_isa_and_fma", json!({"expected_compile_fail_targets": []})),
+        ("cross_isa_and_fma", json!({
+            "fma_only_divergence_counts": {"SSE2": 0, "SSSE3": 0, "SSE4": 0, "AVX2": 2, "AVX3": 5}
+        })),
+        ("cross_isa_and_fma", json!({
+            "evidence": "https://github.com/turian/verifyzimtohrli/issues/307#issuecomment-1"
+        })),
+        ("sanitizer_fuzz", json!({"guarded_domain_executions": 303_879})),
+        ("sanitizer_fuzz", json!({"planted_controls_caught": 4, "planted_controls_total": 4})),
+        ("stochastic_rounding", json!({"highway_sse2_ops_matched_emu128_within_pct": 0.0})),
+        ("numerical_stability_sanitizer", json!({"planted_controls_caught": 3, "planted_controls_total": 3})),
+        ("numerical_stability_sanitizer", json!({"bit_exact_cases": 9, "bit_exact_total": 9})),
+        ("bidirectional_torch_mirror", json!({"cpu_cases": 29, "cuda_cases": 31})),
+        ("bidirectional_torch_mirror", json!({"cpu_cases": 29, "cases_total": 61})),
+    ] {
+        let mut edited = base.clone();
+        for (field, value) in edits.as_object().unwrap() {
+            assert_ne!(edited["lanes"][lane][field], *value, "{lane}.{field}");
+            edited["lanes"][lane][field] = value.clone();
+        }
+        assert_eq!(
+            check_pin_summary(PINS_BYTES, &serde_json::to_vec(&edited).unwrap()).unwrap_err(),
+            "characterization counts disagree with the recorded evidence",
+            "{lane} {edits}"
+        );
+    }
+    check_pin_summary(PINS_BYTES, SUMMARY_BYTES).unwrap();
+}
+
+#[test]
 fn check_pin_summary_rejects_case_count_overflow_and_single_field_mutations() {
     let base: Value = serde_json::from_slice(SUMMARY_BYTES).unwrap();
     let assert_rejects = |mutated: &Value, expected_err: &str, label: &str| {
@@ -237,11 +275,6 @@ fn check_pin_summary_rejects_case_count_overflow_and_single_field_mutations() {
         m["lanes"][lane][field] = val;
         assert_rejects(&m, err, &format!("{lane}.{field}"));
     }
-
-    // Exact boundary positive control: `highway_sse2_ops_matched_emu128_within_pct == 0.0` is accepted.
-    let mut sr_zero = base.clone();
-    sr_zero["lanes"]["stochastic_rounding"]["highway_sse2_ops_matched_emu128_within_pct"] = json!(0.0);
-    assert!(check_pin_summary(PINS_BYTES, &serde_json::to_vec(&sr_zero).unwrap()).is_ok());
 
     // Zero-total edge cases where caught == total == 0 must still fail.
     for (lane, caught_field, total_field, err) in [

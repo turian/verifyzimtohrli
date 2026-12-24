@@ -1,0 +1,152 @@
+//! Recompute the characterization counts from rows we copied out of the linked evidence comments.
+
+use super::CharacterizationSummary;
+use crate::budgets::STOCK_CROSS_ISA_DISPERSION;
+use serde::Deserialize;
+use std::collections::{BTreeMap, BTreeSet};
+
+const EVIDENCE: &[u8] =
+    include_bytes!("../../adapters/reference/characterization-evidence.json");
+const DISAGREES: &str = "characterization counts disagree with the recorded evidence";
+
+#[derive(Deserialize)]
+struct Evidence {
+    cross_isa_and_fma: CrossIsa,
+    sanitizer_fuzz: Fuzz,
+    stochastic_rounding: Rounding,
+    bidirectional_torch_mirror: Mirror,
+}
+
+#[derive(Deserialize)]
+struct CrossIsa {
+    source: String,
+    corpus_pairs: usize,
+    trapped_pairs: usize,
+    identical_pairs: usize,
+    identical_pairs_zero: usize,
+    builds: Vec<Build>,
+    fma_only_differences: BTreeMap<String, usize>,
+    failed_targets: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct Build {
+    target: String,
+    different: usize,
+    max_abs: f64,
+}
+
+#[derive(Deserialize)]
+struct Fuzz {
+    source: String,
+    /// Planted defect and outcome.
+    controls: Vec<(String, String)>,
+    /// Fuzz target, executions and outcome.
+    targets: Vec<(String, usize, String)>,
+}
+
+#[derive(Deserialize)]
+struct Rounding {
+    source: String,
+    sse2_operations_millions: f64,
+    emu128_operations_millions: f64,
+}
+
+#[derive(Deserialize)]
+struct Mirror {
+    source: String,
+    /// Device, case, status, and the exception or returned value class.
+    cases: Vec<(String, String, String, String)>,
+}
+
+/// Name the vector targets of one row. One build enabled FMA without selecting an
+/// FMA target, so it counts as no target of its own.
+fn targets(build: &Build) -> Vec<String> {
+    if build.target.contains('+') {
+        return Vec::new();
+    }
+    build.target.split(" / ").map(str::to_owned).collect()
+}
+
+pub(super) fn check(summary: &CharacterizationSummary) -> Result<(), &'static str> {
+    let evidence: Evidence =
+        serde_json::from_slice(EVIDENCE).map_err(|_| "invalid characterization evidence")?;
+    let lanes = &summary.lanes;
+
+    let (cross, rows) = (&lanes.cross_isa_and_fma, &evidence.cross_isa_and_fma);
+    let verified: BTreeSet<String> = rows.builds.iter().flat_map(targets).collect();
+    let sse: usize = rows
+        .builds
+        .iter()
+        .filter(|build| targets(build).iter().any(|t| t.contains("SSE")))
+        .map(|build| build.different)
+        .sum();
+    // The evidence rounds each largest difference to three digits of a 2^-24 multiple.
+    let steps = rows
+        .builds
+        .iter()
+        .map(|build| (build.max_abs * f64::from(1_u32 << 24)).round() as u32)
+        .max();
+    let budget = STOCK_CROSS_ISA_DISPERSION;
+    let cross_matches = cross.evidence == rows.source
+        && cross.verified_targets.len() == verified.len()
+        && cross.verified_targets.iter().all(|t| verified.contains(t))
+        && cross.expected_compile_fail_targets == rows.failed_targets
+        && cross.identical_pair_zero_count == rows.identical_pairs_zero
+        && cross.identical_pair_total == rows.identical_pairs
+        && cross.sse2_to_sse4_divergence_count == sse
+        && Some(cross.max_finite_step_ulp_of_one) == steps
+        && cross.fma_only_divergence_counts == rows.fma_only_differences
+        && cross.finite_pairs_without_traps == rows.corpus_pairs - rows.trapped_pairs
+        && budget.stock_max_quantum_steps == cross.max_finite_step_ulp_of_one
+        && format!("{:08x}", budget.stock_quantum_bits) == cross.silence_cancellation_quantum_bits;
+
+    let (fuzz, rows) = (&lanes.sanitizer_fuzz, &evidence.sanitizer_fuzz);
+    let caught = rows.controls.iter().filter(|(_, outcome)| outcome == "CAUGHT").count();
+    let executions: usize = rows
+        .targets
+        .iter()
+        .filter(|(_, _, outcome)| outcome == "PASS")
+        .map(|(_, runs, _)| runs)
+        .sum();
+    let fuzz_matches = fuzz.evidence == rows.source
+        && fuzz.planted_controls_caught == caught
+        && fuzz.planted_controls_total == rows.controls.len()
+        && fuzz.guarded_domain_executions == executions;
+
+    let (rounding, rows) = (&lanes.stochastic_rounding, &evidence.stochastic_rounding);
+    let (sse2, emu128) = (rows.sse2_operations_millions, rows.emu128_operations_millions);
+    let within = ((sse2 - emu128).abs() / emu128 * 1000.0).ceil() / 10.0;
+    let rounding_matches = rounding.evidence == rows.source
+        && rounding.highway_sse2_ops_matched_emu128_within_pct == within;
+
+    // The NSan comment was deleted without a repost, so we have no rows to recount.
+    // We only freeze the counts we recorded from it.
+    let nsan = &lanes.numerical_stability_sanitizer;
+    let nsan_matches = (nsan.planted_controls_total, nsan.bit_exact_total) == (2, 8);
+
+    let (mirror, rows) = (&lanes.bidirectional_torch_mirror, &evidence.bidirectional_torch_mirror);
+    let on = |device: &str| rows.cases.iter().filter(|(d, ..)| d == device).count();
+    let public: Vec<_> = rows
+        .cases
+        .iter()
+        .filter(|(_, case, ..)| case.contains("public") || case.ends_with("_metric"))
+        .collect();
+    let unfinished = public
+        .iter()
+        .filter(|(_, _, status, _)| status != "RAISED" && status != "RETURNED")
+        .count();
+    let nans = public.iter().filter(|(.., outcome)| outcome == "NaN").count();
+    let mirror_matches = mirror.evidence == rows.source
+        && mirror.cases_total == rows.cases.len()
+        && mirror.cpu_cases == on("cpu")
+        && mirror.cuda_cases == on("cuda")
+        && mirror.public_hangs_or_ooms == unfinished
+        && mirror.public_unexpected_nans == nans;
+
+    if cross_matches && fuzz_matches && rounding_matches && nsan_matches && mirror_matches {
+        Ok(())
+    } else {
+        Err(DISAGREES)
+    }
+}
