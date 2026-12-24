@@ -162,7 +162,7 @@ submitted B300 observation.
 
 The [shared plan](https://github.com/turian/verifyzimtohrli/issues/300) names a Go dispatcher
 and a Python probe. We keep both in torchzimtohrli, outside the package, because verifier code
-here is Rust and Lean only. Its [release guide](https://github.com/turian/torchzimtohrli/blob/matrix-dispatch/docs/release.md#dispatching-the-four-checks)
+here is Rust and Lean only. Its [release guide](https://github.com/turian/torchzimtohrli/blob/main/docs/release.md)
 maps the four custom-CUDA checks to what runs. We do not read the dispatcher's verdict or its
 probe records. They are torchzimtohrli's own qualification and supply no evidence to this sweep.
 
