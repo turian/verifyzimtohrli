@@ -590,6 +590,20 @@ fn installed_check_reads_regular_python_files_without_importing_them() {
     };
     fs::write(root.0.join("unexpected.py"), b"raise RuntimeError").unwrap();
     check(&root.0, "installed module hashes");
+    // Missing or extra arguments must not fall through to the four-file comparison.
+    // Three paths make four arguments, the shape of that comparison.
+    for paths in [0, 2, 3] {
+        let out = Command::new(env!("CARGO_BIN_EXE_controls"))
+            .arg("check-installed")
+            .args(std::iter::repeat_n(&root.0, paths))
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{paths} paths");
+        assert_eq!(
+            out.stderr,
+            b"BLOCKED usage: controls check-installed PACKAGE_DIR\n"
+        );
+    }
     for file in [
         "metric.pyc",
         "metric.abi3.so",
