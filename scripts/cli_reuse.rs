@@ -38,12 +38,19 @@ fn run(command: &mut Command) -> Result<String> {
 
 fn fetch(name: &str, into: &Path) -> Result {
     let (url, sha256) = pin(name)?;
-    let archive = into.with_extension("tar.gz");
-    run(Command::new("curl")
-        .args(["-q", "--proto", "=https", "--proto-redir", "=https", "--tlsv1.2"])
-        .args(["-fsSL", "--retry", "2", "-o"])
-        .arg(&archive)
-        .arg(url))?;
+    // A worker without access to GitHub can hold NAME.tar.gz in ZIMT_ARCHIVES.
+    let archive = match std::env::var_os("ZIMT_ARCHIVES").filter(|dir| !dir.is_empty()) {
+        Some(dir) => Path::new(&dir).join(format!("{name}.tar.gz")),
+        None => {
+            let archive = into.with_extension("tar.gz");
+            run(Command::new("curl")
+                .args(["-q", "--proto", "=https", "--proto-redir", "=https", "--tlsv1.2"])
+                .args(["-fsSL", "--retry", "2", "-o"])
+                .arg(&archive)
+                .arg(url))?;
+            archive
+        }
+    };
     let digest = run(Command::new("sha256sum").arg(&archive))?;
     if digest.split_whitespace().next() != Some(sha256) {
         return Err(format!("SHA-256 mismatch for {url}: {digest}").into());
