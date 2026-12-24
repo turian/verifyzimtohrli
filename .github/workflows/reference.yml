@@ -242,7 +242,7 @@ jobs:
         run: |
           umask 077
           target/debug/native_prediction check "$NATIVE_SHA256"
-          target/debug/check_adapters torch > "$RUNNER_TEMP/diagnostic-comparison.json"
+          target/debug/check_adapters torch c91f355f4e8a492ec57762c69f2db52bfef8220fd58cdbe1f517770719bed4a0 > "$RUNNER_TEMP/diagnostic-comparison.json"
           target/debug/native_prediction compare "$NATIVE_SHA256" > "$RUNNER_TEMP/bound-comparison.json"
           cmp -s "$RUNNER_TEMP/diagnostic-comparison.json" "$RUNNER_TEMP/bound-comparison.json"
           target/debug/check_adapters crosscheck

@@ -44,6 +44,7 @@ of them all fail. Candidate build code runs on the same host before this point,
 so just before mounting an observer or the ODAQ script we also require the
 SHA-256 of its [pinned revision](../.github/workflows/reference.yml). The ODAQ
 script comes from that separately pinned checkout, not from the wheel producer's.
+The [ODAQ replay](odaq.md) takes its digest as an argument, which the workflow supplies.
 The interpreter and the installed environment are mounted as directories and
 this file check does not cover them. Inside each score, resonator and energy
 container we check that the native stage, `/native.json` and `/stage` are absent,

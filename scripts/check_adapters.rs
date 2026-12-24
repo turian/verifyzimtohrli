@@ -255,11 +255,11 @@ fn readable(cmd: &mut Command, path: &Path) -> Result<bool> {
     }
 }
 
-fn predict(root: &Path, wheel: &str, device: &str, blind_pin: &str) -> Result {
+fn predict(root: &Path, wheel: &str, device: &str, blind_pin: &str, odaq_pin: &str) -> Result {
     let venv = root.join("candidate-wheel");
     let sandbox = Sandbox::new(&venv)?;
-    let (odaq, pin) = pinned_inputs::ODAQ;
-    pinned_inputs::check_file(&sandbox.workspace.join(odaq), Some(pin))?;
+    // The caller pins the bytes, as it does for the other inputs.
+    pinned_inputs::check_file(&sandbox.workspace.join(pinned_inputs::ODAQ.0), Some(odaq_pin))?;
     let container = || sandbox.container(root, wheel, device);
     let output = root.join("blind-output");
     fs::DirBuilder::new().mode(0o700).create(&output)?;
@@ -336,12 +336,12 @@ fn wheel_sha256(root: &Path) -> Result<String> {
         .to_owned())
 }
 
-fn torch(root: &Path, device: &str) -> Result {
+fn torch(root: &Path, device: &str, odaq_pin: &str) -> Result {
     let pin = fs::read_to_string(root.join("manifest.sha256"))?;
     let pin = pin.trim_end_matches('\n');
     let wheel = wheel_sha256(root)?;
     let blind_pin = inputs(root, pin)?;
-    predict(root, &wheel, device, &blind_pin)?;
+    predict(root, &wheel, device, &blind_pin, odaq_pin)?;
     join(root, pin, &blind_pin, &wheel, device)?;
     let manifest = root.join("odaq/manifest.json");
     let score = root.join("torch.json");
@@ -385,7 +385,10 @@ fn main() -> Result<ExitCode> {
         }
         Some(mode @ ("torch" | "torch-cuda")) => {
             let device = if mode == "torch" { "cpu" } else { "cuda" };
-            torch(&root.canonicalize()?, device)?;
+            let odaq_pin = env::args()
+                .nth(2)
+                .ok_or("usage: check_adapters torch|torch-cuda ODAQ_SHA256")?;
+            torch(&root.canonicalize()?, device, &odaq_pin)?;
         }
         Some("crosscheck") => {
             if let Err(reason) = crosscheck::check(
@@ -681,6 +684,13 @@ mod tests {
         assert!(freeze(&big_dir.0, &big_out).is_err());
         assert!(!big_dir.0.join("torch.pending").exists());
         Ok(())
+    }
+
+    #[test]
+    fn the_workflow_passes_the_pinned_odaq_digest() {
+        let workflow = include_str!("../.github/workflows/reference.yml");
+        let call = format!("check_adapters torch {} ", pinned_inputs::ODAQ.1);
+        assert!(workflow.contains(&call));
     }
 
     #[test]
