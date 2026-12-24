@@ -38,8 +38,8 @@ pub const MUTANTS: [Mutant; 4] = [
     },
     Mutant {
         name: "early-stop",
-        old: "while i < a && j < b {",
-        new: "while i + 1 < a && j < b {",
+        old: "while i < a &&",
+        new: "while i + 1 < a &&",
         theorem: "walk_loop_path",
     },
     Mutant {

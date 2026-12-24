@@ -201,6 +201,8 @@ fn walk_reads_the_three_successors_and_leaves_the_tail_unmatched() {
     // From (1, 1) the reference-only move is cheapest. It reaches the last row at column 1.
     let axial = grid(&[&[0, max, max], &[max, 5, 7], &[max, 6, 8]]);
     assert_eq!(walk(&axial, 2, 2), [(0, 0), (1, 1), (2, 1)]);
+    // The shortest walk that moves also has the smallest length limit.
+    assert_eq!(walk(&grid(&[&[0; 2], &[0; 2]]), 1, 1), [(0, 0), (1, 1)]);
     let long = grid(&[&[0; 5], &[0; 5]]);
     assert_eq!(walk(&long, 1, 4), [(0, 0), (1, 1)]);
     for (a, b) in [(0, 0), (0, 3), (3, 0)] {

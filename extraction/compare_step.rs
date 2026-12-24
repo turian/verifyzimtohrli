@@ -7,7 +7,7 @@ use std::process::Command;
 use std::time::Instant;
 use std::{env, fs, io};
 
-const WALK_SHA256: &str = "ce5f8380f8cfb94c17f91db705769acdb1842a1c462fd76e696ecef8895fecf9";
+const WALK_SHA256: &str = "cd3858fa21be8fb187164ba5277a719bad36b44b1a0e8db1a697f13faf85519e";
 const SOLUTION: &str = "StepRefinement.lean";
 const CONFIG: &str = "comparator.json";
 

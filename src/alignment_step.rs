@@ -38,12 +38,16 @@ pub fn order_key(cost: f64) -> u64 {
 /// keys. A smaller key means a cheaper cell, and equal keys mean equal costs.
 /// We read the keys and decide each move here, so the extracted proof covers
 /// which neighbors we compare, how we compare them and where we stop.
+///
+/// The path has at most `a + b` cells once it leaves the origin, because every move
+/// advances an index. We also stop at that length, so a wrong `step` returns a wrong
+/// path instead of running forever. The proof shows that this never cuts a walk short.
 pub fn walk(grid: &[Vec<u64>], a: u32, b: u32) -> Vec<(u32, u32)> {
     let mut path = Vec::new();
     path.push((0, 0));
     let mut i = 0;
     let mut j = 0;
-    while i < a && j < b {
+    while i < a && j < b && path.len() != a as usize + b as usize {
         let row = i as usize;
         let col = j as usize;
         let d = grid[row + 1][col + 1];

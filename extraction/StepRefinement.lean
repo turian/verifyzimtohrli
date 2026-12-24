@@ -70,22 +70,26 @@ theorem runWalk_head (c : Grid) (a b fuel i j : Nat) :
     split <;> rfl
 
 /-- From any cell, with room for the remaining moves, the extracted loop
-appends exactly the cells that the model visits after the current one. -/
+appends exactly the cells that the model visits after the current one. Every
+move advances an index, so the path has at most `i + j + 1` cells. In the
+interior that is below `a + b`, and the loop's length limit never applies. -/
 theorem walk_loop_path (grid : Slice (alloc.vec.Vec U64)) (a b : U32)
     (rows : grid.val.length = a.val + 1)
-    (cols : ∀ row ∈ grid.val, row.val.length = b.val + 1) (fuel : Nat) :
+    (cols : ∀ row ∈ grid.val, row.val.length = b.val + 1)
+    (fit : a.val + b.val ≤ Usize.max) (fuel : Nat) :
     ∀ (path : alloc.vec.Vec (U32 × U32)) (i j : U32), i.val ≤ a.val → j.val ≤ b.val →
       a.val + b.val ≤ i.val + j.val + fuel → path.val.length + fuel ≤ Usize.max →
+      path.val.length ≤ i.val + j.val + 1 →
       walk_step.walk_loop grid a b path i j ⦃ out =>
         cells out = cells path ++ (runWalk (cell grid) a.val b.val fuel i.val j.val).tail ⦄ := by
   induction fuel with
   | zero =>
-    intro path i j hi hj enough _
+    intro path i j hi hj enough _ _
     have stop : ¬ i < a := by scalar_tac
     unfold walk_step.walk_loop
     simp [stop, runWalk, cells]
   | succ fuel ih =>
-    intro path i j hi hj enough room
+    intro path i j hi hj enough room short
     unfold walk_step.walk_loop
     by_cases hia : i < a
     · by_cases hjb : j < b
@@ -99,6 +103,19 @@ theorem walk_loop_path (grid : Slice (alloc.vec.Vec U64)) (a b : U32)
         have cr := cell_eq grid (i.val + 1) j.val (by omega) (by omega)
         have ce := cell_eq grid i.val (j.val + 1) (by omega) (by omega)
         simp only [hia, hjb, ite_true]
+        step as ⟨last_i, last_i_post⟩
+        step as ⟨last_j, last_j_post⟩
+        have ha : last_i.val = a.val := by rw [last_i_post]; exact U32.cast_Usize_val_eq a
+        have hb : last_j.val = b.val := by rw [last_j_post]; exact U32.cast_Usize_val_eq b
+        step as ⟨most, most_post⟩
+        have below : (alloc.vec.Vec.len path != most) = true := by
+          rw [bne_iff_ne]
+          intro same
+          have length : (alloc.vec.Vec.len path).val = path.val.length :=
+            alloc.vec.Vec.len_val path
+          rw [same] at length
+          omega
+        simp only [below, ite_true]
         step as ⟨row, row_post⟩
         step as ⟨col, col_post⟩
         have hrow : row.val = i.val := by rw [row_post]; exact U32.cast_Usize_val_eq i
@@ -130,7 +147,8 @@ theorem walk_loop_path (grid : Slice (alloc.vec.Vec U64)) (a b : U32)
         step as ⟨path1, path1_post⟩
         have grown : path1.val.length + fuel ≤ Usize.max := by
           rw [path1_post, List.length_append, List.length_singleton]; omega
-        apply WP.spec_mono (ih path1 k l moved.1 moved.2.1 (by omega) grown)
+        apply WP.spec_mono (ih path1 k l moved.1 moved.2.1 (by omega) grown
+          (by rw [path1_post, List.length_append, List.length_singleton]; omega))
         intro out same
         rw [same, more, List.tail_cons]
         conv_rhs => rw [runWalk_head]
@@ -161,8 +179,9 @@ theorem walk_path (grid : Slice (alloc.vec.Vec U64)) (a b : U32)
   step as ⟨path, path_post⟩
   have start : path.val = [(0#u32, 0#u32)] := by simpa using path_post
   have origin : (0#u32 : U32).val = 0 := rfl
-  have loop := walk_loop_path grid a b rows cols (a.val + b.val) path 0#u32 0#u32
+  have loop := walk_loop_path grid a b rows cols (by omega) (a.val + b.val) path 0#u32 0#u32
     (by omega) (by omega) (by omega) (by rw [start, List.length_singleton]; omega)
+    (by rw [start, List.length_singleton]; omega)
   apply WP.spec_mono loop
   intro out same
   rw [same, origin]
