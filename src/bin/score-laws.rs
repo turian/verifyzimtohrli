@@ -401,5 +401,17 @@ mod tests {
         let mut broken = scores.clone();
         broken["control"] = scores["cycle"].clone();
         assert!(check_scores(broken).is_err());
+        // The range, permutation and lone-pair checks each need their own control.
+        for (path, value) in [
+            ("/control/rows/2/2", json!(1.5)),
+            ("/control/rows/2/2", json!(-0.5)),
+            ("/control/reverse_first/0", json!(0.5)),
+            ("/control/single", json!(0.5)),
+        ] {
+            let mut broken = scores.clone();
+            *broken.pointer_mut(path).unwrap() = value;
+            let error = check_scores(broken).unwrap_err().to_string();
+            assert!(error.starts_with("control shape, range"), "{path}: {error}");
+        }
     }
 }
