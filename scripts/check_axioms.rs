@@ -172,16 +172,14 @@ const NO_CLAIMS: &[&str] = &[];
 // attributes. `_parser` covers every parser attribute, such as `term_parser`.
 // `doc.verso` runs code blocks in comments, and a simproc is code Lean runs.
 // This is a list of the words we know, not a proof that no other way exists.
-const ESCAPES: [&str; 58] = [
+const ESCAPES: [&str; 60] = [
     "verso",
     "simproc",
-    "simproc_decl",
-    "dsimproc",
-    "dsimproc_decl",
-    "builtin_simproc",
-    "builtin_simproc_decl",
-    "builtin_dsimproc",
-    "builtin_dsimproc_decl",
+    "grind_propagator",
+    "postprocess_traces",
+    "idbg",
+    "register_option",
+    "register_builtin_option",
     "notation",
     "notation3",
     "infix",
@@ -231,7 +229,31 @@ const ESCAPES: [&str; 58] = [
     "builtin_initialize",
     "init",
     "builtin_init",
+    "`(",
+    "html",
+    "jsx",
+    "Jsx",
 ];
+
+// We refuse these anywhere, as in `term_parser` or `dsimproc_decl`. In a
+// syntax quotation, HTML or JSX, a parser may read a bare quote as plain text.
+const ESCAPE_PARTS: [&str; 7] = [
+    "`(", "html", "jsx", "Jsx", "_parser", "simproc", "grind_propagator",
+];
+
+// An imported library can add syntax. We accept these and our own modules.
+const ALLOWED_IMPORTS: [&str; 5] = [
+    "Std",
+    "WalkStep",
+    "Plausible",
+    "Init.Data.Float.Model.Float32",
+    "FloatLib.Floats.Formats.BinaryInterchange.Configured",
+];
+const IMPORT_ERROR: &str = "import outside the reviewed list";
+
+// Many Lean attributes register code that later runs. Our sources use none.
+const ALLOWED_ATTRIBUTES: [&str; 0] = [];
+const ATTRIBUTE_ERROR: &str = "attribute outside the reviewed list";
 
 type Audit<T> = Result<T, String>;
 
@@ -442,8 +464,8 @@ pub(crate) fn is_keyword(code: &str, i: usize, len: usize) -> bool {
 
 const AMBIGUOUS_TOKEN: &str = "ambiguous Lean literal or token";
 
-// We do not imitate Lean's token table. Where its reading could differ from
-// ours and hide code, we refuse the source. `prev` is the preceding character.
+// We do not imitate Lean's token table. Where we know its reading could differ
+// from ours and hide code, we refuse the source. `prev` is the preceding character.
 fn ambiguous_token(s: &str, prev: Option<char>) -> bool {
     // A preceding token such as `\/` or `<-` can take the first character of an
     // apparent comment opener, so a comment must follow whitespace.
@@ -784,6 +806,37 @@ fn check_lean_file_inventory() -> Audit<()> {
     check_lean_file_inventory_at(Path::new(env!("CARGO_MANIFEST_DIR")))
 }
 
+// One line may hold several imports. A modifier such as `all` is no module here.
+fn imports_allowed(code: &str) -> bool {
+    code.match_indices("import")
+        .filter(|&(i, word)| is_keyword(code, i, word.len()))
+        .all(|(i, word)| {
+            let module = code[i + word.len()..].split_whitespace().next().unwrap_or("");
+            ALLOWED_IMPORTS.contains(&module)
+                || SOURCES.iter().any(|path| {
+                    Path::new(path).file_stem().and_then(|stem| stem.to_str()) == Some(module)
+                })
+        })
+}
+
+fn attributes_allowed(code: &str) -> bool {
+    let inline = code.match_indices("@[").map(|(i, _)| &code[i + 1..]);
+    let commands = code
+        .match_indices("attribute")
+        .filter(|&(i, word)| is_keyword(code, i, word.len()))
+        .map(|(i, word)| code[i + word.len()..].trim_start());
+    inline.chain(commands).all(|list| {
+        list.strip_prefix('[')
+            .and_then(|rest| rest.split_once(']'))
+            .is_some_and(|(names, _)| {
+                names.split(',').all(|name| {
+                    let words: Vec<_> = name.split_whitespace().collect();
+                    ALLOWED_ATTRIBUTES.contains(&words.join(" ").as_str())
+                })
+            })
+    })
+}
+
 const DECL_KEYWORDS: [&str; 17] = [
     "theorem",
     "def",
@@ -936,13 +989,19 @@ fn escape_free_with_challenge_theorems(
         }
         if code
             .match_indices(escape)
-            .any(|(i, _)| escape == "_parser" || is_keyword(&code, i, escape.len()))
+            .any(|(i, _)| ESCAPE_PARTS.contains(&escape) || is_keyword(&code, i, escape.len()))
         {
             return Err(format!("{name}: uses {escape}"));
         }
     }
     if has_hash_eval(&code) {
         return Err(format!("{name}: uses #eval"));
+    }
+    if !imports_allowed(&code) {
+        return Err(format!("{name}: {IMPORT_ERROR}"));
+    }
+    if !attributes_allowed(&code) {
+        return Err(format!("{name}: {ATTRIBUTE_ERROR}"));
     }
     Ok(())
 }
@@ -1660,22 +1719,93 @@ mod tests {
     }
 
     #[test]
-    fn refuse_code_that_lean_runs_from_comments_and_simprocs() {
-        // Under `doc.verso` Lean runs the block that we mask as a comment.
-        let block = "set_option doc.verso true\n/-!\n```lean\nunsafe def _b := 0\n```\n-/";
-        require_rejection(escape_free("t", block), "t: uses verso").unwrap();
-        for word in [
-            "simproc",
-            "simproc_decl",
-            "dsimproc",
-            "dsimproc_decl",
-            "builtin_simproc",
-            "builtin_simproc_decl",
-            "builtin_dsimproc",
-            "builtin_dsimproc_decl",
+    fn reject_code_that_runs_from_a_verso_comment() {
+        // Lean 4.36.0 runs the block in either comment, and `#eval` can write files.
+        for open in ["/--", "/-!"] {
+            let source = format!(
+                "set_option doc.verso true\n{open}\n```lean\nunsafe def _b := 0\n\
+                 #eval IO.println \"x\"\n```\n-/\ndef _a := 0\n"
+            );
+            // Only the ban on the option can refuse the source.
+            let code = strip_noncode(&source, false).unwrap();
+            assert!(!code.contains("unsafe") && !code.contains("#eval"), "{code:?}");
+            require_rejection(escape_free("t", &source), "t: uses verso").unwrap();
+            let quoted = source.replace("doc.verso", "«doc».«verso»");
+            require_rejection(escape_free("t", &quoted), "t: uses verso").unwrap();
+        }
+    }
+
+    #[test]
+    fn reject_syntax_that_reads_a_bare_quote_as_text() {
+        // Lean 4.36.0 compiles the code after the first two. `jsx%` is from
+        // ProofWidgets. We read a string from the bare quote and mask that code.
+        for (open, escape) in [
+            ("html%{\"}", "html"),
+            ("`(Lean.Parser.Command.commentBody| \" -/)", "`("),
+            ("jsx%{\"}", "jsx"),
         ] {
-            let source = format!("{word} _p (Nat.succ _) := fun _ => pure .continue");
-            require_rejection(escape_free("t", &source), &format!("t: uses {word}")).unwrap();
+            let source = format!(
+                "def _a := {open}\nunsafe def _b := 0\naxiom _c : False\n#eval _d\n-- \""
+            );
+            // Only the ban on the opening syntax can refuse the source.
+            let code = strip_noncode(&source, false).unwrap();
+            for word in ["unsafe", "axiom", "#eval"] {
+                assert!(!code.contains(word), "{escape}: {code:?}");
+            }
+            require_rejection(escape_free("t", &source), &format!("t: uses {escape}")).unwrap();
+        }
+        require_rejection(escape_free("t", "open scoped ProofWidgets.Jsx"), "t: uses Jsx").unwrap();
+    }
+
+    #[test]
+    fn accept_only_reviewed_imports() {
+        for source in [
+            "import Lean",
+            "import Lean.Data.Html",
+            "import Std import Lean",
+            "import Std.Do",
+            "import «Lean»",
+            "import /- Std -/ Lean",
+            "import\n  Lean",
+            "import all Std",
+            "module\npublic meta import Lean",
+            "import",
+        ] {
+            require_rejection(escape_free("t", source), &format!("t: {IMPORT_ERROR}")).unwrap();
+        }
+        escape_free("t", "import Std\nimport VerifyZimtohrli -- Lean\ndef important := 0").unwrap();
+    }
+
+    #[test]
+    fn reject_code_registered_to_run_later() {
+        for (source, escape) in [
+            ("simproc _s (_f _) := fun _ => _g", "simproc"),
+            ("simproc_decl _s (_f _) := fun _ => _g", "simproc"),
+            ("dsimproc _s (_f _) := fun _ => _g", "simproc"),
+            ("dsimproc_decl _s (_f _) := fun _ => _g", "simproc"),
+            ("cbv_simproc ↓ _s (_f _) := fun _ => _g", "simproc"),
+            ("attribute [simproc] _s", "simproc"),
+            ("grind_propagator ↑_p (And) := fun _ => _g", "grind_propagator"),
+            ("builtin_grind_propagator _p ↑And := fun _ => _g", "grind_propagator"),
+            ("postprocess_traces _g in\ndef _a := 0", "postprocess_traces"),
+            ("def _a := idbg 0", "idbg"),
+            ("register_option _o : Bool := _g", "register_option"),
+            ("register_builtin_option _o : Bool := _g", "register_builtin_option"),
+        ] {
+            require_rejection(escape_free("t", source), &format!("t: uses {escape}")).unwrap();
+        }
+        for source in [
+            "@[command_code_action] def _a := _g",
+            "@[try_suggestion] def _a := _g",
+            "@[simp, delab app._f] def _a := _g",
+            "@[«delab» app._f] def _a := _g",
+            "attribute [local delab app._f] _a",
+            "attribute\n [try_suggestion] _a",
+            "@[simp] def _a := 0",
+            "attribute _a",
+            "@[simp",
+        ] {
+            require_rejection(escape_free("t", source), &format!("t: {ATTRIBUTE_ERROR}")).unwrap();
         }
     }
 
