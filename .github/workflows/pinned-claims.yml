@@ -68,7 +68,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: turian/torchzimtohrli
-          ref: a54beeab5cdd2710a8885bdf17cdf7c0774f4fbd
+          ref: 232435c20ac2c2aab345fc89f094a8f8d990cef6
           path: gradient-observer
           sparse-checkout-cone-mode: false
           sparse-checkout: |
@@ -300,7 +300,7 @@ jobs:
           "$claims" inputs --contract sync-reset |
           env/bin/python -IB "$helper" "$observer" |
           "$claims" check --wheel "$wheel" --observer "$observer" --installation-helper "$helper"
-      - name: Check gradients from the published 0.9.5 wheel and reject two cut gradient paths
+      - name: Check gradients from the published 0.9.5 wheel and reject three faulty gradient paths
         working-directory: ${{ runner.temp }}
         env:
           VIRTUAL_ENV: ${{ runner.temp }}/env

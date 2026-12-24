@@ -278,7 +278,7 @@ wheel itself.
 
 We ask whether the gradient from the published torchzimtohrli 0.9.5 wheel
 predicts what its own score does. [Our program](../src/bin/installed-gradient.rs)
-generates the waveforms and all nine perturbations. [A pinned observer](https://github.com/turian/torchzimtohrli/blob/a54beeab5cdd2710a8885bdf17cdf7c0774f4fbd/tools/verification/observe_gradient.py)
+generates the waveforms and all nine perturbations. [A pinned observer](https://github.com/turian/torchzimtohrli/blob/232435c20ac2c2aab345fc89f094a8f8d990cef6/tools/verification/observe_gradient.py)
 returns the gradient, scores and alignment path from public calls. It
 recomputes the other decisions in a replay whose score, path and scaled inputs
 must match. We recompute the slopes, projections and tolerances here. [CI](../.github/workflows/pinned-claims.yml)
@@ -308,9 +308,23 @@ disagreed. The detached loudness scale failed in three of the eight agreeing
 combinations. The detached filter state failed in seven. Agreement in one
 direction says little about a path that direction barely uses.
 
+### Does a batch keep its lanes apart?
+
+A gradient can be right for one waveform and still cross examples or channels in a batch.
+We score four different 2,820-sample pairs as one public `[2, 2, T]` call, take the gradient
+of each of the four scores over the whole batch, and score each lane alone. We require every
+entry outside a score's own lane to be exactly zero. Inside it, the gradient must match the
+lane's gradient alone within 1/4096 of its largest entry, and the distance within 1/4096. The
+first lane is the `gain` pair, whose gradient alone must equal the checked one bit for bit.
+
+The third faulty wheel adds a term to the scaled estimate that is zero for a lone lane but
+passes gradient to the neighbouring lane in a batch. Every score and every mono verdict stays
+the same, so only this comparison can fail it. It says nothing about CUDA, about pooling two
+channels into one score, or about whether the other three lanes' gradients alone are right.
+
 The allowance is also coarse. A gradient that is wrong by a uniform few percent can
-pass all three directions. We cover one mono signal family and first
-derivatives on CPU. Stereo, batches, CUDA and longer clips remain unmeasured
+pass all three directions. We cover one signal family and first
+derivatives on CPU. Pooled channel scores, CUDA and longer clips remain unmeasured
 here.
 
 ## Checking the hand-written filter gradient

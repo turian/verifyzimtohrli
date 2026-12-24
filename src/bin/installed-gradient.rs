@@ -1,4 +1,4 @@
-//! Check the gradient an installed wheel returns, then two wheels with a cut gradient path.
+//! Check the gradient an installed wheel returns, alone and in a batch, then three faulty wheels.
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::{env, fs};
 use verifyzimtohrli::gradient::{
-    DirectionalScore, Error, Observation, PROTOCOL_ID, RecordedSweep, STEPS, Verdict, replay_probe,
-    seeded_direction,
+    DirectionalScore, Error, Observation, PROTOCOL_ID, RecordedSweep, STEPS, Verdict, owned_vjp,
+    replay_probe, seeded_direction,
 };
 use verifyzimtohrli::json::parse_record;
 
@@ -21,10 +21,16 @@ mod wheel_edit;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const VERSION: &str = "0.9.5";
 const WHEEL_PIN: &str = "1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645";
-const OBSERVER_PIN: &str = "77201aa3fd97a62a3f0153f94bb68365106ab9505d0a15a1ce39a279d85615b9";
+const OBSERVER_PIN: &str = "65ac8a814b09299653c005468f95df3b766aa6e33fb6120e70dc69a0d97a2047";
 const PROBE_PIN: &str = "e2cad592cf9c3b93ad4c03995dccd2337eaa2c88f0344f46c622dd454ece184d";
 const HELPER_PIN: &str = "171b29634c3c18ff128652cb959dbd2f632f5c622e054040701f0859f8940d9e";
 const BLOCK: usize = 564;
+const EXAMPLES: usize = 2;
+const CHANNELS: usize = 2;
+const LANES: usize = EXAMPLES * CHANNELS;
+/// A lane alone and in a batch is the same arithmetic, up to how PyTorch vectorizes it.
+/// We allow this share of the lane's largest gradient entry, or of one for a distance.
+const LANE_TOLERANCE: f64 = 1.0 / 4096.0;
 
 fn sha256(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -49,14 +55,18 @@ struct Case {
 /// A stepped random-sign reference and a much quieter, slightly noisy estimate.
 /// Every sample is a small multiple of 1/256, so both are exact in binary32.
 fn pair(samples: usize) -> (Vec<f32>, Vec<f32>) {
-    let reference: Vec<f32> = seeded_direction(samples, 0)
+    seeded_pair(samples, 0)
+}
+
+fn seeded_pair(samples: usize, seed: u64) -> (Vec<f32>, Vec<f32>) {
+    let reference: Vec<f32> = seeded_direction(samples, seed)
         .iter()
         .enumerate()
         .map(|(i, sign)| sign * (1 + (7 * (i / BLOCK) + 3) % 8) as f32 / 16.0)
         .collect();
     let estimate = reference
         .iter()
-        .zip(seeded_direction(samples, 1))
+        .zip(seeded_direction(samples, seed + 1))
         .map(|(r, noise)| r / 16.0 + noise / 256.0)
         .collect();
     (reference, estimate)
@@ -88,11 +98,20 @@ fn cases() -> Vec<Case> {
     vec![gain, carried, signs, changed, silent]
 }
 
+/// Four different waveform pairs, frame-major by example then channel. The first is the
+/// `gain` case's pair, so the checked gradient also binds the first lane.
+fn lanes() -> Vec<(Vec<f32>, Vec<f32>)> {
+    [0, 3, 5, 7]
+        .into_iter()
+        .map(|seed| seeded_pair(5 * BLOCK, seed))
+        .collect()
+}
+
 fn offsets() -> impl Iterator<Item = f32> {
     std::iter::once(0.0).chain(STEPS.into_iter().flat_map(|h| [-h, h]))
 }
 
-fn recipe(cases: &[Case]) -> Vec<u8> {
+fn recipe(cases: &[Case], lanes: &[(Vec<f32>, Vec<f32>)]) -> Vec<u8> {
     let cases: BTreeMap<_, _> = cases
         .iter()
         .map(|c| {
@@ -106,7 +125,19 @@ fn recipe(cases: &[Case]) -> Vec<u8> {
             (c.name, words)
         })
         .collect();
-    json!({ "cases": cases }).to_string().into_bytes()
+    let words = |side: fn(&(Vec<f32>, Vec<f32>)) -> &Vec<f32>| -> Vec<Vec<Vec<u32>>> {
+        let examples = lanes.chunks(CHANNELS);
+        examples
+            .map(|channels| channels.iter().map(|lane| bits(side(lane))).collect())
+            .collect()
+    };
+    let batch = json!({
+        "reference_bits": words(|lane| &lane.0),
+        "estimate_bits": words(|lane| &lane.1),
+    });
+    json!({ "cases": cases, "batches": { "lanes": batch } })
+        .to_string()
+        .into_bytes()
 }
 
 #[derive(Clone, Deserialize)]
@@ -126,6 +157,25 @@ struct Record {
     rows: Vec<Row>,
 }
 
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Alone {
+    distance_bits: u32,
+    gradient_bits: Vec<u32>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Batch {
+    reference_sha256: String,
+    estimate_sha256: String,
+    shape: Vec<usize>,
+    score_shape: Vec<usize>,
+    distance_bits: Vec<u32>,
+    gradient_bits: Vec<Vec<u32>>,
+    alone: Vec<Alone>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Report {
@@ -138,6 +188,7 @@ struct Report {
     observed: Vec<String>,
     recomputed: Vec<String>,
     cases: BTreeMap<String, Record>,
+    batches: BTreeMap<String, Batch>,
 }
 
 fn same(a: &Observation, b: &Observation) -> bool {
@@ -206,11 +257,82 @@ fn check(cases: &[Case], report: &Report) -> Result<()> {
     Ok(())
 }
 
+fn floats(words: &[u32]) -> Vec<f32> {
+    words.iter().copied().map(f32::from_bits).collect()
+}
+
+/// Each score of a batched call must move only its own lane, exactly as that lane does alone.
+fn check_batch(lanes: &[(Vec<f32>, Vec<f32>)], report: &Report) -> Result<()> {
+    let batch = report.batches.get("lanes").ok_or("missing batch")?;
+    let samples = lanes.first().ok_or("no lanes")?.0.len();
+    if report.batches.len() != 1
+        || lanes.len() != LANES
+        || batch.shape != [EXAMPLES, CHANNELS, samples]
+        || batch.score_shape != [EXAMPLES, CHANNELS]
+        || batch.distance_bits.len() != LANES
+        || batch.gradient_bits.len() != LANES
+        || batch.alone.len() != LANES
+    {
+        return Err("unexpected batch inventory".into());
+    }
+    let digest = |side: fn(&(Vec<f32>, Vec<f32>)) -> &Vec<f32>| {
+        sha256(
+            &lanes
+                .iter()
+                .flat_map(|l| bytes(side(l)))
+                .collect::<Vec<_>>(),
+        )
+    };
+    if batch.reference_sha256 != digest(|l| &l.0) || batch.estimate_sha256 != digest(|l| &l.1) {
+        return Err("the batch read different inputs".into());
+    }
+    // The first lane alone is the public call whose direction we checked.
+    let gain = report.cases.get("gain").ok_or("missing case")?;
+    let first = &batch.alone[0];
+    if first.gradient_bits != gain.gradient_bits
+        || first.distance_bits != gain.gradient_call.distance.to_bits()
+    {
+        return Err("the first lane alone differs from the checked case".into());
+    }
+    let mut worst = 0.0_f64;
+    for (lane, alone) in batch.alone.iter().enumerate() {
+        let gradient = floats(&batch.gradient_bits[lane]);
+        let owned = lane * samples..(lane + 1) * samples;
+        let owned = owned_vjp(Some(&gradient), LANES * samples, owned)
+            .map_err(|e| format!("lane {lane}: {e:?}"))?;
+        let expected = floats(&alone.gradient_bits);
+        let expected = owned_vjp(Some(&expected), samples, 0..samples)
+            .map_err(|e| format!("lane {lane} alone: {e:?}"))?;
+        let peak = expected.iter().fold(0.0, |m, v| f64::from(v.abs()).max(m));
+        if peak == 0.0 {
+            return Err(format!("lane {lane} alone has no gradient").into());
+        }
+        let error = owned
+            .iter()
+            .zip(expected)
+            .fold(0.0, |m, (a, b)| f64::from(a - b).abs().max(m));
+        worst = worst.max(error / peak);
+        if error > LANE_TOLERANCE * peak {
+            return Err(format!("lane {lane}: its gradient differs in the batch").into());
+        }
+        let [together, single] =
+            [batch.distance_bits[lane], alone.distance_bits].map(f32::from_bits);
+        if !(f64::from(together - single).abs() <= LANE_TOLERANCE) {
+            return Err(format!("lane {lane}: its distance differs in the batch").into());
+        }
+    }
+    println!("batch of {LANES} lanes matches each lane alone, worst share {worst:e}");
+    Ok(())
+}
+
 /// Reversing or erasing the gradient must fail on the numbers, not on a stale digest.
 fn corrupted_gradients(case: &Case, record: &Record) -> Result<()> {
     let sign = 1_u32 << 31;
     let reversed: Vec<u32> = record.gradient_bits.iter().map(|w| w ^ sign).collect();
-    for (name, words) in [("reversed", reversed), ("zero", vec![0; case.estimate.len()])] {
+    for (name, words) in [
+        ("reversed", reversed),
+        ("zero", vec![0; case.estimate.len()]),
+    ] {
         let mut wrong = record.clone();
         wrong.gradient_bits = words;
         if judge(case, &wrong).err() != Some(Error::GradientDigest) {
@@ -234,9 +356,11 @@ struct Fault {
     name: &'static str,
     edit: (&'static str, &'static str, &'static str),
     caught_by: &'static [&'static str],
+    /// Lanes alone stay correct and only the batched gradient crosses lanes.
+    leaks: bool,
 }
 
-const FAULTS: [Fault; 2] = [
+const FAULTS: [Fault; 3] = [
     Fault {
         name: "detached loudness scale",
         edit: (
@@ -245,6 +369,7 @@ const FAULTS: [Fault; 2] = [
             "own = torch.where(active[:, None], maxima.detach(), 1.0).double()",
         ),
         caught_by: &["gain"],
+        leaks: false,
     },
     Fault {
         name: "detached carried state",
@@ -254,6 +379,18 @@ const FAULTS: [Fault; 2] = [
             "        completed, state = _process(chunk, state, coeff)\n        state = _State(*(v.detach() if isinstance(v, Tensor) else v for v in state))\n",
         ),
         caught_by: &["gain", "carried", "signs"],
+        leaks: false,
+    },
+    // Adds nothing to any score, and nothing to a lone lane's gradient.
+    Fault {
+        name: "gradient shared between lanes",
+        edit: (
+            "torchzimtohrli/_api.py",
+            "        scaled_a, scaled_b = scale_pair(a, b)\n",
+            "        scaled_a, scaled_b = scale_pair(a, b)\n        shift = scaled_b.roll(1, 0) - scaled_b\n        scaled_b = scaled_b + (shift - shift.detach())\n",
+        ),
+        caught_by: &[],
+        leaks: true,
     },
 ];
 
@@ -276,6 +413,32 @@ fn check_fault(cases: &[Case], pristine: &Report, faulty: &Report, fault: &Fault
         }
     }
     Ok(())
+}
+
+/// The faulty batch must fail on a lane that reaches another, with every score unchanged.
+fn check_leak(
+    lanes: &[(Vec<f32>, Vec<f32>)],
+    pristine: &Report,
+    faulty: &Report,
+    fault: &Fault,
+) -> Result<()> {
+    let good = pristine.batches.get("lanes").ok_or("missing batch")?;
+    let bad = faulty.batches.get("lanes").ok_or("missing batch")?;
+    if good.distance_bits != bad.distance_bits {
+        return Err(format!("{} changed a forward result", fault.name).into());
+    }
+    match check_batch(lanes, faulty) {
+        Err(e) if e.to_string().contains("Leakage") => {
+            println!("{}: {e}", fault.name);
+            Ok(())
+        }
+        other => Err(format!(
+            "{} escaped: {:?}",
+            fault.name,
+            other.map_err(|e| e.to_string())
+        )
+        .into()),
+    }
 }
 
 struct Replay {
@@ -336,19 +499,24 @@ impl Replay {
 }
 
 fn main() -> Result<()> {
-    let tools = PathBuf::from(env::args_os().nth(1).ok_or("expected observer tools directory")?);
+    let tools = PathBuf::from(
+        env::args_os()
+            .nth(1)
+            .ok_or("expected observer tools directory")?,
+    );
     let venv = PathBuf::from(env::var_os("VIRTUAL_ENV").ok_or("missing VIRTUAL_ENV")?);
     let temp = PathBuf::from(env::var_os("RUNNER_TEMP").ok_or("missing RUNNER_TEMP")?);
     if !temp.is_absolute() || venv != temp.join("env") || venv.is_symlink() {
         return Err("requires the disposable runner venv".into());
     }
     let cases = cases();
+    let lanes = lanes();
     let replay = Replay {
         wheel: venv.join(format!("torchzimtohrli-{VERSION}-py3-none-any.whl")),
         python: venv.join("bin/python"),
         observer: tools.join("verification/observe_gradient.py"),
         helper: tools.join("verification/verify_wheel.py"),
-        raw: recipe(&cases),
+        raw: recipe(&cases, &lanes),
     };
     let original = fs::read(&replay.wheel)?;
     if sha256(&original) != WHEEL_PIN
@@ -360,19 +528,25 @@ fn main() -> Result<()> {
     }
     let pristine = replay.observe(WHEEL_PIN)?;
     check(&cases, &pristine)?;
+    check_batch(&lanes, &pristine)?;
     let controls = (|| -> Result<()> {
         for fault in &FAULTS {
             let wheel = wheel_edit::rewrite(&original, WHEEL_PIN, VERSION, fault.edit)?;
             replay.install(&wheel)?;
             let faulty = replay.observe(&sha256(&wheel))?;
             check_fault(&cases, &pristine, &faulty, fault)?;
+            if fault.leaks {
+                check_leak(&lanes, &pristine, &faulty, fault)?;
+            }
         }
         Ok(())
     })();
     // Always restore, even if a mutant failed to install or observe.
     let restored = (|| -> Result<()> {
         replay.install(&original)?;
-        check(&cases, &replay.observe(WHEEL_PIN)?)?;
+        let report = replay.observe(WHEEL_PIN)?;
+        check(&cases, &report)?;
+        check_batch(&lanes, &report)?;
         println!("Restored the published wheel and reproduced its verdicts");
         Ok(())
     })();
@@ -442,6 +616,7 @@ mod tests {
                 observed: vec![],
                 recomputed: vec![],
                 cases: BTreeMap::from([(case.name.to_string(), record)]),
+                batches: BTreeMap::new(),
             }
         };
         let cases = std::slice::from_ref(&case);
@@ -498,6 +673,7 @@ mod tests {
                 observed: vec![],
                 recomputed: vec![],
                 cases: records.into_iter().map(|(n, r)| (n.into(), r)).collect(),
+                batches: BTreeMap::new(),
             };
             check(&[case()], &report).map_err(|e| e.to_string())
         };
@@ -510,20 +686,150 @@ mod tests {
         assert_eq!(wrong, Err("linear: expected Agreement".into()));
         let mut stale_call = good();
         stale_call.gradient_call.distance = 0.25;
-        assert_eq!(run(vec![("linear", stale_call)]), Err("linear: InvalidTrace".into()));
+        assert_eq!(
+            run(vec![("linear", stale_call)]),
+            Err("linear: InvalidTrace".into())
+        );
         let mut short = good();
         short.rows.pop();
-        assert_eq!(run(vec![("linear", short)]), Err("linear: SweepInventory".into()));
+        assert_eq!(
+            run(vec![("linear", short)]),
+            Err("linear: SweepInventory".into())
+        );
         // Pairing rows with offsets would silently drop this one.
         let mut long = good();
         long.rows.push(long.rows[0].clone());
-        assert_eq!(run(vec![("linear", long)]), Err("linear: SweepInventory".into()));
+        assert_eq!(
+            run(vec![("linear", long)]),
+            Err("linear: SweepInventory".into())
+        );
         assert_eq!(run(vec![("other", good())]), Err("missing case".into()));
         let extra = run(vec![("linear", good()), ("other", good())]);
         assert_eq!(extra, Err("unexpected case inventory".into()));
 
         // With a flat score, reversing the gradient cannot produce a mismatch.
         let escaped = corrupted_gradients(&case(), &record([-1.0, 0.5], 0.0)).unwrap_err();
-        assert!(escaped.to_string().contains("reversed gradient gave Ok(Unresolved)"));
+        assert!(
+            escaped
+                .to_string()
+                .contains("reversed gradient gave Ok(Unresolved)")
+        );
+    }
+
+    /// Four one-sample lanes. Lane k alone has gradient k + 1 and distance (k + 1) / 8.
+    fn batch_report() -> (Vec<(Vec<f32>, Vec<f32>)>, Report) {
+        let lanes: Vec<_> = (1..=4_u8)
+            .map(|k| (vec![f32::from(k) / 8.0], vec![-f32::from(k) / 8.0]))
+            .collect();
+        let slope = |k: usize| (k as f32 + 1.0).to_bits();
+        let distance = |k: usize| ((k as f32 + 1.0) / 8.0).to_bits();
+        let digest = |values: [f32; 4]| sha256(&bytes(&values));
+        let batch = Batch {
+            reference_sha256: digest([0.125, 0.25, 0.375, 0.5]),
+            estimate_sha256: digest([-0.125, -0.25, -0.375, -0.5]),
+            shape: vec![2, 2, 1],
+            score_shape: vec![2, 2],
+            distance_bits: (0..4).map(distance).collect(),
+            gradient_bits: (0..4)
+                .map(|k| (0..4).map(|i| if i == k { slope(k) } else { 0 }).collect())
+                .collect(),
+            alone: (0..4)
+                .map(|k| Alone {
+                    distance_bits: distance(k),
+                    gradient_bits: vec![slope(k)],
+                })
+                .collect(),
+        };
+        let observation: Observation = serde_json::from_value(json!({
+            "distance_bits": distance(0), "margin": 1.0,
+            "branch": {
+                "frames": [1, 1], "bands": 1, "maxima": [0, 0],
+                "scale": "unscaled", "path": [[0, 0]], "nonlinear": [1]
+            }
+        }))
+        .unwrap();
+        let gain = Record {
+            reference_sha256: String::new(),
+            gradient_sha256: String::new(),
+            gradient_bits: vec![slope(0)],
+            gradient_call: observation,
+            rows: vec![],
+        };
+        let report = Report {
+            input_sha256: String::new(),
+            torch: String::new(),
+            python: String::new(),
+            machine: String::new(),
+            cpu_dispatch: String::new(),
+            settings: Value::Null,
+            observed: vec![],
+            recomputed: vec![],
+            cases: BTreeMap::from([("gain".to_string(), gain)]),
+            batches: BTreeMap::from([("lanes".to_string(), batch)]),
+        };
+        (lanes, report)
+    }
+
+    #[test]
+    fn a_batched_gradient_that_crosses_or_swaps_lanes_fails() {
+        let verdict = |plant: &dyn Fn(&mut Batch)| {
+            let (lanes, mut report) = batch_report();
+            plant(report.batches.get_mut("lanes").unwrap());
+            check_batch(&lanes, &report).map_err(|e| e.to_string())
+        };
+        let fails = |plant: &dyn Fn(&mut Batch), message: &str| {
+            assert_eq!(verdict(plant), Err(message.to_string()));
+        };
+        assert_eq!(verdict(&|_| {}), Ok(()));
+        // A tiny entry in another lane is a leak, however small.
+        fails(&|b| b.gradient_bits[1][0] = 1, "lane 1: Leakage(0)");
+        fails(&|b| b.gradient_bits[0][3] = 1, "lane 0: Leakage(3)");
+        fails(&|b| b.gradient_bits.swap(0, 1), "lane 0: Leakage(1)");
+        let differs = "lane 2: its gradient differs in the batch";
+        // A mean over lanes scales every gradient, and a sign can flip.
+        fails(&|b| b.gradient_bits[2][2] = 0.75_f32.to_bits(), differs);
+        fails(&|b| b.gradient_bits[2][2] = (-3.0_f32).to_bits(), differs);
+        fails(&|b| b.gradient_bits[2][2] = 0, differs);
+        // One part in 2^12 of the peak passes, twice that fails.
+        let near = |k: f32| {
+            move |b: &mut Batch| {
+                b.gradient_bits[2][2] = (3.0 + 3.0 * k / 4096.0_f32).to_bits();
+            }
+        };
+        assert_eq!(verdict(&near(1.0)), Ok(()));
+        fails(&near(2.0), differs);
+        fails(
+            &|b| b.distance_bits.swap(2, 3),
+            "lane 2: its distance differs in the batch",
+        );
+        fails(
+            &|b| b.alone[3].gradient_bits[0] = 0,
+            "lane 3 alone has no gradient",
+        );
+        let unbound = "the first lane alone differs from the checked case";
+        fails(
+            &|b| b.alone[0].gradient_bits[0] = 2.0_f32.to_bits(),
+            unbound,
+        );
+        fails(&|b| b.alone[0].distance_bits = 0, unbound);
+        let inventory = "unexpected batch inventory";
+        fails(&|b| b.shape = vec![4, 1, 1], inventory);
+        fails(&|b| b.score_shape = vec![2], inventory);
+        fails(&|b| b.distance_bits.truncate(3), inventory);
+        fails(&|b| b.gradient_bits.truncate(3), inventory);
+        fails(&|b| b.alone.truncate(3), inventory);
+        let inputs = "the batch read different inputs";
+        fails(&|b| b.reference_sha256.clear(), inputs);
+        fails(&|b| b.estimate_sha256.clear(), inputs);
+
+        let (lanes, pristine) = batch_report();
+        let escaped = check_leak(&lanes, &pristine, &batch_report().1, &FAULTS[2]).unwrap_err();
+        assert!(escaped.to_string().contains("escaped"));
+        let mut leaking = batch_report().1;
+        leaking.batches.get_mut("lanes").unwrap().gradient_bits[1][0] = 1;
+        assert!(check_leak(&lanes, &pristine, &leaking, &FAULTS[2]).is_ok());
+        leaking.batches.get_mut("lanes").unwrap().distance_bits[0] = 0;
+        let moved = check_leak(&lanes, &pristine, &leaking, &FAULTS[2]).unwrap_err();
+        assert!(moved.to_string().contains("changed a forward result"));
     }
 }
