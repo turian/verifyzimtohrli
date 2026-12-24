@@ -309,18 +309,6 @@ const BUNDLED: &[(&str, &str)] = &[
     ("metric_state_consistency_preserved", "metric_state_checked_addition_contract"),
 ];
 
-// Lemmas the challenge proves only to build its route targets. They are not claims,
-// and Comparator leaves their statements unfrozen.
-const SUPPORTING: &[&str] = &[
-    "choose_spec",
-    "preferred_unique",
-    "step_unique",
-    "step_bounds",
-    "walk_bounds",
-    "route_walk",
-    "runWalk_route",
-];
-
 fn unfrozen_challenge_theorems(challenge: &str, config: &str) -> Vec<String> {
     let config: Value = serde_json::from_str(config).unwrap();
     let named = |name: &str| {
@@ -337,7 +325,6 @@ fn unfrozen_challenge_theorems(challenge: &str, config: &str) -> Vec<String> {
         .filter_map(|rest| rest.split_whitespace().next())
         .filter(|name| {
             !named(name)
-                && !SUPPORTING.contains(name)
                 && !BUNDLED
                     .iter()
                     .any(|(part, bundle)| part == name && named(bundle))

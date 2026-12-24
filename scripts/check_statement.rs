@@ -301,6 +301,81 @@ const WEAKENINGS: &[(&str, &str, &str)] = &[
         " (_unit : diagWeight = axialWeight)",
     ),
     (
+        "axial_priority",
+        "\ntheorem axial_priority (d r : Nat)",
+        " (_zero : r = 0)",
+    ),
+    (
+        "choose_spec",
+        "\ntheorem choose_spec (d r e : Nat)",
+        " (_same : r = e)",
+    ),
+    (
+        "preferred_unique",
+        "\ntheorem preferred_unique {d r e : Nat} {m n : Move}",
+        " (_same : r = e)",
+    ),
+    (
+        "interior_step",
+        "\ntheorem interior_step (c : Grid) {a b i j : Nat}",
+        " (_square : a = b)",
+    ),
+    (
+        "step_unique",
+        "\ntheorem step_unique {c : Grid} {a b i j k l u v : Nat}",
+        " (_square : a = b)",
+    ),
+    (
+        "step_bounds",
+        "\ntheorem step_bounds {c : Grid} {a b i j k l : Nat}",
+        " (_square : a = b)",
+    ),
+    (
+        "walk_bounds",
+        "\ntheorem walk_bounds {c : Grid} {a b i j x y n : Nat}",
+        " (_square : a = b)",
+    ),
+    (
+        "walk_exists",
+        "\ntheorem walk_exists (c : Grid) (a b fuel : Nat)",
+        " (_square : a = b)",
+    ),
+    (
+        "from_origin",
+        "\ntheorem from_origin (c : Grid) (a b : Nat)",
+        " (_square : a = b)",
+    ),
+    (
+        "route_walk",
+        "\ntheorem route_walk {c : Grid} {a b i j x y : Nat} {ps : List (Nat × Nat)}",
+        " (_square : a = b)",
+    ),
+    (
+        "runWalk_route",
+        "\ntheorem runWalk_route (c : Grid) (a b fuel : Nat)",
+        " (_square : a = b)",
+    ),
+    (
+        "zero_fuel_rejected",
+        "\ntheorem zero_fuel_rejected (c : Grid) {a b i j : Nat}",
+        " (_square : a = b)",
+    ),
+    (
+        "fuel_required",
+        "\ntheorem fuel_required",
+        " (_false : False)",
+    ),
+    (
+        "tie_mutation",
+        "\ntheorem tie_mutation",
+        " (_false : False)",
+    ),
+    (
+        "forced_tail_rejected",
+        "\ntheorem forced_tail_rejected (c : Grid)",
+        " (_zero : c 0 0 = 0)",
+    ),
+    (
         "jasa_and_unit_interval_claims",
         "(hf : f1 < f2)",
         " (_zero_f1 : f1 = 0)",
@@ -400,17 +475,19 @@ fn control_module(source: &str, name: &str) -> Result<String> {
         .ok_or("missing alignment extensions")?;
     let anchor = format!("\ntheorem {name} ");
     if original.contains(&anchor) {
-        // A later bundle calls this lemma by position, so its control stops before
-        // the next theorem.
-        let original = if name == "forward_walk_incomplete_endpoint" {
+        // Later theorems call earlier ones by position, so a weakened control stops
+        // at the first theorem after both its target and the selector theorem.
+        let after = |needle: &str| {
             original
-                .split_once("\ntheorem forward_walk_strictly_suboptimal ")
-                .ok_or("missing the theorem after the endpoint lemma")?
-                .0
-        } else {
-            original
+                .find(needle)
+                .map(|at| at + needle.len())
+                .ok_or_else(|| format!("missing {needle:?}"))
         };
-        return Ok(format!("{original}\nend VerifyZimtohrli\n"));
+        let last = after(&anchor)?.max(after(THEOREM)?);
+        let end = original[last..]
+            .find("\ntheorem ")
+            .map_or(original.len(), |at| last + at);
+        return Ok(format!("{}\nend VerifyZimtohrli\n", &original[..end]));
     }
     let start = source.find("\ninductive Move ").ok_or("missing Move")?;
     let stop = source
