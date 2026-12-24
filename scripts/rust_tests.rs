@@ -44,6 +44,7 @@ const MANIFESTS: &[&str] = &["Cargo.toml"];
 const NOT_RUN: &[(&str, &str)] = &[
     ("scripts/context.rs", "hosted CI compiles it outside Cargo"),
     ("weekly", "the weekly workflow runs its fuzzing and property tests"),
+    ("fuzz", "make fuzz runs its libFuzzer targets; their logic is an ordinary test"),
     ("Lean checks", "they need Lean and Mathlib downloads"),
 ];
 
@@ -207,13 +208,15 @@ fn jobs(cpus: u64, meminfo: &str) -> Result<u64> {
 
 /// Results read from libtest's own output.
 #[derive(Debug, Default)]
-struct Tally {
+pub struct Tally {
     started: u64,
     finished: u64,
     passed: u64,
     failed: u64,
     ignored: u64,
     skipped: Vec<String>,
+    /// Result lines that do not report success with all of their counts.
+    not_ok: u64,
 }
 
 impl Tally {
@@ -227,18 +230,25 @@ impl Tally {
             }
         } else if let Some(rest) = line.strip_prefix("test result: ") {
             self.finished += 1;
-            let counts = rest.split_once(". ").map_or("", |(_, counts)| counts);
+            let (status, counts) = rest.split_once(". ").unwrap_or_default();
+            // How often we read each of the passed, failed and ignored counts.
+            let mut read = [0; 3];
             for part in counts.split("; ") {
                 if let Some((n, label)) = part.split_once(' ')
                     && let Ok(n) = n.parse::<u64>()
                 {
-                    match label {
-                        "passed" => self.passed += n,
-                        "failed" => self.failed += n,
-                        "ignored" => self.ignored += n,
-                        _ => {}
-                    }
+                    let (i, total) = match label {
+                        "passed" => (0, &mut self.passed),
+                        "failed" => (1, &mut self.failed),
+                        "ignored" => (2, &mut self.ignored),
+                        _ => continue,
+                    };
+                    read[i] += 1;
+                    *total = total.saturating_add(n);
                 }
+            }
+            if status != "ok" || read != [1; 3] {
+                self.not_ok += 1;
             }
         } else if let Some(rest) = line.strip_prefix("test ")
             && let Some((name, reason)) = rest.split_once(" ... ignored")
@@ -249,7 +259,7 @@ impl Tally {
     }
 
     /// Cargo's exit code alone cannot show that any test ran.
-    fn verdict(&self, cargo_succeeded: bool) -> std::result::Result<(), String> {
+    pub fn verdict(&self, cargo_succeeded: bool) -> std::result::Result<(), String> {
         if !cargo_succeeded || self.failed > 0 {
             return Err(format!("cargo test did not succeed ({} failed tests)", self.failed));
         }
@@ -259,6 +269,9 @@ impl Tally {
                 self.started, self.finished
             ));
         }
+        if self.not_ok > 0 {
+            return Err(format!("{} result lines do not report success", self.not_ok));
+        }
         if self.passed == 0 {
             return Err("no test ran".into());
         }
@@ -267,7 +280,7 @@ impl Tally {
 }
 
 /// Copy the output as it arrives, so a long run shows progress.
-fn read_results(output: impl Read, mut copy: impl Write) -> Result<Tally> {
+pub fn read_results(output: impl Read, mut copy: impl Write) -> Result<Tally> {
     let mut tally = Tally::default();
     let mut reader = BufReader::new(output);
     let mut line = Vec::new();
@@ -415,6 +428,14 @@ mod tests {
         // A test that exits its process with status 0 leaves no result line.
         assert!(read(&format!("{good}running 1 test\n")).verdict(true).is_err());
         assert!(read(&good.replace("0 failed", "1 failed")).verdict(true).is_err());
+        // A successful exit does not excuse a result we cannot read as success.
+        for bad in [
+            good.replace("result: ok.", "result: FAILED."),
+            good.replace("0 failed", "99999999999999999999 failed"),
+            good.replace("0 failed; ", ""),
+        ] {
+            assert!(read(&bad).verdict(true).is_err(), "{bad}");
+        }
     }
 
     #[test]

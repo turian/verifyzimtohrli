@@ -56,3 +56,15 @@ check-deps:
 
 audit:
 	@cargo run --quiet --locked --bin dependencies -- --audit
+
+# Bounded fuzzing of the verdict readers on a devbox, offline, with a planted-mistake control.
+TARGET ?=
+RUNS ?=
+.PHONY: fuzz fuzz-help
+fuzz:
+	@mkdir -p target
+	@$(RUSTC) --edition=2024 scripts/fuzz.rs -o target/fuzz_driver
+	@target/fuzz_driver "$(TARGET)" "$(RUNS)"
+help: fuzz-help
+fuzz-help:
+	@echo "make fuzz TARGET=comparison|receipt|reference_summary|test_tally [RUNS=100000] fuzzes one verdict reader on a Linux devbox."
