@@ -8,6 +8,8 @@ on:
       - scripts/check_permissions.rs
       - rust-toolchain.toml
       - src/bin/candidate.rs
+      - scripts/archive_requirements.rs
+      - scripts/gpu_sweep/manifest.json
       - tests/candidate.rs
       - tests/support/mod.rs
       - Cargo.toml

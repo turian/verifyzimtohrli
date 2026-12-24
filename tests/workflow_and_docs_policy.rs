@@ -1,6 +1,7 @@
 //! Workflow configuration, ODAQ disclosure, and documentation consistency policy tests.
 use serde_json::Value;
-use std::path::Path;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 fn parse_yaml(yaml: &str) -> Result<Value, String> {
     let mut doc: serde_yaml_ng::Value =
@@ -291,4 +292,119 @@ fn docs_match_live_code_and_evidence_matrix_with_negative_controls() {
         &unlinked_readme,
     )
     .is_err());
+}
+
+/// Add `file` and every source it compiles in outside its test module.
+fn compiled_sources(root: &Path, file: &Path, sources: &mut BTreeSet<PathBuf>) {
+    if !sources.insert(file.to_owned()) || file.extension().is_none_or(|e| e != "rs") {
+        return;
+    }
+    let text = std::fs::read_to_string(root.join(file)).unwrap();
+    let code = text.split("\n#[cfg(test)]\nmod ").next().unwrap();
+    let dir = file.parent().unwrap();
+    // `components` drops the `.` parts; `..` needs the parent removed by hand.
+    let join = |relative: &str| {
+        let mut path = PathBuf::new();
+        for part in dir.join(relative).components() {
+            match part {
+                std::path::Component::ParentDir => assert!(path.pop(), "{relative} leaves the tree"),
+                other => path.push(other),
+            }
+        }
+        path
+    };
+    let mut path_attribute = None;
+    for line in code.lines().map(str::trim) {
+        if let Some(path) = line.strip_prefix("#[path = \"").and_then(|l| l.strip_suffix("\"]")) {
+            path_attribute = Some(path.to_owned());
+            continue;
+        }
+        let module = line
+            .strip_prefix("mod ")
+            .or_else(|| line.strip_prefix("pub mod "))
+            .and_then(|l| l.strip_suffix(';'));
+        if let Some(name) = module {
+            let child = match path_attribute.take() {
+                Some(path) => join(&path),
+                None => {
+                    let sibling = join(&format!("{name}.rs"));
+                    if root.join(&sibling).exists() {
+                        sibling
+                    } else {
+                        file.with_extension("").join(format!("{name}.rs"))
+                    }
+                }
+            };
+            compiled_sources(root, &child, sources);
+        }
+        path_attribute = None;
+        for mac in ["include_str!(\"", "include_bytes!(\""] {
+            for tail in line.split(mac).skip(1) {
+                compiled_sources(root, &join(tail.split('"').next().unwrap()), sources);
+            }
+        }
+    }
+}
+
+/// A pull request that changes only a file outside the filter skips the whole workflow.
+fn verify_path_filter(workflow: &str, programs: &[&str]) -> Result<(), String> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let workflow = parse_yaml(workflow)?;
+    let filters: Vec<&str> = workflow["on"]["pull_request"]["paths"]
+        .as_array()
+        .ok_or("missing pull request path filter")?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    let mut sources = BTreeSet::new();
+    for program in programs {
+        compiled_sources(root, Path::new(program), &mut sources);
+    }
+    for source in sources {
+        let covered = filters.iter().any(|filter| match filter.strip_suffix("/**") {
+            Some(directory) => source.starts_with(directory),
+            None => source == Path::new(filter),
+        });
+        if !covered {
+            return Err(format!("path filter misses {}", source.display()));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn path_filtered_workflows_run_when_their_programs_change() {
+    let cases: [(&str, &[&str], &str); 2] = [
+        (
+            include_str!("../.github/workflows/pinned-claims.yml"),
+            &[
+                "src/bin/installed-gradient.rs",
+                "src/bin/score-laws.rs",
+                "src/bin/walk-paths.rs",
+                "src/bin/front-end-gradient.rs",
+                "verification/autograd_edges.rs",
+                "verification/metric_state.rs",
+            ],
+            "verification/restore_report.rs",
+        ),
+        (
+            include_str!("../.github/workflows/candidate.yml"),
+            &[
+                "scripts/check_permissions.rs",
+                "scripts/stage_candidate.rs",
+                "src/bin/candidate.rs",
+            ],
+            "scripts/archive_requirements.rs",
+        ),
+    ];
+    for (workflow, programs, included) in cases {
+        verify_path_filter(workflow, programs).unwrap();
+        // Planted mistake: drop one included file from the filter.
+        let dropped = workflow.replacen(&format!("      - {included}\n"), "", 1);
+        assert_ne!(dropped, workflow);
+        assert_eq!(
+            verify_path_filter(&dropped, programs).unwrap_err(),
+            format!("path filter misses {included}")
+        );
+    }
 }
