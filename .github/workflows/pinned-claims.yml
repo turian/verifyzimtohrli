@@ -207,6 +207,13 @@ jobs:
           ref: 8c3a9b91789cc938fa40684ebb7f9bcdb725a300
           path: path-product
           persist-credentials: false
+      - name: Get the torchzimtohrli source with equal one-cell alignment costs
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torchzimtohrli
+          ref: 140914dcc7a490745886630b7d040cda241db859
+          path: tie-product
+          persist-credentials: false
       - name: Verify the autograd observer
         run: >-
           echo '52a2ac750f482866b8a4b9e058c837414f09cadc097978c0c04ee691778a861e  edge-observer/tools/autograd_edges.py' |
@@ -353,6 +360,22 @@ jobs:
           wheel=torchzimtohrli-0.9.5-py3-none-any.whl &&
           "$GITHUB_WORKSPACE/verifier/target/debug/front-end-gradient" "$GITHUB_WORKSPACE/front-end-observer/tools/verification" "$wheel" &&
           rm "env/$wheel"
+      - name: Require equal one-cell alignment costs on PyTorch 2.16.0 and reject the old code
+        working-directory: ${{ runner.temp }}
+        env:
+          OMP_NUM_THREADS: "1"
+          MKL_NUM_THREADS: "1"
+          TORCH_WHEEL: torch-2.16.0+cpu-cp313-cp313-manylinux_2_28_x86_64.whl
+        run: >-
+          mkdir tie &&
+          curl --proto '=https' --proto-redir '=https' -fsS --retry 2 -o "tie/$TORCH_WHEEL" https://download-r2.pytorch.org/whl/cpu/torch-2.16.0%2Bcpu-cp313-cp313-manylinux_2_28_x86_64.whl &&
+          echo "fc57e4c0ab24a187090e631e778c9519cdd3ed2ebf8950444e3daa8648ee2595  tie/$TORCH_WHEEL" | sha256sum --strict --check &&
+          (cd "$GITHUB_WORKSPACE/observers" && UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/tie/env" uv sync --locked --no-default-groups --no-install-project --python 3.13.18) &&
+          uv pip install --python tie/env/bin/python --no-deps --no-index --reinstall "tie/$TORCH_WHEEL" &&
+          uv build --no-sources --wheel --out-dir tie/env "$GITHUB_WORKSPACE/tie-product" &&
+          uv pip install --python tie/env/bin/python --no-deps --no-index tie/env/torchzimtohrli-0.9.5-py3-none-any.whl &&
+          VIRTUAL_ENV="$RUNNER_TEMP/tie/env" RUNNER_TEMP="$RUNNER_TEMP/tie" "$GITHUB_WORKSPACE/verifier/target/debug/walk-paths" "$GITHUB_WORKSPACE/path-observer/tools/verification" torchzimtohrli-0.9.5-py3-none-any.whl one-cell &&
+          rm -r tie
       - name: Check the memory the CUDA adjoint hands its kernels, and reject the removed fix
         working-directory: ${{ runner.temp }}
         env:
