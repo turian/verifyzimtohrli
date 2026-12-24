@@ -341,6 +341,23 @@ On the published 0.9.1 to 0.9.5 wheels, `jacfwd(jacfwd(score))` on our test sign
 
 The check does not cover the whole score, which [torchzimtohrli's tests](https://github.com/turian/torchzimtohrli/blob/cd87c3f6cce86aaaae960f4f4425b67f2b7d10f2/tests/test_gradient_identities.py) do. CUDA is `UNMEASURED`.
 
+### torchzimtohrli keeps torch.func wrappers in its metric state
+
+Reference probe: not applicable, because the reference has no automatic differentiation and no running mean.
+
+`torch.func.grad` and `jvp` wrap every tensor created inside them, even one computed from unrelated inputs. A `Zimtohrli` metric used inside such a function therefore stores wrappers in its running sum, its count or its cached mean, and they outlive the transform. We use a metric that already holds one batch and run one operation on it inside `grad` or `jvp`. The 0.9.5 PyPI wheel gives the following (`MEASURED`, CPU, PyTorch 2.14.1, TorchMetrics 1.9.0):
+
+| Operation inside the transform | 0.9.5 |
+| --- | --- |
+| `update()`, `forward()` or `reset()` | wrapped sum and count; `deepcopy` and pickling raise `NotImplementedError` |
+| `compute()` | a wrapped cached mean; `deepcopy` and pickling raise `NotImplementedError` |
+| construction or `merge_state()` | `NotImplementedError` |
+| a cast to `float32`, or an `unsync()` with nothing synced | correct |
+
+The failures are loud and leave scores unchanged, so we rate this medium. [torchzimtohrli#457](https://github.com/turian/torchzimtohrli/pull/457) unwraps the state when each call returns. That includes `unsync()`, whose restore after a refused call would otherwise put wrappers back.
+
+**Claim.** [`metric-state-claims`](../src/metric_state/transforms.rs) replays these operations on the pinned 0.9.5 wheel. The check requires the results above and reports them as a known failure. Any later release must run every operation, keep plain totals that can be copied and pickled, and return the backward gradient from `forward` inside `grad`. As planted mistakes, we give a later release each wrong result in turn, wrappers after a refused `unsync()`, a changed gradient and a missing case. The check rejects them all. The fix has not been replayed by this claim, because no release holds it. CUDA is `UNMEASURED`.
+
 ### Reference SSE2 sqrtps vs PyTorch CPU MKL-VML float32 sqrt divergence
 
 Pinned Google C++ SSE2 computes square roots in `NSIMImpl` (`cpp/zimt/zimtohrli.cc:329-331`) using correctly rounded IEEE-754 `sqrtps` (`OBSERVED`). During our exhaustive `float32` model-faithfulness sweep ([verifyzimtohrli#323](https://github.com/turian/verifyzimtohrli/issues/323), [torchzimtohrli#304](https://github.com/turian/torchzimtohrli/issues/304)), we `MEASURED` that Linux x86-64 PyTorch CPU (`torch==2.6.0+cpu`, MKL-VML, across `ATEN_CPU_CAPABILITY` in `{<unset>, default, avx2}`) misses IEEE-754 RNE `sqrtf` by `±1 ULP` on `17,364 / 100,000` (`17.4%`) consecutive binary32 patterns in `[0x41000000, 0x4101869f]`:

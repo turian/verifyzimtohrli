@@ -26,6 +26,7 @@ on:
       - src/json.rs
       - src/metric_state.rs
       - src/metric_state/sync_reset.rs
+      - src/metric_state/transforms.rs
       - verification/autograd_edges.rs
       - verification/metric_state.rs
       - tests/autograd_edges.rs
@@ -188,6 +189,16 @@ jobs:
           ref: 8c3a9b91789cc938fa40684ebb7f9bcdb725a300
           path: path-product
           persist-credentials: false
+      - name: Get the separately pinned metric transforms observer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torchzimtohrli
+          ref: ffe7837fd2a865f91fdba2421b48781cf85a684e
+          path: transforms-observer
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tools/verification/observe_metric_transforms.py
+          persist-credentials: false
       - name: Verify the autograd observer
         run: >-
           echo '52a2ac750f482866b8a4b9e058c837414f09cadc097978c0c04ee691778a861e  edge-observer/tools/autograd_edges.py' |
@@ -298,6 +309,20 @@ jobs:
           helper="$GITHUB_WORKSPACE/gradient-observer/tools/verification/verify_wheel.py" &&
           claims="$GITHUB_WORKSPACE/verifier/target/debug/metric-state-claims" &&
           "$claims" inputs --contract sync-reset |
+          env/bin/python -IB "$helper" "$observer" |
+          "$claims" check --wheel "$wheel" --observer "$observer" --installation-helper "$helper"
+      - name: Replay metric state written inside torch.func transforms, a known failure in 0.9.5
+        working-directory: ${{ runner.temp }}
+        env:
+          VIRTUAL_ENV: ${{ runner.temp }}/env
+          ZIMT_WHEEL_SHA256: 1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645
+        run: >-
+          set -o pipefail &&
+          wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.5-py3-none-any.whl" &&
+          observer="$GITHUB_WORKSPACE/transforms-observer/tools/verification/observe_metric_transforms.py" &&
+          helper="$GITHUB_WORKSPACE/gradient-observer/tools/verification/verify_wheel.py" &&
+          claims="$GITHUB_WORKSPACE/verifier/target/debug/metric-state-claims" &&
+          "$claims" inputs --contract transforms |
           env/bin/python -IB "$helper" "$observer" |
           "$claims" check --wheel "$wheel" --observer "$observer" --installation-helper "$helper"
       - name: Check gradients from the published 0.9.5 wheel and reject two cut gradient paths

@@ -8,7 +8,7 @@ pub(super) const WHEEL: &str = "1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca4508
 pub(super) const OBSERVER: &str =
     "fba1e5652a93ba0c3203df37873bd17f2111b5dfeb8d0cbbb21c21a36b2490ad";
 /// The helper for 0.9.4 rejects this wheel, which has separate Torch requirements for Python 3.15.
-const HELPER: &str = "171b29634c3c18ff128652cb959dbd2f632f5c622e054040701f0859f8940d9e";
+pub(super) const HELPER: &str = "171b29634c3c18ff128652cb959dbd2f632f5c622e054040701f0859f8940d9e";
 const PINS: ReleasePins = ReleasePins {
     version: VERSION,
     wheel: WHEEL,
