@@ -151,7 +151,7 @@ fn stage_lean(lean: &Lean) -> Result {
         &archive,
         &url,
     ]))?;
-    // macOS 14 has no sha256sum, so we hash here.
+    // Hash here rather than depend on a sha256sum tool on every runner.
     let mut hasher = Sha256::new();
     std::io::copy(&mut fs::File::open(temp.join(&archive))?, &mut hasher)?;
     let digest = format!("{:x}", hasher.finalize());
