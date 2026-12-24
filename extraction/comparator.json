@@ -3,7 +3,8 @@
   "solution_module": "StepRefinement",
   "theorem_names": [
     "VerifyZimtohrli.Extracted.step_interior",
-    "VerifyZimtohrli.Extracted.step_boundary"
+    "VerifyZimtohrli.Extracted.step_boundary",
+    "VerifyZimtohrli.Extracted.walk_path"
   ],
   "permitted_axioms": ["propext", "Quot.sound", "Classical.choice"]
 }

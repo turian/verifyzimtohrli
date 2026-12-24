@@ -15,12 +15,13 @@ alignment? The answer determines whether that proposed repair is sufficient.
 
 ## Read a theorem from the caller back to its premises
 
-In [the Rust step proof](../extraction/StepRefinement.lean) we supply three
-correct comparisons. A caller that reverses one comparison can still ship
-beside a valid proof. Inspect [the caller](../src/alignment.rs), exercise a tie
-and a near tie, and compare the first differing step. The [grid replay](walk-bridge.md)
-checks entire routes on a finite set. A proof of the whole loop would also
-have to account for the stopping condition and every intermediate position.
+In `step_interior`, part of [the Rust proof](../extraction/StepRefinement.lean),
+we supply three correct comparisons. A caller that reverses one comparison could
+still ship beside a valid proof. In `walk_path` we therefore include the loop that
+reads the cells, compares them and stops. Its premise moves to the costs: equal
+costs must have equal keys. Inspect [the caller](../src/alignment.rs), exercise a
+tie and a near tie, and compare the first differing step. The [grid replay](walk-bridge.md)
+checks entire routes and their costs on a finite set.
 
 For a claim about a silent suffix, ask how the scorer could still read it.
 [The conditional result](https://github.com/turian/verifyzimtohrli/blob/v0.9.5/VerifyZimtohrli.lean#L1531-L1538) assumes that the

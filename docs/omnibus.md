@@ -42,17 +42,32 @@ measurements below identify the releases that we tested.
 | Level | Scope of claim | Evidence and scope | What this level does **not** establish |
 | --- | --- | --- | --- |
 | **1. Mathematical proofs** | Properties of abstract discrete `Nat`/`Int` models (`choose`, forward-walk progress, uniqueness and incompleteness, score-axiom implications, stereo identities, `metric_state_checked_addition_contract` and *JASA* scalar/norm separations) | We check [selected statements](../comparator.json) from [the model](../VerifyZimtohrli.lean) against [the frozen challenge](../Challenge.lean) using Lean `4.36.0`, six kernels and [mutation checks](../scripts/check_statement.rs). The selected statements include route uniqueness (`route_unique`) and the complete route contract (`runWalk_spec`) of the ranked-grid walk. We allow only `propext`, `Quot.sound` and `Classical.choice`. We separately build the [stereo identities](../PaperChannels.lean) and [audit their axioms](../scripts/check_axioms.rs) outside Comparator. We test the 3 and 4 example in the [Rust stereo reader](../src/bin/odaq.rs). | Floating-point rounding, compiled C++/Python/CUDA implementations, waveform reachability or listener preference |
-| **2. Refinement and extraction** | Equivalence between one extracted Rust alignment step (`src/alignment_step.rs`) and the ranked Lean model, plus finite-grid route checks | Pinned Charon `f981ec14` + Aeneas `nightly-2026.12.13-b89ab1e` + Lean `4.36.0` ([`docs/extraction.md`](extraction.md), [`extraction/StepRefinement.lean`](../extraction/StepRefinement.lean)) with branch-flip mutation/restoration and six-kernel replay, plus the 689-grid walk bridge ([`docs/walk-bridge.md`](walk-bridge.md)) | Full DTW loop, `binary32`/`binary64` front-end arithmetic, PyTorch/CUDA kernels or unrelated Aeneas library modules |
+| **2. Refinement and extraction** | Equality between the path of the extracted Rust walk (`src/alignment_step.rs`) and the path of the ranked Lean model on every grid, plus finite-grid route checks | Pinned Charon `f981ec14` + Aeneas `nightly-2026.12.13-b89ab1e` + Lean `4.36.0` ([`docs/extraction.md`](extraction.md), [`extraction/StepRefinement.lean`](../extraction/StepRefinement.lean)) with four planted mistakes, restoration and six-kernel replay, plus the 689-grid walk bridge ([`docs/walk-bridge.md`](walk-bridge.md)) | Alignment costs and their order, `binary32`/`binary64` front-end arithmetic, PyTorch/CUDA kernels or unrelated Aeneas library modules |
 | **3. Floating-point fidelity** | Bitwise or bounded numerical agreement between pinned Google C++ `bca3c9cd` (GCC `14.2.0-bookworm`, static SSE2, `-ffp-contract=off`), Rust models and `torchzimtohrli` (CPU and CUDA) | Fresh-process native repeatability on 129 synthetic pairs (154 channels, [`docs/repeatability.md`](repeatability.md)), FIR/drive traces ([`docs/filter.md`](filter.md)), `19/19` `0 ULP` constant-table and `L4:2` multi-GPU receipts for `torchzimtohrli==0.9.3` ([`tests/constant_tables.rs`](../tests/constant_tables.rs), [`tests/multigpu_receipt.rs`](../tests/multigpu_receipt.rs)), paired CPU controls ([`docs/controls.md`](controls.md)) and numerical bug/boundary witnesses ([`docs/reference-bugs.md`](reference-bugs.md)) | Untested hardware or compiler targets outside the pinned builds, release-wheel qualification across all platforms or training stability |
 | **4. Installed artifact identity** | Exact byte identity and provenance of a built sdist/wheel, its installed modules and its bound replay receipts | [`src/bin/candidate.rs`](../src/bin/candidate.rs), [`scripts/stage_candidate.rs`](../scripts/stage_candidate.rs) and [`scripts/replay_candidate.rs`](../scripts/replay_candidate.rs) with archive, module, launcher and receipt tamper controls ([0.9.4 installed wheel](https://github.com/turian/verifyzimtohrli/issues/9#issuecomment-7878203306) and [served files](https://github.com/turian/torchzimtohrli/issues/12#issuecomment-7879848849), historical `0.9.0`–`0.9.3` digests in [`src/releases.rs`](../src/releases.rs); [`docs/candidate.md`](candidate.md), [`docs/release.md`](release.md)) | Correctness of unreviewed upstream dependencies, unseen-device behavior or release qualification without per-version CPU and CUDA receipts |
 | **5. Perceptual and training usefulness** | Listener-rating correlation across domains and suitability as a differentiable training objective | Aggregate correlations and ablations across exposed ODAQ (210 trials) and held-out `EARS-EMO-OpenACE` (144) and `NISQA_TEST_FOR`/`P501` (240 each) ([`docs/scientific-findings.md`](scientific-findings.md)), plus narrow local derivative checks ([`docs/gradient.md`](gradient.md)); unseen post-release confirmation ([`docs/holdout.md`](holdout.md)) and general training utility remain **`UNMEASURED`** | Mathematical proofs, extraction or floating-point parity never establish listener preference or training effectiveness |
 
+## Which theorems reach code that runs?
+
+A theorem holds for a mathematical model. We list below what connects each
+group to code, and what a reader still has to trust. We prove a link only for
+Rust in this repository. Every link to the PyTorch package is an executable
+comparison on chosen inputs, never a proof.
+
+| Theorems | Connected to | Check | What remains trusted |
+| --- | --- | --- | --- |
+| One alignment move and the whole walk: [`step_interior`, `step_boundary`, `walk_path`](../extraction/StepRefinement.lean) | The [Rust loop](../src/alignment_step.rs) that [our alignment](../src/alignment.rs) calls | [Proof about Lean generated from that Rust file](extraction.md), with four planted mistakes | The Rust-to-Lean translators, the costs we pass in, and the [conversion of costs to ordered integers](../tests/alignment_step.rs), which we test |
+| Properties of the model's path, such as `runWalk_spec`, `transpose_law`, `stability_gap` and `forward_walk_incomplete_and_suboptimal` | The same Rust loop, because `walk_path` says that it returns the model's path | The proof above, plus [689 small grids with their costs](walk-bridge.md) | The cost recurrence beyond those grids, including its rounding |
+| The same path in the installed package | torchzimtohrli 0.9.5 and a pinned commit of its `main` | [Comparison of the wheel's own paths](../src/bin/walk-paths.rs) with the Rust loop, with four wrong walks planted in the wheel | Every input that we did not run, and CUDA |
+| Filter bounds, similarity rounding, decay, frequency spacing, stereo identities and metric counters | No code directly | Separate Rust tests of the same ideas, such as the [filter](../tests/resonator.rs) and [similarity](../tests/nsim_sqrt.rs) tests | That the model and the tested code describe the same calculation |
+| Consequences of assumptions about any score, such as `triangle_violation`, `ranking_cycle_obstruction`, `polarity_energy` and `causal_suffix` | No code | None | That the scorer satisfies each assumption |
+
 ## Separate research work
 
 We compare the [complete route on 689 grids](walk-bridge.md) and check
-[one extracted Rust step](extraction.md) against the independent Lean model.
+[the extracted Rust walk](extraction.md) against the independent Lean model.
 The second study uses the same Lean release with a pinned extraction backend. On revisions changing
-the step, use `make verify-extraction` to read its hosted result.
+the walk, use `make verify-extraction` to read its hosted result.
 
 [Alignment semantics](https://github.com/turian/verifyzimtohrli/issues/10) and [Resonator bounds](https://github.com/turian/verifyzimtohrli/issues/22) have independent
 budgets. Their conclusions must name the precise model and assumptions.
@@ -155,7 +170,7 @@ and then restore and replay the original with all six kernels.
 We [check the same three-axiom policy](../scripts/check_axioms.rs) in the
 model and [extraction](../extraction/comparator.json) configurations.
 The [extraction replay](extraction.md#would-a-weaker-statement-pass)
-covers two theorems and their exported dependencies. The
+covers three theorems and their exported dependencies. The
 [full backend audit](https://github.com/turian/verifyzimtohrli/actions/runs/49520210050/job/152457400886)
 failed on additional axioms elsewhere in Aeneas. The translation and
 public PyTorch call each require separate evidence.
