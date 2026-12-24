@@ -4,11 +4,17 @@ mod support;
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{fs, process::Command};
+use std::{
+    fs,
+    io::Write,
+    process::{Command, Stdio},
+};
 use support::Scratch;
 use verifyzimtohrli::{
+    claim_provenance::{PinPolicy, ProvenanceInput},
     compare::{Verdict, compare},
     holdout::check_bundle,
+    metric_state::{sync_reset_recipe, verify_observation_dispatch},
     odaq::score_policy,
     reference_claims::check_pin_summary,
 };
@@ -17,6 +23,7 @@ const EXPECTED: &str = include_str!("../fixtures/comparison/expected.json");
 const POLICY: &str = include_str!("../fixtures/comparison/policy.json");
 const PINS: &str = include_str!("../adapters/reference/pins.json");
 const SUMMARY: &str = include_str!("../adapters/reference/characterization-summary.json");
+const JIT_REFUSED: &str = include_str!("../verification/jit-trace-refused.json");
 
 fn sha(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -205,4 +212,130 @@ fn readers_refuse_repeated_keys_and_positional_records() {
         wrong.push("ODAQ scores: repeated /profile".into());
     }
     assert!(wrong.is_empty(), "accepted malformed evidence:\n{}", wrong.join("\n"));
+}
+
+/// Any wheel may be judged as a candidate, so this control needs no pins.
+fn jit_trace_accepts(text: &str) -> bool {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_jit-trace-claims"))
+        .args(["check", "--allow-candidate-pins"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
+    child.wait().unwrap().success()
+}
+
+#[test]
+fn the_jit_trace_reader_refuses_positional_records() {
+    let outcome = "error kind value";
+    let wrong = check(
+        "jit-trace observation",
+        JIT_REFUSED,
+        &[
+            ("", "schema recipe_sha256 python torch torchzimtohrli_version observed"),
+            ("/observed/zimtohrli", "eager trace_error traced"),
+            ("/observed/zimtohrli/eager/valid", outcome),
+            ("/observed/zimtohrli_details/eager/nan", outcome),
+            ("/observed/zimtohrli/trace_error", "type message"),
+        ],
+        jit_trace_accepts,
+    );
+    assert!(wrong.is_empty(), "accepted malformed evidence:\n{}", wrong.join("\n"));
+}
+
+/// The known failure of the pinned 0.9.5 wheel. Update it when the pin in
+/// src/metric_state/sync_reset.rs moves.
+#[test]
+fn the_sync_reset_reader_refuses_positional_records() {
+    let pins = ProvenanceInput {
+        wheel_sha256: Some(
+            "1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645".into(),
+        ),
+        observer_sha256: Some(
+            "fba1e5652a93ba0c3203df37873bd17f2111b5dfeb8d0cbbb21c21a36b2490ad".into(),
+        ),
+        installation_helper_sha256: Some(
+            "171b29634c3c18ff128652cb959dbd2f632f5c622e054040701f0859f8940d9e".into(),
+        ),
+    };
+    let lost = json!({"error": null, "sum": 20.0, "total": 2});
+    let observation = json!({
+        "schema": "metric-sync-reset-observation-v1",
+        "recipe_sha256": sha(&sync_reset_recipe()),
+        "python": "3.13.5", "torch": "2.14.1", "torchmetrics": "1.8.2",
+        "torchzimtohrli_version": "0.9.5",
+        "observed": {
+            "automatic": [30.0, 30.0],
+            "local_first": {"local": 10.0, "synced": 10.0},
+            "synced_first": {
+                "synced": [30.0, 30.0], "unsync_error": "TorchMetricsUserError", "local": 30.0,
+            },
+            "interrupted_reset": {"interrupted": true, "sum": 0.0, "total": 2},
+            "interrupted_unsync": {"interrupted": true, "sum": 20.0, "total": 3},
+            "while_synced": {"update": lost, "merge_state": lost, "load_state_dict": lost},
+        },
+    });
+    let reset = "interrupted sum total";
+    let change = "error sum total";
+    let wrong = check(
+        "sync-reset observation",
+        &observation.to_string(),
+        &[
+            (
+                "",
+                "schema recipe_sha256 python torch torchmetrics torchzimtohrli_version observed",
+            ),
+            (
+                "/observed",
+                "automatic local_first synced_first interrupted_reset interrupted_unsync while_synced",
+            ),
+            ("/observed/local_first", "local synced"),
+            ("/observed/synced_first", "synced unsync_error local"),
+            ("/observed/interrupted_reset", reset),
+            ("/observed/interrupted_unsync", reset),
+            ("/observed/while_synced", "update merge_state load_state_dict"),
+            ("/observed/while_synced/update", change),
+            ("/observed/while_synced/merge_state", change),
+            ("/observed/while_synced/load_state_dict", change),
+        ],
+        |text| verify_observation_dispatch(text, &pins, PinPolicy::PinnedRelease).is_ok(),
+    );
+    assert!(wrong.is_empty(), "accepted malformed evidence:\n{}", wrong.join("\n"));
+}
+
+/// The published schema makes `data` optional on an unavailable field and required
+/// on a measured one. Omission must read as null and never as a pass.
+#[test]
+fn omitted_data_on_an_unavailable_field_reads_as_null() {
+    let pin = sha(EXPECTED.as_bytes());
+    let submit = |field: Value| {
+        let mut doc: Value = serde_json::from_str(EXPECTED).unwrap();
+        doc["cases"][0]["trace"][1] = field;
+        let text = doc.to_string();
+        compare(&pin, EXPECTED.as_bytes(), POLICY.as_bytes(), text.as_bytes(), false)
+    };
+    let expected: Value = serde_json::from_str(EXPECTED).unwrap();
+    let measured = expected["cases"][0]["trace"][1].clone();
+    assert_eq!(submit(measured.clone()).verdict, Verdict::Pass);
+
+    let mut null = measured.clone();
+    null["authority"] = json!("unavailable");
+    null["data"] = Value::Null;
+    null["reason"] = json!("control");
+    let mut omitted = null.clone();
+    omitted.as_object_mut().unwrap().remove("data").unwrap();
+    for field in [null, omitted] {
+        let report = submit(field);
+        assert_eq!(report.verdict, Verdict::Blocked);
+        assert_eq!(report.gaps.len(), 1);
+        assert_eq!(report.gaps[0].field, "path");
+    }
+
+    let mut unmeasured = measured;
+    unmeasured.as_object_mut().unwrap().remove("data").unwrap();
+    let report = submit(unmeasured);
+    assert_eq!(report.verdict, Verdict::Fail);
+    assert_eq!(report.compared_words, 0);
 }
