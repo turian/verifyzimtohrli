@@ -353,7 +353,7 @@ fn public_ffi_waveform_precondition_guards_reject_out_of_domain_inputs() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "another test starts it as a child process"]
 fn planted_allocate_until_fail_child() {
     if std::env::var_os("VERIFYZIMTOHRLI_ALLOC_CANARY").is_none() {
         return;
@@ -372,7 +372,7 @@ fn planted_allocate_until_fail_child() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "another test starts it as a child process"]
 fn planted_pipe_burst_child() {
     let stdout_len: usize = match std::env::var("VERIFYZIMTOHRLI_PIPE_STDOUT_BYTES") {
         Ok(val) => val.parse().expect("valid stdout byte count"),
