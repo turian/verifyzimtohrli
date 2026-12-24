@@ -26,9 +26,9 @@ operand to binary64. We reject nonfinite and negative energies.
 
 ## Reproduce privately
 
-We run the installed probe with `--energy-words` on the isolated worker.
-We retain its exact three stdout lines and private JSON bytes locally for
-the recount. The last line gives the SHA-256 of those bytes. We keep the
+We run `target/debug/run_controls resonator` on the isolated worker. The
+candidate receives the native drives and returns energy words. The host
+writes three summary lines and the private JSON bytes for the recount. The last line gives the SHA-256 of those bytes. We keep the
 word arrays, paths and per-case witnesses out of the public report.
 
 ```sh

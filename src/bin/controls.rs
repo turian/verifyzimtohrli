@@ -138,7 +138,7 @@ fn unique_modules<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<String, St
     d.deserialize_map(Modules)
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Row {
     id: String,
@@ -301,6 +301,147 @@ struct BatchCall {
     indices: Vec<usize>,
 }
 
+#[derive(Deserialize)]
+struct Pair {
+    id: String,
+    shape: [usize; 2],
+}
+
+fn inventory() -> Check<Vec<Pair>> {
+    serde_json::from_slice(inventory_bytes()?).map_err(|_| "inventory format")
+}
+
+// Group only the frozen inventory. A later occurrence of a shape
+// belongs to its original group, even if other shapes intervened.
+fn rotated_groups(pairs: &[Pair]) -> Vec<([usize; 2], Vec<usize>)> {
+    let mut groups = BTreeMap::new();
+    for (index, pair) in pairs.iter().enumerate() {
+        groups
+            .entry(pair.shape)
+            .or_insert_with(Vec::new)
+            .push(index);
+    }
+    let mut groups: Vec<_> = groups.into_iter().collect();
+    groups.sort_unstable_by_key(|(_, indices)| indices[0]);
+    for (_, indices) in &mut groups {
+        indices.rotate_left(1);
+    }
+    groups
+}
+
+// The verifier chooses every call. The candidate sees names, waveforms and this order.
+fn call_plan(pairs: &[Pair], batched: bool) -> Vec<Vec<usize>> {
+    if batched {
+        return rotated_groups(pairs)
+            .into_iter()
+            .map(|(_, indices)| indices)
+            .collect();
+    }
+    (0..pairs.len()).map(|index| vec![index]).collect()
+}
+
+fn recipe(batched: bool) -> Check<Value> {
+    let pairs = inventory()?;
+    let calls: Vec<Vec<_>> = call_plan(&pairs, batched)
+        .into_iter()
+        .map(|indices| indices.into_iter().map(|i| &pairs[i].id).collect())
+        .collect();
+    Ok(json!({"batched": batched, "calls": calls}))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Observation {
+    environment: Environment,
+    calls: Vec<ObservedCall>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ObservedCall {
+    shape: Vec<usize>,
+    output_shape: Vec<usize>,
+    reference_sha256: Vec<String>,
+    estimate_sha256: Vec<String>,
+    distances: Vec<Number>,
+}
+
+// Join the candidate's distances to the native rows outside its container.
+fn assemble(native: &[Row], raw: &[u8], batched: bool, pin: &str) -> Check<Value> {
+    parse_unique_value(raw).map_err(|_| "control observation format")?;
+    let observed: Observation =
+        serde_json::from_slice(raw).map_err(|_| "control observation format")?;
+    let pairs = inventory()?;
+    let plan = call_plan(&pairs, batched);
+    if observed.calls.len() != plan.len() {
+        return Err("control observation calls");
+    }
+    let mut channels: Vec<Vec<Row>> = pairs.iter().map(|_| Vec::new()).collect();
+    let mut order = Vec::new();
+    for (indices, call) in plan.into_iter().zip(observed.calls) {
+        let [count, samples] = pairs[indices[0]].shape;
+        let mut shape = vec![count, samples];
+        if batched {
+            shape.insert(0, indices.len());
+        }
+        let lanes = indices.len() * count;
+        if call.shape != shape
+            || call.output_shape != shape[..shape.len() - 1]
+            || call.reference_sha256.len() != lanes
+            || call.estimate_sha256.len() != lanes
+            || call.distances.len() != lanes
+        {
+            return Err("control observation shape");
+        }
+        let digests = call.reference_sha256.into_iter().zip(call.estimate_sha256);
+        for (lane, ((reference_sha256, estimate_sha256), distance)) in
+            digests.zip(call.distances).enumerate()
+        {
+            let index = indices[lane / count];
+            channels[index].push(Row {
+                id: pairs[index].id.clone(),
+                channel: lane % count,
+                samples,
+                reference_sha256,
+                estimate_sha256,
+                distance,
+            });
+        }
+        if batched {
+            order.push(BatchCall {
+                shape: [indices.len(), count, samples],
+                indices,
+            });
+        }
+    }
+    let rows: Vec<Row> = channels.into_iter().flatten().collect();
+    check_inputs(&[&rows])?;
+    let comparison = recount(native, &rows, pin)?;
+    let order = batched.then(|| BatchOrder {
+        schema: "torch-cpu-batch-order-v1".into(),
+        inventory_sha256: INVENTORY.into(),
+        candidate_score_sha256: comparison.candidate_score_sha256.clone(),
+        calls: order,
+    });
+    Ok(json!({
+        "order": order,
+        "report": {
+            "schema": "torch-cpu-controls-v1", "inventory_sha256": INVENTORY,
+            "sample_rate": 48000, "dtype": "f32le", "environment": observed.environment,
+            "pairs": pairs.len(), "channels": rows.len(), "benchmark_pairs": 0,
+            "rows": rows, "comparison": comparison,
+        },
+    }))
+}
+
+fn batched_mode(mode: &std::ffi::OsStr) -> Check<bool> {
+    match mode.to_str() {
+        Some("scalar") => Ok(false),
+        Some("batched") => Ok(true),
+        _ => Err("expected scalar or batched"),
+    }
+}
+
 fn check_order(raw: &[u8], score: &str) -> Check<()> {
     let malformed = "batch order format";
     let order: BatchOrder = serde_json::from_slice(raw).map_err(|_| malformed)?;
@@ -317,28 +458,12 @@ fn check_order(raw: &[u8], score: &str) -> Check<()> {
     {
         return Err("batch order identity");
     }
-    // Group only the frozen inventory. A later occurrence of a shape
-    // belongs to its original group, even if other shapes intervened.
-    #[derive(Deserialize)]
-    struct Pair {
-        shape: [usize; 2],
-    }
-    let pairs: Vec<Pair> =
-        serde_json::from_slice(inventory_bytes()?).map_err(|_| "inventory format")?;
-    let mut groups = BTreeMap::new();
-    for (index, pair) in pairs.iter().enumerate() {
-        groups.entry(pair.shape).or_insert_with(Vec::new).push(index);
-    }
-    if (pairs.len(), groups.len()) != (129, 20) {
+    let pairs = inventory()?;
+    let groups = rotated_groups(&pairs);
+    if (pairs.len(), groups.len()) != (129, 20) || order.calls.len() != groups.len() {
         return Err("batch order coverage");
     }
-    if order.calls.len() != groups.len() {
-        return Err("batch order coverage");
-    }
-    let mut groups: Vec<_> = groups.into_iter().collect();
-    groups.sort_unstable_by_key(|(_, indices)| indices[0]);
-    for (([channels, samples], mut indices), call) in groups.into_iter().zip(order.calls) {
-        indices.rotate_left(1);
+    for (([channels, samples], indices), call) in groups.into_iter().zip(order.calls) {
         if call.shape != [indices.len(), channels, samples] || call.indices != indices {
             return Err("batch shape or permutation");
         }
@@ -651,6 +776,24 @@ fn run() -> Check<(Value, bool)> {
     {
         let raw = fs::read_to_string(path).map_err(|_| "unreadable energy observation")?;
         return Ok((energy_report(&raw)?, true));
+    }
+    if let [mode, calls] = args.as_slice()
+        && mode == "recipe"
+    {
+        return Ok((recipe(batched_mode(calls)?)?, true));
+    }
+    if let [mode, stage, observation, calls] = args.as_slice()
+        && mode == "assemble"
+    {
+        let stage = Path::new(stage);
+        let (native, _) = read_native(
+            &stage.join("fixtures.json"),
+            &stage.join("repeat.json"),
+            GOOGLE,
+        )?;
+        let raw = fs::read(observation).map_err(|_| "unreadable control observation")?;
+        let rows = &native.profiles.google_latest.rows;
+        return Ok((assemble(rows, &raw, batched_mode(calls)?, GOOGLE)?, true));
     }
     if let [mode, candidate, sidecar] = args.as_slice()
         && mode == "check-batches"
@@ -1005,6 +1148,98 @@ mod tests {
             ulp_rank(1.0_f32.to_bits()).abs_diff(ulp_rank((-1.0_f32).to_bits())),
             2 * u64::from(1.0_f32.to_bits())
         );
+    }
+
+    #[test]
+    fn assembled_rows_follow_the_plan_and_reject_misplaced_inputs() {
+        let expected = expected_channels().unwrap();
+        // Give each channel its own distance, so a misplaced row changes the scores.
+        let distance = |k: usize| json!((k + 1) as f64 / 256.0);
+        let native: Vec<Row> = expected
+            .iter()
+            .enumerate()
+            .map(|(k, (id, channel, samples, reference, estimate))| {
+                serde_json::from_value(json!({
+                    "id": id, "channel": channel, "samples": samples,
+                    "reference_sha256": reference, "estimate_sha256": estimate,
+                    "distance": distance(k),
+                }))
+                .unwrap()
+            })
+            .collect();
+        let pin = score_digest(&native, true).unwrap();
+        let pairs = inventory().unwrap();
+        for batched in [false, true] {
+            let plan = recipe(batched).unwrap();
+            // The recipe names pairs. It holds no distance, digest or native word.
+            assert_eq!(
+                plan.as_object().unwrap().keys().collect::<Vec<_>>(),
+                ["batched", "calls"]
+            );
+            let calls: Vec<Value> = plan["calls"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|names| {
+                    let names = names.as_array().unwrap();
+                    let lanes: Vec<usize> = names
+                        .iter()
+                        .flat_map(|name| (0..154).filter(move |&k| *name == expected[k].0))
+                        .collect();
+                    let [channels, samples] = pairs
+                        .iter()
+                        .find(|pair| names[0] == pair.id)
+                        .unwrap()
+                        .shape;
+                    let mut output = vec![channels];
+                    if batched {
+                        output.insert(0, names.len());
+                    }
+                    let mut shape = output.clone();
+                    shape.push(samples);
+                    json!({
+                        "shape": shape, "output_shape": output,
+                        "reference_sha256": lanes.iter().map(|&k| &expected[k].3).collect::<Vec<_>>(),
+                        "estimate_sha256": lanes.iter().map(|&k| &expected[k].4).collect::<Vec<_>>(),
+                        "distances": lanes.iter().map(|&k| distance(k)).collect::<Vec<_>>(),
+                    })
+                })
+                .collect();
+            let observed = json!({
+                "environment": {
+                    "machine": "x86_64", "threads": 1, "python": "3.13.18",
+                    "torch": "2.14.1+cpu", "cpu_dispatch": "AVX2", "module_sha256": {},
+                },
+                "calls": calls,
+            });
+            let run = |observed: &Value| {
+                assemble(&native, observed.to_string().as_bytes(), batched, &pin)
+            };
+            let result = run(&observed).unwrap();
+            assert_eq!(result["report"]["comparison"]["exact_digest_match"], true);
+            assert_eq!(result["report"]["rows"], json!(native));
+            if batched {
+                check_order(&serde_json::to_vec(&result["order"]).unwrap(), &pin).unwrap();
+            } else {
+                assert!(result["order"].is_null());
+            }
+
+            let mut swapped = observed.clone();
+            let calls = swapped["calls"].as_array_mut().unwrap();
+            let first = calls[0]["reference_sha256"].take();
+            calls[0]["reference_sha256"] = calls[0]["estimate_sha256"].take();
+            calls[0]["estimate_sha256"] = first;
+            assert_eq!(
+                run(&swapped).err(),
+                Some("control identity, order or samples")
+            );
+            let mut missing = observed.clone();
+            missing["calls"].as_array_mut().unwrap().pop();
+            assert_eq!(run(&missing).err(), Some("control observation calls"));
+            let mut reshaped = observed.clone();
+            reshaped["calls"][0]["shape"][0] = json!(9);
+            assert_eq!(run(&reshaped).err(), Some("control observation shape"));
+        }
     }
 
     #[test]

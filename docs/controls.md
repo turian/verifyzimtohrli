@@ -1,8 +1,9 @@
 # Which public channel differs first?
 
 We use the [Rust recount](../src/bin/controls.rs) to check the
-installed CPU scorer’s report. We use `tools/replay_controls.py` at the
-[workflow’s producer revision](../.github/workflows/reference.yml).
+installed CPU scorer. We run `tools/verification/observe_controls.py` from a
+[torchzimtohrli revision pinned separately](../.github/workflows/reference.yml)
+from the wheel. We give it only waveforms, pair names and the call order.
 We compare raw channel distances for [129 regression pairs](synthetic.md).
 These contribute zero pairs to the listening benchmark.
 
@@ -36,9 +37,11 @@ We then start three fresh Torch containers from the same digest-pinned
 `gcc:14.2.0-bookworm` image as the native stage. The interpreter, installed
 package and inputs are read-only. Each run has temporary storage, no
 network and no writable host mount.
-Inside each container we check that the inputs and interpreter configuration
-are readable, cannot be opened for append and that temporary storage is
-writable. The host saves each receipt separately. The launcher records numeric CPU
+Before each container starts we require every requested mount to be a listed
+observer, tool or input. The native stage, a directory above it and a link to it
+all fail. Inside each container we check that the native stage is absent,
+that the inputs and interpreter configuration are readable and cannot be
+opened for append, and that temporary storage is writable. The host saves each receipt separately. The launcher records numeric CPU
 family and model. The changed user space, including glibc, prevents us
 from attributing a difference from [earlier Ubuntu runs](https://github.com/turian/verifyzimtohrli/issues/17#issuecomment-7729565718)
 to CPU family alone.
@@ -50,8 +53,9 @@ the native records. The second comparison uses the same reader with
 `candidate-controls-batched.json` in the last argument. For these controls
 we check exact replay on a fixed CPU. This sets no CPU-to-CUDA tolerance.
 
-The isolated filter probe starts from five native drives. We require its
-existing resonator checks and record 1,280 frame energies and 640 carry
+We give the isolated filter probe five impulses first and compare all seven
+resonator operands on the host. Only then do we start a second container
+with the five native drives, which are the inputs to the energy stage. We record 1,280 frame energies and 640 carry
 values in aggregate. We check coverage and the numeric fields before
 printing the counts and maximum absolute differences. We preserve
 signed-zero changes in the word counts. We also [recount the private
@@ -91,8 +95,9 @@ omit arbitrary environment strings from the public report.
 Scores alone cannot answer this, because a scalar replay could return the same
 ordered scores. We run
 `target/debug/run_controls batch-order` and require a separate `torch-cpu-batch-order-v1` receipt
-from the third Torch container. The host decodes the two JSON files from
-consecutive 8-byte little-endian length-prefixed frames (`encode_frame` and
+from the third Torch container. The host builds both JSON files
+from the candidate's observation. Each container sends one observation in
+8-byte little-endian length-prefixed frames (`encode_frame` and
 `decode_frame` in [`scripts/run_controls.rs`](../scripts/run_controls.rs),
 preserving any embedded NUL bytes and rejecting truncated or trailing bytes)
 and checks them before the usual score recounts.
