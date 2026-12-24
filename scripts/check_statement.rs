@@ -289,6 +289,12 @@ const WEAKENINGS: &[(&str, &str, &str)] = &[
         "\ntheorem runWalk_spec (c : Grid) (a b : Nat)",
         " (_square : a = b)",
     ),
+    // The bundle below assumes this bound, which the lemma alone must not.
+    (
+        "forward_walk_incomplete_endpoint",
+        "\ntheorem forward_walk_incomplete_endpoint (diagWeight axialWeight : Nat)",
+        " (_near : axialWeight < 2 * diagWeight)",
+    ),
     (
         "forward_walk_incomplete_and_suboptimal",
         "\ntheorem forward_walk_incomplete_and_suboptimal (diagWeight axialWeight : Nat)",
@@ -394,6 +400,16 @@ fn control_module(source: &str, name: &str) -> Result<String> {
         .ok_or("missing alignment extensions")?;
     let anchor = format!("\ntheorem {name} ");
     if original.contains(&anchor) {
+        // A later bundle calls this lemma by position, so its control stops before
+        // the next theorem.
+        let original = if name == "forward_walk_incomplete_endpoint" {
+            original
+                .split_once("\ntheorem forward_walk_strictly_suboptimal ")
+                .ok_or("missing the theorem after the endpoint lemma")?
+                .0
+        } else {
+            original
+        };
         return Ok(format!("{original}\nend VerifyZimtohrli\n"));
     }
     let start = source.find("\ninductive Move ").ok_or("missing Move")?;
