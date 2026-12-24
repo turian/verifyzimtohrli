@@ -418,6 +418,34 @@ fn ident_rest(c: char, in_name: bool) -> bool {
     }
 }
 
+// Length in bytes of the numeral that starts `s`. A literal may follow a numeral
+// directly, so its digits must not be read as part of a name.
+fn numeral_len(s: &str) -> usize {
+    let bytes = s.as_bytes();
+    let run = |from: usize, digit: fn(&u8) -> bool| {
+        from + bytes[from..]
+            .iter()
+            .take_while(|&b| *b == b'_' || digit(b))
+            .count()
+    };
+    match bytes {
+        [b'0', b'x' | b'X', ..] => return run(2, u8::is_ascii_hexdigit),
+        [b'0', b'b' | b'B' | b'o' | b'O', ..] => return run(2, u8::is_ascii_digit),
+        _ => {}
+    }
+    let mut end = run(0, u8::is_ascii_digit);
+    if bytes.get(end) == Some(&b'.') {
+        end = run(end + 1, u8::is_ascii_digit);
+    }
+    if let Some(b'e' | b'E') = bytes.get(end) {
+        let digits = end + 1 + usize::from(matches!(bytes.get(end + 1), Some(b'+' | b'-')));
+        if bytes.get(digits).is_some_and(u8::is_ascii_digit) {
+            end = run(digits, u8::is_ascii_digit);
+        }
+    }
+    end
+}
+
 // Return the length in bytes of a non-code token at the cursor.
 fn noncode(s: &str, boundary: bool) -> Audit<usize> {
     if s.starts_with("--") {
@@ -578,6 +606,10 @@ fn scan_code<'a>(
             }
             text = interp;
             boundary = true;
+        } else if boundary && c.is_ascii_digit() {
+            let len = numeral_len(text);
+            code.push_str(&text[..len]);
+            text = &text[len..];
         } else {
             code.push(c);
             boundary = !ident_rest(c, !boundary);
@@ -1525,6 +1557,25 @@ mod tests {
         for prefix in ["!", "?", "a[0]!", "λ"] {
             let code = code_only(&format!("{prefix}'\"' sorry")).unwrap();
             assert!(code.ends_with(" sorry"), "{prefix}: {code:?}");
+        }
+    }
+
+    #[test]
+    fn literals_may_follow_numerals() {
+        let source = "notation:65r\"\\\" => Nat.zero\nunsafe def _b := 0\ndef _c := 0 -- \"";
+        require_rejection(escape_free("t", source), "t: uses unsafe").unwrap();
+        for numeral in [
+            "1", "1_0", "0x1F", "0b1", "0o7", "1.5", "1.", "1e5", "2.5e-3", "1.e+5", "p.1",
+        ] {
+            for literal in ["'\"'", "r\"\\\""] {
+                let code = code_only(&format!("{numeral}{literal} sorry")).unwrap();
+                assert!(code.ends_with(" sorry"), "{numeral}{literal}: {code:?}");
+            }
+        }
+        // A digit inside a name is not a numeral.
+        for name in ["x1'", "x_1r", "_1'"] {
+            let code = code_only(&format!("{name}\"'\" sorry")).unwrap();
+            assert!(code.ends_with(" sorry"), "{name}: {code:?}");
         }
     }
 
