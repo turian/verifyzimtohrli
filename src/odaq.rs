@@ -130,10 +130,7 @@ pub fn score_policy(raw: &[u8]) -> Result<ScorePolicy, &'static str> {
     let mut reduced = None;
     for b in p.budgets {
         if b.units != "dimensionless"
-            || !b.absolute.is_finite()
-            || !b.relative.is_finite()
-            || b.absolute.is_sign_negative()
-            || b.relative.is_sign_negative()
+            || !Budget::valid_allowance(b.absolute, b.relative)
         {
             return Err("invalid score units or allowance");
         }
@@ -149,6 +146,10 @@ pub fn score_policy(raw: &[u8]) -> Result<ScorePolicy, &'static str> {
         rms: reduced,
     })
 }
+
+#[cfg(kani)]
+#[path = "proofs/odaq.rs"]
+mod proofs;
 
 #[cfg(test)]
 mod tests {
