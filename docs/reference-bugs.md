@@ -59,6 +59,7 @@ Alongside severity, we classify every finding by its **remediation class**:
 
 | Finding | Severity, class & reachability | Pinned reference behavior | Bidirectional PyTorch status | Evidence & links |
 | --- | --- | --- | --- | --- |
+| [torch.jit.trace drops torchzimtohrli's input checks](#torchjittrace-drops-torchzimtohrlis-input-checks) | **Medium · Class A** (implementation-only bug) · `torch.jit.trace` of the public scorer, and tracers built on it | Reference probe: not applicable, because the C++ reference has no tracer. | **Silently wrong in 0.9.0 to 0.9.5** (`MEASURED` on the published wheels, CPU): a traced program scores NaN, Inf and out-of-range audio without an error. [torchzimtohrli#498](https://github.com/turian/torchzimtohrli/pull/498) refuses tracing. **CUDA `UNMEASURED`**. | [Rust check](../verification/jit_trace.rs), [workflow](../.github/workflows/pinned-claims.yml), [fix](https://github.com/turian/torchzimtohrli/pull/498) |
 | [Binary32 precision-loss and branch-flip hotspots localized by Verificarlo and NSan](#binary32-precision-loss-and-branch-flip-hotspots-localized-by-verificarlo-and-nsan) | **Medium · Class B** (perturbation fragility) · Public `Analyze` + `Distance` on normal `[-1, 1]` waveforms (stochastic rounding & shadow `double` analysis) | `Verificarlo` `PRISM SR` (`t=24`) yields `20%–50%` relative distance spread on burst/impulse pairs and `2^-24` (`5.96e-8`) on identical all-zero silence; native Clang `NSan` localizes six `f32` precision-loss sites including `414 ULP` init loss in `Rotators` (`cpp/zimt/zimtohrli.cc:436-439`) and `DTW` `std::min` shadow `fcmp` flips (`cpp/zimt/zimtohrli.cc:591-592`) | **Inherent to reference `binary32` model**: torchzimtohrli matches Google C++ to `0 ULP` on top `DFuzz` witnesses; verifier registers the `2^-24` silence-cancellation floor in `src/budgets.rs` ([PR #326](https://github.com/turian/verifyzimtohrli/pull/326), merged) | [Verificarlo trial](https://github.com/turian/verifyzimtohrli/issues/307#issuecomment-7803321600), [native NSan trial](https://github.com/turian/verifyzimtohrli/actions/runs/50120240852), [DFuzz cross-check](https://github.com/turian/verifyzimtohrli/issues/307#issuecomment-7803772947), [PR #326](https://github.com/turian/verifyzimtohrli/pull/326) (merged) |
 | [Filterbank overlap window exp sensitivity and glibc rounding behavior](#filterbank-overlap-window-exp-sensitivity-and-glibc-rounding-behavior) | **Medium · Class A** (implementation-only PyTorch/CUDA bug against a correctly behaved reference) · Public `Analyze` / `Distance` across CPU libm and CUDA `expf` | `cpp/zimt/zimtohrli.h:274-278` and `cpp/zimt/zimtohrli.cc:149` evaluate `1 / (1 + exp(...))` and `1 - weight` in `binary32`; glibc 2.36 `expf` agrees with double-rounded `exp` on all 564 window offsets under `-ffp-contract=off` (despite `135,248` mismatches elsewhere in `\|x\| <= 8.03125`), while a `1 ULP` `exp[119]` shift magnifies via `1 - weight` to `128 ULP` in `complement[119]` | **Fixed in [torchzimtohrli#297](https://github.com/turian/torchzimtohrli/pull/297) (merged)**: `_exp_f32` evaluates `exp` in `float64` before `float32` rounding, restoring `0 ULP` parity across CPU, CUDA L4, and pinned Google C++ | [torchzimtohrli#295](https://github.com/turian/torchzimtohrli/issues/295), [torchzimtohrli#297](https://github.com/turian/torchzimtohrli/pull/297), [verifyzimtohrli#325](https://github.com/turian/verifyzimtohrli/pull/325) (merged), [`tests/filterbank_window.rs`](../tests/filterbank_window.rs) |
 | [NSIM exponents widened to binary64 by newer Torch](#nsim-exponents-widened-to-binary64-by-newer-torch) | **Low · Class A** (implementation-only PyTorch bug, correct in Google) · Public scores on valid 48 kHz waveforms | Google holds both exponents in float vectors | One of 98 generated pairs moved by 6e-8 between Torch 2.14.1 and 2.16.0 (`MEASURED`, CPU). CUDA is `UNMEASURED`. | [`tests/nsim_exponent.rs`](../tests/nsim_exponent.rs) |
@@ -404,6 +405,22 @@ Which statements about these clips transfer from one build to another? Each tabl
 Every pair scores the same in both orders, and every self distance is zero. On these clips, exceeding the triangle bound transfers between the two builds, but the size of the excess (6 and 9 steps) and the set of exact zeros do not. A comparison within one step accepts a zero replaced by `2^-24`, so we compare zero flags and triangle excess with no tolerance.
 
 We have not measured these clips on CUDA, and we have not identified the first intermediate value that differs for the three-step gap. The clips were chosen to find such differences and say nothing about how common they are.
+
+### torch.jit.trace drops torchzimtohrli's input checks
+
+Reference probe: not applicable, because the C++ reference has no tracer.
+
+The scorer refuses NaN, Inf and samples outside [-1, 1] with a Python branch on two extrema. `torch.jit.trace` records tensor operations only, so it runs that branch once, on the example audio, and the recorded program has no check. PyTorch prints a `TracerWarning` during tracing, and the program then runs without an error.
+
+We trace on 600 valid samples and call the program with changed estimates. All of 0.9.0 to 0.9.5 behave as follows (`MEASURED` on the PyPI wheels, CPU, PyTorch 2.14.1). `zimtohrli_details` exists from 0.9.4 and behaves the same way.
+
+| Estimate | Eager call | Traced program |
+| --- | --- | --- |
+| Valid | score | the same score |
+| One NaN or Inf sample | `ValueError` | NaN |
+| 20 times the valid signal | `ValueError` | a finite score between 0 and 1 |
+
+**Claim.** [`jit-trace-claims`](../verification/jit_trace.rs) replays this on the pinned 0.9.5 wheel and reports it as a known failure. A candidate wheel, and any later release, must raise the refusal when traced. As planted mistakes, we give a later release the silent program, an unrelated trace error and an eager scorer that accepts out-of-range audio, and we give a published release three wrong observations. The check rejects all six.
 
 ### Reference SSE2 sqrtps vs PyTorch CPU MKL-VML float32 sqrt divergence
 

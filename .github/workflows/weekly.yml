@@ -70,6 +70,8 @@ jobs:
     timeout-minutes: 40
     strategy:
       fail-fast: false
+      # Eight scopes at once would take over a large share of the account's runners.
+      max-parallel: 3
       matrix:
         # Each name in `functions` needs a mutant that compiles. `survivors` lists
         # the changes the tests are known to miss, not all of them equivalent.
