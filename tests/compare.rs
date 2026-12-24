@@ -240,6 +240,35 @@ fn negative_zero_budget_is_blocked_and_never_leaks_negative_zero_allowed_error()
     assert_eq!(judge(&zero_policy, 0.0, 0.0).verdict, Verdict::Pass);
 }
 
+// Each clause of the budget check must block on its own. A nonfinite number
+// cannot reach it: the parser refuses the policy first.
+#[test]
+fn duplicate_unitless_and_nonfinite_budgets_are_blocked() {
+    let rule = |units: &str, absolute: &str| {
+        format!(r#"{{"field":"distance","units":"{units}","absolute":{absolute},"relative":0.0}}"#)
+    };
+    let judge = |rules: &str| {
+        let policy =
+            format!(r#"{{"version":1,"id":"analytical-grid-v1","budgets":[{rules}]}}"#).into_bytes();
+        let mut expected: Bundle = serde_json::from_slice(EXPECTED).unwrap();
+        expected.policy_sha256 = format!("{:x}", Sha256::digest(&policy));
+        let bytes = serde_json::to_vec(&expected).unwrap();
+        let pin = format!("{:x}", Sha256::digest(&bytes));
+        compare(&pin, &bytes, &policy, &bytes, false)
+    };
+    let good = rule("synthetic units", "0.0");
+    assert_eq!(judge(&good).verdict, Verdict::Pass);
+    for (rules, detail) in [
+        (format!("{good},{}", rule("synthetic units", "1.0")), "invalid or duplicate budget"),
+        (rule(" ", "0.0"), "invalid or duplicate budget"),
+        (rule("synthetic units", "1e999"), "policy: number out of range"),
+    ] {
+        let report = judge(&rules);
+        assert_eq!(report.verdict, Verdict::Blocked, "{rules}");
+        assert!(report.detail.starts_with(detail), "{}", report.detail);
+    }
+}
+
 #[test]
 fn compare_absolute_and_relative_boundaries_including_zero() {
     for reference in [0.0_f64, 1.0] {

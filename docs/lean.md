@@ -90,9 +90,11 @@ constructor requires an edge. A singleton at a starting edge remains valid.
   walk and rejects a forced step to the far corner. This tests the
   abstract stop rule. It makes no waveform claim.
 
-The [Rust walker](../src/alignment.rs) passes three binary64 comparisons
-to the [integer step](../src/alignment_step.rs). We check the selected
-coordinates against a stable sort when we compute the margin.
+The [Rust walker](../src/alignment.rs) turns each binary64 cost into an
+integer key and passes the keys to the [integer walk](../src/alignment_step.rs).
+[We prove](extraction.md) that this walk returns the path of `runWalk` on
+every full grid of keys. We check each selected cell against a stable sort of the
+costs when we compute the margin.
 Our [tests](../tests/alignment.rs) compare each
 decision on 689 small grids against the inequalities above and check
 the allowed steps and first-edge stop independently. In the
@@ -265,7 +267,8 @@ we also require nonempty trimmed `challenge_module` and `solution_module`
 names that differ from each other, and a nonempty `theorem_names` array of
 nonempty trimmed strings (`expected distinct modules and nonempty theorem list`),
 checked by unit tests alongside the policy mutations. For the axiom policy
-we try removing, adding and repeating a name, substituting an object for
+we try removing, adding and repeating a name, replacing one name with
+`sorryAx` at the same list length, substituting an object for
 the list and repeating the policy key in each configuration. We also insert
 an unknown top-level key. Only `challenge_module`, `solution_module`,
 `theorem_names` and `permitted_axioms` are allowed. We require rejection of

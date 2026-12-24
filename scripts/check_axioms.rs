@@ -136,11 +136,32 @@ const CHALLENGE_CLAIMS: &[&str] = &[
     "VerifyZimtohrli.metric_state_consistency_preserved",
     "VerifyZimtohrli.metric_state_checked_addition_contract",
     "VerifyZimtohrli.metric_rank_prefix_bound",
+    "VerifyZimtohrli.choose_spec",
+    "VerifyZimtohrli.preferred_unique",
+    "VerifyZimtohrli.step_unique",
+    "VerifyZimtohrli.step_bounds",
+    "VerifyZimtohrli.walk_bounds",
+    "VerifyZimtohrli.route_unique",
+    "VerifyZimtohrli.route_walk",
+    "VerifyZimtohrli.runWalk_route",
+    "VerifyZimtohrli.runWalk_spec",
 ];
 
 const EXTRACTION_CLAIMS: &[&str] = &[
     "VerifyZimtohrli.Extracted.step_interior",
     "VerifyZimtohrli.Extracted.step_boundary",
+    "VerifyZimtohrli.Extracted.walk_path",
+];
+
+// The refinement also states the lemmas that its three claims use.
+const REFINEMENT_THEOREMS: &[&str] = &[
+    "VerifyZimtohrli.Extracted.step_choose",
+    "VerifyZimtohrli.Extracted.step_interior",
+    "VerifyZimtohrli.Extracted.step_boundary",
+    "VerifyZimtohrli.Extracted.cell_eq",
+    "VerifyZimtohrli.Extracted.runWalk_head",
+    "VerifyZimtohrli.Extracted.walk_loop_path",
+    "VerifyZimtohrli.Extracted.walk_path",
 ];
 
 const EXTRACTION_MUTANT_CLAIMS: &[&str] = &["VerifyZimtohrli.Extracted.step_mutant"];
@@ -1026,8 +1047,8 @@ private theorem hidden : True := trivial
         ),
         (
             STEP_REFINEMENT,
-            EXTRACTION_CLAIMS,
-            EXTRACTION_CLAIMS,
+            REFINEMENT_THEOREMS,
+            REFINEMENT_THEOREMS,
             Some("step_interior"),
         ),
         (
@@ -1828,7 +1849,7 @@ mod tests {
             ),
             (
                 dropped_one_sorry,
-                "extraction/StepChallenge.lean: expected 2 challenge sorry stubs, found 1",
+                "extraction/StepChallenge.lean: expected 3 challenge sorry stubs, found 2",
             ),
             (
                 challenge_orig.replacen(":= by sorry", ":= sorry", 1),

@@ -194,7 +194,7 @@ pub(super) fn verify(raw: Value, wheel: &str) -> Result<Status> {
         || obs
             .scores
             .iter()
-            .any(|&x| !x.is_finite() || x.is_sign_negative() || x != f64::from(x as f32))
+            .any(|&x| !(0.0..=1.0).contains(&x) || x.is_sign_negative() || x != f64::from(x as f32))
         || a == 0.0
         || b != 0.0
         || d == 0.0
@@ -253,6 +253,22 @@ mod tests {
             assert_eq!(format!("{:x}", Sha256::digest(bytes)), digest);
             let observation = verifyzimtohrli::json::parse_unique_value(bytes).unwrap();
             assert_eq!(verify(observation, WHEEL).unwrap(), Pass);
+        }
+    }
+
+    #[test]
+    fn distances_outside_the_unit_interval_fail() {
+        // Keep the replicas, merged sum and mean consistent with the wrong distances.
+        for [a, d] in [[7.0_f64, 3.0], [0.5, 1.5], [1.0, 0.5]] {
+            let mut v = fixture(WHEEL);
+            v["scores"] = json!([a, 0.0, d]);
+            v["auto_scores"] = json!([a, 0.0, d]);
+            v["replicas"][0]["sum_distance"] = json!(a);
+            v["replicas"][1]["sum_distance"] = json!(d);
+            v["merged"]["sum_distance"] = json!(a + d);
+            v["mean"] = json!(f64::from(((a + d) / 3.0) as f32));
+            let expected = if a <= 1.0 && d <= 1.0 { Pass } else { Fail };
+            assert_eq!(verify(v, WHEEL).unwrap(), expected, "{a} {d}");
         }
     }
 

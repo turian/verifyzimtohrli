@@ -170,6 +170,11 @@ fn channels(row: &Row, key: &str, metric: &str, count: usize) -> Check<Vec<f64>>
     }
     let mut scores = Vec::new();
     for channel in values {
+        // Workers from before audio-factors #7795 wrote this for a side outside
+        // [-1, 1]. Say so, apart from a scorer that failed.
+        if channel.status == "ineligible" {
+            return Err("ineligible row from a worker that does not clip");
+        }
         if channel.status != "scored" || channel.reason.is_some() {
             return Err("missing worker measurement");
         }

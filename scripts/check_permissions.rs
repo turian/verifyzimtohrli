@@ -29,6 +29,16 @@ const ARCHIVE_LIMITS: ArchiveLimits = ArchiveLimits {
     max_member_count: 4_096,
 };
 const MAX_INVENTORY_BYTES: u64 = 4 * 1024 * 1024;
+// torchzimtohrli releases whose archive names we accept. The last follows this
+// crate's version; a test pins the whole set so a version bump cannot drop one.
+const ACCEPTED_VERSIONS: [&str; 6] = [
+    "0.9.0",
+    "0.9.1",
+    "0.9.2",
+    "0.9.3",
+    "0.9.4",
+    env!("CARGO_PKG_VERSION"),
+];
 
 fn read_bounded(
     reader: impl Read,
@@ -82,7 +92,7 @@ impl Drop for Private {
 
 struct Stage<'a> {
     root: &'a Path,
-    prefix: &'static str,
+    prefix: &'a str,
     allowed: HashSet<String>,
     seen: HashSet<String>,
     limits: ArchiveLimits,
@@ -452,6 +462,9 @@ impl Stage<'_> {
         if archive.has_duplicate_names() {
             return Err("duplicate member");
         }
+        // `check_directory_count` already rejects both: it requires a comment-free
+        // ending whose directory offset is where the directory sits. No input
+        // distinguishes `||` from `&&` here. We keep this as a second check.
         if archive.offset() != 0 || !archive.comment().is_empty() {
             return Err("invalid ZIP archive");
         }
@@ -562,6 +575,9 @@ impl Stage<'_> {
                 return Err("duplicate member");
             }
             let file_name = file.name().map_err(|_| "invalid ZIP member")?;
+            // A cross-check of our parser against the library's, over the same
+            // central header. An input can tell these clauses apart only if the two
+            // parsers disagree, so mutating one `||` to `&&` survives the tests.
             if cd_offset != file.header_start()
                 || cd_external != file.get_metadata().external_attributes
                 || cd_name != file.name_raw()
@@ -692,35 +708,62 @@ struct Entry {
     path: String,
 }
 
+/// The destination and version that an accepted archive file name states.
+fn distribution(name: Option<&str>) -> Option<(&'static str, &'static str)> {
+    let name = name?;
+    ACCEPTED_VERSIONS.iter().find_map(|&version| {
+        if name == format!("torchzimtohrli-{version}-py3-none-any.whl") {
+            Some(("wheel", version))
+        } else if name == format!("torchzimtohrli-{version}.tar.gz") {
+            Some(("sdist", version))
+        } else {
+            None
+        }
+    })
+}
+
+// A renamed wheel keeps its contents, so its `.dist-info` directory and METADATA
+// must state the version in its file name. The inventory decides which members,
+// METADATA included, have to be present.
+fn check_wheel_version(root: &Path, members: &HashSet<String>, version: &str) -> Result<()> {
+    let mismatch = "wheel name disagrees with its version";
+    let info = format!("torchzimtohrli-{version}.dist-info");
+    if members.iter().any(|name| {
+        let top = name.split('/').next().unwrap_or(name);
+        top.ends_with(".dist-info") && top != info
+    }) {
+        return Err(mismatch);
+    }
+    let metadata = format!("{info}/METADATA");
+    if !members.contains(&metadata) {
+        return Ok(());
+    }
+    let text = fs::read_to_string(root.join(metadata)).map_err(|_| UNREADABLE)?;
+    let versions: Vec<_> = text
+        .lines()
+        .take_while(|line| !line.is_empty())
+        .filter_map(|line| line.split_once(':'))
+        .filter(|(field, _)| field.eq_ignore_ascii_case("version"))
+        .map(|(_, value)| value.trim())
+        .collect();
+    if versions != [version] {
+        return Err(mismatch);
+    }
+    Ok(())
+}
+
 fn check() -> Result<&'static str> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let [checker, archive, archive_pin, inventory, inventory_pin] = args.as_slice() else {
         return Err(UNREADABLE);
     };
-    const WHEEL_CURRENT: &str = concat!(
-        "torchzimtohrli-",
-        env!("CARGO_PKG_VERSION"),
-        "-py3-none-any.whl"
-    );
-    const SDIST_CURRENT: &str = concat!("torchzimtohrli-", env!("CARGO_PKG_VERSION"), ".tar.gz");
-    const PREFIX_CURRENT: &str = concat!("torchzimtohrli-", env!("CARGO_PKG_VERSION"), "/");
     let archive = Path::new(archive);
-    let (destination, prefix) = match archive.file_name().and_then(OsStr::to_str) {
-        Some(
-            "torchzimtohrli-0.9.0-py3-none-any.whl"
-            | "torchzimtohrli-0.9.1-py3-none-any.whl"
-            | "torchzimtohrli-0.9.2-py3-none-any.whl"
-            | "torchzimtohrli-0.9.3-py3-none-any.whl"
-            | "torchzimtohrli-0.9.4-py3-none-any.whl"
-            | WHEEL_CURRENT,
-        ) => ("wheel", ""),
-        Some("torchzimtohrli-0.9.0.tar.gz") => ("sdist", "torchzimtohrli-0.9.0/"),
-        Some("torchzimtohrli-0.9.1.tar.gz") => ("sdist", "torchzimtohrli-0.9.1/"),
-        Some("torchzimtohrli-0.9.2.tar.gz") => ("sdist", "torchzimtohrli-0.9.2/"),
-        Some("torchzimtohrli-0.9.3.tar.gz") => ("sdist", "torchzimtohrli-0.9.3/"),
-        Some("torchzimtohrli-0.9.4.tar.gz") => ("sdist", "torchzimtohrli-0.9.4/"),
-        Some(SDIST_CURRENT) => ("sdist", PREFIX_CURRENT),
-        _ => return Err("unexpected distribution name"),
+    let (destination, version) = distribution(archive.file_name().and_then(OsStr::to_str))
+        .ok_or("unexpected distribution name")?;
+    let prefix = if destination == "sdist" {
+        format!("torchzimtohrli-{version}/")
+    } else {
+        String::new()
     };
     let raw = pinned_with_limit(archive, archive_pin, ARCHIVE_LIMITS.max_input_bytes)?;
     let list: Inventory = serde_json::from_slice(&pinned_with_limit(
@@ -740,7 +783,7 @@ fn check() -> Result<&'static str> {
     let work = Private::new()?;
     let mut stage = Stage {
         root: &work.0,
-        prefix,
+        prefix: &prefix,
         allowed,
         seen: HashSet::new(),
         limits: ARCHIVE_LIMITS,
@@ -749,6 +792,7 @@ fn check() -> Result<&'static str> {
     };
     if destination == "wheel" {
         stage.wheel(&raw)?;
+        check_wheel_version(&work.0, &stage.seen, version)?;
     } else {
         stage.sdist(&raw)?;
     }
@@ -788,6 +832,48 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accepted_versions_and_archive_names_are_pinned() {
+        assert_eq!(
+            ACCEPTED_VERSIONS,
+            ["0.9.0", "0.9.1", "0.9.2", "0.9.3", "0.9.4", "0.9.5"]
+        );
+        assert_eq!(
+            distribution(Some("torchzimtohrli-0.9.1-py3-none-any.whl")),
+            Some(("wheel", "0.9.1"))
+        );
+        assert_eq!(
+            distribution(Some("torchzimtohrli-0.9.1.tar.gz")),
+            Some(("sdist", "0.9.1"))
+        );
+        assert_eq!(distribution(Some("torchzimtohrli-0.9.2rc1.tar.gz")), None);
+    }
+
+    #[test]
+    fn wheel_version_must_match_its_dist_info_and_metadata() {
+        let info = "torchzimtohrli-0.9.1.dist-info";
+        let metadata = format!("{info}/METADATA");
+        let check = |body: &str, named: &str| {
+            let wheel = build_test_wheel(&[(metadata.as_str(), body.as_bytes())]);
+            let dir = TempStageDir::new("wheel-version");
+            let mut stage = make_stage(&dir.0, &[metadata.as_str()], ARCHIVE_LIMITS);
+            stage.wheel(&wheel).unwrap();
+            check_wheel_version(&dir.0, &stage.seen, named)
+        };
+        let mismatch = Err("wheel name disagrees with its version");
+        let clean = "Name: torchzimtohrli\nVersion: 0.9.1\n\nVersion: 0.9.0\n";
+        assert_eq!(check(clean, "0.9.1"), Ok(()));
+        // The directory names another release than the file.
+        assert_eq!(check(clean, "0.9.0"), mismatch);
+        for body in [
+            "Name: torchzimtohrli\nVersion: 0.9.0\n",
+            "Version: 0.9.1\nversion: 0.9.0\n",
+            "Name: torchzimtohrli\n\nVersion: 0.9.1\n",
+        ] {
+            assert_eq!(check(body, "0.9.1"), mismatch, "{body:?}");
+        }
+    }
 
     #[test]
     fn extra_fields_validate_multiple_entries_timestamps_and_unix_ids() {
@@ -1074,6 +1160,58 @@ mod tests {
         assert_eq!(check_directory_count(b"invalid distribution", 4096), Err(UNREADABLE));
     }
 
+    // The library's later consistency pass reports the same error for most of
+    // these, so we add a size limit that fails in between. Each disagreement must
+    // be reported first.
+    #[test]
+    fn wheel_compares_each_local_header_field_before_applying_limits() {
+        use std::io::Write;
+        use zip::{ZipWriter, write::SimpleFileOptions};
+
+        let wheel = |large: bool| {
+            let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+            let options = SimpleFileOptions::default().large_file(large);
+            writer.start_file("a.txt", options).unwrap();
+            writer.write_all(b"12345").unwrap();
+            writer.finish().unwrap().into_inner()
+        };
+        let check = |raw: &[u8]| {
+            let dir = TempStageDir::new("local-header");
+            let limits = ArchiveLimits {
+                max_member_bytes: 0,
+                ..ARCHIVE_LIMITS
+            };
+            make_stage(&dir.0, &["a.txt"], limits).wheel(raw)
+        };
+        let invalid = Err("invalid ZIP member");
+        let clean = wheel(false);
+        let large = wheel(true);
+        let over = Err("archive member exceeds size limit");
+        assert_eq!(check(&clean), over);
+        assert_eq!(check(&large), over);
+
+        // Local flags, method, CRC and both 32-bit sizes, one at a time.
+        for (offset, mask) in [(6, 0x02), (8, 0x08), (14, 0x01), (18, 0x01), (22, 0x01)] {
+            let mut changed = clean.clone();
+            changed[offset] ^= mask;
+            assert_eq!(check(&changed), invalid, "local byte {offset}");
+        }
+        // The two 64-bit sizes, after the 30-byte header, name and field prefix.
+        let extra = 30 + "a.txt".len();
+        assert_eq!(u16_le(&large, extra), Some(1));
+        for offset in [extra + 4, extra + 12] {
+            let mut changed = large.clone();
+            changed[offset] ^= 0x01;
+            assert_eq!(check(&changed), invalid, "local ZIP64 byte {offset}");
+        }
+        // Matching but unsupported compression methods.
+        let mut method = clean.clone();
+        let central = method.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
+        method[8] = 99;
+        method[central + 10] = 99;
+        assert_eq!(check(&method), invalid);
+    }
+
     #[test]
     fn wheel_requires_each_deflate_stream_to_fill_its_span() {
         let clean = build_test_wheel(&[("a.txt", b"12345")]);
@@ -1149,6 +1287,11 @@ e1f9ed3e6170def2c0a8b42887d83e62ffd81a278baadb8e2447ffd16ede463b  torchzimtohrli
             let checked = if wheel { stage.wheel(&raw) } else { stage.sdist(&raw) };
             assert_eq!(checked, Ok(()), "{name}");
             assert_eq!(stage.member_count, listed.len(), "{name}");
+            if wheel {
+                let (_, version) = distribution(Some(name)).unwrap();
+                let tied = check_wheel_version(&work.0, &stage.seen, version);
+                assert_eq!(tied, Ok(()), "{name}");
+            }
         }
     }
 

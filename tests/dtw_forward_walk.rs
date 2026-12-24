@@ -413,7 +413,7 @@ fn minimal_matrices_prove_incompleteness_suboptimality_and_reject_mutants() {
     // 1. Exact integer-scaled witnesses matching the Lean theorems at BOTH (9, 10)
     //    and exact bca3c9cd weights (90394786214451761, 100000000000000000).
     for (dw, aw) in [(9_u128, 10_u128), (BCA3C9CD_DIAG_WEIGHT, BCA3C9CD_AXIAL_WEIGHT)] {
-        // 3x3 equal-length endpoint incompleteness witness (matching Lean `incompleteLocal`).
+        // 3x3 equal-length endpoint incompleteness witness (as in Lean `forward_walk_incomplete_endpoint`).
         let (fwd3, bwd3, _fc3, bc3, dp3) = exact_integer_dtw(3, 3, &[0, 0, 1, 1], dw, aw);
         assert_eq!(fwd3, [(0, 0), (1, 1), (1, 2)]);
         assert_eq!(bwd3, [(0, 0), (1, 1), (2, 2)]);
@@ -422,7 +422,7 @@ fn minimal_matrices_prove_incompleteness_suboptimality_and_reject_mutants() {
         assert_eq!(bc3, dp3);
         assert_eq!(bc3, dw);
 
-        // 4x4 equal-length strict suboptimality witness (matching Lean `suboptimalLocal`).
+        // 4x4 equal-length strict suboptimality witness (as in Lean `forward_walk_strictly_suboptimal`).
         let (fwd4, bwd4, fc4, bc4, dp4) =
             exact_integer_dtw(4, 4, &[0, 10, 10, 1, 2, 10, 10, 10, 0], dw, aw);
         assert_eq!(fwd4, [(0, 0), (1, 1), (2, 1), (2, 2), (3, 3)]);
@@ -580,6 +580,17 @@ fn equal_duration_chirps_can_leave_a_reference_window_empty() {
         assert_eq!(windows.map(|h| h.iter().sum::<usize>()), [length; 3]);
         assert_eq!(windows.map(|h| h[15]), counts);
     }
+    // Planted mistakes: swapping the timestamp axes, or counting each reference
+    // frame once, changes what the last window holds for the first delay.
+    let last_window = |frames: Vec<usize>| frames.iter().filter(|&&f| f * 564 / 3000 == 15).count();
+    let (_, _, [by_i, by_j, _]) = expected[1];
+    let swapped = last_window(paths[1].iter().map(|&(i, _)| i).collect());
+    assert_eq!(swapped, by_i);
+    assert_ne!(swapped, by_j);
+    let mut unique: Vec<usize> = paths[1].iter().map(|&(_, j)| j).collect();
+    unique.dedup();
+    assert!(unique.len() < paths[1].len());
+    assert_ne!(last_window(unique), by_j);
     // Completing the edge manufactures support. Storage padding is also invalid.
     let mut extra = paths[1].clone();
     extra.extend((79..=85).map(|i| (i, 85)));

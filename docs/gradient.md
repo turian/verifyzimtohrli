@@ -82,6 +82,15 @@ cancel the term proportional to *h* from smooth quadratic curvature.
 We count the budget once per side at each weight. Excess disagreement
 is unresolved even if every recorded branch matches.
 
+The gap assumes that the two rounded displacements are equal and
+opposite. When *x* ± *h d* rounds unevenly, *q(h)* also picks up a term
+that is linear rather than curvature, so v3 can leave an [exact linear
+function unresolved](https://github.com/turian/verifyzimtohrli/issues/259).
+This is never read as agreement. We do not remove the term with the
+candidate gradient: components that cancel in the slope can then [cancel
+a real kink](https://github.com/turian/verifyzimtohrli/pull/254#issuecomment-7786515573).
+The [tests](../tests/gradient.rs) keep both witnesses.
+
 For example, along a displacement *t* we test ½ + *t* + 64*t*².
 Adding ⅛|*t*| preserves the centered slope of one at every step while
 the limiting one-sided slopes become ⅞ and 9⁄8. We also perturb only
@@ -302,6 +311,73 @@ The allowance is also coarse. A gradient that is wrong by a uniform few percent 
 pass all three directions. We cover one mono signal family and first
 derivatives on CPU. Stereo, batches, CUDA and longer clips remain unmeasured
 here.
+
+## Checking the hand-written filter gradient
+
+On CPU, torchzimtohrli's `main` no longer lets PyTorch record every filter
+update. It computes the filter gradient with hand-written backward passes. A slip in one
+would leave every score unchanged and quietly mislead training.
+
+[Our check](../src/bin/front-end-gradient.rs) writes the filters twice in binary64,
+from Google's definition and [its tables](../verification/filter_tables.rs), not from
+the package. Forward, it moves the outputs when the waveform changes by $v$, which we call
+$Jv$. Backward, it pulls output weights $w$ to the waveform, which we call $J^{T}w$. These
+must satisfy $\langle Jv,w\rangle=\langle v,J^{T}w\rangle$ for every change and every
+weight. We require our own pair to agree within $10^{-10}$, and
+[a unit test](../src/bin/front-end-gradient.rs) compares our gradient with exact central
+differences. We then compare the installed package's gradient with ours, entry by entry.
+
+We use one lane and four lengths: 40, 564, 1,128 and 1,500 samples. They cover a partial frame,
+exact frames and a third partial frame, and they carry filter state across frames. We weight every
+drive sample and every band of every frame. We run the gradient once in ordinary
+reverse mode, where we require the hand-written graph nodes, and once under a
+non-reentrant checkpoint that stands alone. On `main` that checkpoint uses PyTorch's recorded
+graph. The `checkpoint-adjoint` branch gives it a hand-written pass and is not on `main` yet.
+The output names the one that ran.
+
+**The allowed error comes from the arithmetic.** For $n$ samples we allow
+$\sqrt{128}\,\sqrt{10n+150}\;2^{-24}$ of the largest gradient entry, which is $8\times10^{-5}$ at
+1,500 samples. The path from an output weight to an input sample passes over the samples
+at most twice, with at most five roundings each, and under 150 more in the FIRs and sums.
+The feedbacks all decay, so early errors do not grow. Independent roundings add up like the square root of their
+number. The factor $\sqrt{128}$ covers bands whose values cancel while their errors do
+not. This is a statistical estimate, not a worst-case bound, so we would first examine the arithmetic
+after a result just above it. A uniform error of 0.05% fails.
+
+In [pinned-claims.yml](../.github/workflows/pinned-claims.yml) we build a wheel from a pinned
+commit of `main`, [8c3a9b9](https://github.com/turian/torchzimtohrli/commit/8c3a9b91789cc938fa40684ebb7f9bcdb725a300),
+check it, and plant five mistakes in its backward passes. One drops
+the state carried to the previous sample, one flips the sign of the part from the energies, one reads
+the previous frame's weights, one reads the window weight of the neighboring sample, and one skips a decay. Each must fail, and the restored
+wheel must pass.
+
+The published 0.9.5 has no hand-written pass, so we do not run this check on it. After the
+next torchzimtohrli release, build or download that wheel in this step in place of the pinned commit, with its
+version and digest.
+
+This is an executable comparison on four inputs, not a proof. It leaves open longer
+recordings, batches, other PyTorch versions, and whether rounding matters more on quiet or
+nearly cancelling inputs. We did not write a Lean theorem about the transposed recurrence.
+It would hold for exact numbers in a model that no code here runs, and would leave
+the rounding and the package's code exactly as open as before.
+
+**On a GPU (`UNMEASURED`).** The CUDA gradient kernels merged in
+[torchzimtohrli PR 456](https://github.com/turian/torchzimtohrli/pull/456). On a machine with the
+wheel installed, `$OBSERVER` set to the observer pinned in the workflow and `$HELPER` to its
+`verify_wheel.py`, we would run:
+
+```sh
+target/debug/front-end-gradient inputs > recipe.json
+ZIMT_WHEEL_SHA256=... python -IB "$HELPER" "$OBSERVER" cuda:0 < recipe.json > gpu.json
+target/debug/front-end-gradient check gpu.json
+```
+
+A pass prints one line and exits 0. A wrong gradient, or a run that did not use the
+CUDA gradient kernels, exits nonzero:
+
+```text
+largest error as a share of what we allow: <plain> plain, <checkpointed> checkpointed (recorded graph); torch=<version> device=<GPU name>
+```
 
 ## Can a nonfinite component escape a maximum?
 
