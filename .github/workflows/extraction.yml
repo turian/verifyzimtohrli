@@ -19,6 +19,7 @@ on:
       - src/alignment_step.rs
       - src/alignment.rs
       - src/lib.rs
+      - src/json.rs
       - VerifyZimtohrli.lean
       - scripts/check_axioms.rs
   push:

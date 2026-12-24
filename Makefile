@@ -28,9 +28,17 @@ release-verify:
 	@$(RUSTC) --edition=2024 scripts/release_bootstrap.rs -o target/release_bootstrap
 	@OUT_DIR="$(OUT_DIR)" target/release_bootstrap
 
+.PHONY: rust-tests
+rust-tests:
+	@test "$$(uname -s)" = "Linux" || { echo "BLOCKED make rust-tests runs on a Linux devbox, not $$(uname -s); run it through devbox run" >&2; exit 2; }
+	@mkdir -p target
+	@$(RUSTC) --edition=2024 scripts/rust_tests.rs -o target/rust_tests
+	@target/rust_tests
+
 .PHONY: maintenance-help
 help: maintenance-help
 maintenance-help:
+	@echo "make rust-tests runs the ordinary Rust tests on a Linux devbox with the pinned toolchain, checked by SHA-256."
 	@echo "make release-verify runs offline Rust tests, Lean model/checks, extraction and native smoke on a Linux devbox and writes a SHA-256-pinned receipt."
 	@echo "make verify-extraction reads the separate hosted proof on changes to the alignment step."
 	@echo "make check-deps checks update rules. make audit queries GitHub and OSV for advisories."

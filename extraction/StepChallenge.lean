@@ -2,10 +2,23 @@ import StepRules
 import WalkStep
 
 -- Comparator uses only the challenge types. The solution imports neither
--- this file nor the frozen rank model and must prove both statements.
+-- this file nor the frozen rank model and must prove every statement.
 namespace VerifyZimtohrli.Extracted
 
 open Aeneas Aeneas.Std Result
+
+def cell (grid : Slice (alloc.vec.Vec U64)) : Grid := fun i j =>
+  ((grid.val.getD i (alloc.vec.Vec.new U64)).val.getD j 0#u64).val
+
+def cells (path : alloc.vec.Vec (U32 × U32)) : List (Nat × Nat) :=
+  path.val.map fun p => (p.1.val, p.2.val)
+
+theorem walk_path (grid : Slice (alloc.vec.Vec U64)) (a b : U32)
+    (rows : grid.val.length = a.val + 1)
+    (cols : ∀ row ∈ grid.val, row.val.length = b.val + 1)
+    (room : a.val + b.val + 1 ≤ Usize.max) :
+    walk_step.walk grid a b
+      ⦃ out => cells out = runWalk (cell grid) a.val b.val (a.val + b.val) 0 0 ⦄ := by sorry
 
 theorem step_interior (c : Grid) (i j a b : U32)
     (hi : i.val < a.val) (hj : j.val < b.val) :

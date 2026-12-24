@@ -13,7 +13,6 @@ use devbox_receipt::{
     format_utc, is_sha1, matches_cargo_version, matches_lake_version, matches_lean_version,
     matches_rustc_version, parse_sidecar, valid_run_id, write_receipt,
 };
-use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::env;
 use std::ffi::OsString;
@@ -24,6 +23,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, ExitCode, ExitStatus, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use verifyzimtohrli::json::parse_unique_value;
 
 const DEFAULT_OUT_DIR: &str = "target/release-verify";
 const USAGE: &str = "usage: release_verify [--out-dir DIR] [--run-id ID]";
@@ -181,6 +181,18 @@ fn now_utc() -> Result<String, String> {
 fn file_sha256(path: &Path) -> Result<String, String> {
     let bytes = fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
     Ok(format!("{:x}", Sha256::digest(&bytes)))
+}
+
+fn check_cpu_profile(receipt: &[u8]) -> Result<(), StepFailure> {
+    let receipt = parse_unique_value(receipt)
+        .map_err(|e| StepFailure::from_exit(1, format!("invalid profile_cpu JSON: {e}")))?;
+    if receipt["schema"] != "CPU_PROFILE" || receipt["returncode"] != 0 {
+        return Err(StepFailure::from_exit(
+            1,
+            format!("unexpected profile_cpu receipt: {receipt}"),
+        ));
+    }
+    Ok(())
 }
 
 fn capture_stdout(cmd: &mut Command) -> Result<String, StepFailure> {
@@ -966,14 +978,7 @@ fn run_native_smoke(scratch: &Path, head: &str, staged: &StagedEnv) -> Result<()
     if !cpu_out.status.success() {
         return Err(StepFailure::from_status(cpu_out.status, "profile_cpu"));
     }
-    let cpu_json: Value = serde_json::from_slice(&cpu_out.stderr)
-        .map_err(|e| StepFailure::from_exit(1, format!("invalid profile_cpu JSON: {e}")))?;
-    if cpu_json["schema"] != "CPU_PROFILE" || cpu_json["returncode"] != 0 {
-        return Err(StepFailure::from_exit(
-            1,
-            format!("unexpected profile_cpu receipt: {cpu_json}"),
-        ));
-    }
+    check_cpu_profile(&cpu_out.stderr)?;
 
     let header = zimt.join("source/cpp/zimt/zimtohrli.h");
     run_status(
@@ -1357,6 +1362,7 @@ mod tests {
         RECEIPT_FILE, StructureVerdict, Verdict, check_receipt_structure, parse_utc_timestamp,
         verify_receipt,
     };
+    use serde_json::Value;
 
     const REF: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
@@ -1669,6 +1675,15 @@ mod tests {
         assert!(parse_cli(&["--run-id", "bad id"]).is_err());
         assert!(parse_cli(&["--unknown"]).is_err());
         assert!(parse_cli(&["--out-dir", "/a", "--out-dir", "/b"]).is_err());
+    }
+
+    #[test]
+    fn cpu_profile_names_one_successful_return_code() {
+        let receipt = |code: &str| format!(r#"{{"schema":"CPU_PROFILE",{code}}}"#);
+        check_cpu_profile(receipt(r#""returncode":0"#).as_bytes()).unwrap();
+        for bad in [r#""returncode":1"#, r#""returncode":1,"returncode":0"#] {
+            assert!(check_cpu_profile(receipt(bad).as_bytes()).is_err(), "{bad}");
+        }
     }
 
     #[test]

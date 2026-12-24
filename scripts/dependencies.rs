@@ -6,6 +6,7 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 use std::{env, fs};
+use verifyzimtohrli::json::parse_unique_value;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 type Package = (&'static str, String, String);
@@ -679,7 +680,7 @@ fn github_get(url: &str, token: Option<&str>) -> Result<(Value, Option<String>)>
         return Err(format!("request failed for {url}: {}", output.status).into());
     }
     let (headers, body) = split_http_response(&output.stdout)?;
-    Ok((serde_json::from_slice(body)?, next_link(headers)?))
+    Ok((parse_unique_value(body)?, next_link(headers)?))
 }
 
 fn fetch_tags<F>(repo: &str, mut fetch: F) -> Result<Value>
@@ -704,7 +705,7 @@ where
     Err("too many GitHub tag pages".into())
 }
 
-fn request(url: &str, body: &[u8]) -> Result<Value> {
+fn request(url: &str, body: &[u8]) -> Result<Vec<u8>> {
     let mut curl = Command::new("curl");
     curl.args([
         "-q",
@@ -733,10 +734,11 @@ fn request(url: &str, body: &[u8]) -> Result<Value> {
     if !output.status.success() {
         return Err(format!("request failed for {url}: {}", output.status).into());
     }
-    Ok(serde_json::from_slice(&output.stdout)?)
+    Ok(output.stdout)
 }
 
-fn report(rows: &[Package], response: &Value) -> Result<Value> {
+fn report(rows: &[Package], response: &[u8]) -> Result<Value> {
+    let response = parse_unique_value(response)?;
     if response.as_object().is_none_or(|fields| fields.len() != 1) {
         return Err("unexpected or paginated OSV response".into());
     }
@@ -1432,6 +1434,9 @@ updates:
 
     #[test]
     fn bind_osv_ids_to_rows_and_reject_incomplete_evidence() {
+        fn report(rows: &[Package], response: &Value) -> Result<Value> {
+            super::report(rows, response.to_string().as_bytes())
+        }
         let rows = [
             ("PyPI", "uv".into(), "1".into()),
             ("crates.io", "tool".into(), "2".into()),
@@ -1457,5 +1462,9 @@ updates:
         ] {
             assert!(report(&rows, &json!({"results":results})).is_err());
         }
+        // A plain parser keeps the last list and loses the advisory.
+        let repeated = r#"{"results":[{}, {"vulns":[{"id":"OSV-1"}],"vulns":[]}]}"#;
+        assert_eq!(serde_json::from_str::<Value>(repeated).unwrap(), clean);
+        assert!(super::report(&rows, repeated.as_bytes()).is_err());
     }
 }

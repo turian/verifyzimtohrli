@@ -72,18 +72,31 @@ jobs:
           - scope: step
             tests: --test=alignment_step
             select: -f src/alignment_step.rs
-            functions: step
+            functions: step order_key walk
             survivors: ""
           # The caller supplies the neighbors, comparisons and loop guard to the step.
           - scope: walk
             tests: --test=alignment --test=stress_alignment
             select: -f src/alignment.rs --re from_costs|valid_path|check_grid
             functions: from_costs valid_path check_grid
+            survivors: ""
+          # We compare what an installed wheel returns with the proved walk.
+          - scope: installed paths
+            tests: --bin=walk-paths
+            select: -f src/bin/walk-paths.rs --re wrong_path|uneven
+            functions: wrong_path uneven
             survivors: |
-              src/alignment.rs: replace - with + in from_costs
-              src/alignment.rs: replace - with + in from_costs
-              src/alignment.rs: replace - with / in from_costs
-              src/alignment.rs: replace - with / in from_costs
+              src/bin/walk-paths.rs: replace || with && in uneven
+              src/bin/walk-paths.rs: replace > with >= in uneven
+          # We compare the hand-written gradient of an installed wheel with our own.
+          - scope: front-end gradient
+            tests: --bin=front-end-gradient
+            select: -f src/bin/front-end-gradient.rs --re pull_back|worst_error|error
+            functions: pull_back worst_error error
+            survivors: |
+              src/bin/front-end-gradient.rs: replace / with * in error
+              src/bin/front-end-gradient.rs: replace / with % in worst_error
+              src/bin/front-end-gradient.rs: replace / with * in worst_error
           # The gradient check and the rules that turn its numbers into a verdict.
           - scope: gradient probe
             tests: --lib --test=gradient

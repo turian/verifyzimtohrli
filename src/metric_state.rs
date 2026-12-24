@@ -30,6 +30,8 @@ use crate::json::parse_unique_str;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+mod sync_reset;
+
 pub const RECIPE_SCHEMA: &str = "metric-state-recipe-v1";
 pub const OBSERVATION_SCHEMA: &str = "metric-state-observation-v1";
 const CONTRACT_V2_RECIPE_SCHEMA: &str = "metric-state-recipe-v2";
@@ -284,27 +286,30 @@ struct ReleasePins {
     version: &'static str,
     wheel: &'static str,
     observer: &'static str,
-    module: &'static str,
+    module: Option<&'static str>,
+    helper: &'static str,
 }
 
 const V1_RELEASE: ReleasePins = ReleasePins {
     version: PINNED_VERSION,
     wheel: PINNED_WHEEL_SHA256,
     observer: PINNED_OBSERVER_SHA256,
-    module: PINNED_METRIC_MODULE_SHA256,
+    module: Some(PINNED_METRIC_MODULE_SHA256),
+    helper: PINNED_INSTALLATION_HELPER_SHA256,
 };
 
 const V2_RELEASE: ReleasePins = ReleasePins {
     version: "0.9.4",
     wheel: "3b2d98b407a057cbdade2dfde1fb3719484bd83d6afc34a3d22853cfa9d70cd1",
     observer: "061f4ae20857ed2b9babcb03a3dbd04c27e0476a53c179e7fd3fb0f7d78c1f79",
-    module: "04876d3d3d6196ea8c272170244ec5d50dd34184a479ad47442a0d6d76a62f03",
+    module: Some("04876d3d3d6196ea8c272170244ec5d50dd34184a479ad47442a0d6d76a62f03"),
+    helper: PINNED_INSTALLATION_HELPER_SHA256,
 };
 
 fn verify_provenance(
     pins: &ReleasePins,
     obs_version: &str,
-    obs_metric_module_sha256: &str,
+    obs_metric_module_sha256: Option<&str>,
     cli: &ProvenanceInput,
     pin_policy: PinPolicy,
 ) -> Result<(), String> {
@@ -334,7 +339,7 @@ fn verify_provenance(
         }
         if obs_metric_module_sha256 != pins.module {
             return Err(format!(
-                "metric_module_sha256 mismatch: expected pinned {}, observed {obs_metric_module_sha256}",
+                "metric_module_sha256 mismatch: expected pinned {:?}, observed {obs_metric_module_sha256:?}",
                 pins.module
             ));
         }
@@ -368,9 +373,10 @@ fn verify_provenance(
                     .into(),
             );
         };
-        if helper != PINNED_INSTALLATION_HELPER_SHA256 {
+        if helper != pins.helper {
             return Err(format!(
-                "installation helper sha256 mismatch: expected pinned {PINNED_INSTALLATION_HELPER_SHA256}, observed {helper}"
+                "installation helper sha256 mismatch: expected pinned {}, observed {helper}",
+                pins.helper
             ));
         }
     }
@@ -828,7 +834,7 @@ pub fn verify_metric_state_observation(
         ));
     }
 
-    verify_provenance(&V1_RELEASE, obs_version, module_sha, cli, pin_policy)?;
+    verify_provenance(&V1_RELEASE, obs_version, Some(module_sha), cli, pin_policy)?;
 
     let cases = field(&root, "cases", "observation")?
         .as_array()
@@ -1321,6 +1327,9 @@ pub fn run_controls() -> Result<(usize, usize), String> {
     let mut published = v2_baseline.clone();
     published["torchzimtohrli_version"] = json!(V2_RELEASE.version);
     published["metric_module_sha256"] = json!(V2_RELEASE.module);
+    let mono = published["metric_collection_grouping"]["standalone"]["mono"].clone();
+    published["grouped_collection"]["compute_group_count"] = json!(1);
+    published["grouped_collection"]["collection"]["stereo_rms"] = mono;
     let published_raw = published.to_string();
     verify_metric_state_contract_v2_observation(
         &published_raw,
@@ -1334,7 +1343,7 @@ pub fn run_controls() -> Result<(usize, usize), String> {
             "torchzimtohrli_version",
             V1_RELEASE.version,
         ),
-        ("wrong_module", "metric_module_sha256", V1_RELEASE.module),
+        ("wrong_module", "metric_module_sha256", PINNED_METRIC_MODULE_SHA256),
     ] {
         let mut bad = published.clone();
         bad[field] = json!(value);
@@ -1696,12 +1705,22 @@ pub fn run_controls() -> Result<(usize, usize), String> {
         (
             "/grouped_collection/compute_groups",
             json!(false),
-            "expected one shared compute group",
+            "expected 2 compute groups",
+        ),
+        (
+            "/grouped_collection/compute_group_count",
+            json!(1),
+            "expected 2 compute groups",
         ),
         (
             "/grouped_collection/collection/stereo_rms",
-            v2_baseline["metric_collection_grouping"]["standalone"]["stereo_rms"].clone(),
-            "grouped_collection.stereo_rms.total: expected 6",
+            v2_baseline["metric_collection_grouping"]["standalone"]["mono"].clone(),
+            "grouped_collection.stereo_rms.total: expected 4",
+        ),
+        (
+            "/torchzimtohrli_version",
+            json!(V2_RELEASE.version),
+            "expected 1 compute groups in 0.9.4",
         ),
     ] {
         let mut bad = v2_baseline.clone();
@@ -1744,6 +1763,10 @@ pub fn run_controls() -> Result<(usize, usize), String> {
         PinPolicy::CandidateFormat,
     )?;
     positive += 1;
+
+    // It accepts right results from a later release and wrong ones from a published one.
+    negative += sync_reset::controls()?;
+    positive += 2;
 
     Ok((positive, negative))
 }
@@ -2218,7 +2241,11 @@ fn check_collection_member_state(
     Ok((sum_val, sum_bits, total_val, compute_val, bits_hex))
 }
 
-fn verify_v2_metric_collection_grouping(root: &Value) -> Result<(), String> {
+/// The releases that merge differently configured metrics in one collection.
+/// Leave this list alone when the pin moves: every later release must keep them apart.
+const MERGING_RELEASES: [&str; 6] = ["0.9.0", "0.9.1", "0.9.2", "0.9.3", "0.9.4", "0.9.5"];
+
+fn verify_v2_metric_collection_grouping(root: &Value, version: &str) -> Result<(), String> {
     let ctx = "metric_collection_grouping";
     let col = field(root, ctx, "observation")?;
     if req_bool(col, "compute_groups", ctx)? {
@@ -2307,14 +2334,16 @@ fn verify_v2_metric_collection_grouping(root: &Value) -> Result<(), String> {
             "{ctx}.collection.stereo_rms disagrees with standalone stereo_rms reference"
         ));
     }
-    // The same mono inputs make the states indistinguishable to TorchMetrics.
-    // With grouping enabled its first member then owns the stereo update too.
+    // The same mono inputs give both metrics equal states. In the releases above,
+    // TorchMetrics then lets the first one own the stereo update too.
+    let merged = MERGING_RELEASES.contains(&version);
+    let groups = if merged { 1 } else { 2 };
     let grouped = field(root, "grouped_collection", "observation")?;
     let ctx = "grouped_collection";
     if !req_bool(grouped, "compute_groups", ctx)?
-        || req_i64(grouped, "compute_group_count", ctx)? != 1
+        || req_i64(grouped, "compute_group_count", ctx)? != groups
     {
-        return Err(format!("{ctx}: expected one shared compute group"));
+        return Err(format!("{ctx}: expected {groups} compute groups in {version}"));
     }
     for key in ["mono_batch_shape", "stereo_batch_shape", "standalone"] {
         if field(grouped, key, ctx)? != field(col, key, "metric_collection_grouping")? {
@@ -2324,12 +2353,17 @@ fn verify_v2_metric_collection_grouping(root: &Value) -> Result<(), String> {
         }
     }
     let members = field(grouped, "collection", ctx)?;
-    for name in ["mono", "stereo_rms"] {
+    let stereo = if merged {
+        ("mono", expected_mono_total)
+    } else {
+        ("stereo_rms", expected_stereo_total)
+    };
+    for (name, (source, total)) in [("mono", ("mono", expected_mono_total)), ("stereo_rms", stereo)] {
         let member = field(members, name, ctx)?;
-        check_collection_member_state(member, expected_mono_total, &format!("{ctx}.{name}"))?;
-        if member != field(standalone, "mono", "standalone")? {
+        check_collection_member_state(member, total, &format!("{ctx}.{name}"))?;
+        if member != field(standalone, source, "standalone")? {
             return Err(format!(
-                "{ctx}.{name}: expected grouped result to match standalone mono"
+                "{ctx}.{name}: expected grouped result to match standalone {source}"
             ));
         }
     }
@@ -2377,10 +2411,11 @@ fn verify_metric_state_contract_v2_observation(
         ));
     }
 
+    let version = req_str(&root, "torchzimtohrli_version", "observation")?;
     verify_provenance(
         &V2_RELEASE,
-        req_str(&root, "torchzimtohrli_version", "observation")?,
-        module_sha,
+        version,
+        Some(module_sha),
         cli,
         pin_policy,
     )?;
@@ -2388,8 +2423,7 @@ fn verify_metric_state_contract_v2_observation(
     verify_v2_merge_state_validation(&root)?;
     verify_v2_checked_accumulation(&root)?;
     verify_v2_strict_load_atomicity(&root)?;
-    verify_v2_metric_collection_grouping(&root)?;
-    Ok(())
+    verify_v2_metric_collection_grouping(&root, version)
 }
 
 fn synthetic_valid_contract_v2_observation() -> Value {
@@ -2529,7 +2563,7 @@ fn synthetic_valid_contract_v2_observation() -> Value {
     json!({
         "schema": CONTRACT_V2_OBSERVATION_SCHEMA,
         "recipe_sha256": canonical_contract_v2_recipe_sha256(),
-        "torchzimtohrli_version": "0.9.4.dev0",
+        "torchzimtohrli_version": "0.9.6",
         "torch_version": "2.14.1+cpu",
         "torchmetrics_version": "1.9.0",
         "python_version": "3.13.18",
@@ -2582,11 +2616,11 @@ fn synthetic_valid_contract_v2_observation() -> Value {
         },
         "grouped_collection": {
             "compute_groups": true,
-            "compute_group_count": 1,
+            "compute_group_count": 2,
             "mono_batch_shape": [2, 1, 96],
             "stereo_batch_shape": [2, 2, 96],
             "standalone": {"mono": mono_member.clone(), "stereo_rms": stereo_member.clone()},
-            "collection": {"mono": mono_member.clone(), "stereo_rms": mono_member.clone()}
+            "collection": {"mono": mono_member.clone(), "stereo_rms": stereo_member.clone()}
         },
         "metric_collection_grouping": {
             "compute_groups": false,
@@ -2604,25 +2638,43 @@ fn synthetic_valid_contract_v2_observation() -> Value {
     })
 }
 
+/// Check an observation under the contract its schema names, and describe the result.
 pub fn verify_observation_dispatch(
     raw_json: &str,
     cli: &ProvenanceInput,
     pin_policy: PinPolicy,
-) -> Result<&'static str, String> {
+) -> Result<String, String> {
     let root = parse_unique_str(raw_json).map_err(|e| format!("invalid observation JSON: {e}"))?;
     match req_str(&root, "schema", "observation")? {
         OBSERVATION_SCHEMA => {
             verify_metric_state_observation(raw_json, cli, pin_policy)?;
-            Ok(OBSERVATION_SCHEMA)
+            Ok(format!("Verified {OBSERVATION_SCHEMA} (3 witnesses, policy={pin_policy:?})."))
         }
         CONTRACT_V2_OBSERVATION_SCHEMA => {
             verify_metric_state_contract_v2_observation(raw_json, cli, pin_policy)?;
-            Ok(CONTRACT_V2_OBSERVATION_SCHEMA)
+            let version = req_str(&root, "torchzimtohrli_version", "observation")?;
+            let known = if MERGING_RELEASES.contains(&version) {
+                format!(
+                    "\nKNOWN FAILURE in torchzimtohrli {version}: a collection scores a stereo metric as mono"
+                )
+            } else {
+                String::new()
+            };
+            Ok(format!(
+                "Verified {CONTRACT_V2_OBSERVATION_SCHEMA} (4 contract invariants, policy={pin_policy:?}).{known}"
+            ))
         }
+        sync_reset::OBSERVATION => sync_reset::check(&root, cli, pin_policy),
         other => Err(format!(
-            "observation.schema: expected {OBSERVATION_SCHEMA} or {CONTRACT_V2_OBSERVATION_SCHEMA}, observed {other}"
+            "observation.schema: expected {OBSERVATION_SCHEMA}, {CONTRACT_V2_OBSERVATION_SCHEMA} or {}, observed {other}",
+            sync_reset::OBSERVATION
         )),
     }
+}
+
+/// The inputs for the manual sync and the interrupted reset.
+pub fn sync_reset_recipe() -> Vec<u8> {
+    sync_reset::recipe()
 }
 
 #[cfg(test)]
@@ -2667,8 +2719,8 @@ mod tests {
     #[test]
     fn metric_state_controls_pass_cleanly() {
         let (pos, neg) = run_controls().expect("metric-state controls must pass");
-        assert_eq!(pos, 7);
-        assert_eq!(neg, 52);
+        assert_eq!(pos, 9);
+        assert_eq!(neg, 64);
     }
 
     #[test]
