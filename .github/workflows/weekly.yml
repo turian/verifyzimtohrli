@@ -121,7 +121,7 @@ jobs:
           - scope: installed gradient
             tests: --bin=installed-gradient
             select: -f src/bin/installed-gradient.rs --re same|judge|check|corrupted_gradients
-            functions: same judge check check_fault corrupted_gradients
+            functions: same judge check check_batch check_fault check_leak corrupted_gradients
             survivors: |
               src/bin/installed-gradient.rs: replace == with != in check
               src/bin/installed-gradient.rs: replace ^ with & in corrupted_gradients
