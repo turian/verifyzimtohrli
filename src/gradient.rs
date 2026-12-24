@@ -357,7 +357,8 @@ pub struct Observation {
     #[serde(rename = "distance_bits", with = "binary32")]
     pub distance: f32,
     pub branch: Branch,
-    /// Minimum normalized gap to a competing decision. Zero includes ties.
+    /// Minimum normalized gap to a competing decision. Zero includes ties, which
+    /// a producer writes as +0.0. Validation rejects -0.0 as an invalid trace.
     pub margin: f64,
 }
 

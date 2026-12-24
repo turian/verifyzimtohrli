@@ -369,28 +369,29 @@ fn dot32_eight_lane_vs_sse2_four_lane_reproduces_short4_drive_drift_and_rejects_
 
     // Planted-mistake negative control 2: exercise `reduce4_sse2` and
     // `dot32_sse2_4lane` directly on a synthetic 4-lane accumulator
-    // `[1.0, -1.0, 2^-24, 2^-24]`. Swapping the helper's Reverse4+Reverse2
-    // order `(l0 + l3) + (l1 + l2)` to adjacent pairs `(l0 + l1) + (l2 + l3)`
-    // changes the result from `2^-24` (`0x33800000`) to `2^-23` (`0x34000000`)
-    // and breaks this check.
+    // `[1.0, 2^-24, 2^-24, -1.0]`. The helper's Reverse4+Reverse2 order
+    // `(l0 + l3) + (l1 + l2)` keeps `2^-23` (`0x34000000`). Adjacent pairs
+    // `(l0 + l1) + (l2 + l3)` and halves `(l0 + l2) + (l1 + l3)` both give
+    // `2^-24` (`0x33800000`), and sequential addition gives zero.
     let syn_lanes = [
         1.0_f32,
+        QUANTUM_2_MINUS_24,
+        QUANTUM_2_MINUS_24,
         -1.0_f32,
-        QUANTUM_2_MINUS_24,
-        QUANTUM_2_MINUS_24,
     ];
     let mut syn_window = [0.0_f32; 32];
     let mut syn_taps = [0.0_f32; 32];
     syn_window[..4].copy_from_slice(&syn_lanes);
     syn_taps[..4].fill(1.0_f32);
 
+    let [l0, l1, l2, l3] = syn_lanes;
     let sse2_from_helper = reduce4_sse2(syn_lanes);
     let sse2_from_dot32 = dot32_sse2_4lane(&syn_window, &syn_taps);
-    let adjacent_horizontal = (syn_lanes[0] + syn_lanes[1]) + (syn_lanes[2] + syn_lanes[3]);
-    assert_eq!(sse2_from_helper.to_bits(), 0x3380_0000);
-    assert_eq!(sse2_from_dot32.to_bits(), 0x3380_0000);
-    assert_eq!(adjacent_horizontal.to_bits(), 0x3400_0000);
-    assert_ne!(sse2_from_dot32.to_bits(), adjacent_horizontal.to_bits());
+    assert_eq!(sse2_from_helper.to_bits(), 0x3400_0000);
+    assert_eq!(sse2_from_dot32.to_bits(), 0x3400_0000);
+    assert_eq!(((l0 + l1) + (l2 + l3)).to_bits(), 0x3380_0000);
+    assert_eq!(((l0 + l2) + (l1 + l3)).to_bits(), 0x3380_0000);
+    assert_eq!((((l0 + l1) + l2) + l3).to_bits(), 0);
 }
 
 #[test]

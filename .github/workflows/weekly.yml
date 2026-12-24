@@ -7,6 +7,7 @@ on:
     paths:
       - .github/workflows/weekly.yml
       - weekly/**
+      - src/bin/mutation-audit.rs
 
 permissions:
   contents: read
@@ -70,35 +71,72 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Each name in `functions` needs a mutant that compiles. `survivors` lists
+        # the changes the tests are known to miss, not all of them equivalent.
+        # Any other survivor fails the job. See src/bin/mutation-audit.rs.
         include:
           - scope: step
             tests: --test=alignment_step
             select: -f src/alignment_step.rs
+            functions: step order_key walk
+            survivors: ""
           # The caller supplies the neighbors, comparisons and loop guard to the step.
           - scope: walk
             tests: --test=alignment --test=stress_alignment
             select: -f src/alignment.rs --re from_costs|valid_path|check_grid
+            functions: from_costs valid_path check_grid
+            survivors: ""
           # We compare what an installed wheel returns with the proved walk.
           - scope: installed paths
             tests: --bin=walk-paths
             select: -f src/bin/walk-paths.rs --re wrong_path|uneven
+            functions: wrong_path uneven
+            survivors: |
+              src/bin/walk-paths.rs: replace || with && in uneven
+              src/bin/walk-paths.rs: replace > with >= in uneven
           # We compare the hand-written gradient of an installed wheel with our own.
           - scope: front-end gradient
             tests: --bin=front-end-gradient
             select: -f src/bin/front-end-gradient.rs --re pull_back|worst_error|error
+            functions: pull_back worst_error error
+            survivors: |
+              src/bin/front-end-gradient.rs: replace / with * in error
+              src/bin/front-end-gradient.rs: replace / with % in worst_error
+              src/bin/front-end-gradient.rs: replace / with * in worst_error
           # The gradient check and the rules that turn its numbers into a verdict.
           - scope: gradient probe
             tests: --lib --test=gradient
             select: -f src/gradient.rs --re probe|exact_dot_diff|centered_slope
+            functions: probe exact_dot_diff centered_slope
+            survivors: |
+              src/gradient.rs: replace || with && in exact_dot_diff
+              src/gradient.rs: replace - with / in probe
+              src/gradient.rs: replace - with / in probe
+              src/gradient.rs: replace + with - in probe
+              src/gradient.rs: replace + with * in probe
           - scope: gradient rules
             tests: --lib --test=gradient
             select: -f src/gradient.rs --re classify_verdict|stable_with|validate|valid_input|owned_vjp
+            functions: classify_verdict stable_with validate valid_input owned_vjp
+            survivors: |
+              src/gradient.rs: replace + with * in classify_verdict
+              src/gradient.rs: replace > with >= in classify_verdict
+              src/gradient.rs: replace || with && in owned_vjp
+              src/gradient.rs: replace > with < in owned_vjp
           - scope: installed gradient
             tests: --bin=installed-gradient
             select: -f src/bin/installed-gradient.rs --re same|judge|check|corrupted_gradients
+            functions: same judge check check_fault corrupted_gradients
+            survivors: |
+              src/bin/installed-gradient.rs: replace == with != in check
+              src/bin/installed-gradient.rs: replace ^ with & in corrupted_gradients
+              src/bin/installed-gradient.rs: replace && with || in check_fault
           - scope: rank keys and tolerances
             tests: --lib --bin=odaq --test=odaq_compare --test=compare
             select: -f src/odaq.rs -f src/compare.rs --re valid_distance|checked_google_rank_key|effective_tolerance|valid_allowance|operand_agrees|check_policy
+            functions: valid_distance checked_google_rank_key effective_tolerance valid_allowance operand_agrees check_policy
+            survivors: |
+              src/compare.rs: replace || with && in check_policy
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -118,6 +156,8 @@ jobs:
         env:
           TESTS: ${{ matrix.tests }}
           SELECT: ${{ matrix.select }}
+          FUNCTIONS: ${{ matrix.functions }}
+          SURVIVORS: ${{ matrix.survivors }}
         run: |
           read -ra tests <<< "$TESTS"
           read -ra select <<< "$SELECT"
@@ -125,8 +165,9 @@ jobs:
           status=0
           cargo mutants --test-tool nextest --minimum-test-timeout 20 --cargo-arg=--locked "${tests[@]/#/--cargo-arg=}" "${select[@]}" || status=$?
           cat mutants.out/missed.txt mutants.out/timeout.txt
-          jq -e 'select(.caught > 0 and .timeout == 0 and .total_mutants == (.caught + .missed + .unviable)) | {total_mutants,caught,missed,unviable,timeout}' mutants.out/outcomes.json
-          if [ "$status" -eq 2 ] && jq -e '.missed > 0' mutants.out/outcomes.json; then echo "::warning::Review surviving mutations in this job"; else exit "$status"; fi
+          # 2 means missed changes and 3 timeouts, which the reader judges.
+          case "$status" in 0|2|3) ;; *) exit "$status" ;; esac
+          cargo run --locked --bin mutation-audit -- mutants.out/outcomes.json
 
   models:
     name: Lean ranked choices and binary32 midpoint

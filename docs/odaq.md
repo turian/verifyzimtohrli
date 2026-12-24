@@ -214,6 +214,22 @@ receipt. The development job computes a fresh receipt digest on the same
 worker, so it checks consistency only. Without `--installed` the comparison
 cannot identify the originating wheel. Neither mode qualifies a release.
 
+The [bound replay](../src/bin/native_prediction.rs) scores blind inputs with
+opaque IDs, so its receipt authenticates those bytes and not the joined
+`torch.json`, which restores the trial IDs. Opaque IDs keep the manifest's
+trial order. To replay it offline we keep the whole private stage, with
+`blind-input/`, `torch.pending` and its two receipts, `torch.json` and
+`torch-join.json`. We take the `native-odaq-v1` receipt digest and the wheel
+digest from the reviewed run record, then check the native evidence and compare:
+
+```sh
+RUNNER_TEMP="$STAGE" target/debug/native_prediction check "$NATIVE_SHA256"
+target/debug/odaq compare "$STAGE/odaq/manifest.json" "$pin" "$STAGE/zimt/odaq.json" "$STAGE/torch.json" "$PRIVATE_LOCATOR" --blind "$STAGE" "$WHEEL_SHA256" "$DEVICE"
+```
+
+`--blind` rebuilds the joined bytes and the join record from the frozen blind
+files and requires both to match.
+
 We also use the same installed package to [compare native drive
 operands](https://github.com/turian/torchzimtohrli/blob/main/docs/resonator.md)
 on five short diagnostic inputs. The two chunk schedules must each agree

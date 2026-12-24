@@ -74,3 +74,29 @@ fn first_eviction_changes_the_mean_by_one_ulp_on_each_axis() {
         assert_eq!(direct.distance, control.distance);
     }
 }
+
+// https://github.com/turian/verifyzimtohrli/issues/183
+// The last window holds seven 6s and 6 + 2^-18. A larger expired value lifts the
+// running prefix into a binade whose tie spacing drops the last bit.
+#[test]
+fn expired_prefix_drops_the_last_bit_on_either_axis() {
+    use verifyzimtohrli::budgets::{direct_window_means, prefix_sum_window_means};
+
+    let last = 6.0 + 2.0_f32.powi(-18);
+    assert!(last > 6.0);
+    let means = |first: f32, len: usize, window: usize| {
+        let mut values = vec![6.0; len];
+        values[0] = first;
+        values[len - 1] = last;
+        [
+            prefix_sum_window_means(&values, window)[len - 1].to_bits(),
+            direct_window_means(&values, window)[len - 1].to_bits(),
+        ]
+    };
+    // Eight steps: the direct mean is one binary32 step above 6.
+    let six = 6.0_f32.to_bits();
+    assert_eq!(means(32.0, 9, 8), [six, six + 1]);
+    // Five channels: an expired 32 keeps the bit and an expired 64 drops it.
+    assert_eq!(means(32.0, 6, 5), [six + 2; 2]);
+    assert_eq!(means(64.0, 6, 5), [six, six + 2]);
+}
