@@ -64,6 +64,7 @@ help: offline-help
 offline-help:
 	@echo "make lean-proof (or lean) fetches the locked crates, then builds the Lean targets and Stress offline and audits their axioms."
 	@echo "make reference-differential compares the pinned wheel with pinned Google on fresh inputs from REFERENCE_INPUTS."
+	@echo "make surface-matrix scores common pairs through six upstream interfaces built from REFERENCE_INPUTS."
 
 lean: lean-proof
 
@@ -94,6 +95,15 @@ reference-differential:
 	@RUSTUP_AUTO_INSTALL=0 cargo build --quiet --locked --offline --bin build_reference --bin reference_differential
 	@REFERENCE_INPUTS="$(REFERENCE_INPUTS)" SEED="$(SEED)" CASES="$(CASES)" PLANT="$(PLANT)" \
 	    target/debug/reference_differential
+
+# surface-matrix needs REFERENCE_INPUTS too, with the downloads of pins.json and
+# observe_google_scores.py. It writes target/surface-matrix.json before the verdict.
+.PHONY: surface-matrix
+surface-matrix:
+	$(need_build_tools)
+	$(call fetch_crates,Cargo.toml)
+	@RUSTUP_AUTO_INSTALL=0 cargo build --quiet --locked --offline --bin build_reference --bin surface_matrix
+	@REFERENCE_INPUTS="$(REFERENCE_INPUTS)" target/debug/surface_matrix
 
 .PHONY: maintenance-help
 help: maintenance-help
