@@ -453,7 +453,7 @@ pub fn parse_utc_timestamp(s: &str) -> Option<u64> {
     }
     // Howard Hinnant's days_from_civil (days since 1970-01-01).
     let y = i64::from(year) - i64::from(month <= 2);
-    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let era = (if y >= 0 { y } else { y - 399 }) / 400;
     let yoe = (y - era * 400) as u64;
     let m = u64::from(month);
     let d = u64::from(day);

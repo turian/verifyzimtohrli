@@ -89,10 +89,16 @@ driver package or reference parity.
 
 The [0.9.5 rehearsal index](../verification/quiet-bands-0.9.5/sweep.json)
 binds the observations on T4, A10, A100, L40S, H200, B200 and RTX PRO 6000.
-We used PyTorch 2.14.1+cu130 and driver 620.70.10. All identities gave
-zero. Both directions matched Google exactly at 1 and 23 kHz. At 15 kHz
+We used PyTorch 2.14.1+cu130. `nvidia-smi` in the
+[worker logs](https://github.com/turian/verifyzimtohrli/pull/489) reported
+driver package 620.70.10. The raw JSON records the driver API version, 13.5,
+which does not identify the package. All identities gave zero. The
+[Google comparison](https://github.com/turian/torchzimtohrli/issues/404)
+measured each addition in both directions and obtained the same value.
+Both directions matched Google exactly at 1 and 23 kHz. At 15 kHz
 we obtained 0.02804654836654663 against 0.028046607971191406, exactly
-`2^-24` lower. These checks concern the [rehearsal wheel](https://github.com/turian/torchzimtohrli/issues/402#issuecomment-7898910477).
+`2^-24` lower (see the
+[reference ledger](reference-bugs.md#summary-of-findings)). These checks concern the [rehearsal wheel](https://github.com/turian/torchzimtohrli/issues/402#issuecomment-7898910477).
 
 ```sh
 cargo run --locked --bin release -- verify-gpu-sweep verification/quiet-bands-0.9.5 a2ceddb9619f30202102566a6ee511e1382cb6e8b89a3272ee69ae0f7101e9cf "$WHEEL" --observations-only

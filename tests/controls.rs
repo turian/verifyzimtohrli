@@ -32,8 +32,13 @@ fn dummy_receipts(path: &std::path::Path) -> (Value, Value) {
     header["profiles"] =
         json!({"google_latest":{"exit_status":0},"challenge_era":{"exit_status":0}});
     let comparison = adapter::compare(&native, &native, &header, &inputs).unwrap();
-    let mut report =
-        adapter::finish(comparison, [&digest, &digest], adapter::BASELINE_PINS, true).unwrap();
+    let mut report = adapter::finish_with_applicability(
+        comparison,
+        [&digest, &digest],
+        adapter::BASELINE_PINS,
+        adapter::BaselineApplicability::Applicable,
+    )
+    .unwrap();
     assert_eq!(report["result"], "BLOCKED");
     let candidate = report["profiles"]["google_latest"]["score_sha256"].clone();
     // Known answers for the inventory in channel order with all scored words zero.
