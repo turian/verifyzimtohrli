@@ -323,7 +323,7 @@ the pinned derivative cases.
 
 We run [the pinned CPU replay](../.github/workflows/pinned-claims.yml)
 against the published `torchzimtohrli==0.9.4` wheel. We pin its SHA-256
-separately from the [unpackaged observer](https://github.com/turian/torchzimtohrli/blob/76d563b4fe0d0ee08bfaef938b88613383a53fdf/tools/autograd_edges.py)
+separately from the [unpackaged observer](https://github.com/turian/torchzimtohrli/blob/cd87c3f6cce86aaaae960f4f4425b67f2b7d10f2/tools/autograd_edges.py)
 and its installation checker. The [Rust verifier](../verification/autograd_edges.rs)
 sends only the 28 recipe inputs, then checks the ordered observations
 against independent formulas. We check exact binary64 words against
