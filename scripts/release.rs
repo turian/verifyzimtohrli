@@ -13,6 +13,7 @@ use std::process::{Command, ExitCode, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
+use verifyzimtohrli::json::parse_unique_str;
 
 const REPO: &str = "turian/verifyzimtohrli";
 const QUALIFICATION_ISSUE: &str = "https://github.com/turian/verifyzimtohrli/issues/9";
@@ -132,7 +133,7 @@ fn gh(run: &mut Runner, args: &[&str]) -> Result<Value> {
 }
 
 fn json(text: &str) -> Result<Value> {
-    serde_json::from_str(text).map_err(|_| Read("JSONDecodeError"))
+    parse_unique_str(text).map_err(|_| Read("JSONDecodeError"))
 }
 
 fn git(run: &mut Runner, args: &[&str]) -> Result<String> {
@@ -1262,6 +1263,35 @@ mod tests {
             if matches!(status, Pass | Pending) {
                 assert_eq!(evidence, link);
             }
+        }
+    }
+
+    #[test]
+    fn a_repeated_key_cannot_replace_a_failure() {
+        let [rows, view] = receipt(&CORE, 11, REF);
+        let read = |view: &str| {
+            let mut replies = [rows.to_string(), view.to_owned()].into_iter();
+            hosted_gate(
+                &mut |_, _| Ok((0, replies.next().unwrap())),
+                REF,
+                &CORE,
+                Some(11),
+            )
+        };
+        let good = view.to_string();
+        assert!(matches!(read(&good), Ok((Pass, _))));
+        // Plant the failure before each conclusion: the run's, its job's and every step's.
+        let key = r#""conclusion":"success""#;
+        let places: Vec<_> = good.match_indices(key).map(|(at, _)| at).collect();
+        assert_eq!(places.len(), 2 + CORE.steps.len());
+        for at in places {
+            let planted = format!(r#"{}"conclusion":"failure",{}"#, &good[..at], &good[at..]);
+            // A plain parser keeps the last value and sees the passing run.
+            assert_eq!(serde_json::from_str::<Value>(&planted).unwrap(), view);
+            assert!(
+                matches!(read(&planted), Err(Read("JSONDecodeError"))),
+                "{at}"
+            );
         }
     }
 

@@ -10,6 +10,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, ExitCode, Output, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
+use verifyzimtohrli::json::parse_unique_str;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -180,7 +181,7 @@ fn parse_yaml(text: &str) -> Result<Value> {
 }
 
 fn check_root_manifest(text: &str) -> Result {
-    let manifest: Value = serde_json::from_str(text)?;
+    let manifest = parse_unique_str(text)?;
     if manifest["name"].as_str() != Some(PACKAGE) {
         return Err(format!("lake-manifest.json package name must be {PACKAGE}").into());
     }
@@ -955,6 +956,16 @@ mod tests {
             .lake_manifest
             .replace("\"packages\": []", "\"packages\": [{\"name\": \"extra\"}]");
         assert!(check_metadata(&bad_manifest).is_err());
+
+        let mut repeated = repo_inputs();
+        repeated.lake_manifest = replace_once(
+            &repeated.lake_manifest,
+            "\"packages\": []",
+            "\"packages\": [{\"name\": \"extra\"}], \"packages\": []",
+        )
+        .unwrap();
+        let err = check_metadata(&repeated).unwrap_err().to_string();
+        assert!(err.contains("duplicate JSON key"), "{err}");
 
         let mut bad_toolchain = repo_inputs();
         bad_toolchain.lean_toolchain = "leanprover/lean4:v4.0.0\n".into();

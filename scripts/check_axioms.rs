@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{env, fs};
+use verifyzimtohrli::json::parse_unique_str;
 
 const MODEL: &str = "VerifyZimtohrli.lean";
 const CHANNELS: &str = "PaperChannels.lean";
@@ -972,8 +973,7 @@ fn lean_messages(out: Output) -> Audit<Vec<Value>> {
     for bytes in [out.stdout, out.stderr] {
         let output = String::from_utf8(bytes).map_err(|e| e.to_string())?;
         for line in output.lines().filter(|s| !s.trim().is_empty()) {
-            messages
-                .push(serde_json::from_str(line).map_err(|e| format!("Lean JSON: {e}: {line}"))?);
+            messages.push(parse_unique_str(line).map_err(|e| format!("Lean JSON: {e}: {line}"))?);
         }
     }
     Ok(messages)
@@ -1677,6 +1677,14 @@ mod tests {
         })
         .unwrap();
         assert_eq!(parsed, vec![json!({"a": 1})]);
+        let repeated = r#"{"severity":"error","severity":"information"}"#;
+        let err = lean_messages(Output {
+            status: ok_status,
+            stdout: repeated.into(),
+            stderr: Vec::new(),
+        })
+        .unwrap_err();
+        assert!(err.contains("duplicate JSON key"), "{err}");
     }
 
     #[cfg(unix)]

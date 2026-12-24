@@ -5,6 +5,7 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use verifyzimtohrli::json::parse_record;
 
 const PAIRS: usize = 210;
 const GOOGLE_SCALE: f64 = (1 << 24) as f64;
@@ -41,7 +42,7 @@ struct Summary {
 }
 
 fn read<T: DeserializeOwned>(path: &Path) -> Option<T> {
-    serde_json::from_slice(&fs::read(path).ok()?).ok()
+    parse_record(&fs::read(path).ok()?).ok()
 }
 
 // Check the raw channel distance domain locally to stay independent of the library crate.
@@ -92,7 +93,7 @@ fn observe(root: &Path, python: &Path, observer: &Path) -> Option<[f64; 2]> {
     if sent.is_err() || !output.status.success() {
         return None;
     }
-    serde_json::from_slice(&output.stdout).ok()
+    parse_record(&output.stdout).ok()
 }
 
 fn agrees(summary: &Summary, profile: &str, rho: f64) -> bool {
@@ -122,6 +123,35 @@ pub fn check(root: &Path, python: &Path, observer: &Path) -> Result<(), &'static
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_only_named_fields_and_unique_keys() {
+        let path = std::env::temp_dir().join(format!(
+            "crosscheck-{}-{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let summary = |text: &str| {
+            fs::write(&path, text).unwrap();
+            read::<Summary>(&path)
+        };
+        let good = r#"{"profile":"torch","pairs":210,"spearman_signed":-0.5,"spearman_abs":0.5}"#;
+        assert!(agrees(&summary(good).unwrap(), "torch", -0.5));
+        for bad in [
+            // Without names, nothing shows which correlation is signed.
+            r#"["torch",210,-0.5,0.5]"#.to_owned(),
+            good.replacen('{', r#"{"device":"cuda","device":"cpu","#, 1),
+        ] {
+            // Serde alone accepts each of these.
+            assert!(agrees(&serde_json::from_str(&bad).unwrap(), "torch", -0.5));
+            assert!(summary(&bad).is_none(), "{bad}");
+        }
+        fs::remove_file(&path).unwrap();
+    }
+
     #[test]
     fn reorders_stereo_rows_and_rejects_duplicate_ids() {
         let mut pairs: Vec<_> = (0..PAIRS)
