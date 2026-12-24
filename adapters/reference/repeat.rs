@@ -450,16 +450,6 @@ fn cross_run_with_applicability(
     }
 }
 
-#[cfg(test)]
-fn cross_run(observed: &Value, supported: bool, expected: &Value) -> Check<Value> {
-    let applicability = if supported {
-        BaselineApplicability::Applicable
-    } else {
-        BaselineApplicability::Unsupported
-    };
-    cross_run_with_applicability(observed, applicability, expected)
-}
-
 fn scores(result: &Value) -> Value {
     let mut hashes = json!({});
     for profile in PROFILES {
@@ -502,21 +492,6 @@ pub(crate) fn finish_with_applicability(
         _ => return Err("cross-run status".into()),
     });
     Ok(result)
-}
-
-#[allow(dead_code)]
-pub(crate) fn finish(
-    result: Value,
-    receipts: [&str; 2],
-    pins: &str,
-    supported: bool,
-) -> Check<Value> {
-    let applicability = if supported {
-        BaselineApplicability::Applicable
-    } else {
-        BaselineApplicability::Unsupported
-    };
-    finish_with_applicability(result, receipts, pins, applicability)
 }
 
 fn write_result(stage: &Path, result: &Value, mut log: impl Write) -> Check<u8> {

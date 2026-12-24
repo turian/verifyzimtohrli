@@ -103,9 +103,22 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    // One 48,000-sample binary32 waveform each, in generation order:
+    // quiet then added, at 1, 15 and 23 kHz.
+    const WAVES: [&str; 6] = [
+        "5edb25202ad42f9757e621fc5857fc05f088210f2997b58b5198c18e0d1382df",
+        "58c129ecd8c1763c132672915d7a9d3b5bbdfe808b2fcf70de2d576c197851fa",
+        "362884ff290e717a7278687de349366945fb8a273a95a6cfbe7e20ed7277f6cc",
+        "88e99584f64b1a3fc50cdacd6b3e4ac4a1a7fc79c5b1100c35d384abdc6e549d",
+        "776bd6854c1656a0bf88eacded1e92064c18793e9739d390a17bf7231d3336bf",
+        "f47a74056206ed2c559fc91e65db087766a9a4bb9be2c3b8d5350edda1ab55f5",
+    ];
+
     #[test]
     fn exact_inputs_and_inclusive_limit() {
-        assert_eq!(digest(&waves()), INPUT);
+        let bytes = waves();
+        assert_eq!(digest(&bytes), INPUT);
+        assert_eq!(bytes.chunks(48_000 * 4).map(digest).collect::<Vec<_>>(), WAVES);
         for (delta, ok) in [(LIMIT, true), (-LIMIT, true), (2. * LIMIT, false)] {
             let mut raw = fixture();
             let value = json!(GOOGLE[1] + delta);
@@ -119,6 +132,13 @@ mod tests {
                 assert!(matches!(result, Err(Failed(_))));
             }
         }
+        // One identity, moved consistently in all three readings, is refused
+        // on the zero requirement alone.
+        let mut raw = fixture();
+        raw["cpu"]["single"][4] = json!(LIMIT);
+        raw["cpu"]["reversed_batch"][7] = json!(LIMIT);
+        raw["cpu"]["channels"][7][0] = json!(LIMIT);
+        assert!(matches!(check(raw, "test"), Err(Failed(_))));
         for negated in [&["single"][..], &["reversed_batch"], &["single", "reversed_batch", "channels"]] {
             let mut raw = fixture();
             for &field in negated {

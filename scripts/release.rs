@@ -65,6 +65,10 @@ enum Status {
 
 use Status::*;
 
+// Structure-only inspection that found no defect. Not 0, so a caller reading
+// only the exit status cannot take it for PASS, nor 3, which is PENDING.
+const STRUCTURE_ONLY_EXIT: u8 = 4;
+
 impl Status {
     fn label(self) -> &'static str {
         ["PASS", "FAIL", "BLOCKED", "PENDING"][self as usize]
@@ -662,7 +666,7 @@ fn check_structure(
     let (code, label) = match checked.verdict {
         devbox_receipt::StructureVerdict::Valid => {
             *stage = "structure-only";
-            (0, "STRUCTURE_ONLY")
+            (STRUCTURE_ONLY_EXIT, "STRUCTURE_ONLY")
         }
         devbox_receipt::StructureVerdict::Fail => (1, "FAIL"),
         devbox_receipt::StructureVerdict::Blocked => (2, "BLOCKED"),
@@ -690,7 +694,8 @@ const HELP: &str = "Read the suite's exact-main CI receipts or an externally pin
                      (required for authoritative verification when receipt records an external run_id)
   --check-receipt-structure
                      non-authoritative structural validation of --devbox-receipt only
-                     (never returns authoritative PASS; mutually exclusive with release flags)
+                     (never returns authoritative PASS: a well-formed receipt exits 4,
+                     not 0; mutually exclusive with release flags)
   --tag TAG          also replay the clean local suite tag and its applicable extraction
   --cpu-replay DIR WHEEL_SHA256 REPLAY_SHA256
                      recount independently pinned installed CPU controls only
@@ -1971,7 +1976,7 @@ mod tests {
             (2, String::new())
         );
 
-        // Non-authoritative structural validation succeeds explicitly as STRUCTURE_ONLY (never PASS).
+        // Structural validation reports STRUCTURE_ONLY, with an exit status no verdict uses.
         let structural = invoke(
             &["--devbox-receipt", dir_str, "--check-receipt-structure"],
             vec![],
@@ -1980,9 +1985,9 @@ mod tests {
         assert_eq!(
             structural,
             (
-                0,
+                4,
                 format!(
-                    "receipt-structure STRUCTURE_ONLY 0 ref={REF} stage=structure-only wheel=UNMEASURED"
+                    "receipt-structure STRUCTURE_ONLY 4 ref={REF} stage=structure-only wheel=UNMEASURED"
                 )
             )
         );
