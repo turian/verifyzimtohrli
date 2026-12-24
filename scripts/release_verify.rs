@@ -1238,6 +1238,13 @@ where
             return ExitCode::from(2);
         }
     };
+    if config.build_commit != head {
+        eprintln!(
+            "BLOCKED binary was built from {}, but the checkout is at {head}; rebuild from a clean checkout",
+            config.build_commit
+        );
+        return ExitCode::from(2);
+    }
 
     let run_start = Instant::now();
     let mut steps = Vec::with_capacity(REQUIRED_STEPS.len());
