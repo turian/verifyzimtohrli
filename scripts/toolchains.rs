@@ -1,10 +1,10 @@
 //! Validate the shared pins before exporting them or installing Lean on a hosted runner.
 use serde::Deserialize;
-use serde_json::Value;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::{env, fs};
+use verifyzimtohrli::json::parse_unique_value;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -165,7 +165,11 @@ fn check_backend(lean: &Lean) -> Result {
     {
         return Err("unexpected backend Lean toolchain".into());
     }
-    let manifest: Value = serde_json::from_slice(&fs::read(backend.join("lake-manifest.json"))?)?;
+    check_mathlib(&fs::read(backend.join("lake-manifest.json"))?, lean)
+}
+
+fn check_mathlib(manifest: &[u8], lean: &Lean) -> Result {
+    let manifest = parse_unique_value(manifest)?;
     let mut mathlib = manifest["packages"]
         .as_array()
         .ok_or("missing Lake packages")?
@@ -214,4 +218,23 @@ fn validate_before_writing_runner_variables() {
     pins.validate(model).unwrap();
     pins.lean.linux_x86_64_sha256.pop();
     assert!(pins.validate(model).is_err());
+}
+
+#[test]
+fn backend_names_mathlib_and_its_revision_once() {
+    let pins: Pins = toml::from_str(include_str!("../extraction.toml")).unwrap();
+    let check = |text: &str| check_mathlib(text.as_bytes(), &pins.lean);
+    let other = "0".repeat(40);
+    let manifest = |rev: &str| format!(r#"{{"packages":[{{"name":"mathlib",{rev}}}]}}"#);
+    let good = format!(r#""rev":"{}""#, pins.lean.mathlib_revision);
+    let bad = format!(r#""rev":"{other}""#);
+    check(&manifest(&good)).unwrap();
+    assert!(check(&manifest(&bad)).is_err());
+    // A plain parser keeps the last value and sees only the pinned revision.
+    let planted = manifest(&format!("{bad},{good}"));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&planted).unwrap(),
+        serde_json::from_str::<serde_json::Value>(&manifest(&good)).unwrap()
+    );
+    assert!(check(&planted).is_err());
 }

@@ -5,6 +5,7 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::{env, fs};
+use verifyzimtohrli::json::parse_unique_str;
 
 const CLAIMS: &[&str] = &[
     "VerifyZimtohrli.Extracted.step_interior",
@@ -106,6 +107,14 @@ enum Expect {
     InteriorFailure,
 }
 
+fn messages(stdout: &str) -> serde_json::Result<Vec<Value>> {
+    stdout
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(parse_unique_str)
+        .collect()
+}
+
 fn lean(source: &Path, out: &Path, expect: Expect) -> Result {
     println!("Checking {}", source.display());
     let code = check_axioms::code_only(&fs::read_to_string(source)?)?;
@@ -135,11 +144,7 @@ fn lean(source: &Path, out: &Path, expect: Expect) -> Result {
     if result.status.code() != Some(expected) {
         return Err(format!("expected Lean exit {expected}, got {}", result.status).into());
     }
-    let messages: Vec<Value> = stdout
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(serde_json::from_str)
-        .collect::<serde_json::Result<_>>()?;
+    let messages = messages(&stdout)?;
     match expect {
         Expect::Module => {}
         Expect::Proof(claims) => {
@@ -227,6 +232,16 @@ pub fn check(root: &Path, work: &Path) -> Result {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_repeated_severity_cannot_hide_an_error() {
+        let information = json!({"severity": "information"});
+        assert_eq!(
+            messages("\n{\"severity\":\"information\"}\n").unwrap(),
+            [information]
+        );
+        assert!(messages(r#"{"severity":"error","severity":"information"}"#).is_err());
+    }
 
     #[test]
     fn reject_unrelated_errors_even_alongside_a_real_proof_failure() {

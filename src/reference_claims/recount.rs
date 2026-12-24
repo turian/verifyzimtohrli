@@ -2,6 +2,7 @@
 
 use super::CharacterizationSummary;
 use crate::budgets::STOCK_CROSS_ISA_DISPERSION;
+use crate::json::parse_record;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -81,9 +82,12 @@ fn targets(build: &Build) -> Vec<String> {
     build.target.split(" / ").map(str::to_owned).collect()
 }
 
+fn decode(bytes: &[u8]) -> Result<Evidence, &'static str> {
+    parse_record(bytes).map_err(|_| "invalid characterization evidence")
+}
+
 pub(super) fn check(summary: &CharacterizationSummary) -> Result<(), &'static str> {
-    let evidence: Evidence =
-        serde_json::from_slice(EVIDENCE).map_err(|_| "invalid characterization evidence")?;
+    let evidence = decode(EVIDENCE)?;
     let lanes = &summary.lanes;
 
     let (cross, rows) = (&lanes.cross_isa_and_fma, &evidence.cross_isa_and_fma);
@@ -175,5 +179,23 @@ pub(super) fn check(summary: &CharacterizationSummary) -> Result<(), &'static st
         Ok(())
     } else {
         Err(DISAGREES)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_repeated_count_cannot_replace_the_recorded_one() {
+        let good = std::str::from_utf8(EVIDENCE).unwrap();
+        let counts = |evidence: Evidence| evidence.cross_isa_and_fma.fma_only_differences;
+        let recorded = counts(decode(EVIDENCE).unwrap());
+        let key = r#""fma_only_differences": {"#;
+        assert_eq!(good.matches(key).count(), 1);
+        let planted = good.replacen(key, &format!(r#"{key}"AVX2": 9,"#), 1);
+        // Serde alone keeps the last count and sees the recorded evidence.
+        assert_eq!(counts(serde_json::from_str(&planted).unwrap()), recorded);
+        assert!(decode(planted.as_bytes()).is_err());
     }
 }
