@@ -103,6 +103,7 @@ We record the minimum gap between winner and runner-up or to a threshold,
 divided by the larger of one and their absolute magnitudes. We retain
 individual margins and operand locations in the source trace.
 
+A producer writes a tie as +0.0. We reject a −0.0 margin as an invalid trace.
 Any changed decision or zero margin marks the sweep unstable. The probe
 retains both branch fingerprints at each step. For each *h* we compare
 `minus` and `plus` separately with the original. We count differing entries

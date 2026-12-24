@@ -2,6 +2,11 @@ mod support;
 #[path = "support/odaq_hosted.rs"]
 mod hosted;
 
+#[test]
+fn hosted_odaq_failures_keep_both_streams_private() {
+    hosted::failures_keep_both_streams_private();
+}
+
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -259,7 +264,8 @@ fn private_comparison_aligns_channels_and_rejects_incomplete_or_misbound_inputs(
     );
     assert_eq!(
         original.1,
-        json!({"manifest_sha256": pin, "channel": null, "rms": null, "rms_checked": false})
+        json!({"manifest_sha256": pin, "channel": null, "rms": null, "rms_checked": false,
+               "first_split": null, "first_reversal": null})
     );
 
     // A channel exchange changes both raw values while preserving RMS.
@@ -283,6 +289,14 @@ fn private_comparison_aligns_channels_and_rejects_incomplete_or_misbound_inputs(
     let g = -103.5 * single;
     let t = (-103.5 * 104.5 - 100.5 * 105.5) / (21_840.5 * mos_ss).sqrt();
     assert_delta(&ranks, t - g, g - t);
+    // The locator alone names the rows: the first split is among Google's ties,
+    // and the single reversal is the exchanged pair.
+    assert_eq!(private["first_split"]["google"][0], private["first_split"]["google"][1]);
+    assert_ne!(private["first_split"]["torch"][0], private["first_split"]["torch"][1]);
+    let reversal = &private["first_reversal"];
+    let order = |scorer: &str| reversal[scorer][0].as_f64() < reversal[scorer][1].as_f64();
+    assert_ne!(order("google"), order("torch"));
+    assert_eq!(reversal["ids"].as_array().unwrap().len(), 2);
 
     let mut flat = torch.clone();
     flat["rows"][209]["distances"] = json!([0.25, 0.25]);
