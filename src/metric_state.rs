@@ -2729,8 +2729,8 @@ mod tests {
     #[test]
     fn metric_state_controls_pass_cleanly() {
         let (pos, neg) = run_controls().expect("metric-state controls must pass");
-        assert_eq!(pos, 9);
-        assert_eq!(neg, 64);
+        assert_eq!(pos, 11);
+        assert_eq!(neg, 74);
     }
 
     #[test]
