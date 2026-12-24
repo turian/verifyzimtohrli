@@ -448,7 +448,7 @@ mod tests {
     }
 
     // The hosted run only shows that a good wheel passes. A small linear score,
-    // D(x) = 1/4 + x[0], shows that each part of the check can also fail.
+    // D(x) = 1/2 - x[0] + x[1]/2, shows that each part of the check can also fail.
     #[test]
     fn a_wrong_gradient_or_record_fails_the_wheel_check() {
         let case = || Case {
@@ -496,10 +496,12 @@ mod tests {
             };
             check(&[case()], &report).map_err(|e| e.to_string())
         };
-        let good = || record([1.0, 0.0], 1.0);
+        // The moving component is negative, so making every sign negative keeps its slope.
+        // Only a true reversal is a mismatch.
+        let good = || record([-1.0, 0.5], -1.0);
         assert_eq!(run(vec![("linear", good())]), Ok(()));
 
-        let wrong = run(vec![("linear", record([0.5, 0.0], 1.0))]);
+        let wrong = run(vec![("linear", record([-0.5, 0.5], -1.0))]);
         assert_eq!(wrong, Err("linear: expected Agreement".into()));
         let mut stale_call = good();
         stale_call.gradient_call.distance = 0.25;
@@ -507,12 +509,16 @@ mod tests {
         let mut short = good();
         short.rows.pop();
         assert_eq!(run(vec![("linear", short)]), Err("linear: SweepInventory".into()));
+        // Pairing rows with offsets would silently drop this one.
+        let mut long = good();
+        long.rows.push(long.rows[0].clone());
+        assert_eq!(run(vec![("linear", long)]), Err("linear: SweepInventory".into()));
         assert_eq!(run(vec![("other", good())]), Err("missing case".into()));
         let extra = run(vec![("linear", good()), ("other", good())]);
         assert_eq!(extra, Err("unexpected case inventory".into()));
 
         // With a flat score, reversing the gradient cannot produce a mismatch.
-        let escaped = corrupted_gradients(&case(), &record([1.0, 0.0], 0.0)).unwrap_err();
+        let escaped = corrupted_gradients(&case(), &record([-1.0, 0.5], 0.0)).unwrap_err();
         assert!(escaped.to_string().contains("reversed gradient gave Ok(Unresolved)"));
     }
 }

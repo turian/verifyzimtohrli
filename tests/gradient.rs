@@ -697,8 +697,8 @@ fn cancellation_witness_rejects_wrong_gradient_and_accepts_true_gradient() {
     }
 }
 
-// The other cases here have slopes near 1, where 0.005 * slope and 0.005 / slope
-// nearly agree. At slope 1/4 the second would accept a gradient 4% too large.
+// The other agreement cases here have slopes of size 1 or more, where 0.005 / slope
+// is no looser than 0.005 * slope. At slope 1/4 it would accept a gradient 4% too large.
 #[test]
 fn tolerance_shrinks_with_a_gentle_slope() {
     let gentle = |v: &[f32]| Ok(linear_observation(0.25 + v[0] / 4.0));
