@@ -287,7 +287,7 @@ fn npz(level: f64) -> Result<Vec<u8>> {
     for (name, scale) in [("preds.npy", level), ("target.npy", 1.0)] {
         let mut header =
             "{'descr': '<f4', 'fortran_order': False, 'shape': (16, 2, 256), }".to_owned();
-        while (10 + header.len() + 1) % 64 != 0 {
+        while !(10 + header.len() + 1).is_multiple_of(64) {
             header.push(' ');
         }
         header.push('\n');
