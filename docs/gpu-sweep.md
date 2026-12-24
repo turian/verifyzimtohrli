@@ -134,6 +134,39 @@ gradients. The cases have up to 1,500 samples.
 
 **No GPU has produced such a record yet (`UNMEASURED`).** Our tests use synthetic records.
 
+## Which other cells does a release owe?
+
+The [release-cell readers](../scripts/gpu_sweep/release_cells.rs) take four more
+kinds of evidence from the same index, under fixed names pinned in `files`. They
+judge a submitted cell even with `--observations-only`, and the full sweep requires
+all four. A missing, malformed, partial or unpinned record is **BLOCKED**. An
+observed wrong device, driver or behavior is **FAIL**. Each record names the wheel.
+
+| Cell | Files | What we require | Reviewed observer |
+| --- | --- | --- | --- |
+| Driver 580 on H200 | `H200.driver-580.json` | The loader record and quiet-band scores above from a 580 driver package and CUDA 13.0 driver API with a newer 13.x NVRTC, native binaries, forced PTX refused with `CUDA_ERROR_UNSUPPORTED_PTX_VERSION`, and, without the CUBIN path, no fused launch, the warning that names both versions and Google's quiet-band scores | None yet |
+| Device isolation on two L40S | `L40S-x2.isolation.json` | Two distinct device UUIDs, one run on each while the other is current, every traced kernel (six with the gradient kernels, four without) on that device and on a non-default stream, the same quiet-band scores as Google on both, and mixed devices refused before any launch | None yet |
+| Compute Sanitizer on L40S | `L40S.sanitizer.log` | The raw worker rows under the [sanitizer rules](cuda-sanitizer.md) | [`cuda_audit.py`](https://github.com/turian/torchzimtohrli/blob/e4e1283fb62617f704f12e3b3a2ed4f7867200e9/tools/cuda_audit.py) |
+| 210-trial ODAQ on L40S | `L40S.odaq.json`, `odaq-manifest.json`, `odaq-google.json`, `odaq-torch.json`, `odaq-calls.json` | The [frozen study](odaq.md), every trial observed in the Torch calls on CUDA, every channel and stereo RMS within `2^-24` of Google, and the same order and ties of the 210 trials | None yet, and no reviewed Google predictions |
+
+A cell with no reviewed observer is **BLOCKED** whatever it contains. To admit one we
+add the observer and the SHA-256 of its script to the reader in a reviewed change.
+The record layouts are the ones that the reader declares, and our tests exercise them
+with synthetic records. **No GPU has produced evidence for any of these cells for a
+current wheel (`UNMEASURED`).**
+
+For the sanitizer cell we run the worker on one L40S with the exact wheel installed:
+
+```sh
+python tools/cuda_audit.py --worker --skip-cpp --wheel "$WHEEL" --wheel-sha256 "$WHEEL_SHA256" > L40S.sanitizer.log
+```
+
+That worker runs the fused front end and the alignment walk. It does not run the two
+gradient kernels, so the cell says nothing about their memory safety. The
+[registered budgets](budgets.md) and a fresh registration for each candidate remain
+part of release qualification. The ODAQ cell applies their documented limit and
+stays in private storage, since it holds per-trial scores.
+
 ## How to interpret a new result
 
 Use the SHA-256 of an independently reviewed `sweep.json` from the approval
@@ -154,8 +187,8 @@ submitted B300 observation.
   Only this scoped check can exit 0. We never use it to authorize publication.
 - Full verification remains **BLOCKED** even after a successful partial
   replay. We scan the pinned wheel after complete architecture coverage.
-  We still need the shared run receipt, L40S ODAQ and sanitizer results, dual-L40S
-  isolation, the old-runtime job and the driver-580 controls. We accept
+  We then judge the four release cells. We still need the shared run receipt and
+  the old-runtime job, so a sweep with all four passing is blocked too. We accept
   no reuse claim. A PyPI reinstall and periodic monitoring remain separate.
 
 We exercise the reader and its negative controls with

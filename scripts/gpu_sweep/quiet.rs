@@ -37,9 +37,9 @@ pub(super) fn emit() -> Check<()> {
         .map_err(|e| Blocked(format!("writing quiet-band inputs: {e}")))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
-struct Distances {
+pub(super) struct Distances {
     single: [f64; 12],
     reversed_batch: [f64; 12],
     channels: [[f64; 1]; 12],
@@ -63,25 +63,31 @@ pub(super) fn check(raw: Value, sku: &str) -> Check<()> {
         return Err(Blocked(format!("{sku} quiet-band observer or inputs changed")));
     }
     for (backend, scores) in [("cpu", r.cpu), ("cuda", r.cuda), ("auto", r.auto), ("fused", r.fused)] {
-        for (i, actual) in scores.single.into_iter().enumerate() {
-            let j = 11 - i;
-            let identity = matches!(i % 4, 0 | 3);
-            let expected = if identity { 0. } else { GOOGLE[i / 4] };
-            let tolerance = if identity { 0. } else { LIMIT };
-            let batch = scores.reversed_batch[j];
-            let [channel] = scores.channels[j];
-            // An identical pair must give the exact zero word.
-            if (actual - expected).abs() > tolerance
-                || (identity && actual.to_bits() != 0)
-                || batch.to_bits() != actual.to_bits()
-                || channel.to_bits() != actual.to_bits()
-            {
-                let hz = [1000, 15000, 23000][i / 4];
-                return Err(Failed(format!(
-                    "{sku} {backend} {hz} Hz pair {}: expected {expected} ± {tolerance}, single {actual}, batch {batch}, channel {channel}",
-                    i % 4
-                )));
-            }
+        check_rows(sku, backend, &scores)?;
+    }
+    Ok(())
+}
+
+/// Compare one backend's twelve pairs with Google, in every order and layout.
+pub(super) fn check_rows(sku: &str, backend: &str, scores: &Distances) -> Check<()> {
+    for (i, actual) in scores.single.into_iter().enumerate() {
+        let j = 11 - i;
+        let identity = matches!(i % 4, 0 | 3);
+        let expected = if identity { 0. } else { GOOGLE[i / 4] };
+        let tolerance = if identity { 0. } else { LIMIT };
+        let batch = scores.reversed_batch[j];
+        let [channel] = scores.channels[j];
+        // An identical pair must give the exact zero word.
+        if (actual - expected).abs() > tolerance
+            || (identity && actual.to_bits() != 0)
+            || batch.to_bits() != actual.to_bits()
+            || channel.to_bits() != actual.to_bits()
+        {
+            let hz = [1000, 15000, 23000][i / 4];
+            return Err(Failed(format!(
+                "{sku} {backend} {hz} Hz pair {}: expected {expected} ± {tolerance}, single {actual}, batch {batch}, channel {channel}",
+                i % 4
+            )));
         }
     }
     Ok(())

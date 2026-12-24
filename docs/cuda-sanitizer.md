@@ -20,6 +20,9 @@ summary. For racecheck this includes zero warnings and hazards. Incomplete
 evidence or a failed check yields `FAIL`, a reason and nonzero exit status.
 We keep these diagnostics separate from the numerical release verdict.
 
+The [GPU sweep](gpu-sweep.md#which-other-cells-does-a-release-owe) reads the same
+rows for a proposed wheel on an L40S, with its own wheel and worker digests.
+
 ## What we measured
 
 We ran [the worker](https://github.com/turian/torchzimtohrli/blob/60834dfb597fc0fc6bf0bee01c9eb15aec233212/tools/cuda_audit.py)

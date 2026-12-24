@@ -121,7 +121,8 @@ pub fn restore(
     Ok((joined, record))
 }
 
-fn verify(raw: &[u8], scores: &[u8], calls: &[u8]) -> Result<(), &'static str> {
+/// Require the Torch predictions to cover the whole study through the observed calls.
+pub fn verify(raw: &[u8], scores: &[u8], calls: &[u8]) -> Result<(), &'static str> {
     let manifest: Manifest = parse_record(raw).map_err(|_| "invalid ODAQ manifest")?;
     validate_manifest(&manifest).map_err(|_| "invalid ODAQ manifest")?;
     let scores: Predictions =

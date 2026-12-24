@@ -335,6 +335,8 @@ We track the custom-CUDA verification matrix (architecture coverage across
 provenance checks in
 [torchzimtohrli#246](https://github.com/turian/torchzimtohrli/issues/246) and
 [verifyzimtohrli#274](https://github.com/turian/verifyzimtohrli/issues/274).
+The GPU sweep [reads four of these cells](gpu-sweep.md#which-other-cells-does-a-release-owe)
+for a proposed wheel. The 0.9.3 receipts below cannot stand in for them.
 For `torchzimtohrli==0.9.3`, we verify two receipts offline.
 [`tests/multigpu_receipt.rs`](../tests/multigpu_receipt.rs) checks the pin-keyed
 two-GPU `L4:2` receipt for non-current-device use (`cuda:1` and bidirectional

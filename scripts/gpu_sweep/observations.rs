@@ -1,5 +1,5 @@
 use super::super::{Status, gpu_loader};
-use super::{Blocked, Check, Coverage, Failed, Index, Path, Value, gradient, quiet};
+use super::{Blocked, Check, Coverage, Failed, Index, Path, Value, gradient, quiet, release_cells};
 use verifyzimtohrli::json::parse_unique_value;
 
 pub(super) const PRODUCT: &str = "torchzimtohrli";
@@ -43,7 +43,7 @@ pub(super) fn replay(
             requests.push(cell.sku.clone());
         }
     }
-    if known != index.files.len() {
+    if known + release_cells::attachments(index) != index.files.len() {
         return Err(Blocked("unexpected GPU evidence attachment".into()));
     }
     let mut binaries = std::collections::BTreeSet::new();
@@ -195,6 +195,25 @@ mod tests {
         );
         bundle.index.observer_commit = Some("f".repeat(40));
         assert!(matches!(run(&bundle.args()),Err(Blocked(s)) if s.contains("observer")));
+    }
+
+    #[test]
+    fn a_submitted_release_cell_is_judged_by_the_command() {
+        let mut bundle = synthetic();
+        for name in [
+            "H200.driver-580.json",
+            "L40S-x2.isolation.json",
+            "L40S.sanitizer.log",
+            "L40S.odaq.json",
+        ] {
+            bundle.add(name, b"{}");
+            // Even the scoped check refuses a cell that it cannot read.
+            assert!(matches!(only_observations(&bundle), Err(Blocked(_))), "{name}");
+            assert!(matches!(run(&bundle.args()), Err(Blocked(_))), "{name}");
+            bundle.index.files.remove(name);
+        }
+        bundle.add("L40S.other.json", b"{}");
+        assert!(matches!(only_observations(&bundle), Err(Blocked(s)) if s.contains("unexpected")));
     }
 
     #[test]

@@ -12,6 +12,7 @@ mod capabilities;
 mod gradient;
 mod observations;
 mod quiet;
+mod release_cells;
 use Problem::*;
 
 #[derive(Debug, PartialEq)]
@@ -71,12 +72,16 @@ fn pinned(path: &Path, pin: &str, limit: u64) -> Check<Vec<u8>> {
 
 impl Index {
     // The adapter permits only fixed filenames or names from the checked matrix.
-    fn attachment(&self, dir: &Path, name: &str) -> Check<Value> {
+    fn bytes(&self, dir: &Path, name: &str) -> Check<Vec<u8>> {
         let hash = self
             .files
             .get(name)
             .ok_or_else(|| Blocked(format!("missing {name}")))?;
-        let data = pinned(&dir.join(name), hash, 4 << 20)?;
+        pinned(&dir.join(name), hash, 4 << 20)
+    }
+
+    fn attachment(&self, dir: &Path, name: &str) -> Check<Value> {
+        let data = self.bytes(dir, name)?;
         observations::unique(&data).ok_or_else(|| Blocked(format!("invalid JSON in {name}")))
     }
 }
@@ -158,16 +163,20 @@ fn verify(dir: &Path, index_hash: &str, wheel: &Path, observations_only: bool) -
         return Err(Blocked("wrong matrix version or product".into()));
     }
     let wheel = pinned(wheel, &index.wheel_sha256, 32 << 20)?;
-    observations::replay(
-        dir,
-        &index,
-        !gradient::EXEMPT.contains(&index.wheel_sha256.as_str()),
-        &mut coverage,
-    )?;
+    let gradients = !gradient::EXEMPT.contains(&index.wheel_sha256.as_str());
+    observations::replay(dir, &index, gradients, &mut coverage)?;
     coverage.complete()?;
     if !observations_only {
         scan(&wheel)?;
     }
+    release_cells::check(
+        dir,
+        &index,
+        gradients,
+        !observations_only,
+        &release_cells::REVIEWED,
+        &mut coverage,
+    )?;
     Ok(coverage)
 }
 
@@ -200,10 +209,10 @@ fn run(args: &[String]) -> Check<()> {
         coverage.policy.schema
     );
     if !observations_only {
-        // Neither product currently emits the remaining bound observations.
+        // Nothing emits the remaining bound observations yet.
         // A successful partial replay must never silently open the release gate.
         return Err(Blocked(format!(
-            "{} Full sweep requires a bound run, L40S ODAQ and sanitizer evidence, two L40S devices, old-runtime and driver-580 controls. Reuse unsupported.",
+            "{} Full sweep still requires a bound run and the old-runtime job. Reuse unsupported.",
             observations::LIMIT
         )));
     }

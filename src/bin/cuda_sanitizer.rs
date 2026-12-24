@@ -142,7 +142,13 @@ fn driver(row: &Value) -> Result<&str, String> {
     Ok(driver)
 }
 
-fn evaluate(data: &str, mode: &str) -> Result<Value, String> {
+/// Read the worker's rows for one wheel and one reviewed worker script.
+pub(crate) fn evaluate(
+    data: &str,
+    mode: &str,
+    wheel: &str,
+    worker: &str,
+) -> Result<Value, String> {
     let mut rows = serde_json::Map::new();
     for line in data.lines() {
         let Some(rest) = line.strip_prefix("CUDA_AUDIT_") else {
@@ -166,7 +172,7 @@ fn evaluate(data: &str, mode: &str) -> Result<Value, String> {
     let controls = get(CONTROLS)?;
     let workloads = get(WORKLOADS)?;
     let summary = get("SUMMARY")?;
-    if env["observer_sha256"] != WORKER || env["wheel_sha256"] != WHEEL {
+    if env["observer_sha256"] != worker || env["wheel_sha256"] != wheel {
         return Err("wheel or observer digest differs".into());
     }
     let (major, minor) = version(&env["capability"])?;
@@ -222,7 +228,7 @@ fn run(args: &[String]) -> Result<Value, String> {
             if sha(LOG.as_bytes()) != LOG_SHA256 {
                 return Err("capture digest differs".into());
             }
-            evaluate(LOG, mode)
+            evaluate(LOG, mode, WHEEL, WORKER)
         }
         [mode, python, worker, wheel] if mode == "run" => {
             for (path, pin) in [(worker, WORKER), (wheel, WHEEL)] {
@@ -249,6 +255,8 @@ fn run(args: &[String]) -> Result<Value, String> {
             let receipt = evaluate(
                 std::str::from_utf8(&output.stdout).map_err(|e| e.to_string())?,
                 mode,
+                WHEEL,
+                WORKER,
             )?;
             if !output.status.success() {
                 return Err(format!("worker exited with {}", output.status));
@@ -344,7 +352,7 @@ mod tests {
                 data.push('\n');
             }
         }
-        assert!(evaluate(&data, "test").is_err());
+        assert!(evaluate(&data, "test", WHEEL, WORKER).is_err());
     }
 
     #[test]
@@ -364,15 +372,15 @@ mod tests {
         ] {
             let data = LOG.replacen(old, new, 1);
             assert_ne!(data, LOG, "{old}");
-            assert!(evaluate(&data, "test").is_err(), "{old}");
+            assert!(evaluate(&data, "test", WHEEL, WORKER).is_err(), "{old}");
         }
         // The later copy would hide the failure from a parser that keeps the last key.
         for (field, failed) in [(r#""clean": true"#, r#""clean": false"#), (r#""ok": true"#, r#""ok": false"#)] {
             let data = LOG.replacen(field, &format!("{failed}, {field}"), 1);
             assert_ne!(data, LOG, "{field}");
-            assert!(evaluate(&data, "test").is_err(), "{field}");
+            assert!(evaluate(&data, "test", WHEEL, WORKER).is_err(), "{field}");
         }
-        assert!(evaluate("", "test").is_err());
-        assert!(evaluate(&LOG.repeat(2), "test").is_err());
+        assert!(evaluate("", "test", WHEEL, WORKER).is_err());
+        assert!(evaluate(&LOG.repeat(2), "test", WHEEL, WORKER).is_err());
     }
 }
