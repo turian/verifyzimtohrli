@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 pub(super) const VERSION: &str = "0.9.5";
 pub(super) const WHEEL: &str = "1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645";
 pub(super) const OBSERVER: &str =
-    "0a7eb4a8a95bc83a246f4f0719f6d6fe5e1a1368f8bb5cd285ff3727ea4bd41e";
+    "fba1e5652a93ba0c3203df37873bd17f2111b5dfeb8d0cbbb21c21a36b2490ad";
 const RECIPE: &str = "metric-sync-reset-recipe-v1";
 pub(super) const OBSERVATION: &str = "metric-sync-reset-observation-v1";
 /// The releases whose wrong results we measured.
@@ -29,6 +29,15 @@ struct Means {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+struct SyncedFirst {
+    /// Two calls in a row before the caller unsyncs.
+    synced: Vec<f64>,
+    unsync_error: Option<String>,
+    local: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct Reset {
     interrupted: bool,
     sum: f64,
@@ -37,7 +46,7 @@ struct Reset {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Update {
+struct Change {
     error: Option<String>,
     sum: f64,
     total: i64,
@@ -45,12 +54,21 @@ struct Update {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+struct WhileSynced {
+    update: Change,
+    merge_state: Change,
+    load_state_dict: Change,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct Observed {
     automatic: Vec<f64>,
     local_first: Means,
-    synced_first: Means,
+    synced_first: SyncedFirst,
     interrupted_reset: Reset,
-    update_while_synced: Update,
+    interrupted_unsync: Reset,
+    while_synced: WhileSynced,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -77,29 +95,42 @@ pub(super) fn recipe() -> Vec<u8> {
     bytes
 }
 
+/// Three attempted changes that all leave the local totals alone.
+fn while_synced(error: Option<&str>) -> WhileSynced {
+    let change = Change { error: error.map(String::from), sum: LOCAL_SUM, total: 2 };
+    WhileSynced { update: change.clone(), merge_state: change.clone(), load_state_dict: change }
+}
+
 fn right() -> Observed {
-    let means = Means { local: LOCAL_MEAN, synced: GLOBAL_MEAN };
     Observed {
         automatic: vec![GLOBAL_MEAN; 2],
-        local_first: means.clone(),
-        synced_first: means,
-        interrupted_reset: Reset { interrupted: true, sum: LOCAL_SUM, total: 2 },
-        update_while_synced: Update {
-            error: Some("TorchMetricsUserError".into()),
-            sum: LOCAL_SUM,
-            total: 2,
+        local_first: Means { local: LOCAL_MEAN, synced: GLOBAL_MEAN },
+        synced_first: SyncedFirst {
+            synced: vec![GLOBAL_MEAN; 2],
+            unsync_error: None,
+            local: LOCAL_MEAN,
         },
+        interrupted_reset: Reset { interrupted: true, sum: LOCAL_SUM, total: 2 },
+        interrupted_unsync: Reset { interrupted: true, sum: LOCAL_SUM + OTHER_SUM, total: 3 },
+        while_synced: while_synced(Some("TorchMetricsUserError")),
     }
 }
 
-/// Each mean is the one cached before, the reset clears only the sum, and the
-/// batch disappears without an error. The automatic sync is right.
+/// Each mean is the one cached before, `compute()` ends the sync by itself, an
+/// interrupt leaves mixed totals, and changes while synced disappear without an
+/// error. The automatic sync is right.
 fn wrong() -> Observed {
     Observed {
         local_first: Means { local: LOCAL_MEAN, synced: LOCAL_MEAN },
-        synced_first: Means { local: GLOBAL_MEAN, synced: GLOBAL_MEAN },
+        synced_first: SyncedFirst {
+            synced: vec![GLOBAL_MEAN; 2],
+            unsync_error: Some("TorchMetricsUserError".into()),
+            local: GLOBAL_MEAN,
+        },
         interrupted_reset: Reset { interrupted: true, sum: 0.0, total: 2 },
-        update_while_synced: Update { error: None, sum: LOCAL_SUM, total: 2 },
+        // The local sum beside the global count.
+        interrupted_unsync: Reset { interrupted: true, sum: LOCAL_SUM, total: 3 },
+        while_synced: while_synced(None),
         ..right()
     }
 }
@@ -119,10 +150,13 @@ fn verdict(version: &str, seen: &Observed) -> Result<String, String> {
     same("compute, then sync", &seen.local_first, &want.local_first)?;
     same("sync, then compute", &seen.synced_first, &want.synced_first)?;
     same("interrupted reset", &seen.interrupted_reset, &want.interrupted_reset)?;
-    same("update while synced", &seen.update_while_synced, &want.update_while_synced)?;
+    same("interrupted unsync", &seen.interrupted_unsync, &want.interrupted_unsync)?;
+    same("update while synced", &seen.while_synced.update, &want.while_synced.update)?;
+    same("merge while synced", &seen.while_synced.merge_state, &want.while_synced.merge_state)?;
+    same("load while synced", &seen.while_synced.load_state_dict, &want.while_synced.load_state_dict)?;
     Ok(if known {
         format!(
-            "KNOWN FAILURE in torchzimtohrli {version}: a cached mean after a manual sync, a lost batch and a half-finished reset"
+            "KNOWN FAILURE in torchzimtohrli {version}: a cached mean after a manual sync, changes lost while synced, and mixed totals after an interrupt"
         )
     } else {
         format!("PASS torchzimtohrli {version}, manual sync and interrupted reset")
@@ -168,6 +202,14 @@ pub(super) fn controls() -> Result<usize, String> {
         return Err("the wrong results were not reported as a known failure".into());
     }
     let bad = wrong();
+    // Dropping the cache without keeping the sync gives this rank's mean on the second call.
+    let mut unsynced = right();
+    unsynced.synced_first.synced[1] = LOCAL_MEAN;
+    let with = |change: fn(&mut WhileSynced, Change)| {
+        let mut seen = right();
+        change(&mut seen.while_synced, wrong().while_synced.update);
+        seen
+    };
     let planted = [
         (
             "a stale mean after a sync",
@@ -181,6 +223,7 @@ pub(super) fn controls() -> Result<usize, String> {
             Observed { synced_first: bad.synced_first, ..right() },
             "sync, then compute:",
         ),
+        ("a local mean on the second call", LATER, unsynced, "sync, then compute:"),
         (
             "a half-finished reset",
             LATER,
@@ -190,8 +233,26 @@ pub(super) fn controls() -> Result<usize, String> {
         (
             "a batch lost while synced",
             LATER,
-            Observed { update_while_synced: bad.update_while_synced, ..right() },
+            with(|seen, lost| seen.update = lost),
             "update while synced:",
+        ),
+        (
+            "a merge lost while synced",
+            LATER,
+            with(|seen, lost| seen.merge_state = lost),
+            "merge while synced:",
+        ),
+        (
+            "a loaded state lost while synced",
+            LATER,
+            with(|seen, lost| seen.load_state_dict = lost),
+            "load while synced:",
+        ),
+        (
+            "a half-finished unsync",
+            LATER,
+            Observed { interrupted_unsync: bad.interrupted_unsync, ..right() },
+            "interrupted unsync:",
         ),
         (
             "a wrong automatic sync",
@@ -217,6 +278,6 @@ mod tests {
 
     #[test]
     fn planted_mistakes_are_rejected() {
-        assert_eq!(controls().unwrap(), 6);
+        assert_eq!(controls().unwrap(), 10);
     }
 }

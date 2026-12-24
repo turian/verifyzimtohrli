@@ -1339,7 +1339,7 @@ pub fn run_controls() -> Result<(usize, usize), String> {
             "torchzimtohrli_version",
             V1_RELEASE.version,
         ),
-        ("wrong_module", "metric_module_sha256", V1_RELEASE.module),
+        ("wrong_module", "metric_module_sha256", PINNED_METRIC_MODULE_SHA256),
     ] {
         let mut bad = published.clone();
         bad[field] = json!(value);
@@ -2716,7 +2716,7 @@ mod tests {
     fn metric_state_controls_pass_cleanly() {
         let (pos, neg) = run_controls().expect("metric-state controls must pass");
         assert_eq!(pos, 9);
-        assert_eq!(neg, 60);
+        assert_eq!(neg, 64);
     }
 
     #[test]
