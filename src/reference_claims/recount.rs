@@ -169,9 +169,9 @@ pub(super) fn check(summary: &CharacterizationSummary) -> Result<(), &'static st
         .count();
     let nans = public.iter().filter(|(.., outcome)| outcome == "NaN").count();
     let mirror_matches = mirror.evidence == rows.source
-        && mirror.cases_total == rows.cases.len()
-        && mirror.cpu_cases == on("cpu")
-        && mirror.cuda_cases == on("cuda")
+        && mirror.cases_total == rows.cases.len() as u64
+        && mirror.cpu_cases == on("cpu") as u64
+        && mirror.cuda_cases == on("cuda") as u64
         && mirror.public_hangs_or_ooms == unfinished
         && mirror.public_unexpected_nans == nans;
 

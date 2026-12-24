@@ -152,13 +152,24 @@ The earlier jobs recorded the worker class but omitted the CPU model.
 We retain the current CPU model privately. Identical hashes establish
 equality for these observations only.
 
-The private receipt records `cross_run.status`. A `MATCH` exits 0.
+The private receipt records `repeatability`, `baseline_applicability` and
+`cross_run.status`. `repeatability` is `PASS` when the two fresh processes
+agree and `FAIL` when they differ. `baseline_applicability` is `APPLICABLE`
+on the hosted configuration above, `NOT_APPLICABLE` for the opt-in below and
+`UNSUPPORTED` otherwise. A `MATCH` exits 0.
 A `MISMATCH` names the affected profiles and blocks the comparison with
 exit 2. We investigate the build and CPU before interpreting a change.
 A configuration outside this scope is `UNSUPPORTED` and also exits 2,
 even when its own fresh-process comparison succeeded. A difference within
 the current run still fails with exit 1 and leaves the historical comparison
 `SKIPPED`. These decisions set no tolerance for other CPUs or the candidate.
+
+On a devbox or other Linux x86-64 host outside GitHub Actions we can pass
+`--allow-non-hosted-baseline` before the two arguments. It requires the same
+build pins. The hosted digests then do not apply: `cross_run.status` is
+`NOT_APPLICABLE`, and two identical fresh processes give `result: PASS` and
+exit 0. This establishes repeatability on that host only, with no comparison
+with the recorded baseline.
 
 The [workflow](../.github/workflows/reference.yml) establishes separate runs.
 Two copied receipts alone cannot establish process independence. This check

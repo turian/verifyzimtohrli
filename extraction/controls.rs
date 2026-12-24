@@ -169,6 +169,7 @@ mod tests {
         let changed = fourth_axiom(PROOF).unwrap();
         assert!(changed.contains("axiom fourth : False"));
         assert!(changed.contains("exact False.elim fourth"));
+        assert!(!changed.contains("#print"));
         assert!(!changed.contains("#print") && !changed.contains("_square"));
         assert!(fourth_axiom(&changed).is_err());
     }

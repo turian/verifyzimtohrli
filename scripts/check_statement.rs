@@ -205,8 +205,16 @@ fn reject(
     )?;
     eprintln!("[{}] reject {action} took {:.1}s", sandbox_label(sandbox), started.elapsed().as_secs_f64());
     let output = fs::read_to_string(path)?;
-    emit_log(io_lock, &output);
+    emit_log(io_lock, &rejection_block(sandbox, action, status, &output));
     require_rejection(status, action, &output, expected)
+}
+
+// Progress lines from other workers interleave on stderr, so each block names its sandbox.
+fn rejection_block(sandbox: &Path, action: &str, status: ExitStatus, output: &str) -> String {
+    format!(
+        "=== [{}] lake {action} (expected rejection, {status}) ===\n{output}",
+        sandbox_label(sandbox)
+    )
 }
 
 fn require_rejection(status: ExitStatus, action: &str, output: &str, expected: &str) -> Result {
@@ -270,6 +278,17 @@ const WEAKENINGS: &[(&str, &str, &str)] = &[
     ("nsim_rounding_threshold", "(_nonempty : 0 < low + same)", " (_no_tie : low ≠ same)"),
     ("polarity_energy", "(signal : X)", " (_mono : re signal = im signal)"),
     ("diagonal_priority", THEOREM, " (_same : r = e)"),
+    // `a` and `b` are fixed throughout the induction on the first route.
+    (
+        "route_unique",
+        "\ntheorem route_unique {c : Grid} {a b i j x y : Nat} {ps : List (Nat × Nat)}\n    (p : Route c a b i j ps x y)",
+        " (_square : a = b)",
+    ),
+    (
+        "runWalk_spec",
+        "\ntheorem runWalk_spec (c : Grid) (a b : Nat)",
+        " (_square : a = b)",
+    ),
     (
         "forward_walk_incomplete_and_suboptimal",
         "\ntheorem forward_walk_incomplete_and_suboptimal (diagWeight axialWeight : Nat)",
@@ -367,7 +386,7 @@ fn changed_selector(source: &str) -> Result<String> {
 
 // Keep one provable mutation per clean sandbox. The original and restored
 // runs check the full modules. For each negative control we trim both files
-// independently to avoid compiling unrelated proofs 17 times. The new
+// independently to avoid compiling unrelated proofs once per weakening. The new
 // statements use only Move through pathCost and their own definitions.
 fn control_module(source: &str, name: &str) -> Result<String> {
     let (original, additions) = source

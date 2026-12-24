@@ -56,6 +56,10 @@ name = "rust_tests"
 path = "scripts/rust_tests.rs"
 
 [[bin]]
+name = "fuzz"
+path = "scripts/fuzz.rs"
+
+[[bin]]
 name = "source-visibility"
 path = ".github/source-visibility.rs"
 
@@ -104,8 +108,16 @@ name = "check_extraction"
 path = "extraction/check.rs"
 
 [[bin]]
+name = "reference_differential"
+path = "scripts/reference_differential.rs"
+
+[[bin]]
 name = "check_adapters"
 path = "scripts/check_adapters.rs"
+
+[[bin]]
+name = "extraction_preflight"
+path = "scripts/extraction_preflight.rs"
 
 [[bin]]
 name = "build_reference"

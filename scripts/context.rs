@@ -102,9 +102,6 @@ fn fetch_in(url: &str, digest: &str, cache: &Path) -> Result<Vec<u8>> {
 }
 
 fn fetch(url: &str, digest: &str) -> Result<Vec<u8>> {
-    if !valid_source_pin(url, digest) {
-        return Err("Invalid source pin".into());
-    }
     let cache = env::var_os("XDG_CACHE_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
@@ -418,15 +415,20 @@ fn fetch_rejects_uppercase_short_long_and_non_hex_digests() {
     let long = format!("{valid_x}0");
     let non_hex = format!("g{}", &valid_x[1..]);
 
+    // A cache of our own, so a regression cannot read or write the real one.
+    let temp = env::temp_dir().join(format!("context-fetch-test-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&temp);
+    fs::create_dir_all(&temp).unwrap();
+
     for bad in [witness, upper_x.as_str(), "", short, long.as_str(), non_hex.as_str()] {
         assert_eq!(
-            fetch(url, bad).unwrap_err().to_string(),
+            fetch_in(url, bad, &temp).unwrap_err().to_string(),
             "Invalid source pin",
             "digest={bad:?}"
         );
     }
     assert_eq!(
-        fetch("http://127.0.0.1:1/unreachable", valid_x)
+        fetch_in("http://127.0.0.1:1/unreachable", valid_x, &temp)
             .unwrap_err()
             .to_string(),
         "Invalid source pin"
@@ -435,9 +437,6 @@ fn fetch_rejects_uppercase_short_long_and_non_hex_digests() {
     // Plant cached files for both the valid lowercase digest and the uppercase
     // witness: the valid digest loads from cache, while the uppercase witness
     // is rejected as "Invalid source pin" before any cache lookup or hashing.
-    let temp = env::temp_dir().join(format!("context-fetch-test-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&temp);
-    fs::create_dir_all(&temp).unwrap();
     fs::write(temp.join(valid_x), b"x").unwrap();
     fs::write(temp.join(witness), b"x").unwrap();
     let ok = fetch_in(url, valid_x, &temp).unwrap();

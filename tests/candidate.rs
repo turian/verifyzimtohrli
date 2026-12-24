@@ -427,6 +427,40 @@ fn reject_symlinks_even_when_the_target_bytes_match() {
     check(root, &pin, Some("regular nonempty file"));
 }
 
+// A FIFO is as empty as the marker we want, so only the file kind can refuse it.
+#[cfg(unix)]
+#[test]
+fn reject_a_fifo_as_the_empty_py_typed_marker() {
+    let dir = Scratch::new();
+    let root = &dir.0;
+    let source = root.join("private-marker-source");
+    write_source_dir(&source, None);
+    let marker = source.join("py.typed");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&marker)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let manifest = control_with_optional_metrics(root, "torchmetrics>=1.9; extra == 'metrics'");
+    let pin = save(root, &manifest);
+    // A reader that opened the FIFO would see an empty file, not hang: this writer
+    // closes at once. Our own read below releases it when nothing else did.
+    let path = marker.clone();
+    let writer = std::thread::spawn(move || {
+        drop(fs::OpenOptions::new().write(true).open(path).unwrap());
+    });
+    probe(
+        root,
+        &pin,
+        Some(&source),
+        Some("py.typed: expected a regular empty file"),
+    );
+    assert!(fs::read(&marker).unwrap().is_empty());
+    writer.join().unwrap();
+}
+
 #[test]
 fn accept_optional_metrics_extra_and_empty_py_typed_marker() {
     let dir = Scratch::new();

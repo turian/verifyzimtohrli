@@ -65,6 +65,10 @@ enum Status {
 
 use Status::*;
 
+// Structure-only inspection that found no defect. Not 0, so a caller reading
+// only the exit status cannot take it for PASS, nor 3, which is PENDING.
+const STRUCTURE_ONLY_EXIT: u8 = 4;
+
 impl Status {
     fn label(self) -> &'static str {
         ["PASS", "FAIL", "BLOCKED", "PENDING"][self as usize]
@@ -606,7 +610,7 @@ fn check(args: &Args, run: &mut Runner, stage: &mut &'static str) -> Result<Stat
         OwnedSuiteEvidence::Hosted(pushes)
     };
     if let Some(input) = args.reviewed {
-        *stage = "exact-wheel-review";
+        *stage = WHEEL_REVIEW_STAGE;
         if git(run, &["rev-parse", "HEAD"])? != revision {
             return Ok(Blocked);
         }
@@ -662,7 +666,7 @@ fn check_structure(
     let (code, label) = match checked.verdict {
         devbox_receipt::StructureVerdict::Valid => {
             *stage = "structure-only";
-            (0, "STRUCTURE_ONLY")
+            (STRUCTURE_ONLY_EXIT, "STRUCTURE_ONLY")
         }
         devbox_receipt::StructureVerdict::Fail => (1, "FAIL"),
         devbox_receipt::StructureVerdict::Blocked => (2, "BLOCKED"),
@@ -674,6 +678,8 @@ fn check_structure(
     Ok((code, label))
 }
 
+/// Only this stage may report the reviewed wheel's digest.
+const WHEEL_REVIEW_STAGE: &str = "exact-wheel-review";
 const USAGE: &str = "usage: release --ref REF [--run RUN | --devbox-receipt PATH --devbox-receipt-sha256 SHA256 [--devbox-run-id RUN_ID] | --devbox-receipt PATH --check-receipt-structure [--devbox-receipt-sha256 SHA256] [--devbox-run-id RUN_ID]] [--tag TAG] [--cpu-replay DIR WHEEL_SHA256 REPLAY_SHA256 | --v20 DIR WHEEL_SHA256 REVIEW_SHA256 | --suite-only]";
 const HELP: &str = "Read the suite's exact-main CI receipts or an externally pinned devbox receipt and identify the next release handoff.
 
@@ -690,7 +696,8 @@ const HELP: &str = "Read the suite's exact-main CI receipts or an externally pin
                      (required for authoritative verification when receipt records an external run_id)
   --check-receipt-structure
                      non-authoritative structural validation of --devbox-receipt only
-                     (never returns authoritative PASS; mutually exclusive with release flags)
+                     (never returns authoritative PASS: a well-formed receipt exits 4,
+                     not 0; mutually exclusive with release flags)
   --tag TAG          also replay the clean local suite tag and its applicable extraction
   --cpu-replay DIR WHEEL_SHA256 REPLAY_SHA256
                      recount independently pinned installed CPU controls only
@@ -831,7 +838,7 @@ fn cli(argv: &[&str], run: &mut Runner) -> (u8, String) {
         "suite-ci"
     };
     let wheel = match (args.reviewed, stage, status) {
-        (Some([_, wheel, _]), "exact-wheel-review", Pass | Fail) => wheel,
+        (Some([_, wheel, _]), WHEEL_REVIEW_STAGE, Pass | Fail) => wheel,
         _ => "UNMEASURED",
     };
     let code = status as u8;
@@ -1856,7 +1863,7 @@ mod tests {
     }
 
     #[test]
-    fn devbox_receipt_passes_suite_only_checks_main_and_stops_at_v20_without_wheel() {
+    fn devbox_receipt_passes_suite_only_checks_main_and_stops_at_wheel_review_without_wheel() {
         let pins = devbox_pins();
         let tmp = support::Scratch::new();
         let dir = &tmp.0;
@@ -1971,7 +1978,7 @@ mod tests {
             (2, String::new())
         );
 
-        // Non-authoritative structural validation succeeds explicitly as STRUCTURE_ONLY (never PASS).
+        // Structural validation reports STRUCTURE_ONLY, with an exit status no verdict uses.
         let structural = invoke(
             &["--devbox-receipt", dir_str, "--check-receipt-structure"],
             vec![],
@@ -1980,9 +1987,9 @@ mod tests {
         assert_eq!(
             structural,
             (
-                0,
+                4,
                 format!(
-                    "receipt-structure STRUCTURE_ONLY 0 ref={REF} stage=structure-only wheel=UNMEASURED"
+                    "receipt-structure STRUCTURE_ONLY 4 ref={REF} stage=structure-only wheel=UNMEASURED"
                 )
             )
         );

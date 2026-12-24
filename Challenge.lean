@@ -1173,6 +1173,129 @@ theorem metric_state_checked_addition_contract (cur inc s1 t1 s2 t2 : Nat)
    metric_state_consistency_preserved s1 t1 s2 t2 h1 h2⟩
 
 -- An admissible path enters from the origin and never uses another border cell.
+
+-- The relation specifies the minimum and breaks ties by the candidate's
+-- position. It does not call the executable selector.
+def Preferred (d r e : Nat) : Move → Prop
+  | .diagonal => d ≤ r ∧ d ≤ e
+  | .reference => r < d ∧ r ≤ e
+  | .estimate => e < d ∧ e < r
+
+theorem choose_spec (d r e : Nat) : Preferred d r e (choose d r e) := by
+  unfold choose
+  split <;> split <;> simp only [Preferred] <;> omega
+
+theorem preferred_unique {d r e : Nat} {m n : Move}
+    (hm : Preferred d r e m) (hn : Preferred d r e n) : m = n := by
+  cases m <;> cases n <;> simp only [Preferred] at hm hn <;> first | rfl | omega
+
+def Step (c : Grid) (a b i j k l : Nat) : Prop :=
+  i < a ∧ j < b ∧
+  ∃ m, Preferred (c (i + 1) (j + 1)) (c (i + 1) j) (c i (j + 1)) m ∧
+       advance i j m = (k, l)
+
+theorem step_unique {c : Grid} {a b i j k l u v : Nat}
+    (s : Step c a b i j k l) (t : Step c a b i j u v) : (k, l) = (u, v) := by
+  rcases s with ⟨_, _, m, hm, hs⟩
+  rcases t with ⟨_, _, n, hn, ht⟩
+  exact hs.symm.trans ((congrArg (advance i j) (preferred_unique hm hn)).trans ht)
+
+theorem step_bounds {c : Grid} {a b i j k l : Nat} (s : Step c a b i j k l) :
+    k ≤ a ∧ l ≤ b ∧ i + j < k + l := by
+  rcases s with ⟨hi, hj, m, _, hp⟩
+  cases m <;> simp [advance] at hp <;> omega
+
+-- Walk c a b i j x y n records n moves from (i,j) to (x,y). Only an
+-- edge admits stop, and only an interior point admits another move.
+inductive Walk (c : Grid) (a b : Nat) : Nat → Nat → Nat → Nat → Nat → Prop where
+  | stop {i j : Nat} (hi : i ≤ a) (hj : j ≤ b) (edge : i = a ∨ j = b) :
+      Walk c a b i j i j 0
+  | more {i j k l x y n : Nat} (s : Step c a b i j k l)
+      (tail : Walk c a b k l x y n) : Walk c a b i j x y (n + 1)
+
+theorem walk_bounds {c : Grid} {a b i j x y n : Nat} (w : Walk c a b i j x y n) :
+    x ≤ a ∧ y ≤ b ∧ (x = a ∨ y = b) ∧ i + j + n ≤ x + y := by
+  induction w with
+  | stop hi hj edge => exact ⟨hi, hj, edge, by omega⟩
+  | more s _ ih =>
+    obtain ⟨_, _, progress⟩ := step_bounds s
+    obtain ⟨hx, hy, edge, count⟩ := ih
+    exact ⟨hx, hy, edge, by omega⟩
+
+-- Record every cell of a Walk so an incorrect intermediate pair cannot
+-- be hidden by a matching endpoint and move count.
+inductive Route (c : Grid) (a b : Nat) :
+    Nat → Nat → List (Nat × Nat) → Nat → Nat → Prop where
+  | stop {i j : Nat} (hi : i ≤ a) (hj : j ≤ b) (edge : i = a ∨ j = b) :
+      Route c a b i j [(i, j)] i j
+  | more {i j k l x y : Nat} {ps : List (Nat × Nat)} (s : Step c a b i j k l)
+      (tail : Route c a b k l ps x y) : Route c a b i j ((i, j) :: ps) x y
+
+-- Uniqueness concerns the complete list, including all intermediate cells.
+theorem route_unique {c : Grid} {a b i j x y : Nat} {ps : List (Nat × Nat)}
+    (p : Route c a b i j ps x y) :
+    ∀ {qs : List (Nat × Nat)} {u v : Nat},
+      Route c a b i j qs u v → ps = qs ∧ x = u ∧ y = v := by
+  induction p with
+  | stop _ _ edge =>
+    intro qs u v q
+    cases q with
+    | stop => exact ⟨rfl, rfl, rfl⟩
+    | more t _ =>
+      obtain ⟨hi, hj, _⟩ := t
+      omega
+  | more s _ ih =>
+    intro qs u v q
+    cases q with
+    | stop _ _ edge =>
+      obtain ⟨hi, hj, _⟩ := s
+      omega
+    | more t tail =>
+      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (step_unique s t)
+      obtain ⟨cells, hx, hy⟩ := ih tail
+      exact ⟨by rw [cells], hx, hy⟩
+
+theorem route_walk {c : Grid} {a b i j x y : Nat} {ps : List (Nat × Nat)}
+    (r : Route c a b i j ps x y) :
+    ∃ n, Walk c a b i j x y n ∧ ps.length = n + 1 := by
+  induction r with
+  | stop hi hj edge => exact ⟨0, .stop hi hj edge, rfl⟩
+  | more s _ ih =>
+    obtain ⟨n, w, len⟩ := ih
+    exact ⟨n + 1, .more s w, by rw [List.length_cons, len]⟩
+
+theorem runWalk_route (c : Grid) (a b fuel : Nat) :
+    ∀ i j : Nat, i ≤ a → j ≤ b → a + b ≤ i + j + fuel →
+      ∃ x y, Route c a b i j (runWalk c a b fuel i j) x y := by
+  induction fuel with
+  | zero =>
+    intro i j hi hj h
+    exact ⟨i, j, .stop hi hj (Or.inl (by omega))⟩
+  | succ fuel ih =>
+    intro i j hi hj h
+    by_cases edge : i = a ∨ j = b
+    · simp [runWalk, edge]
+      exact ⟨i, j, .stop hi hj edge⟩
+    · let m := choose (c (i + 1) (j + 1)) (c (i + 1) j) (c i (j + 1))
+      let p := advance i j m
+      have s : Step c a b i j p.1 p.2 :=
+        ⟨by omega, by omega, m, choose_spec _ _ _, rfl⟩
+      obtain ⟨hk, hl, progress⟩ := step_bounds s
+      obtain ⟨x, y, tail⟩ := ih p.1 p.2 hk hl (by omega)
+      simp [runWalk, edge]
+      exact ⟨x, y, .more s tail⟩
+
+theorem runWalk_spec (c : Grid) (a b : Nat) :
+    let ps := runWalk c a b (a + b) 0 0
+    ∃ x y n, Route c a b 0 0 ps x y ∧ Walk c a b 0 0 x y n ∧
+      ps.length = n + 1 ∧ (x = a ∨ y = b) ∧ n ≤ a + b := by
+  obtain ⟨x, y, r⟩ := runWalk_route c a b (a + b) 0 0
+    (Nat.zero_le _) (Nat.zero_le _) (by omega)
+  obtain ⟨n, w, len⟩ := route_walk r
+  obtain ⟨hx, hy, edge, count⟩ := walk_bounds w
+  exact ⟨x, y, n, r, w, len, edge, by omega⟩
+
+
 def adjacentCell (x y i j : Nat) : Prop :=
   (i = x + 1 ∧ j = y + 1) ∨ (i = x + 1 ∧ j = y) ∨ (i = x ∧ j = y + 1)
 

@@ -5,6 +5,8 @@
     "VerifyZimtohrli.nsim_rounding_threshold",
     "VerifyZimtohrli.polarity_energy",
     "VerifyZimtohrli.diagonal_priority",
+    "VerifyZimtohrli.route_unique",
+    "VerifyZimtohrli.runWalk_spec",
     "VerifyZimtohrli.forward_walk_incomplete_and_suboptimal",
     "VerifyZimtohrli.jasa_and_unit_interval_claims",
     "VerifyZimtohrli.metric_state_checked_addition_contract",

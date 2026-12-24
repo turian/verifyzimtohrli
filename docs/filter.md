@@ -18,6 +18,11 @@ unit impulses at samples 0, 31 and 564, and an impulse of −0.25 at 31.
 Each dot product has at most one nonzero term. The impulse at 31 therefore
 tests every tap in reverse order without uncertainty about a summation tree.
 
+A trace records the digest of the whole `trace.py` file, so any edit to it
+changes that digest. A private stage built before the edit then fails the
+[energy check](energy.md) with `filter provenance`, and we rebuild it. CI and
+`release_verify` build the stage in the same run.
+
 We require byte-identical outputs for both 128-band frames. We also split
 the C++ input after 1, 31, 32, 563 and 564 samples, then flush once at the
 end. The recorded transitions must match the one-shot run exactly, including
@@ -125,6 +130,14 @@ Each accumulator decays before receiving the preceding accumulator's
 updated value. We inject the new drive into the first accumulator only
 after computing the other two. We split the third accumulator's squared
 magnitude between the current and pending frames with weights $w$ and $1-w$.
+
+One drive sample therefore leaves $T(k)\,d^k$ times its phasor in the
+third accumulator $k$ samples later, where $T(k) = k(k+1)/2$ and $d$ is
+the decay. The sample does not contribute to its own energy. We check
+this form in [exact integers](../tests/impulse_response.rs) against the
+update order above, and show that driving the first accumulator early
+shifts every coefficient by one sample. The check leaves out rounding,
+the phasor recurrence and its renormalization.
 
 We carry the pending energy across the full block and [flush](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.h#L288-L325)
 the last sample's pending contribution into the partial frame. We read the

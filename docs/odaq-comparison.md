@@ -46,7 +46,9 @@ violation in manifest order with `id`, `index` (zero-based channel or
 null for RMS), `google`, `torch`, `absolute_difference` and `limit`.
 On a budget failure we write the locator and report violation counts
 instead of a successful summary. We keep the locator off the logs and
-discard it with the predictions.
+discard it with the predictions. The locator also names the first split tie
+and the first reversal as `first_split` and `first_reversal`, each with both
+rows' IDs and RMS values, or null when there is none.
 
 ## Do different distances change the ranking?
 

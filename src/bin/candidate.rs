@@ -491,3 +491,16 @@ fn main() -> ExitCode {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    // The last entry follows this crate's version. A version bump must add the
+    // previous one as a literal, or this fails.
+    #[test]
+    fn accepted_versions_are_pinned() {
+        assert_eq!(
+            super::RELEASES.map(|release| release.version),
+            ["0.9.0", "0.9.1", "0.9.2", "0.9.3", "0.9.4", "0.9.5"]
+        );
+    }
+}
