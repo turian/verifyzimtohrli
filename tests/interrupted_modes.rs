@@ -1,19 +1,22 @@
 #![forbid(unsafe_code)]
-//! Claim: a `KeyboardInterrupt` anywhere in `torchzimtohrli`'s metric `update()`, `reset()` or
-//! construction leaves the caller's thread modes as they were, both while the traceback is held
-//! and after it is dropped, when the caller is inside `torch.inference_mode`.
+//! Claim: a `KeyboardInterrupt` at any trace event in `metric.py` or torch's `grad_mode.py`,
+//! during `torchzimtohrli`'s metric `update()`, `reset()` or construction, leaves the thread modes
+//! right for a caller in `torch.inference_mode`: inside that block inference mode stays on with
+//! gradients off, and after it, with the traceback held or dropped, inference mode is off with
+//! gradients on.
 //!
-//! Authority: Python's `with` statement. A block restores its modes when an exception leaves it.
+//! Authority: Python's `with` statement. A block keeps its modes until it ends and then restores
+//! the earlier ones.
 //!
 //! Reference probe: not applicable, because `google/zimtohrli` has no autograd modes.
 //!
 //! We replay recorded observations. The observer is
 //! `tools/verification/observe_interrupted_modes.py` at `turian/torchzimtohrli`
-//! `1cd09fc12e2901ff4d4ab2a5269c4da78ba4547c`. It receives `recipe.json` on stdin and returns no
-//! verdict. It interrupts at every trace event in `metric.py` and torch's `grad_mode.py`, one new
-//! thread per event. `fixed.json` observes the scorer at
-//! `3ee4c745d133801376e39ad095af24d967ac77b6` and `broken.json` the same observer beside the
-//! scorer at `8f0554f8dde707a105aeaeef7d6b5b57c33ff813`, before the fix. CPU only.
+//! `82721c660365b4f4e3742f0a2bbc36883c04c7e1`. It receives `recipe.json` on stdin and returns no
+//! verdict. It catches each interrupt inside the caller's block and uses one new thread per event.
+//! `fixed.json` observes the scorer at `3ee4c745d133801376e39ad095af24d967ac77b6` and
+//! `broken.json` the same observer beside the scorer at
+//! `8f0554f8dde707a105aeaeef7d6b5b57c33ff813`, before the fix. CPU only.
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -27,8 +30,10 @@ const FIXED_METRIC_SHA256: &str =
 const BROKEN_METRIC_SHA256: &str =
     "50f25ab94abcbb4d5e1a820e07db37fb9fcd8b7fe3882bd573725522d29007d9";
 
-/// The modes a clean interrupt leaves outside the caller's block.
-const MODES: [(&str, bool); 6] = [
+/// The modes a clean interrupt leaves inside the caller's block, then outside it.
+const MODES: [(&str, bool); 8] = [
+    ("inside_inference", true),
+    ("inside_grad", false),
     ("inference", false),
     ("grad", true),
     ("requires_grad", true),
@@ -84,11 +89,27 @@ fn an_interrupted_call_keeps_the_modes() {
 #[test]
 fn the_scorer_before_the_fix_fails() {
     // The real planted mistake: a Python inference_mode guard that the traceback keeps alive
-    // turns inference mode back on when the traceback is dropped.
+    // switches inference mode off inside the caller's block, and turns it
+    // back on when the traceback is dropped.
     assert_eq!(
         check(BROKEN, BROKEN_METRIC_SHA256).unwrap_err(),
-        "update: 8 interrupts changed released_inference"
+        "update: 8 interrupts changed inside_inference"
     );
+}
+
+#[test]
+fn the_scorer_before_the_fix_also_left_inference_mode_on() {
+    let seen: Value = serde_json::from_str(BROKEN).unwrap();
+    for (name, count) in [("update", 8), ("reset", 4), ("construct", 4)] {
+        let wrong: u64 = seen["operations"][name]["outcomes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|x| x["inside_inference"] == false && x["released_inference"] == true)
+            .map(|x| x["count"].as_u64().unwrap())
+            .sum();
+        assert_eq!(wrong, count, "{name}");
+    }
 }
 
 #[test]

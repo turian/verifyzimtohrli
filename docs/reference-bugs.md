@@ -396,7 +396,7 @@ We have not measured these clips on CUDA, and we have not identified the first i
 
 Reference probe: not applicable, because the reference has no autograd modes.
 
-A caller inside `torch.inference_mode()` interrupts a metric call with Ctrl-C and catches the `KeyboardInterrupt` outside the block. Before the fix, the thread looked normal while the exception was held, but entered inference mode, with gradients off, when the traceback was dropped. A later computation on a parameter then had no gradient. We interrupted at every trace event in `metric.py` and torch's `grad_mode.py` (`MEASURED`, CPU, PyTorch 2.14.1): 8 of 236 events in `update()`, 4 of 91 in `reset()` and 4 of 128 in construction left the thread this way. After [the fix](https://github.com/turian/torchzimtohrli/pull/475), none did. We rate this medium: the mode change is silent, but it needs an interrupt at one of a few points.
+A caller inside `torch.inference_mode()` interrupts a metric call with Ctrl-C. Before the fix, inference mode was already off inside the caller's block after the `KeyboardInterrupt` was caught there. After the block the thread looked normal while the exception was held, but entered inference mode, with gradients off, when the traceback was dropped. A later computation on a parameter then had no gradient. We interrupted at every trace event in `metric.py` and torch's `grad_mode.py` (`MEASURED`, CPU, PyTorch 2.14.1): 8 of 236 events in `update()`, 4 of 91 in `reset()` and 4 of 128 in construction left the thread this way. After [the fix](https://github.com/turian/torchzimtohrli/pull/475), none did. We rate this medium: the mode change is silent, but it needs an interrupt at one of a few points.
 
 **Claim.** [`interrupted_modes`](../tests/interrupted_modes.rs) replays both observations. The planted mistake is the real scorer before the fix.
 
@@ -424,7 +424,7 @@ In `google/zimtohrli` (`bca3c9cd`), [`cpp/zimt/pyohrli_test.py:43-66`](https://g
 
 Reference probe: not applicable, because the reference has no `torch.compile`.
 
-The package promises that scoring runs eagerly under `torch.compile`. Before [the fix](https://github.com/turian/torchzimtohrli/pull/457), passing `zimtohrli`, `zimtohrli_details`, `distance` or `distance_batch` itself to `torch.compile` traced the scorer's internals. With `dynamic=True` all four raised `InternalTorchDynamoError` on a valid pair (`MEASURED`, CPU, PyTorch 2.14.1). Without it they returned the eager distance, and every entry point still refused an out-of-range or non-finite sample. No wrong score was observed, so we rate this low.
+The package promises that scoring runs eagerly under `torch.compile`. Before [the fix](https://github.com/turian/torchzimtohrli/pull/457), passing `zimtohrli`, `zimtohrli_details` or the internal `distance` or `distance_batch` itself to `torch.compile` (default `fullgraph=False`) traced the scorer's internals. With `dynamic=True` all four raised `InternalTorchDynamoError` on a valid pair (`MEASURED`, CPU, PyTorch 2.14.1). Without it they returned the eager distance, and every entry point still refused an out-of-range or non-finite sample. No wrong score was observed, so we rate this low.
 
 **Claim.** [`compiled_entry_points`](../tests/compiled_entry_points.rs) replays both observations. The planted mistake is the real scorer before the fix.
 

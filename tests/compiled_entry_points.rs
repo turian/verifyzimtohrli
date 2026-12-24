@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
-//! Claim: passing one of `torchzimtohrli`'s four public scoring functions to `torch.compile`
+//! Claim: passing `zimtohrli`, `zimtohrli_details` or the internal `distance` or
+//! `distance_batch` of `torchzimtohrli` to `torch.compile`, with the default `fullgraph=False`,
 //! leaves it eager. Nothing inside it is traced, a valid pair gets the eager distance, and an
 //! out-of-range or non-finite sample is still refused, with and without `dynamic=True`.
 //!
@@ -9,7 +10,7 @@
 //!
 //! We replay recorded observations. The observer is
 //! `tools/verification/observe_compiled_entry_points.py` at `turian/torchzimtohrli`
-//! `1cd09fc12e2901ff4d4ab2a5269c4da78ba4547c`. It receives `recipe.json` on stdin and returns no
+//! `82721c660365b4f4e3742f0a2bbc36883c04c7e1`. It receives `recipe.json` on stdin and returns no
 //! verdict. `fixed.json` observes the scorer at `3ee4c745d133801376e39ad095af24d967ac77b6` and
 //! `broken.json` the same observer beside the scorer at
 //! `8f0554f8dde707a105aeaeef7d6b5b57c33ff813`, before the fix. CPU only.
