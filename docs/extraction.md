@@ -17,7 +17,9 @@ the independent [ranked model](../VerifyZimtohrli.lean).
 
 - In `walk_path` we take any grid of $a+1$ rows with $b+1$ keys each.
   The walk must neither panic nor overflow. It must return exactly the
-  path of `runWalk`, cell by cell.
+  path of `runWalk`, cell by cell. The loop also stops once its path has
+  $a+b$ cells. Without that limit, a faulty move such as a return to the origin
+  would run forever. The proof shows that the limit never cuts a walk short.
 - In `step_interior` we assume $i<a$ and $j<b$ and supply the strict
   comparisons of the three successor ranks. The function must succeed
   and return a pair satisfying `Step`, including its tie priority.
