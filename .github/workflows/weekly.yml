@@ -103,8 +103,8 @@ jobs:
           # The gradient check and the rules that turn its numbers into a verdict.
           - scope: gradient probe
             tests: --lib --test=gradient
-            select: -f src/gradient.rs --re probe|exact_dot_diff|centered_slope
-            functions: probe exact_dot_diff centered_slope
+            select: -f src/gradient.rs --re probe|exact_dot_diff|exact_step|centered_slope
+            functions: probe exact_dot_diff exact_step centered_slope
             survivors: |
               src/gradient.rs: replace || with && in exact_dot_diff
               src/gradient.rs: replace - with / in probe
