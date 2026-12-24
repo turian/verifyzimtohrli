@@ -9,6 +9,7 @@ on:
       - src/gradient.rs
       - tests/triangle.rs
       - verification/score_law_inputs.rs
+      - verification/tied_pairs.rs
       - verification/wheel_control.rs
       - verification/wheel_edit.rs
       - .github/workflows/pinned-claims.yml

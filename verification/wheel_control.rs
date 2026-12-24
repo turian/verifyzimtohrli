@@ -1,5 +1,5 @@
 //! Build RECORD-valid single-fault controls from the exact published archive.
-use super::{Result, WHEEL_PIN, sha256};
+use super::{Result, VERSION, WHEEL_PIN, sha256};
 
 #[path = "wheel_edit.rs"]
 mod wheel_edit;
@@ -47,5 +47,5 @@ impl Fault {
 }
 
 pub fn mutate(original: &[u8], fault: Fault) -> Result<Vec<u8>> {
-    wheel_edit::rewrite(original, WHEEL_PIN, "0.9.4", fault.edit())
+    wheel_edit::rewrite(original, WHEEL_PIN, VERSION, fault.edit())
 }

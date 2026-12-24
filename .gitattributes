@@ -1,4 +1,5 @@
 fixtures/alignment/nsim/*.json -text
+fixtures/alignment/tied-paths.json -text
 fixtures/installed-tie.jsonl -text
 fixtures/synthetic/v1.json -text
 # Git archives contain the policy once. Checkouts keep both editor symlinks.
