@@ -22,9 +22,9 @@ We can run [Native references](../.github/workflows/reference.yml) with
 observations and check their repeatability before staging the
 [Torch package at the workflow’s `PRODUCER` revision](candidate.md).
 We run the installed public scorer offline from the worker’s temporary
-directory. We pass the inventory and the observed native rows so the
-`tools/replay_controls.py` reader
-must reproduce the native digest before comparing channel words.
+directory and give it only waveforms, pair names and the call order. We keep
+the native rows on the host, where we must reproduce the native digest before
+comparing channel words.
 
 We report the number of different channel words and the candidate digest.
 We discard the detailed diagnostic with the worker. Differences remain

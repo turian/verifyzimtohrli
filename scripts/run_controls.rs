@@ -1,11 +1,13 @@
 //! Hosted CPU controls and optional CUDA walk. Only the host opens receipts in RUNNER_TEMP.
 
+mod resonator_observation;
 mod walk_observation;
 
 use std::env;
-use std::fs::{self, File, OpenOptions};
+use std::ffi::OsString;
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Stdio};
 
@@ -86,23 +88,29 @@ fn decode_frame(bytes: &[u8]) -> io::Result<(&[u8], &[u8])> {
         .ok_or_else(|| io::Error::other("truncated receipt frame"))
 }
 
-// Length-prefixed frames keep arbitrary bytes (including embedded NULs) intact.
-// Neither stream is a path supplied by the container. Never overwrite a receipt.
-fn save(bytes: &[u8], first: &Path, second: Option<&Path>) -> io::Result<()> {
-    let (one, rest) = decode_frame(bytes)?;
-    if let Some(second) = second {
-        let (two, trailing) = decode_frame(rest)?;
-        if !trailing.is_empty() {
-            return Err(io::Error::other("unexpected trailing receipt bytes"));
-        }
-        private(first)?.write_all(one)?;
-        private(second)?.write_all(two)
-    } else {
-        if !rest.is_empty() {
-            return Err(io::Error::other("unexpected trailing receipt bytes"));
-        }
-        private(first)?.write_all(one)
+// A length-prefixed frame keeps arbitrary bytes (including embedded NULs) intact.
+fn single_frame(bytes: &[u8]) -> io::Result<&[u8]> {
+    let (frame, trailing) = decode_frame(bytes)?;
+    if !trailing.is_empty() {
+        return Err(io::Error::other("unexpected trailing receipt bytes"));
     }
+    Ok(frame)
+}
+
+// Mount only the listed inputs, observers and tools. Anything else, including the
+// native stage or a directory above it, could show the candidate its expected answers.
+fn check_mounts(mounts: &[(PathBuf, &str)], allowed: &[PathBuf]) -> io::Result<()> {
+    for (src, dst) in mounts {
+        let real = src.canonicalize()?;
+        if !allowed
+            .iter()
+            .filter_map(|path| path.canonicalize().ok())
+            .any(|path| real.starts_with(path))
+        {
+            return Err(io::Error::other(format!("{dst} is not a permitted input")));
+        }
+    }
+    Ok(())
 }
 
 fn send(path: &str) -> io::Result<()> {
@@ -125,62 +133,37 @@ fn send(path: &str) -> io::Result<()> {
 
 // Run the same binary from a read-only mount. The scorer can write only
 // inside the container, and its stdout never shares the receipt stream.
-fn inside(mode: &str) -> io::Result<()> {
-    let venv = directory("VIRTUAL_ENV")?;
-    let mut python = Command::new(venv.join("bin/python"));
-    python.args(["-I", "-B"]).arg(venv.join("verify-wheel.py"));
-    if mode == "resonator" {
-        let status = python
-            .args([
-                "/probe.py",
-                "/stage",
-                "--difference",
-                "/tmp/difference.json",
-                "--energy-words",
-                "/tmp/energy.json",
-            ])
-            .stdout(File::create_new("/tmp/summary")?)
-            .status()?;
-        if !status.success() {
-            if Path::new("/tmp/difference.json").is_file() {
-                send("/tmp/difference.json")?;
-            }
-            process::exit(status.code().unwrap_or(1));
-        }
-        send("/tmp/summary")?;
-        return send("/tmp/energy.json");
+fn inside(withheld: &Path, inputs: &[OsString]) -> io::Result<()> {
+    match fs::symlink_metadata(withheld) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        _ => return Err(io::Error::other("native references visible to the candidate")),
     }
-
+    let venv = directory("VIRTUAL_ENV")?;
     // Exercise the actual mounts, including a positive control on tmpfs.
     File::create_new("/tmp/writable")?;
-    for path in [
+    let mut readonly = vec![
         venv.join("pyvenv.cfg"),
-        "/inventory.json".into(),
-        "/inputs/first-31.json".into(),
-        "/native.json".into(),
-    ] {
+        "/observe.py".into(),
+        "/recipe.json".into(),
+    ];
+    if inputs.len() > 1 {
+        readonly.push("/inputs/first-31.json".into());
+    }
+    for path in readonly {
         File::open(&path)?;
         if OpenOptions::new().append(true).open(&path).is_ok() {
             return Err(io::Error::other("writable replay input"));
         }
     }
     checked(
-        python
-            .args([
-                "/replay.py",
-                "/inventory.json",
-                "/inputs",
-                "/tmp/result.json",
-                mode,
-                "/native.json",
-            ])
-            .stdout(Stdio::null()),
+        Command::new(venv.join("bin/python"))
+            .args(["-I", "-B"])
+            .arg(venv.join("verify-wheel.py"))
+            .arg("/observe.py")
+            .args(inputs)
+            .stdout(File::create_new("/tmp/observation")?),
     )?;
-    send("/tmp/result.json")?;
-    if mode == "--native-batches" {
-        send("/tmp/result.json.batch-order.json")?;
-    }
-    Ok(())
+    send("/tmp/observation")
 }
 
 fn directory(name: &str) -> io::Result<PathBuf> {
@@ -211,10 +194,10 @@ fn main() -> io::Result<()> {
     let program = args.next().unwrap();
     let mode = args.next().unwrap_or_default();
     if program == "/run_controls" && mode == "--inside" {
-        return match args.next().as_deref().and_then(|s| s.to_str()) {
-            Some(flag @ ("resonator" | "--native" | "--native-batches")) => inside(flag),
-            _ => blocked("unknown CPU replay mode"),
+        let Some(withheld) = args.next() else {
+            blocked("missing withheld path");
         };
+        return inside(Path::new(&withheld), &args.collect::<Vec<_>>());
     }
     let cuda = mode == "walk-cuda";
     if mode != "resonator" && mode != "batch-order" && !cuda {
@@ -256,7 +239,20 @@ fn main() -> io::Result<()> {
     let modules = venv.join("lib/python3.13/site-packages/torchzimtohrli");
     checked(Command::new(&controls).arg("check-installed").arg(&modules))?;
 
-    let sandbox = |mounts: &[(PathBuf, &str)]| {
+    // The host writes each recipe here. No reference is ever copied into this directory.
+    let recipes = temp.join("candidate-inputs");
+    DirBuilder::new().recursive(true).mode(0o700).create(&recipes)?;
+    let observers = root.join("input-observers/tools/verification");
+    let allowed = [
+        exe.clone(),
+        observers.clone(),
+        recipes.clone(),
+        temp.join("inputs"),
+        root.join("observers/tools/verification"),
+        root.join("candidate/benchmarks/odaq.py"),
+    ];
+    let sandbox = |mounts: &[(PathBuf, &str)]| -> io::Result<Command> {
+        check_mounts(mounts, &allowed)?;
         let mut docker = Command::new("docker");
         docker.arg("run");
         if cuda {
@@ -300,28 +296,50 @@ fn main() -> io::Result<()> {
             ));
         }
         docker.arg(&image);
-        docker
+        Ok(docker)
     };
-    if mode == "resonator" {
-        let summary = temp.join("resonator-observation.txt");
+    let observe = |observer: &str, recipe: &Path, inputs: Option<&Path>| -> io::Result<Vec<u8>> {
+        let mut mounts = vec![
+            (exe.clone(), "/run_controls"),
+            (observers.join(observer), "/observe.py"),
+            (recipe.to_path_buf(), "/recipe.json"),
+        ];
+        let mut args = vec!["/recipe.json"];
+        if let Some(inputs) = inputs {
+            mounts.push((inputs.to_path_buf(), "/inputs"));
+            args.push("/inputs");
+        }
         let (status, stdout) = capture_bounded(
-            sandbox(&[
-                (exe, "/run_controls"),
-                (root.join("candidate/tools/probe_resonator.py"), "/probe.py"),
-                (stage.join("smoke.json"), "/stage/smoke.json"),
-                (stage.join("v07-v08.json"), "/stage/v07-v08.json"),
-            ])
-            .args(["/run_controls", "--inside", "resonator"])
-            .stderr(Stdio::null()),
+            sandbox(&mounts)?
+                .args(["/run_controls", "--inside"])
+                .arg(&stage)
+                .args(args)
+                .stderr(Stdio::null()),
             MAX_CAPTURE_BYTES,
         )?;
-        if !status.success()
-            || save(&stdout, &summary, Some(&temp.join("energy.json"))).is_err()
-        {
-            let code = status.code().filter(|&n| n != 0).unwrap_or(1);
-            eprintln!("Isolated CPU resonator probe failed ({code})");
-            process::exit(code);
+        if !status.success() {
+            return Err(io::Error::other(format!("{observer} exited with {status}")));
         }
+        Ok(single_frame(&stdout)?.to_vec())
+    };
+    if mode == "resonator" {
+        let probe = || -> Result<(String, Vec<u8>), Box<dyn std::error::Error>> {
+            let native =
+                resonator_observation::Native::parse(&fs::read(stage.join("v07-v08.json"))?)?;
+            let recipe = recipes.join("drive.json");
+            serde_json::to_writer(private(&recipe)?, &resonator_observation::drive_recipe())?;
+            native.check_drive(&observe("observe_resonator.py", &recipe, None)?)?;
+            let recipe = recipes.join("energy.json");
+            serde_json::to_writer(private(&recipe)?, &native.energy_recipe()?)?;
+            Ok(native.check_energy(&observe("observe_resonator.py", &recipe, None)?)?)
+        };
+        let (text, words) = probe().unwrap_or_else(|reason| {
+            eprintln!("Isolated CPU resonator probe failed ({reason})");
+            process::exit(1)
+        });
+        let summary = temp.join("resonator-observation.txt");
+        private(&summary)?.write_all(text.as_bytes())?;
+        private(&temp.join("energy.json"))?.write_all(&words)?;
         checked(Command::new(&controls).arg("check-energy").arg(summary))?;
         println!("CPU resonator probe exited successfully");
         return Ok(());
@@ -331,7 +349,7 @@ fn main() -> io::Result<()> {
         ("cuda", "near-tie-cuda.stderr")
     } else {
         checked(
-            sandbox(&[(root.join("candidate/benchmarks/odaq.py"), "/odaq.py")])
+            sandbox(&[(root.join("candidate/benchmarks/odaq.py"), "/odaq.py")])?
                 .arg(venv.join("bin/python"))
                 .arg("-IB")
                 .arg(venv.join("test_odaq_device.py")),
@@ -341,7 +359,7 @@ fn main() -> io::Result<()> {
     };
     let native = fs::read_to_string(stage.join("near-tie.jsonl"))?;
     walk_observation::validate_native(&native).unwrap_or_else(|reason| blocked(&reason));
-    let inputs = temp.join(format!("near-tie-{device}.json"));
+    let inputs = recipes.join(format!("near-tie-{device}.json"));
     serde_json::to_writer(private(&inputs)?, &walk_observation::inputs())?;
     let (tie_status, tie_stdout) = capture_bounded(
         sandbox(&[
@@ -350,7 +368,7 @@ fn main() -> io::Result<()> {
                 "/observe_walk.py",
             ),
             (inputs, "/inputs.json"),
-        ])
+        ])?
         .arg(venv.join("bin/python"))
         .args(["-I", "-B"])
         .arg(venv.join("verify-wheel.py"))
@@ -377,31 +395,36 @@ fn main() -> io::Result<()> {
     let order = temp.join("candidate-controls-batched.json.batch-order.json");
     for run in ["first", "second", "batched"] {
         let batched = run == "batched";
-        let flag = if batched {
-            "--native-batches"
-        } else {
-            "--native"
-        };
-        let (status, stdout) = capture_bounded(
-            sandbox(&[
-                (exe.clone(), "/run_controls"),
-                (
-                    root.join("candidate/tools/replay_controls.py"),
-                    "/replay.py",
-                ),
-                (root.join("fixtures/synthetic/v1.json"), "/inventory.json"),
-                (temp.join("inputs"), "/inputs"),
-                (stage.join("fixtures.json"), "/native.json"),
-            ])
-            .args(["/run_controls", "--inside", flag])
-            .stderr(Stdio::null()),
+        let calls = if batched { "batched" } else { "scalar" };
+        let recipe = recipes.join(format!("controls-{run}.json"));
+        checked(
+            Command::new(&controls)
+                .args(["recipe", calls])
+                .stdout(private(&recipe)?),
+        )?;
+        let raw = observe("observe_controls.py", &recipe, Some(&temp.join("inputs")))
+            .unwrap_or_else(|reason| blocked(&format!("isolated CPU replay ({run}): {reason}")));
+        let observation = temp.join(format!("candidate-observation-{run}.json"));
+        private(&observation)?.write_all(&raw)?;
+        // Only the host joins these distances to the native rows.
+        let (status, joined) = capture_bounded(
+            Command::new(&controls)
+                .arg("assemble")
+                .arg(&stage)
+                .arg(&observation)
+                .arg(calls),
             MAX_CAPTURE_BYTES,
         )?;
-        let report = temp.join(format!("candidate-controls-{run}.json"));
-        if !status.success()
-            || save(&stdout, &report, batched.then_some(order.as_path())).is_err()
-        {
-            blocked(&format!("isolated CPU replay ({run})"));
+        if !status.success() {
+            blocked(&format!("CPU replay comparison ({run})"));
+        }
+        let joined: serde_json::Value = serde_json::from_slice(&joined)?;
+        serde_json::to_writer(
+            private(&temp.join(format!("candidate-controls-{run}.json")))?,
+            &joined["report"],
+        )?;
+        if batched {
+            serde_json::to_writer(private(&order)?, &joined["order"])?;
         }
     }
     checked(
@@ -448,40 +471,63 @@ mod tests {
 
     #[test]
     fn receipts_are_private_exact_nul_safe_and_never_replaced() -> io::Result<()> {
-        let dir = support::Scratch::new();
-        let first = dir.0.join("report");
-        let second = dir.0.join("order");
-        let single = dir.0.join("single");
-
-        // Malformed frames fail before touching either output file.
         for bad in [
             b"short".to_vec(),
-            pack(&[b"only-one"]),
-            [pack(&[b"one", b"two"]), b"extra".to_vec()].concat(),
+            pack(&[b"one", b"two"]),
+            [pack(&[b"one"]), b"extra".to_vec()].concat(),
             {
-                let mut truncated = pack(&[b"one", b"two"]);
+                let mut truncated = pack(&[b"one"]);
                 truncated.pop();
                 truncated
             },
         ] {
-            assert!(save(&bad, &first, Some(&second)).is_err());
-            assert!(!first.exists() && !second.exists());
+            assert!(single_frame(&bad).is_err());
         }
-        assert!(save(&pack(&[b"one", b"two"]), &single, None).is_err());
-        assert!(!single.exists());
-
-        // Embedded NUL bytes in either stream survive intact without truncation.
+        // Embedded NUL bytes survive intact without truncation.
         let one = b"one\0still-one\n";
-        let two = b"two\0still-two\n";
-        save(&pack(&[one, two]), &first, Some(&second))?;
-        assert!(save(&pack(&[b"changed"]), &first, None).is_err());
-        assert_eq!(fs::read(&first)?, one);
-        assert_eq!(fs::read(&second)?, two);
-        save(&pack(&[one]), &single, None)?;
-        assert_eq!(fs::read(&single)?, one);
-        for path in [first, second, single] {
-            assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o777, 0o600);
+        assert_eq!(single_frame(&pack(&[one]))?, one);
+
+        let dir = support::Scratch::new();
+        let path = dir.0.join("report");
+        private(&path)?.write_all(one)?;
+        assert!(private(&path).is_err());
+        assert_eq!(fs::read(&path)?, one);
+        assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o777, 0o600);
+        Ok(())
+    }
+
+    #[test]
+    fn reference_files_cannot_be_mounted_for_the_candidate() -> io::Result<()> {
+        let dir = support::Scratch::new();
+        let (stage, inputs) = (dir.0.join("zimt"), dir.0.join("candidate-inputs"));
+        fs::create_dir(&stage)?;
+        fs::create_dir(&inputs)?;
+        fs::write(stage.join("smoke.json"), b"answers")?;
+        fs::write(inputs.join("recipe.json"), b"inputs")?;
+        std::os::unix::fs::symlink(stage.join("smoke.json"), inputs.join("link.json"))?;
+        let allowed = [inputs.clone(), dir.0.join("not-created")];
+        let check = |src: PathBuf| check_mounts(&[(src, "/recipe.json")], &allowed);
+        check(inputs.join("recipe.json"))?;
+        // The file, its directory, a directory above it, and a link among the inputs.
+        for planted in [
+            stage.join("smoke.json"),
+            stage.clone(),
+            dir.0.clone(),
+            inputs.join("link.json"),
+        ] {
+            assert!(check(planted.clone()).is_err(), "{}", planted.display());
         }
+        check(inputs.join("recipe.json"))
+    }
+
+    #[test]
+    fn a_visible_reference_stops_the_candidate_before_it_runs() -> io::Result<()> {
+        let dir = support::Scratch::new();
+        let error = inside(&dir.0, &[]).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "native references visible to the candidate"
+        );
         Ok(())
     }
 

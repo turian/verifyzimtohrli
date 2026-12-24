@@ -193,6 +193,15 @@ jobs:
           ref: ${{ env.PRODUCER }}
           path: candidate
           persist-credentials: false
+      - name: Fetch the inputs-only control observers independently of the producer
+        if: inputs.full_odaq || inputs.torch_controls
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torchzimtohrli
+          ref: 77858984a1774defb83da328ab7aaefecd43513c
+          path: input-observers
+          sparse-checkout: tools/verification
+          persist-credentials: false
       - name: Build and challenge the pinned development archives
         if: inputs.full_odaq || inputs.torch_controls
         env:

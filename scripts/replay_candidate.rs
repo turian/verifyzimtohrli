@@ -260,8 +260,6 @@ fn run() -> Result<()> {
             "--",
             "pyproject.toml",
             "uv.lock",
-            "tools/replay_controls.py",
-            "tools/probe_resonator.py",
             "benchmarks/odaq.py",
         ])
         .status()?
