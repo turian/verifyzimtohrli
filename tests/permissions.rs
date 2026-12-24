@@ -1139,6 +1139,20 @@ fn accepts_0_9_1_through_0_9_5_distributions_and_rejects_unlisted_versions() {
             Ok("sdist"),
         );
 
+        // The same wheel under the previous release's file name keeps this
+        // release's `.dist-info`, so the reviewed inventory still matches it.
+        let renamed = scratch
+            .0
+            .join(format!("torchzimtohrli-{prior_version}-py3-none-any.whl"));
+        fs::write(&renamed, &wheel_bytes).unwrap();
+        run(
+            &renamed,
+            &wheel_pin,
+            &wheel_inventory,
+            &wheel_inv_pin,
+            Err("wheel name disagrees with its version"),
+        );
+
         last = Some((
             wheel_bytes,
             wheel_pin,
