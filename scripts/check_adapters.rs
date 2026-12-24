@@ -2,6 +2,7 @@
 #[path = "../adapters/odaq/crosscheck.rs"]
 mod crosscheck;
 mod odaq_calls;
+mod pinned_inputs;
 #[allow(dead_code)]
 #[path = "../verification/wav.rs"]
 mod wav;
@@ -233,7 +234,7 @@ impl Sandbox {
             let path = venv.join(name);
             readonly(&path, &path);
         }
-        readonly(&self.workspace.join("candidate/benchmarks/odaq.py"), Path::new("/odaq.py"));
+        readonly(&self.workspace.join(pinned_inputs::ODAQ.0), Path::new("/odaq.py"));
         readonly(&root.join("blind-input"), Path::new("/input"));
         docker.arg("--mount").arg(format!(
             "type=bind,src={},dst=/output", root.join("blind-output").display()
@@ -254,9 +255,11 @@ fn readable(cmd: &mut Command, path: &Path) -> Result<bool> {
     }
 }
 
-fn predict(root: &Path, wheel: &str, device: &str, blind_pin: &str) -> Result {
+fn predict(root: &Path, wheel: &str, device: &str, blind_pin: &str, odaq_pin: &str) -> Result {
     let venv = root.join("candidate-wheel");
     let sandbox = Sandbox::new(&venv)?;
+    // The caller pins the bytes, as it does for the other inputs.
+    pinned_inputs::check_file(&sandbox.workspace.join(pinned_inputs::ODAQ.0), Some(odaq_pin))?;
     let container = || sandbox.container(root, wheel, device);
     let output = root.join("blind-output");
     fs::DirBuilder::new().mode(0o700).create(&output)?;
@@ -333,12 +336,12 @@ fn wheel_sha256(root: &Path) -> Result<String> {
         .to_owned())
 }
 
-fn torch(root: &Path, device: &str) -> Result {
+fn torch(root: &Path, device: &str, odaq_pin: &str) -> Result {
     let pin = fs::read_to_string(root.join("manifest.sha256"))?;
     let pin = pin.trim_end_matches('\n');
     let wheel = wheel_sha256(root)?;
     let blind_pin = inputs(root, pin)?;
-    predict(root, &wheel, device, &blind_pin)?;
+    predict(root, &wheel, device, &blind_pin, odaq_pin)?;
     join(root, pin, &blind_pin, &wheel, device)?;
     let manifest = root.join("odaq/manifest.json");
     let score = root.join("torch.json");
@@ -382,7 +385,10 @@ fn main() -> Result<ExitCode> {
         }
         Some(mode @ ("torch" | "torch-cuda")) => {
             let device = if mode == "torch" { "cpu" } else { "cuda" };
-            torch(&root.canonicalize()?, device)?;
+            let odaq_pin = env::args()
+                .nth(2)
+                .ok_or("usage: check_adapters torch|torch-cuda ODAQ_SHA256")?;
+            torch(&root.canonicalize()?, device, &odaq_pin)?;
         }
         Some("crosscheck") => {
             if let Err(reason) = crosscheck::check(
@@ -681,6 +687,13 @@ mod tests {
     }
 
     #[test]
+    fn the_workflow_passes_the_pinned_odaq_digest() {
+        let workflow = include_str!("../.github/workflows/reference.yml");
+        let call = format!("check_adapters torch {} ", pinned_inputs::ODAQ.1);
+        assert!(workflow.contains(&call));
+    }
+
+    #[test]
     fn cpu_and_cuda_mount_only_the_projected_inputs_and_runtime() {
         let sandbox = Sandbox {
             user: "123:123".into(), image: "pinned".into(),
@@ -692,6 +705,9 @@ mod tests {
             assert_eq!(args.contains(&"--gpus"), device == "cuda");
             assert!(args.contains(&"--network=none"));
             assert!(args.contains(&"type=bind,src=/worker/blind-input,dst=/input,readonly"));
+            assert!(args.contains(
+                &"type=bind,src=/repo/input-observers/benchmarks/odaq.py,dst=/odaq.py,readonly"
+            ));
             let mounts: Vec<_> = args.iter().filter(|a| a.starts_with("type=bind")).collect();
             assert_eq!(mounts.len(), 10);
             assert_eq!(mounts.iter().filter(|a| !a.ends_with(",readonly")).count(), 1);

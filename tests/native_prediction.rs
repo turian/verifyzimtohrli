@@ -131,14 +131,26 @@ fn replay_requires_original_scores_build_and_independent_receipt_pin() {
     for tool in ["id", "uv", "docker"] {
         symlink(&child, root.join("candidate-wheel/bin").join(tool)).unwrap();
     }
-    let adapter = Command::new(env!("CARGO_BIN_EXE_check_adapters"))
-        .arg("torch")
-        .current_dir(root)
-        .env_clear()
-        .env("PATH", root.join("candidate-wheel/bin"))
-        .env("RUNNER_TEMP", root)
-        .env("FAULT", "")
-        .output().unwrap();
+    let replay = || {
+        Command::new(env!("CARGO_BIN_EXE_check_adapters"))
+            .args(["torch", &sha(b"pinned scorer")])
+            .current_dir(root)
+            .env_clear()
+            .env("PATH", root.join("candidate-wheel/bin"))
+            .env("RUNNER_TEMP", root)
+            .env("FAULT", "")
+            .output().unwrap()
+    };
+    // A scorer that changed after checkout is refused before any container sees it.
+    fs::create_dir_all(root.join("input-observers/benchmarks")).unwrap();
+    write("input-observers/benchmarks/odaq.py", b"changed scorer");
+    let changed = replay();
+    assert!(!changed.status.success());
+    assert!(String::from_utf8_lossy(&changed.stderr).contains("differs from its pinned revision"));
+    assert!(!root.join("blind-output").exists());
+    fs::remove_dir_all(root.join("blind-input")).unwrap();
+    write("input-observers/benchmarks/odaq.py", b"pinned scorer");
+    let adapter = replay();
     assert!(adapter.status.success(), "{adapter:?}");
     assert_eq!(adapter.stderr, b"ODAQ cpu file access controls passed. Network disabled separately.\n");
     assert_eq!(serde_json::from_slice::<Value>(&adapter.stdout).unwrap()["channels"], 420);

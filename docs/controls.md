@@ -37,9 +37,17 @@ We then start three fresh Torch containers from the same digest-pinned
 `gcc:14.2.0-bookworm` image as the native stage. The interpreter, installed
 package and inputs are read-only. Each run has temporary storage, no
 network and no writable host mount.
-Before each container starts we require every requested mount to be a listed
-observer, tool or input. The native stage, a directory above it and a link to it
-all fail. Inside each container we check that the native stage is absent,
+Before each container starts we require every requested mount to be one exact
+listed file: the launcher, an observer, a recipe or a single synthetic input.
+A directory, an unlisted neighbor, the native stage and a link on the way to any
+of them all fail. Candidate build code runs on the same host before this point,
+so just before mounting an observer or the ODAQ script we also require the
+SHA-256 of its [pinned revision](../.github/workflows/reference.yml). The ODAQ
+script comes from that separately pinned checkout, not from the wheel producer's.
+The [ODAQ replay](odaq.md) takes its digest as an argument, which the workflow supplies.
+The interpreter and the installed environment are mounted as directories and
+this file check does not cover them. Inside each score, resonator and energy
+container we check that the native stage, `/native.json` and `/stage` are absent,
 that the inputs and interpreter configuration are readable and cannot be
 opened for append, and that temporary storage is writable. The host saves each receipt separately. The launcher records numeric CPU
 family and model. The changed user space, including glibc, prevents us

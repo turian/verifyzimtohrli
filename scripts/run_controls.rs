@@ -1,5 +1,6 @@
 //! Hosted CPU controls and optional CUDA walk. Only the host opens receipts in RUNNER_TEMP.
 
+mod pinned_inputs;
 mod resonator_observation;
 mod walk_observation;
 
@@ -10,9 +11,15 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Stdio};
+use verifyzimtohrli::synthetic;
 
 const MAX_CAPTURE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_COMMAND_BYTES: usize = 64 * 1024;
+
+// SHA-256 of the observers at the revisions that `reference.yml` checks out.
+const RESONATOR_OBSERVER: &str = "bcf0367782dd89b93e9830c3bb74f8d2ebe5469a788dee322be5e73dc3fe8237";
+const CONTROLS_OBSERVER: &str = "29779b9b75ac6d803832969a2e5c7c2188aae811c5701df30c4c4af0e6e32997";
+const WALK_OBSERVER: &str = "db1014382c600a2681c14aff8fb14ce69fcf495199e4bf12dd43a225ac16e6ee";
 
 fn blocked(reason: &str) -> ! {
     eprintln!("BLOCKED {reason}");
@@ -97,17 +104,30 @@ fn single_frame(bytes: &[u8]) -> io::Result<&[u8]> {
     Ok(frame)
 }
 
-// Mount only the listed inputs, observers and tools. Anything else, including the
-// native stage or a directory above it, could show the candidate its expected answers.
-fn check_mounts(mounts: &[(PathBuf, &str)], allowed: &[PathBuf]) -> io::Result<()> {
+// Mount only the exact listed files. Anything else, including the native stage, a
+// directory or a neighbor of a listed file, could show the candidate its expected answers.
+fn check_mounts(mounts: &[(PathBuf, &str)], allowed: &[(PathBuf, Option<&str>)]) -> io::Result<()> {
     for (src, dst) in mounts {
-        let real = src.canonicalize()?;
-        if !allowed
-            .iter()
-            .filter_map(|path| path.canonicalize().ok())
-            .any(|path| real.starts_with(path))
-        {
+        let Some((_, pin)) = allowed.iter().find(|(path, _)| path == src) else {
             return Err(io::Error::other(format!("{dst} is not a permitted input")));
+        };
+        pinned_inputs::check_file(src, *pin)
+            .map_err(|error| io::Error::other(format!("{dst} {error}")))?;
+    }
+    Ok(())
+}
+
+// The candidate must see neither the host's native stage nor the container names
+// under which the stage or one of its files could have been mounted.
+fn check_withheld(root: &Path, stage: &Path) -> io::Result<()> {
+    for path in [
+        stage.to_path_buf(),
+        root.join("native.json"),
+        root.join("stage"),
+    ] {
+        match fs::symlink_metadata(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            _ => return Err(io::Error::other("native references visible to the candidate")),
         }
     }
     Ok(())
@@ -134,10 +154,7 @@ fn send(path: &str) -> io::Result<()> {
 // Run the same binary from a read-only mount. The scorer can write only
 // inside the container, and its stdout never shares the receipt stream.
 fn inside(withheld: &Path, inputs: &[OsString]) -> io::Result<()> {
-    match fs::symlink_metadata(withheld) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        _ => return Err(io::Error::other("native references visible to the candidate")),
-    }
+    check_withheld(Path::new("/"), withheld)?;
     let venv = directory("VIRTUAL_ENV")?;
     // Exercise the actual mounts, including a positive control on tmpfs.
     File::create_new("/tmp/writable")?;
@@ -205,7 +222,8 @@ fn main() -> io::Result<()> {
     }
     env::set_current_dir(directory("GITHUB_WORKSPACE")?)?;
     let root = env::current_dir()?;
-    let temp = directory("RUNNER_TEMP")?;
+    // Mount sources are compared literally, so start from real paths.
+    let temp = directory("RUNNER_TEMP")?.canonicalize()?;
     let stage = temp.join("zimt");
     let venv = temp.join("candidate-wheel");
     let pin = output(
@@ -243,14 +261,42 @@ fn main() -> io::Result<()> {
     let recipes = temp.join("candidate-inputs");
     DirBuilder::new().recursive(true).mode(0o700).create(&recipes)?;
     let observers = root.join("input-observers/tools/verification");
-    let allowed = [
-        exe.clone(),
-        observers.clone(),
-        recipes.clone(),
-        temp.join("inputs"),
-        root.join("observers/tools/verification"),
-        root.join("candidate/benchmarks/odaq.py"),
+    let walk_observer = root.join("observers/tools/verification/observe_walk.py");
+    let odaq = root.join(pinned_inputs::ODAQ.0);
+    let mut allowed = vec![
+        (exe.clone(), None),
+        (
+            observers.join("observe_resonator.py"),
+            Some(RESONATOR_OBSERVER),
+        ),
+        (
+            observers.join("observe_controls.py"),
+            Some(CONTROLS_OBSERVER),
+        ),
+        (walk_observer.clone(), Some(WALK_OBSERVER)),
+        (odaq.clone(), Some(pinned_inputs::ODAQ.1)),
     ];
+    for name in [
+        "drive",
+        "energy",
+        "controls-first",
+        "controls-second",
+        "controls-batched",
+        "near-tie-cpu",
+        "near-tie-cuda",
+    ] {
+        allowed.push((recipes.join(format!("{name}.json")), None));
+    }
+    // The controls observer reads one file per synthetic pair, each mounted by name.
+    let waveforms: Vec<(PathBuf, String)> = synthetic::generate()
+        .map_err(io::Error::other)?
+        .into_iter()
+        .map(|pair| {
+            let name = format!("{}.json", pair.id);
+            (temp.join("inputs").join(&name), format!("/inputs/{name}"))
+        })
+        .collect();
+    allowed.extend(waveforms.iter().map(|(src, _)| (src.clone(), None)));
     let sandbox = |mounts: &[(PathBuf, &str)]| -> io::Result<Command> {
         check_mounts(mounts, &allowed)?;
         let mut docker = Command::new("docker");
@@ -298,15 +344,19 @@ fn main() -> io::Result<()> {
         docker.arg(&image);
         Ok(docker)
     };
-    let observe = |observer: &str, recipe: &Path, inputs: Option<&Path>| -> io::Result<Vec<u8>> {
+    let observe = |observer: &str, recipe: &Path, with_waveforms: bool| -> io::Result<Vec<u8>> {
         let mut mounts = vec![
             (exe.clone(), "/run_controls"),
             (observers.join(observer), "/observe.py"),
             (recipe.to_path_buf(), "/recipe.json"),
         ];
         let mut args = vec!["/recipe.json"];
-        if let Some(inputs) = inputs {
-            mounts.push((inputs.to_path_buf(), "/inputs"));
+        if with_waveforms {
+            mounts.extend(
+                waveforms
+                    .iter()
+                    .map(|(src, dst)| (src.clone(), dst.as_str())),
+            );
             args.push("/inputs");
         }
         let (status, stdout) = capture_bounded(
@@ -328,10 +378,10 @@ fn main() -> io::Result<()> {
                 resonator_observation::Native::parse(&fs::read(stage.join("v07-v08.json"))?)?;
             let recipe = recipes.join("drive.json");
             serde_json::to_writer(private(&recipe)?, &resonator_observation::drive_recipe())?;
-            native.check_drive(&observe("observe_resonator.py", &recipe, None)?)?;
+            native.check_drive(&observe("observe_resonator.py", &recipe, false)?)?;
             let recipe = recipes.join("energy.json");
             serde_json::to_writer(private(&recipe)?, &native.energy_recipe()?)?;
-            Ok(native.check_energy(&observe("observe_resonator.py", &recipe, None)?)?)
+            Ok(native.check_energy(&observe("observe_resonator.py", &recipe, false)?)?)
         };
         let (text, words) = probe().unwrap_or_else(|reason| {
             eprintln!("Isolated CPU resonator probe failed ({reason})");
@@ -349,7 +399,7 @@ fn main() -> io::Result<()> {
         ("cuda", "near-tie-cuda.stderr")
     } else {
         checked(
-            sandbox(&[(root.join("candidate/benchmarks/odaq.py"), "/odaq.py")])?
+            sandbox(&[(odaq.clone(), "/odaq.py")])?
                 .arg(venv.join("bin/python"))
                 .arg("-IB")
                 .arg(venv.join("test_odaq_device.py")),
@@ -363,10 +413,7 @@ fn main() -> io::Result<()> {
     serde_json::to_writer(private(&inputs)?, &walk_observation::inputs())?;
     let (tie_status, tie_stdout) = capture_bounded(
         sandbox(&[
-            (
-                root.join("observers/tools/verification/observe_walk.py"),
-                "/observe_walk.py",
-            ),
+            (walk_observer.clone(), "/observe_walk.py"),
             (inputs, "/inputs.json"),
         ])?
         .arg(venv.join("bin/python"))
@@ -402,7 +449,7 @@ fn main() -> io::Result<()> {
                 .args(["recipe", calls])
                 .stdout(private(&recipe)?),
         )?;
-        let raw = observe("observe_controls.py", &recipe, Some(&temp.join("inputs")))
+        let raw = observe("observe_controls.py", &recipe, true)
             .unwrap_or_else(|reason| blocked(&format!("isolated CPU replay ({run}): {reason}")));
         let observation = temp.join(format!("candidate-observation-{run}.json"));
         private(&observation)?.write_all(&raw)?;
@@ -451,7 +498,8 @@ mod support;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
+    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::{PermissionsExt, symlink};
 
     fn pack(streams: &[&[u8]]) -> Vec<u8> {
         let mut out = Vec::new();
@@ -497,27 +545,59 @@ mod tests {
     }
 
     #[test]
-    fn reference_files_cannot_be_mounted_for_the_candidate() -> io::Result<()> {
+    fn only_listed_plain_files_are_mounted_for_the_candidate() -> io::Result<()> {
         let dir = support::Scratch::new();
-        let (stage, inputs) = (dir.0.join("zimt"), dir.0.join("candidate-inputs"));
+        let root = dir.0.canonicalize()?;
+        let (stage, inputs) = (root.join("zimt"), root.join("candidate-inputs"));
         fs::create_dir(&stage)?;
         fs::create_dir(&inputs)?;
         fs::write(stage.join("smoke.json"), b"answers")?;
-        fs::write(inputs.join("recipe.json"), b"inputs")?;
-        std::os::unix::fs::symlink(stage.join("smoke.json"), inputs.join("link.json"))?;
-        let allowed = [inputs.clone(), dir.0.join("not-created")];
+        let recipe = inputs.join("recipe.json");
+        fs::write(&recipe, b"inputs")?;
+        fs::write(inputs.join("neighbor.json"), b"unlisted")?;
+        // Listed links to the answers, to the file itself and through a linked directory.
+        symlink(stage.join("smoke.json"), inputs.join("link.json"))?;
+        symlink(&stage, inputs.join("linked"))?;
+        let allowed = [
+            (recipe.clone(), None),
+            (inputs.clone(), None),
+            (inputs.join("link.json"), None),
+            (inputs.join("linked/smoke.json"), None),
+            (inputs.join("not-created.json"), None),
+        ];
         let check = |src: PathBuf| check_mounts(&[(src, "/recipe.json")], &allowed);
-        check(inputs.join("recipe.json"))?;
-        // The file, its directory, a directory above it, and a link among the inputs.
+        check(recipe.clone())?;
         for planted in [
             stage.join("smoke.json"),
             stage.clone(),
-            dir.0.clone(),
+            root.clone(),
+            inputs.join("neighbor.json"),
+            inputs.clone(),
             inputs.join("link.json"),
+            inputs.join("linked/smoke.json"),
+            inputs.join("not-created.json"),
         ] {
             assert!(check(planted.clone()).is_err(), "{}", planted.display());
         }
-        check(inputs.join("recipe.json"))
+        check(recipe)
+    }
+
+    #[test]
+    fn a_changed_observer_is_not_mounted() -> io::Result<()> {
+        let dir = support::Scratch::new();
+        let observer = dir.0.canonicalize()?.join("observe.py");
+        fs::write(&observer, b"pinned")?;
+        let pin = format!("{:x}", Sha256::digest(b"pinned"));
+        let allowed = [(observer.clone(), Some(pin.as_str()))];
+        let check = || check_mounts(&[(observer.clone(), "/observe.py")], &allowed);
+        check()?;
+        fs::write(&observer, b"pinned but changed by the build")?;
+        assert_eq!(
+            check().unwrap_err().to_string(),
+            "/observe.py differs from its pinned revision"
+        );
+        fs::write(&observer, b"pinned")?;
+        check()
     }
 
     #[test]
@@ -528,7 +608,19 @@ mod tests {
             error.to_string(),
             "native references visible to the candidate"
         );
-        Ok(())
+        let stage = dir.0.join("zimt");
+        check_withheld(&dir.0, &stage)?;
+        for planted in [stage.clone(), dir.0.join("native.json"), dir.0.join("stage")] {
+            // A dangling link is visible too.
+            symlink("missing", &planted)?;
+            assert!(
+                check_withheld(&dir.0, &stage).is_err(),
+                "{}",
+                planted.display()
+            );
+            fs::remove_file(planted)?;
+        }
+        check_withheld(&dir.0, &stage)
     }
 
     #[test]
