@@ -49,7 +49,10 @@ jobs:
           cargo test --workspace --locked --offline
           # The controller recorded this digest before we checked the exported receipt.
           # https://github.com/turian/verifyzimtohrli/issues/415#issuecomment-7874367154
-          target/debug/release --ref 7d9e065c8280c07587164b1f921400c5400edd63 --devbox-receipt tests/fixtures/devbox-linux --devbox-receipt-sha256 aa9550e73745f28182c3519ccf701aadea33cb95f3108c7c4bd1ebbf278658d6 --devbox-run-id box:devbox-vm-py-265dc17fcd8d:2026-12-19T20:04:54Z:4480 --suite-only
+          # That run's own devbox record was not kept, so we check only the receipt here (exit 4).
+          code=0
+          target/debug/release --ref 7d9e065c8280c07587164b1f921400c5400edd63 --devbox-receipt tests/fixtures/devbox-linux --devbox-receipt-sha256 aa9550e73745f28182c3519ccf701aadea33cb95f3108c7c4bd1ebbf278658d6 --devbox-run-id box:devbox-vm-py-265dc17fcd8d:2026-12-19T20:04:54Z:4480 --check-receipt-structure || code=$?
+          test "$code" -eq 4
           target/debug/wav-guard --controls
           cargo install --locked --offline --debug --path . --bin synthetic --root "$RUNNER_TEMP/fixtures"
           (cd "$RUNNER_TEMP/fixtures" && ./bin/synthetic check)
