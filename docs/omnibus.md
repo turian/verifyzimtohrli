@@ -189,6 +189,9 @@ files, lock hashes and locked resolution unchanged.
 
 We run `make check-deps` in CI to check weekly Dependabot coverage, the
 14-day cooldown for routine proposals and consistent GitHub Action pins.
+We also reject a checkout of another repository that names no full commit. A called
+workflow must check out verifyzimtohrli at `job.workflow_sha`, the commit its caller
+pinned.
 We review security updates separately.
 
 We run `make audit` in a trusted checkout with uv and curl. We look

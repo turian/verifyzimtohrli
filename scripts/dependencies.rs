@@ -55,6 +55,34 @@ fn workspace_checkout(step: &Value) -> bool {
         })
 }
 
+fn has_event(on: &Value, name: &str) -> bool {
+    on.get(name).is_some()
+        || on == name
+        || on
+            .as_array()
+            .is_some_and(|events| events.iter().any(|event| event == name))
+}
+
+// A pull request must test its merge commit. In a called workflow, `github` describes
+// the caller, so a checkout that names this repository must use the called commit.
+fn check_workspace_ref(step: &Value, on: &Value) -> Result<()> {
+    let called = has_event(on, "workflow_call");
+    let reference = step["with"].get("ref");
+    let by_name = step["with"]["repository"]
+        .as_str()
+        .is_some_and(|repo| repo != "${{ github.repository }}");
+    if called && by_name {
+        if reference.is_none_or(|r| r != "${{ job.workflow_sha }}") {
+            return Err("a called workflow must check itself out at job.workflow_sha".into());
+        }
+    } else if (called || has_event(on, "pull_request"))
+        && reference.is_some_and(|r| r != "${{ github.sha }}")
+    {
+        return Err("PR and called checkouts must use the run's merge commit".into());
+    }
+    Ok(())
+}
+
 // Without a full commit, another repository's checkout follows a branch or tag.
 // A ref may name one `env` entry; the innermost definition wins.
 fn pinned_ref(step: &Value, job: &Value, document: &Value) -> bool {
@@ -412,11 +440,6 @@ impl Inventory {
     fn workflow(&mut self, text: &str) -> Result<()> {
         let doc = yaml(text)?;
         let on = &doc["on"];
-        let tests_pull_request = on.get("pull_request").is_some()
-            || on == "pull_request"
-            || on
-                .as_array()
-                .is_some_and(|events| events.iter().any(|event| event == "pull_request"));
         let mut jobs = Vec::new();
         if let Some(value) = doc.get("jobs") {
             jobs.extend(value.as_object().ok_or("invalid jobs")?.values());
@@ -432,17 +455,21 @@ impl Inventory {
             if let Some(steps) = job.get("steps") {
                 for step in array(steps)? {
                     self.action(step, job)?;
+                    // GitHub ignores the case of input names; the checks below do not.
+                    if checkout(step)
+                        && step["with"].as_object().is_some_and(|inputs| {
+                            inputs
+                                .keys()
+                                .any(|k| k.bytes().any(|b| b.is_ascii_uppercase()))
+                        })
+                    {
+                        return Err("checkout input names must be lowercase".into());
+                    }
                     if checkout(step) && !workspace_checkout(step) && !pinned_ref(step, job, &doc) {
                         return Err("another repository's checkout must name a full commit".into());
                     }
-                    if tests_pull_request
-                        && workspace_checkout(step)
-                        && let Some(reference) = step["with"].get("ref")
-                        && reference != "${{ github.sha }}"
-                        && !(on.get("workflow_call").is_some()
-                            && reference == "${{ job.workflow_sha }}")
-                    {
-                        return Err("PR checkout must use the merge commit".into());
+                    if workspace_checkout(step) {
+                        check_workspace_ref(step, on)?;
                     }
                 }
             }
@@ -908,6 +935,56 @@ mod tests {
             let bad = override_ref.replace("[pull_request, push]", trigger);
             let err = inventory.workflow(&bad).unwrap_err();
             assert!(err.to_string().contains("merge commit"));
+        }
+    }
+
+    #[test]
+    fn called_workflows_check_out_the_called_commit() {
+        const OWN: &str = concat!("turian/", env!("CARGO_PKG_NAME"));
+        const CALLED: &str = "${{ job.workflow_sha }}";
+        const RUN: &str = "${{ github.sha }}";
+        const CALLER: &str = "${{ github.repository }}";
+        let check = |on: &str, repository: Option<&str>, reference: Option<&str>| {
+            let mut step = format!("uses: actions/checkout@{SHA}, with: {{path: self");
+            for (key, value) in [("repository", repository), ("ref", reference)] {
+                if let Some(value) = value {
+                    step += &format!(", {key}: '{value}'");
+                }
+            }
+            Inventory::default().workflow(&format!(
+                "on: {on}\njobs: {{check: {{steps: [{{{step}}}}}]}}}}\n"
+            ))
+        };
+        for on in [
+            "workflow_call",
+            "[workflow_call, push]",
+            "{workflow_call: null}",
+            "{workflow_call: null, pull_request: null}",
+        ] {
+            check(on, Some(OWN), Some(CALLED)).unwrap();
+            for bad in [None, Some("main"), Some(RUN), Some(SHA)] {
+                let error = check(on, Some(OWN), bad).unwrap_err();
+                assert!(error.to_string().contains("workflow_sha"), "{on} {bad:?}");
+            }
+            for repository in [None, Some(CALLER)] {
+                check(on, repository, None).unwrap();
+                check(on, repository, Some(RUN)).unwrap();
+                for bad in ["main", CALLED, SHA] {
+                    let error = check(on, repository, Some(bad)).unwrap_err();
+                    assert!(error.to_string().contains("merge commit"), "{on} {bad}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn checkout_inputs_are_lowercase() {
+        for key in ["Repository", "REF"] {
+            let workflow = format!(
+                "jobs:\n  check:\n    steps:\n      - uses: actions/checkout@{SHA}\n        with: {{{key}: other/observer}}\n"
+            );
+            let error = Inventory::default().workflow(&workflow).unwrap_err();
+            assert!(error.to_string().contains("lowercase"), "{key}");
         }
     }
 
