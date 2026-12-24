@@ -9,7 +9,8 @@
 //! 3. Reconstructed NSIM floor kink and binary32 final clamp endpoints and neighbors.
 //! 4. `_TrailingSum` custom `autograd.Function` (`torchzimtohrli#337`) exact Jacobian,
 //!    VJP, JVP, causal isolation under non-finite upstream gradients, zero-Hessian
-//!    linearity, and quadratic HVP / `jvp(grad)` symmetry (`_nsim.py`).
+//!    linearity, and quadratic HVP / `jvp(grad)` symmetry (`_nsim.py`). Also `jvp(jvp)`
+//!    through a sum of squares, which releases 0.9.4 and 0.9.5 get wrong.
 //! 5. `RescaleToMatchEnergy` (`scale_pair` / `_factors`) `(other / own)^p` at tiny,
 //!    subnormal, zero, and tied peaks (`_perceptual.py`), plus `zimtohrli_to_mos` at
 //!    `d = 0`, interior, and `d > 1.37` (`functional.py`).
@@ -33,11 +34,15 @@ const PINNED_VERSION: &str = "0.9.4";
 const PINNED_WHEEL_SHA256: &str =
     "3b2d98b407a057cbdade2dfde1fb3719484bd83d6afc34a3d22853cfa9d70cd1";
 const PINNED_OBSERVER_SHA256: &str =
-    "d8352fcf536770f491502085d8331cbc39bdd0130664198de9a2f7b037605394";
+    "52a2ac750f482866b8a4b9e058c837414f09cadc097978c0c04ee691778a861e";
 #[cfg(test)]
-const PINNED_OBSERVER_COMMIT: &str = "76d563b4fe0d0ee08bfaef938b88613383a53fdf";
+const PINNED_OBSERVER_COMMIT: &str = "cd87c3f6cce86aaaae960f4f4425b67f2b7d10f2";
 const PINNED_INSTALLATION_HELPER_SHA256: &str =
     "37378fab58afa182f42a425715e311781dd1d1f54ebcf235986147abe05658bd";
+/// Releases whose `_TrailingSum` loses the outer tangent of `jvp(jvp)`, so our probe returns zero.
+/// Our observer cannot run on earlier releases. Leave this list alone when the pin moves:
+/// every later release must be right.
+const NESTED_FORWARD_WRONG: [&str; 2] = ["0.9.4", "0.9.5"];
 
 // Exact pinned model constants matching pinned google/zimtohrli and torchzimtohrli.
 /// Exact binary32(0.32264042946823823) = 5413008 / 2^24 (`_alignment.py:_POWER`).
@@ -331,6 +336,8 @@ struct TrailingSumObs {
     quad_hvp: Vec<F64Obs>,
     quad_vhp: Vec<F64Obs>,
     quad_jvp_of_grad: Vec<F64Obs>,
+    squares_jvp_of_grad: F64Obs,
+    squares_jvp_of_jvp: F64Obs,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -746,6 +753,12 @@ fn trailing_sum_quad_hvp(v: &[f64], width: usize) -> Vec<f64> {
         .collect()
 }
 
+/// Exact `v^T H v` for `L(x) = g . J(x * x)`: `2 * sum_s (J^T g)[s] * v[s]^2`.
+fn trailing_sum_squares_curvature(g_out: &[f64], v: &[f64], width: usize) -> f64 {
+    let vjp = trailing_sum_vjp(g_out, width);
+    2.0 * vjp.iter().zip(v).map(|(g, v)| g * v * v).sum::<f64>()
+}
+
 /// Exact closed-form Hessian `H = 2 * J^T J` for `L(x) = sum_t (_trailing_sum(x, w)[t])^2`.
 fn trailing_sum_quad_hessian(n: usize, width: usize) -> Vec<Vec<f64>> {
     let mut h = vec![vec![0.0; n]; n];
@@ -1062,7 +1075,7 @@ fn operand<T: serde::de::DeserializeOwned>(spec: &Value, key: &str) -> T {
     serde_json::from_value(spec[key].clone()).expect("typed canonical recipe operand")
 }
 
-fn verify_case(case: &CaseObs, spec: &Value, torch: &str) -> Result<(), String> {
+fn verify_case(case: &CaseObs, spec: &Value, torch: &str, version: &str) -> Result<(), String> {
     let id = case.id();
     let scalar = |key| operand::<f64>(spec, key);
     let vector = |key| operand::<Vec<f64>>(spec, key);
@@ -1225,7 +1238,27 @@ fn verify_case(case: &CaseObs, spec: &Value, torch: &str) -> Result<(), String> 
             ] {
                 check_vec(name, values, &quad, 1e-12, 1e-14)?;
             }
-            Ok(())
+            let curvature = trailing_sum_squares_curvature(&g_out, &v, w);
+            // This right order keeps a broken probe from looking like the known failure.
+            check(
+                "squares_jvp_of_grad",
+                &obs.squares_jvp_of_grad,
+                curvature,
+                1e-12,
+                0.,
+            )?;
+            let nested = if NESTED_FORWARD_WRONG.contains(&version) {
+                0.
+            } else {
+                curvature
+            };
+            check(
+                "squares_jvp_of_jvp",
+                &obs.squares_jvp_of_jvp,
+                nested,
+                1e-12,
+                0.,
+            )
         }
         ("rescale_energy_peaks", CaseObs::Rescale(obs)) if spec["mode"] == obs.mode => {
             let a = scalar("a");
@@ -1374,7 +1407,7 @@ fn verify_observation_json(
                 case.id()
             ));
         }
-        verify_case(case, spec, &obs.torch)?;
+        verify_case(case, spec, &obs.torch, &obs.torchzimtohrli_version)?;
     }
     Ok(())
 }
@@ -1433,6 +1466,7 @@ fn synthetic_valid_observation(observer_sha256: &str) -> AutogradEdgesObservatio
     let ts_vjp = trailing_sum_vjp(&g_out, 8);
     let ts_jvp = trailing_sum_jvp(&v, 8);
     let ts_quad = trailing_sum_quad_hvp(&v, 8);
+    let ts_squares = trailing_sum_squares_curvature(&g_out, &v, 8);
 
     let (rt_fa, rt_fb, rt_g, rt_h) = rescale_factor_derivs(1.0e-38, 2.0e-38);
     let rt_hv = mat_vec_2(&rt_h, &[1.0e-38, -0.5e-38]);
@@ -1570,6 +1604,9 @@ fn synthetic_valid_observation(observer_sha256: &str) -> AutogradEdgesObservatio
                 quad_hvp: enc_vec(&ts_quad),
                 quad_vhp: enc_vec(&ts_quad),
                 quad_jvp_of_grad: enc_vec(&ts_quad),
+                squares_jvp_of_grad: F64Obs::from_f64(ts_squares),
+                // The pinned release returns zero.
+                squares_jvp_of_jvp: F64Obs::from_f64(0.0),
             }),
             CaseObs::Rescale(RescaleObs {
                 id: "rescale-tiny-peaks".into(),
@@ -2141,6 +2178,37 @@ fn run_controls() -> Result<(usize, usize), String> {
         "trailing-sum-w8-n20.quad_jvp_of_grad",
     )?;
 
+    // The known wrong jvp(jvp) of the trailing sum: a later release must be right, and
+    // an affected release must still show it.
+    let mut later = baseline.clone();
+    later.torchzimtohrli_version = "0.9.6".into();
+    let candidate = ProvenanceInput::default();
+    expect_reject(
+        "trailing_sum_nested_forward_lost",
+        &serde_json::to_string(&later).unwrap(),
+        &candidate,
+        PinPolicy::CandidateFormat,
+        "trailing-sum-w8-n20.squares_jvp_of_jvp",
+    )?;
+    let mut right = baseline.clone();
+    for case in [&mut later.results[11], &mut right.results[11]] {
+        if let CaseObs::TrailingSum(x) = case {
+            x.squares_jvp_of_jvp = x.squares_jvp_of_grad.clone();
+        }
+    }
+    verify_observation_json(
+        &serde_json::to_string(&later).unwrap(),
+        &candidate,
+        PinPolicy::CandidateFormat,
+    )?;
+    expect_reject(
+        "trailing_sum_nested_forward_no_longer_wrong",
+        &serde_json::to_string(&right).unwrap(),
+        &prov,
+        PinPolicy::PinnedRelease,
+        "trailing-sum-w8-n20.squares_jvp_of_jvp",
+    )?;
+
     // Neg 10: Rescale peak tie outside Clarke generalized Jacobian.
     let mut bad = baseline.clone();
     if let CaseObs::Rescale(ref mut x) = bad.results[14] {
@@ -2420,6 +2488,13 @@ fn main() -> ExitCode {
                         canonical_recipe_value()["cases"].as_array().unwrap().len(),
                         opts.pin_policy
                     );
+                    if opts.pin_policy == PinPolicy::PinnedRelease
+                        && NESTED_FORWARD_WRONG.contains(&PINNED_VERSION)
+                    {
+                        println!(
+                            "KNOWN FAILURE in torchzimtohrli {PINNED_VERSION}: jvp of jvp through the trailing sum returns zero."
+                        );
+                    }
                     ExitCode::SUCCESS
                 }
                 Err(err) => {
@@ -2453,7 +2528,7 @@ mod tests {
     fn autograd_edges_controls_pass_cleanly() {
         let (pos, neg) = run_controls().expect("autograd-edges controls must pass");
         assert_eq!(pos, 8);
-        assert_eq!(neg, 35);
+        assert_eq!(neg, 37);
     }
 
     #[test]
@@ -2464,7 +2539,7 @@ mod tests {
             "{PINNED_OBSERVER_SHA256}  edge-observer/tools/autograd_edges.py"
         )));
         assert!(workflow.contains(&format!(
-            "{PINNED_INSTALLATION_HELPER_SHA256}  edge-observer/tools/verification/verify_wheel.py"
+            "{PINNED_INSTALLATION_HELPER_SHA256}  metric-observer/tools/verification/verify_wheel.py"
         )));
     }
 
