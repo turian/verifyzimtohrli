@@ -1,5 +1,6 @@
 //! Mutations and failure witnesses for the extracted walk.
 
+use crate::check_axioms::is_keyword;
 use std::ops::Range;
 
 fn replace_once(text: &str, old: &str, new: &str) -> Result<String, String> {
@@ -95,16 +96,12 @@ fn word(c: char) -> bool {
 
 // The caller masks comments and literals without moving source positions.
 pub fn has_placeholder(code: &str) -> bool {
-    code.split(|c| !word(c)).any(|token| {
-        // Lean ends a numeral without a space, as in `0sorry`.
-        ["axiom", "admit", "sorry", "sorryAx", "native_decide"]
-            .iter()
-            .any(|keyword| {
-                token.strip_suffix(keyword).is_some_and(|before| {
-                    before.is_empty() || before.contains(|c: char| c.is_ascii_digit())
-                })
-            })
-    })
+    ["axiom", "admit", "sorry", "sorryAx", "native_decide"]
+        .iter()
+        .any(|keyword| {
+            code.match_indices(keyword)
+                .any(|(i, _)| is_keyword(code, i, keyword.len()))
+        })
 }
 
 pub fn proof_lines(code: &str, theorem: &str) -> Result<Range<u64>, &'static str> {
