@@ -57,16 +57,19 @@ check-deps:
 audit:
 	@cargo run --quiet --locked --bin dependencies -- --audit
 
-# Checks of the verdict rules. Both need tools already staged on the worker.
+# Checks of the verdict rules. Both need tools already staged on the worker. They
+# fetch the locked crates first and then build offline.
 .PHONY: kani mutants verdict-help
 kani:
 	@command -v $(RUSTC) >/dev/null || { echo "BLOCKED make kani: rustc is not on PATH" >&2; exit 2; }
+	@cargo fetch --locked || { echo "BLOCKED make kani: cargo fetch --locked failed" >&2; exit 2; }
 	@mkdir -p target
 	@$(RUSTC) --edition=2024 scripts/kani_gate.rs -o target/kani_gate
 	@target/kani_gate
 
 mutants:
 	@command -v $(RUSTC) >/dev/null || { echo "BLOCKED make mutants: rustc is not on PATH" >&2; exit 2; }
+	@cargo fetch --locked || { echo "BLOCKED make mutants: cargo fetch --locked failed" >&2; exit 2; }
 	@mkdir -p target
 	@$(RUSTC) --edition=2024 scripts/mutants_gate.rs -o target/mutants_gate
 	@target/mutants_gate $(FILES)
