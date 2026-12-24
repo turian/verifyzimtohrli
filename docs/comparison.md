@@ -149,8 +149,10 @@ The public scorer refuses unequal lengths. We check that refusal and compare its
 with Google instead, so agreement there says nothing about a public call.
 
 We plant four mistakes in copies of the scorer and search each copy: one band too many in a
-mean, a tie taken the wrong way in the PyTorch walk and in the CUDA kernel, and a view read without its strides. The search must find each
-one on the inputs that expose it and shorten it. The strides mistake must appear only on views.
+mean, a tie taken the wrong way in the PyTorch walk, the same tie in the CUDA walk kernel, and a
+view read without its strides. The search must find each one on the inputs that expose it and
+shorten it. The strides mistake must appear only on views. The CUDA mistake must not appear on
+unequal lengths, because the kernel walks only grids of equal length.
 
 ## Reading a verdict
 
