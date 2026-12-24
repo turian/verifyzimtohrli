@@ -3,8 +3,9 @@
 //! A proof must verify and reach every case it names. A planted mistake must fail
 //! on the named assertion. We never download anything.
 use std::env;
+use std::ffi::OsStr;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::Instant;
 
@@ -90,52 +91,76 @@ fn recorded(crates: &str) -> bool {
         .is_some_and(|(entry, _)| entry.contains("\"cargo-kani\""))
 }
 
-/// The bundle a shell launcher runs the driver from, if it is this version's.
-/// Devbox workers stage Kani this way. Such a script has no download step.
-fn scripted_bundle(script: &[u8]) -> Option<PathBuf> {
-    let text = std::str::from_utf8(script).ok().filter(|t| t.starts_with("#!"))?;
-    let runs_driver = text
-        .lines()
-        .any(|line| line.starts_with("exec ") && line.contains("\"$kani/bin/kani-driver\""));
-    let bundle = PathBuf::from(text.lines().find_map(|line| line.strip_prefix("kani="))?);
-    let named = bundle.file_name().is_some_and(|n| n == format!("kani-{VERSION}").as_str());
-    (runs_driver && named).then_some(bundle)
+/// A devbox has no `kani-verifier` launcher. Its `cargo-kani` is this script, without
+/// the comments, from turian-2027/devbox `provision/files/kani-launcher`. It only runs
+/// the bundle's driver, so it cannot download anything or write a report itself.
+const DEVBOX_BUNDLE: &str = "/usr/local/lib/devbox-verification/kani-0.68.0";
+const DEVBOX_LAUNCHER: [&str; 5] = [
+    "#!/bin/bash",
+    "kani=/usr/local/lib/devbox-verification/kani-0.68.0",
+    r#"export PATH="$kani/bin:$PATH" RUSTUP_TOOLCHAIN=nightly-2026-08-21-x86_64-unknown-linux-gnu"#,
+    "unset RUSTC RUSTDOC RUSTC_WRAPPER",
+    r#"exec -a "${0##*/}" "$kani/bin/kani-driver" "$@""#,
+];
+
+/// Whether these are exactly the devbox script's commands, with no other.
+fn devbox_launcher(program: &[u8]) -> bool {
+    std::str::from_utf8(program).is_ok_and(|script| {
+        script
+            .split_terminator('\n')
+            .filter(|line| line.starts_with("#!") || !line.starts_with('#'))
+            .eq(DEVBOX_LAUNCHER)
+    })
 }
 
-/// The launcher to run, or the reason we cannot.
+/// `cargo install` builds a native binary: ELF, or 64-bit Mach-O on a Mac. Anything
+/// else at its path, a script with or without `#!` included, is not what it recorded.
+fn native(program: &[u8]) -> bool {
+    program.starts_with(b"\x7fELF") || program.starts_with(&[0xcf, 0xfa, 0xed, 0xfe])
+}
+
+/// The launcher to run, or the reason we cannot. We find it without running it.
 ///
 /// A `cargo install` launcher downloads the bundle of its own version when that is
-/// missing, even for `--version`. So before we run anything we require either a
-/// script that runs a staged driver of this version, or cargo's install record
-/// for this version together with its bundle.
-fn launcher() -> Result<PathBuf, String> {
-    let path = env::var_os("PATH").unwrap_or_default();
-    let found = env::split_paths(&path).map(|d| d.join("cargo-kani")).find(|f| f.is_file());
+/// missing, even for `--version`. So before we run anything we require either the
+/// devbox script and its driver, or a native binary with cargo's install record for
+/// this version and its bundle.
+fn pinned_launcher(
+    path: &OsStr,
+    kani_home: Option<&Path>,
+    devbox_bundle: &Path,
+) -> Result<PathBuf, String> {
+    let found = env::split_paths(path).map(|d| d.join("cargo-kani")).find(|f| f.is_file());
     let Some(found) = found else {
         return Err("cargo-kani is not on PATH".into());
     };
-    if let Some(bundle) = fs::read(&found).ok().and_then(|s| scripted_bundle(&s)) {
-        return if bundle.join("bin/kani-driver").is_file() {
+    let program = fs::read(&found).map_err(|e| format!("cannot read {}: {e}", found.display()))?;
+    if devbox_launcher(&program) {
+        return if devbox_bundle.join("bin/kani-driver").is_file() {
             Ok(found)
         } else {
-            Err(format!("{} names a bundle without a driver", found.display()))
+            Err(format!("no kani-driver in {}", devbox_bundle.display()))
         };
+    }
+    if !native(&program) {
+        return Err(format!("{} is not the devbox script or a binary", found.display()));
     }
     let record = found.parent().and_then(|bin| bin.parent()).map(|root| root.join(".crates.toml"));
     if !record.and_then(|r| fs::read_to_string(r).ok()).is_some_and(|r| recorded(&r)) {
         return Err(format!("{} is not known to be Kani {VERSION}", found.display()));
     }
-    let home = env::var_os("KANI_HOME")
-        .map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".kani")));
-    if !home.is_some_and(|h| h.join(format!("kani-{VERSION}")).is_dir()) {
+    if !kani_home.is_some_and(|h| h.join(format!("kani-{VERSION}")).is_dir()) {
         return Err(format!("the Kani {VERSION} bundle is not staged under KANI_HOME or ~/.kani"));
     }
     Ok(found)
 }
 
 fn main() -> ExitCode {
-    let launcher = match launcher() {
+    let kani_home = env::var_os("KANI_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".kani")));
+    let path = env::var_os("PATH").unwrap_or_default();
+    let launcher = match pinned_launcher(&path, kani_home.as_deref(), Path::new(DEVBOX_BUNDLE)) {
         Ok(path) => path,
         Err(why) => {
             eprintln!("BLOCKED make kani: {why}");
@@ -175,7 +200,7 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{Expect, HARNESSES, NAN_OPERANDS, Planted, Proof, arguments, judge, recorded, scripted_bundle};
+    use super::*;
 
     #[test]
     fn the_gate_runs_every_harness_once() {
@@ -233,25 +258,43 @@ mod tests {
     }
 
     #[test]
-    fn a_script_counts_only_if_it_runs_this_versions_driver() {
-        let script = "#!/bin/bash\nkani=/opt/kani-0.68.0\nexec -a x \"$kani/bin/kani-driver\" \"$@\"\n";
-        let bundle = scripted_bundle(script.as_bytes()).unwrap();
-        assert_eq!(bundle.to_str(), Some("/opt/kani-0.68.0"));
-        for bad in [
-            script.replace("0.68.0", "0.67.0"),
-            script.replace("#!/bin/bash", "ELF"),
-            script.replace("kani-driver", "kani-verifier"),
-        ] {
-            assert!(scripted_bundle(bad.as_bytes()).is_none(), "{bad}");
-        }
+    fn only_a_recorded_binary_or_the_exact_devbox_script_is_started() {
+        let root = env::temp_dir().join(format!("kani-gate-{}", std::process::id()));
+        let (bin, home, bundle) = (root.join("bin"), root.join("home"), root.join("bundle"));
+        fs::create_dir_all(&bin).unwrap();
+        let install = |program: &[u8]| fs::write(bin.join("cargo-kani"), program).unwrap();
+        let found = || pinned_launcher(bin.as_os_str(), Some(&home), &bundle).is_ok();
+
+        let script = format!("{}\n", DEVBOX_LAUNCHER.join("\n"))
+            .replace("#!/bin/bash\n", "#!/bin/bash\n# a comment\n");
+        install(script.as_bytes());
+        assert!(!found(), "without its driver");
+        fs::create_dir_all(bundle.join("bin")).unwrap();
+        fs::write(bundle.join("bin/kani-driver"), "").unwrap();
+        assert!(found());
+
+        // With a record and a staged bundle, only a binary or that script counts.
+        let record = "[v1]\n\"kani-verifier 0.68.0 (registry+x)\" = [\"cargo-kani\"]\n";
+        fs::write(root.join(".crates.toml"), record).unwrap();
+        fs::create_dir_all(home.join(format!("kani-{VERSION}"))).unwrap();
+        install(b"\x7fELF");
+        assert!(found());
         // Any command beyond the driver can download, or print a passing report.
-        for extra in [
+        for other in [
             format!("{script}curl example.org\n"),
             script.replace("kani=", "curl example.org\nkani="),
             script.replace("exec -a", "echo VERIFICATION; exit 0\nexec -a"),
+            script.replace("RUSTC_WRAPPER", "RUSTC_WRAPPER; curl example.org"),
+            script.replace("\"$@\"", "\"$@\" || true"),
+            script.replace("#!/bin/bash", "#!/bin/bash -x"),
+            script.replace("kani-0.68.0", "kani-0.67.0"),
+            // Without `#!`, `execvp` hands the file to /bin/sh.
+            "curl example.org\n".to_owned(),
         ] {
-            assert!(scripted_bundle(extra.as_bytes()).is_none(), "{extra}");
+            install(other.as_bytes());
+            assert!(!found(), "{other}");
         }
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
