@@ -54,8 +54,8 @@ jobs:
           cargo install --locked --offline --debug --path . --bin synthetic --root "$RUNNER_TEMP/fixtures"
           (cd "$RUNNER_TEMP/fixtures" && ./bin/synthetic check)
           lean --version
-          lake build
-          lake build Stress
+          lake --wfail build
+          lake --wfail build Stress
           target/debug/check_axioms
           cargo run --locked --offline --bin walk_bridge > "$RUNNER_TEMP/walks.txt"
           lake env lean -DautoImplicit=false -DrelaxedAutoImplicit=false --run scripts/WalkBridge.lean "$RUNNER_TEMP/walks.txt"

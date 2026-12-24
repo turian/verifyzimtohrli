@@ -825,7 +825,7 @@ footer.report-footer {
         </div>
         <div class="kpi-card">
           <div class="kpi-value">62 audited &middot; 19 frozen</div>
-          <div class="kpi-label">17 model statements and 2 extracted Rust step proofs on six kernels <span class="badge badge-observed">OBSERVED</span></div>
+          <div class="kpi-label">At 0.9.4: 17 model statements and 2 extracted Rust step proofs on six kernels <span class="badge badge-observed">OBSERVED</span></div>
         </div>
       </div>
 
@@ -901,7 +901,7 @@ footer.report-footer {
             </tr>
             <tr>
               <td><strong>Independent formal verification</strong></td>
-              <td>We audit 62 Lean declarations across the model, channel and stress files. We replay <strong>17 frozen model statements and two extracted Rust step refinements</strong> on six kernels.</td>
+              <td>We audit 62 Lean declarations across the model, channel and stress files. We replay <strong>17 frozen model statements and two extracted Rust step refinements</strong> on six kernels at 0.9.4. The <a href="https://github.com/turian/verifyzimtohrli/blob/main/docs/extraction.md">extraction now covers the whole walk</a>.</td>
               <td><span class="badge badge-observed">OBSERVED</span></td>
               <td><a href="https://github.com/turian/verifyzimtohrli/blob/8685e4331b1493335e09f26b9bc79da7800b0e27/comparator.json">Comparator targets</a> · <a href="https://github.com/turian/verifyzimtohrli/blob/v0.9.4/scripts/check_axioms.rs">Lean audit</a></td>
             </tr>
@@ -1515,7 +1515,7 @@ footer.report-footer {
         <li><strong>Axiom policy and controls.</strong> We allow <code>propext</code>, <code>Quot.sound</code> and <code>Classical.choice</code>. The <a href="https://github.com/turian/verifyzimtohrli/blob/v0.9.4/scripts/check_axioms.rs">audit</a> inventories nine Lean files and checks 41 forbidden forms. The <a href="https://github.com/turian/verifyzimtohrli/blob/v0.9.4/scripts/check_statement.rs">statement checker</a> tests one provable weakening for each of 17 model targets, a changed selector and a fourth axiom. It checks the full modules before mutation and after restoration.</li>
         <li><strong>Cross-language Rust/Lean &amp; extraction branch mutations:</strong> <code>walk_bridge</code> + <code>scripts/WalkBridge.lean</code> cross-check complete routes on <code>689</code> small grids between Rust and Lean. Flipping <code>if rd &rarr; if !rd</code> in <code>src/alignment_step.rs</code> and regenerating Lean via Charon/Aeneas produces <code>(1, 0)</code> natively, satisfies <code>StepMutant.lean</code>, and breaks <code>step_interior</code> before restoring byte-identical Lean (<a href="https://github.com/turian/verifyzimtohrli/blob/v0.9.4/docs/proof-review.md">proof-review.md</a>).</li>
         <li><strong>Planted-mistake Rust executable claims:</strong> Every reference or PyTorch bug is locked into a deterministic Rust check with a negative control proving it can fail: <a href="https://github.com/turian/verifyzimtohrli/blob/v0.9.4/tests/dtw_forward_walk.rs"><code>tests/dtw_forward_walk.rs</code></a>, <a href="https://github.com/turian/verifyzimtohrli/blob/v0.9.4/tests/dtw_coadaptation_receipt.rs"><code>tests/dtw_coadaptation_receipt.rs</code></a>, <a href="https://github.com/turian/verifyzimtohrli/blob/v0.9.4/tests/margins_and_jasa_ablation_receipt.rs"><code>tests/margins_and_jasa_ablation_receipt.rs</code></a>, <a href="https://github.com/turian/verifyzimtohrli/blob/v0.9.4/tests/jasa_claims.rs"><code>tests/jasa_claims.rs</code></a>, <a href="https://github.com/turian/verifyzimtohrli/blob/v0.9.4/tests/resonator_subnormal.rs"><code>tests/resonator_subnormal.rs</code></a>, <a href="https://github.com/turian/verifyzimtohrli/blob/v0.9.4/tests/mos_mapping.rs"><code>tests/mos_mapping.rs</code></a>, <a href="https://github.com/turian/verifyzimtohrli/blob/v0.9.4/tests/filterbank_window.rs"><code>tests/filterbank_window.rs</code></a>, <a href="https://github.com/turian/verifyzimtohrli/blob/v0.9.4/tests/nsim_sqrt.rs"><code>tests/nsim_sqrt.rs</code></a>, <a href="https://github.com/turian/verifyzimtohrli/blob/v0.9.4/tests/window_rounding.rs"><code>tests/window_rounding.rs</code></a>, the <code>RLIMIT_AS</code> allocator canary, the Highway <code>SSE2</code>/FMA build canary (<code>adapters/reference/build.rs</code>), and 64-lowercase-hex <code>setup-uv</code> checksum enforcement (<code>scripts/dependencies.rs</code>).</li>
-        <li><strong>Explicit trust boundary:</strong> Lean proofs cover discrete models and the extracted Rust alignment step under their stated ordering/domain assumptions. Floating-point PyTorch and CUDA kernels, framework autograd, and human listening utility lie outside the proofs and are verified empirically.</li>
+        <li><strong>Explicit trust boundary:</strong> Lean proofs cover discrete models and the extracted Rust alignment step (at 0.9.4; now <a href="https://github.com/turian/verifyzimtohrli/blob/main/docs/extraction.md">the whole walk</a>) under their stated ordering/domain assumptions. Floating-point PyTorch and CUDA kernels, framework autograd, and human listening utility lie outside the proofs and are verified empirically.</li>
       </ul>
 
       <h3>7.3 Class A / Class B / Class C defect remediation taxonomy</h3>
