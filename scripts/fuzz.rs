@@ -5,10 +5,13 @@
 //! run, the same target is built with a planted mistake, which its seeds must expose.
 //! See fuzz/harness.rs for what each target claims.
 use std::io::{BufRead, BufReader};
+use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 use std::{env, fs};
 
 const NIGHTLY: &str = "nightly-2026-11-25";
+/// A devbox without rustup runs cargo on the pinned nightly through this.
+const BOX_NIGHTLY: &str = "/usr/local/bin/with-rust-nightly";
 const CARGO_FUZZ: &str = "cargo-fuzz 0.13.2";
 const TARGETS: [&str; 4] = ["comparison", "receipt", "reference_summary", "test_tally"];
 
@@ -39,12 +42,30 @@ fn executed(line: &str) -> Option<u64> {
     line.strip_prefix("stat::number_of_executed_units:")?.trim().parse().ok()
 }
 
+/// Cargo on the pinned nightly: the box's wrapper where present, else rustup's `+`.
+fn nightly_cargo(wrapper: &str) -> Command {
+    let mut cmd = if Path::new(wrapper).is_file() {
+        let mut cmd = Command::new(wrapper);
+        cmd.arg("cargo");
+        cmd
+    } else {
+        let mut cmd = Command::new("cargo");
+        cmd.arg(format!("+{NIGHTLY}"));
+        cmd
+    };
+    cmd.env_remove("RUSTUP_TOOLCHAIN");
+    cmd
+}
+
+/// The wrapper must hold the pinned nightly; its sysroot is named after it.
+fn pinned_sysroot(sysroot: &str) -> bool {
+    Path::new(sysroot.trim()).file_name() == Some(format!("rust-{NIGHTLY}").as_ref())
+}
+
 fn cargo() -> Command {
-    let mut cmd = Command::new("cargo");
-    cmd.arg(format!("+{NIGHTLY}"))
-        .env("RUSTUP_AUTO_INSTALL", "0")
+    let mut cmd = nightly_cargo(BOX_NIGHTLY);
+    cmd.env("RUSTUP_AUTO_INSTALL", "0")
         .env("CARGO_NET_OFFLINE", "true")
-        .env_remove("RUSTUP_TOOLCHAIN")
         .env_remove("MAKEFLAGS");
     cmd
 }
@@ -64,6 +85,12 @@ fn run(target: &str, runs: u64) -> Result<(), Stop> {
         return Err(Stop::Blocked("make fuzz runs on a Linux devbox".into()));
     }
     succeeds(&["--version"], &format!("missing Rust toolchain {NIGHTLY}"))?;
+    if Path::new(BOX_NIGHTLY).is_file() {
+        let found = Command::new(BOX_NIGHTLY).args(["rustc", "--print", "sysroot"]).output();
+        if !found.is_ok_and(|o| o.status.success() && pinned_sysroot(&String::from_utf8_lossy(&o.stdout))) {
+            return Err(Stop::Blocked(format!("{BOX_NIGHTLY} does not run {NIGHTLY}")));
+        }
+    }
     let missing = format!("missing {CARGO_FUZZ} on {NIGHTLY}");
     if succeeds(&["fuzz", "--version"], &missing)? != CARGO_FUZZ {
         return Err(Stop::Blocked(missing));
@@ -157,6 +184,15 @@ mod tests {
         }
         assert_eq!(executed("stat::number_of_executed_units: 100000"), Some(100_000));
         assert_eq!(executed("stat::average_exec_per_sec:     5"), None);
+    }
+
+    #[test]
+    fn only_the_pinned_nightly_is_used() {
+        assert!(pinned_sysroot(&format!("/usr/local/lib/devbox-verification/rust-{NIGHTLY}\n")));
+        assert!(!pinned_sysroot("/usr/local/lib/devbox-verification/rust-nightly-2026-08-21"));
+        assert!(!pinned_sysroot(""));
+        assert_eq!(nightly_cargo("/nonexistent").get_program(), "cargo");
+        assert_eq!(nightly_cargo(file!()).get_program(), file!());
     }
 
     #[test]
