@@ -1,8 +1,9 @@
 //! Name the first missing tool or staged input of `make extraction`, then run it offline.
 //!
-//! Std only, so `rustc` can build it before any crate is available. Every check here
-//! prints one BLOCKED line and exits 2. `release_verify --extraction` verifies the
-//! bytes of the staged inputs against the repository pins and runs the proof.
+//! Std only, so `rustc` can build it before any crate is available. A missing tool or
+//! input prints one BLOCKED line and exits 2. A verifier that does not build prints
+//! FAILED and exits 1. `release_verify --extraction` verifies the bytes of the staged
+//! inputs against the repository pins and runs the proof.
 
 use std::env;
 use std::fs;
@@ -13,6 +14,13 @@ const BWRAP: &str = "bubblewrap 0.13.1";
 const COMPONENTS: [&str; 3] = ["rustc-dev", "rust-src", "llvm-tools"];
 
 type Result<T = ()> = std::result::Result<T, String>;
+
+/// Why we stopped before the proof: a missing input, or a fault in our own code.
+#[derive(Debug, PartialEq)]
+enum Stop {
+    Blocked(String),
+    Failed(String),
+}
 
 /// The quoted value of `key = "..."` in one of our pin files.
 fn pin<'a>(text: &'a str, key: &str) -> Result<&'a str> {
@@ -177,11 +185,21 @@ fn cargo(args: &[&str]) -> Command {
     cmd
 }
 
-fn build() -> Result {
-    let fetched = cargo(&["fetch", "--quiet", "--target", "x86_64-unknown-linux-gnu"]).status();
-    if !fetched.is_ok_and(|s| s.success()) {
-        return Err("missing crate cache for Cargo.lock".into());
+/// Only a failed fetch blocks. With the crates present, a failed build is our fault.
+fn fetch_and_build(mut fetch: Command, mut build: Command) -> std::result::Result<(), Stop> {
+    if !fetch.status().is_ok_and(|s| s.success()) {
+        return Err(Stop::Blocked("missing crate cache for Cargo.lock".into()));
     }
+    if !build.status().is_ok_and(|s| s.success()) {
+        return Err(Stop::Failed(
+            "the verifier binaries did not build offline".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn build() -> std::result::Result<(), Stop> {
+    let fetch = cargo(&["fetch", "--quiet", "--target", "x86_64-unknown-linux-gnu"]);
     let mut args = vec!["build", "--quiet"];
     for bin in [
         "release_verify",
@@ -192,28 +210,30 @@ fn build() -> Result {
     ] {
         args.extend(["--bin", bin]);
     }
-    let built = cargo(&args).status();
-    if !built.is_ok_and(|s| s.success()) {
-        return Err("the verifier binaries did not build offline".into());
-    }
-    Ok(())
+    fetch_and_build(fetch, cargo(&args))
 }
 
 fn main() -> ExitCode {
-    let ready = preflight().and_then(|bwrap| build().map(|()| bwrap));
+    let ready = preflight()
+        .map_err(Stop::Blocked)
+        .and_then(|bwrap| build().map(|()| bwrap));
     let status = ready.and_then(|bwrap| {
         command("target/debug/release_verify")
             .arg("--extraction")
             .env("COMPARATOR_BWRAP", bwrap)
             .env_remove("RUSTUP_TOOLCHAIN")
             .status()
-            .map_err(|e| format!("release_verify did not start: {e}"))
+            .map_err(|e| Stop::Blocked(format!("release_verify did not start: {e}")))
     });
     match status {
         Ok(status) => ExitCode::from(status.code().and_then(|c| c.try_into().ok()).unwrap_or(1)),
-        Err(reason) => {
+        Err(Stop::Blocked(reason)) => {
             eprintln!("BLOCKED make extraction: {reason}");
             ExitCode::from(2)
+        }
+        Err(Stop::Failed(reason)) => {
+            eprintln!("make extraction FAILED: {reason}");
+            ExitCode::FAILURE
         }
     }
 }
@@ -229,6 +249,14 @@ mod tests {
         assert_eq!(pin(extraction, "version").unwrap(), "4.36.0");
         assert!(pin(include_str!("../rust-toolchain.toml"), "channel").is_ok());
         assert!(pin(extraction, "absent").is_err());
+    }
+
+    #[test]
+    fn only_a_failed_fetch_blocks_the_build() {
+        let run = |fetch, build| fetch_and_build(Command::new(fetch), Command::new(build));
+        assert_eq!(run("true", "true"), Ok(()));
+        assert!(matches!(run("false", "true"), Err(Stop::Blocked(_))));
+        assert!(matches!(run("true", "false"), Err(Stop::Failed(_))));
     }
 
     #[test]

@@ -166,8 +166,14 @@ to GitHub. It reuses the [release driver](../scripts/release_verify.rs) for
 staging and then runs the same
 [extraction driver](../extraction/check.rs), including the changed Rust branch,
 the weaker statement and the fourth axiom. It writes no receipt. A missing or
-wrong-version tool or input prints one `BLOCKED` line and exits 2. A failed
-check of the staged inputs' translation or proof exits 1.
+wrong-version tool or input prints one `BLOCKED` line, and the program exits 2.
+A verifier that does not build, or a failed translation or proof check, prints a
+`FAILED` line, and the program exits 1. `make` reports exit 2 for both, so the
+printed `BLOCKED` or `FAILED` line tells them apart.
+
+The complete offline run has not yet run on any machine. In particular,
+`lake exe cache unpack` and the cache coverage check are untested against the
+real Mathlib cache.
 
 We stage these inputs before the job:
 
