@@ -7,7 +7,7 @@ use std::process::Command;
 use std::time::Instant;
 use std::{env, fs, io};
 
-const WALK_SHA256: &str = "575b7ae27817c850e6d06e90f83eac94fa1fc1d5da599b7955e9829465946d30";
+const WALK_SHA256: &str = "ce5f8380f8cfb94c17f91db705769acdb1842a1c462fd76e696ecef8895fecf9";
 const SOLUTION: &str = "StepRefinement.lean";
 const CONFIG: &str = "comparator.json";
 
@@ -119,32 +119,35 @@ pub fn compare(root: &Path, work: &Path, temp: &Path) -> Result {
     register_modules()?;
     replay(&here, &work.join("baseline.log"))?;
 
-    // Establish that the weakened proof works against its own independent challenge.
+    // Establish that each weakened proof works against its own independent challenge.
     let solution = fs::read_to_string(here.join(SOLUTION))?;
-    fs::write(SOLUTION, controls::square(&solution)?)?;
     let challenge = fs::read_to_string(here.join("StepChallenge.lean"))?;
-    fs::write("StepSquare.lean", controls::square(&challenge)?)?;
     let mut square: Value = serde_json::from_slice(&fs::read(CONFIG)?)?;
     square["challenge_module"] = Value::from("StepSquare");
     fs::write("square.json", serde_json::to_vec_pretty(&square)?)?;
     check_config("square.json")?;
-    let log = comparator(&work.join("square.log"), &["--config=square.json"], 0)?;
-    for receipt in [
-        "Lean default kernel accepts the solution",
-        "Your solution is okay!",
-    ] {
-        if !log.split('\n').any(|line| line == receipt) {
-            return Err(format!("square comparison missing {receipt:?}").into());
+    for (theorem, header) in controls::WEAKENED {
+        fs::write(SOLUTION, controls::square(&solution, header)?)?;
+        fs::write("StepSquare.lean", controls::square(&challenge, header)?)?;
+        let log = work.join(format!("square-{theorem}.log"));
+        let log = comparator(&log, &["--config=square.json"], 0)?;
+        for receipt in [
+            "Lean default kernel accepts the solution",
+            "Your solution is okay!",
+        ] {
+            if !log.split('\n').any(|line| line == receipt) {
+                return Err(format!("square comparison missing {receipt:?}").into());
+            }
         }
-    }
-    if fs::read(CONFIG)? != fs::read(here.join(CONFIG))? {
-        return Err("original Comparator configuration changed".into());
-    }
-
-    let weaker = comparator(&work.join("weaker.log"), &[], 1)?;
-    if !weaker.contains("theorem statement do not match: 'VerifyZimtohrli.Extracted.step_interior'")
-    {
-        return Err("expected rejection of the weaker step_interior statement".into());
+        if fs::read(CONFIG)? != fs::read(here.join(CONFIG))? {
+            return Err("original Comparator configuration changed".into());
+        }
+        let weaker = comparator(&work.join(format!("weaker-{theorem}.log")), &[], 1)?;
+        let mismatch =
+            format!("theorem statement do not match: 'VerifyZimtohrli.Extracted.{theorem}'");
+        if !weaker.contains(&mismatch) {
+            return Err(format!("expected rejection of the weaker {theorem} statement").into());
+        }
     }
     fs::write(SOLUTION, controls::fourth_axiom(&solution)?)?;
     let axiom = comparator(&work.join("axiom.log"), &[], 1)?;

@@ -4,8 +4,8 @@ We compare the [Rust walker](../src/alignment.rs) with
 [`runWalk`](../VerifyZimtohrli.lean) on 689 supplied cost grids. We vary
 each dimension from one through four and enumerate all binary interiors
 in row-major order, starting with the least significant bit. The
-[Lean theorem](lean.md) concerns the walk over ranks. We test its connection
-to the Rust implementation by replay.
+[extraction proof](extraction.md) covers the walk once its costs are given. Here
+we also compare the costs, and the conversion of costs to ordered integers.
 
 ## Replay on a staged worker
 
