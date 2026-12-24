@@ -1,21 +1,25 @@
-# Does one Rust step satisfy the ranked walk?
+# Does the Rust walk return the model's path?
 
-We isolate one decision in [the forward walk](alignment.md). The
-[Rust caller](../src/alignment.rs) reads the stored binary64 costs of
-the diagonal, reference-only and estimate-only successors, in that order.
-It passes three strict comparisons to [`step`](../src/alignment_step.rs).
-For costs $d,r,e$ these are $r<d$, $e<r$ and $e<d$. The remaining inputs
-are the current indices $(i,j)$ and the **last valid indices** $(a,b)$,
-all `u32`. The caller stops before reading successors at either edge.
+We check the whole [forward walk](alignment.md), not only its moves. The
+[Rust caller](../src/alignment.rs) computes the binary64 cost of every
+cell and calls [`walk`](../src/alignment_step.rs). That loop reads the diagonal,
+reference-only and estimate-only successors, compares them, calls `step` for
+the next cell and stops at the first edge. Its indices are `u32`, and
+$(a,b)$ are the **last valid indices**.
 
 ## What Lean must check
 
 The [extraction crate](../extraction/Cargo.toml) uses the same Rust file
-as the caller. Charon translates the integer and Boolean function.
-Aeneas generates its Lean definition. We check two
+as the caller. Charon translates the integer and Boolean code.
+Aeneas generates its Lean definition. We check three
 [refinement statements](../extraction/StepRefinement.lean) against
 the independent [ranked model](../VerifyZimtohrli.lean).
 
+- In `walk_path` we take any grid of $a+1$ rows with $b+1$ keys each.
+  The walk must neither panic nor overflow. It must return exactly the
+  path of `runWalk`, cell by cell. The loop also stops once its path has
+  $a+b$ cells. Without that limit, a faulty move such as a return to the origin
+  would run forever. The proof shows that the limit never cuts a walk short.
 - In `step_interior` we assume $i<a$ and $j<b$ and supply the strict
   comparisons of the three successor ranks. The function must succeed
   and return a pair satisfying `Step`, including its tie priority.
@@ -23,13 +27,63 @@ the independent [ranked model](../VerifyZimtohrli.lean).
   For any comparison bits the function must succeed and return that
   cell. This represents a zero-move stop.
 
-We assume the bits preserve the ordering of finite costs, including
-ties. The [sentinel assumptions](lean.md#what-we-assume) apply when
-relating ranks to Google’s walk. We leave the prefix recurrence, floating
-comparisons, index conversion and enclosing loop outside extraction.
-The [689-grid replay](walk-bridge.md) checks complete paths on a finite
+## What the walk theorem assumes
+
+- **Every row is full.** The caller builds all $a+1$ rows with $b+1$ cells.
+- **The path fits in memory.** It has at most $a+b+1$ cells, and we require
+  that number to fit in `usize`. The caller accepts at most 4,096 cells, so it
+  also fits both last indices in `u32`.
+- **The keys order the costs.** Extraction does not model floating-point
+  numbers, so the walk compares `u64` keys. `order_key` returns the bit
+  pattern of a binary64 cost. Among nonnegative finite numbers, a larger
+  value has a larger pattern and equal values have equal patterns. `order_key`
+  refuses NaN, infinity and every negative sign, including negative zero.
+  We [test](../tests/alignment_step.rs) this order around every power of two
+  and refuse each of those values. We do not prove it.
+- **Equal distances have equal costs.** This matters for ties. The theorem
+  follows whatever costs it receives. If rounding gives two equal distances
+  different costs, the walk breaks a tie that should exist and the theorem still
+  holds. torchzimtohrli 0.9.0 to 0.9.5 [do this on CPU](reference-bugs.md#equal-alignment-costs-rounded-differently-by-position).
+
+## What remains trusted or only tested
+
+- **Trusted:** Charon and Aeneas, which translate the Rust to Lean, and Lean's
+  kernel, which checks the proof. Independent kernels replay the proof, so a
+  mistake would have to pass all six. The Rust compiler is also trusted.
+- **Tested:** the conversion from floating-point costs to keys, and the refusal of NaN,
+  infinity and negative signs.
+- **Bounded:** our caller refuses a grid of more than 4,096 cells.
+- **Compared, not proved:** the PyTorch code, on the 357 cases below.
+
+We leave the cost recurrence and its rounding outside extraction. The
+[689-grid replay](walk-bridge.md) compares costs and complete paths on a finite
 inventory. Neither study proves waveform reachability or verifies C++,
 Torch or CUDA.
+
+## Does the installed package take the same path?
+
+This is a comparison, not a proof. [`walk-paths`](../src/bin/walk-paths.rs) sends
+pairs of frame matrices to an installed wheel. An observer returns the
+paths that the package's own `align` picked, and the path inside one public
+waveform call. We compute the expected paths with the Rust walk. The pairs cover
+all 225 binary one-band pairs of one to four frames, 128 longer pairs with
+ties, unequal lengths and long unmatched tails, and three pairs with 128 bands
+and no ties. That makes 356 pairs and one waveform call.
+
+[pinned-claims.yml](../.github/workflows/pinned-claims.yml) runs this on pull requests
+and on `main`, whenever a file it reads changes. It checks two wheels: the published 0.9.5, and one built from
+torchzimtohrli `main` at [8c3a9b9](https://github.com/turian/torchzimtohrli/commit/8c3a9b91789cc938fa40684ebb7f9bcdb725a300).
+It does not follow `main`. After the next torchzimtohrli release:
+
+- Point the download step at the new wheel, with its version, URL and SHA-256 digest.
+- Replace the pinned `main` commit (`path-product`) if the release does not already cover it.
+- Leave the new wheel's digest out of `UNEVEN_WHEELS` in [`walk-paths`](../src/bin/walk-paths.rs).
+  That list names releases with the known cost failure, so a new release must pass.
+
+We then plant four wrong walks in the wheel: a swapped tie, a wrong neighbor, an
+early stop and a jump to the far corner. Each must fail, and the restored wheel
+must pass. We also repeat one distance across a grid and require
+bit-identical costs. On 0.9.5 with AVX2 or AVX-512 we require the known failure.
 
 ## How we challenge the connection
 
@@ -46,16 +100,20 @@ integer guard up to `u32::MAX`.
 We budget 25 minutes for the separate [hosted extraction](../.github/workflows/extraction.yml).
 With its [pinned tools](../extraction.toml) staged, we run
 `target/debug/check_extraction`. The [driver](../extraction/check_step.rs)
-regenerates Lean from the original Rust, a copy with `if rd` changed to
-`if !rd`, and the restored source. On a constant 2 × 2 rank grid the
-[executable control](../extraction/replay_step.rs) starts each run at (0,0).
-We require (1,1) in the original and restored runs and (1,0) in the altered run.
-This abstract tie occurs at (1,1) in the all-zero 3 × 3 production grid.
+regenerates Lean from the original Rust, four altered copies and the
+restored source. In each [altered copy](../extraction/controls.rs) we plant one mistake:
 
-We require a [positive counterexample](../extraction/StepMutant.lean)
-for the altered function and a failure inside the unchanged interior
-proof. Restoration must reproduce the generated Lean bytes and pass both
-proofs. We inspect the source, intermediate and generated hashes and
+- We invert the first comparison of a move.
+- We read the wrong neighbor for the estimate-only move.
+- We stop one row early.
+- We append the far corner to every path.
+
+The [executable control](../extraction/replay_step.rs) runs each copy on one
+3 × 4 grid with a three-way tie and requires its own wrong path. The unchanged
+proof must then fail inside the theorem that covers the mistake. For the
+inverted comparison we also prove a [counterexample](../extraction/StepMutant.lean).
+Restoration must reproduce the generated Lean bytes and pass every
+proof. We inspect the source, intermediate and generated hashes and
 allow only `propext`, `Classical.choice` and `Quot.sound` in the reported
 axioms.
 
@@ -64,12 +122,12 @@ axioms.
 After restoring the Rust source, we check the generated function against
 a pinned SHA-256 digest. The [challenge](../extraction/StepChallenge.lean)
 imports that function and [frozen rank definitions](../extraction/StepRules.lean).
-Its two proof holes serve only to state the questions. The solution imports
-neither challenge file. We check both theorem types and the definitions
+Its three proof holes serve only to state the questions. The solution imports
+neither challenge file. We check the theorem types and the definitions
 they use with [Comparator](../extraction/comparator.json).
 
 We use [Lean’s sandboxed Comparator](https://github.com/leanprover/lean4/blob/v4.36.0/src/lake/Lake/CLI/Check.lean#L515-L539)
-to export both theorem roots and their dependencies from the challenge
+to export the theorem roots and their dependencies from the challenge
 and the solution. We keep the three-axiom policy for every comparison.
 The [driver](../extraction/compare_step.rs) requires [six kernel verdicts](../scripts/check_kernels.rs),
 including nanoda, on the original and restored solution.
@@ -81,10 +139,10 @@ including `sorryAx` in `Aeneas.Data.ListN.Test.E3`. We cannot certify
 the whole backend. The independent [model check](../scripts/check_statement.rs)
 continues to run `lake check` on its complete default targets.
 
-We then add $a=b$ to the interior hypotheses. This restricts the result
-to square grids. We require the proof to pass the default kernel against
-a separately restricted challenge before the unchanged challenge rejects
-`VerifyZimtohrli.Extracted.step_interior` by name. Comparator checks
+We then add $a=b$ to the hypotheses of `step_interior`, and separately to
+those of `walk_path`. This restricts each result to square grids. We require
+the weaker proof to pass the default kernel against a separately restricted
+challenge before the unchanged challenge rejects that theorem by name. Comparator checks
 statement equality before kernel replay, so rejection alone would leave
 the validity of the weaker proof untested.
 

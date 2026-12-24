@@ -2,12 +2,15 @@
 mod alignment_step;
 
 fn main() {
-    let expected = match std::env::args().nth(1).as_deref() {
-        Some("pristine") => (1, 1),
-        Some("mutant") => (1, 0),
-        _ => panic!("expected pristine or mutant"),
+    // Every comparison at (1, 1) ties, and the walk ends with one column left over.
+    let grid = [[0, 9, 9, 9], [9, 1, 5, 5], [9, 5, 5, 5]].map(Vec::from);
+    let expected: &[(u32, u32)] = match std::env::args().nth(1).as_deref() {
+        Some("pristine") => &[(0, 0), (1, 1), (2, 2)],
+        Some("inverted-branch") => &[(0, 0), (1, 0), (1, 1), (2, 1)],
+        Some("wrong-neighbor") => &[(0, 0), (0, 1), (1, 1), (1, 2), (2, 3)],
+        Some("early-stop") => &[(0, 0), (1, 1)],
+        Some("forced-tail") => &[(0, 0), (1, 1), (2, 2), (2, 3)],
+        _ => panic!("expected pristine or a planted mistake"),
     };
-    let [d, r, e] = [0_u32; 3];
-    let actual = alignment_step::step(0, 0, 1, 1, r < d, e < r, e < d);
-    assert_eq!(actual, expected, "wrong successor on the all-equal grid");
+    assert_eq!(alignment_step::walk(&grid, 2, 3), expected, "wrong path");
 }

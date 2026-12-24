@@ -1,7 +1,7 @@
 //! Exercise the floating-point caller and the integer step selected for extraction.
 use std::collections::BTreeSet;
 use verifyzimtohrli::alignment::{Alignment, from_costs};
-use verifyzimtohrli::alignment_step::step;
+use verifyzimtohrli::alignment_step::{order_key, step, walk};
 
 const K: f64 = 0.90394786214451761;
 
@@ -152,4 +152,61 @@ fn stop_at_either_last_index_and_advance_safely_to_u32_max() {
     assert_eq!(step(m - 1, m - 1, m, m, false, false, false), (m, m));
     assert_eq!(step(m - 1, m - 1, m, m, true, false, true), (m, m - 1));
     assert_eq!(step(m - 1, m - 1, m, m, false, true, true), (m - 1, m));
+}
+
+#[test]
+fn keys_order_costs_exactly_as_their_values() {
+    let mut costs = vec![0.0, f64::MAX];
+    // Every power of two, subnormal ones first.
+    let subnormal = (0..52).map(|shift| f64::from_bits(1 << shift));
+    let normal = (1..=2046).map(|exponent: u64| f64::from_bits(exponent << 52));
+    for power in subnormal.chain(normal) {
+        costs.extend([power.next_down(), power, power.next_up()]);
+    }
+    for x in [K, 1e100, 3.0 * K, 0.1 + 0.2, 0.3] {
+        costs.extend([x.next_down(), x, x.next_up()]);
+    }
+    costs.sort_by(f64::total_cmp);
+    costs.dedup();
+    assert!(costs.len() > 6000);
+    // Adjacent pairs settle every pair, because both orders are transitive.
+    for pair in costs.windows(2) {
+        assert!(pair[0] < pair[1] && order_key(pair[0]) < order_key(pair[1]));
+    }
+}
+
+#[test]
+fn keys_refuse_what_their_order_would_get_wrong() {
+    for bad in [
+        -0.0,
+        -1.0,
+        f64::NAN,
+        -f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    ] {
+        assert!(
+            std::panic::catch_unwind(|| order_key(bad)).is_err(),
+            "{bad:?}"
+        );
+    }
+    // Without the refusal, negative zero would sort above every positive cost.
+    assert!(-0.0_f64 == 0.0 && (-0.0_f64).to_bits() > f64::MAX.to_bits());
+}
+
+#[test]
+fn walk_reads_the_three_successors_and_leaves_the_tail_unmatched() {
+    let grid = |rows: &[&[u64]]| -> Vec<Vec<u64>> { rows.iter().map(|r| r.to_vec()).collect() };
+    let max = u64::MAX;
+    // From (1, 1) the reference-only move is cheapest. It reaches the last row at column 1.
+    let axial = grid(&[&[0, max, max], &[max, 5, 7], &[max, 6, 8]]);
+    assert_eq!(walk(&axial, 2, 2), [(0, 0), (1, 1), (2, 1)]);
+    // The shortest walk that moves also has the smallest length limit.
+    assert_eq!(walk(&grid(&[&[0; 2], &[0; 2]]), 1, 1), [(0, 0), (1, 1)]);
+    let long = grid(&[&[0; 5], &[0; 5]]);
+    assert_eq!(walk(&long, 1, 4), [(0, 0), (1, 1)]);
+    for (a, b) in [(0, 0), (0, 3), (3, 0)] {
+        let flat = vec![vec![0; b as usize + 1]; a as usize + 1];
+        assert_eq!(walk(&flat, a, b), [(0, 0)]);
+    }
 }
