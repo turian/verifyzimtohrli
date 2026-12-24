@@ -38,7 +38,7 @@ fn capture_bounded(
     cmd: &mut Command,
     limit: usize,
 ) -> io::Result<(process::ExitStatus, Vec<u8>)> {
-    let mut child = cmd.stdout(Stdio::piped()).spawn()?;
+    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).spawn()?;
     let stdout = child
         .stdout
         .take()

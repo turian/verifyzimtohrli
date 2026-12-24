@@ -83,6 +83,17 @@ fn lower_hex(s: &str, width: usize) -> bool {
     s.len() == width && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+/// Decode one word. NaN and infinity have no value, so no comparison sees them.
+fn finite_value(dtype: Dtype, bits: u64) -> Option<f64> {
+    let value = match dtype {
+        Dtype::F32 => f64::from(f32::from_bits(bits as u32)),
+        Dtype::F64 => f64::from_bits(bits),
+        Dtype::U32 => f64::from(bits as u32),
+        Dtype::I32 => f64::from(bits as i32),
+    };
+    value.is_finite().then_some(value)
+}
+
 impl Array {
     pub fn waveform(channels: usize, samples: &[f32]) -> Result<Self, String> {
         if !(1..=2).contains(&channels) || samples.is_empty() || samples.len() % channels != 0 {
@@ -131,16 +142,7 @@ impl Array {
 
     fn value(&self, index: usize) -> Result<f64, String> {
         let bits = self.bits(index)?;
-        let value = match self.dtype {
-            Dtype::F32 => f64::from(f32::from_bits(bits as u32)),
-            Dtype::F64 => f64::from_bits(bits),
-            Dtype::U32 => f64::from(bits as u32),
-            Dtype::I32 => f64::from(bits as i32),
-        };
-        if !value.is_finite() {
-            return Err(format!("nonfinite word {index}"));
-        }
-        Ok(value)
+        finite_value(self.dtype, bits).ok_or_else(|| format!("nonfinite word {index}"))
     }
 
     /// Decode in storage order. Call validate first to check integrity and layout.
@@ -307,3 +309,7 @@ impl Bundle {
         Ok(())
     }
 }
+
+#[cfg(kani)]
+#[path = "proofs/schema.rs"]
+mod proofs;
