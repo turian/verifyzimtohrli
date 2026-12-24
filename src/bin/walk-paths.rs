@@ -401,6 +401,34 @@ mod tests {
     }
 
     #[test]
+    fn a_cost_grid_of_the_wrong_shape_is_reported() {
+        let recipe = Recipe {
+            pairs: vec![],
+            equal_costs: vec![(1.5, 3, 4)],
+            waves: vec![],
+        };
+        let cost = 1.5_f64.powf(2.0 * f64::from(0.32264042946823823_f32));
+        let count = |rows, cols| uneven(&recipe, &[vec![vec![cost; cols]; rows]]);
+        assert_eq!(count(2, 3).unwrap(), 0);
+        for (rows, cols) in [(1, 3), (3, 3), (2, 2), (2, 4)] {
+            assert!(count(rows, cols).is_err(), "{rows} by {cols}");
+        }
+    }
+
+    #[test]
+    fn a_cost_exactly_at_the_allowed_distance_is_accepted() {
+        // The cost of a zero distance is zero, so the difference here is exact.
+        let recipe = Recipe {
+            pairs: vec![],
+            equal_costs: vec![(0.0, 2, 2)],
+            waves: vec![],
+        };
+        let at = |cost: f64| uneven(&recipe, &[vec![vec![cost]]]);
+        assert_eq!(at(1e-12).unwrap(), 0);
+        assert!(at(1e-12_f64.next_up()).is_err());
+    }
+
+    #[test]
     fn wheel_names_carry_one_version() {
         assert_eq!(
             version("torchzimtohrli-0.9.5-py3-none-any.whl"),
