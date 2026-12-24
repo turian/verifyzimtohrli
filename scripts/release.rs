@@ -1561,6 +1561,7 @@ mod tests {
         [
             matrix.as_str(),
             "\n    name: Lean replay (${{ matrix.shard }})\n",
+            "\n        run: target/debug/check_statement --shard ${{ matrix.shard }}\n",
             "\n    name: Offline Rust tests and Lean model\n    needs: [tests, overflow, replay]\n    if: ${{ always() }}\n",
             "\n          test \"${{ needs.tests.result }}\" = success\n",
             "\n          test \"${{ needs.overflow.result }}\" = success\n",
@@ -1576,6 +1577,7 @@ mod tests {
         assert!(gate_covers_every_job(&workflow));
         for (old, new) in [
             ("shard: [restore, statements]", "shard: [statements]"),
+            ("--shard ${{ matrix.shard }}", "--shard restore"),
             ("needs: [tests, overflow, replay]", "needs: [tests, replay]"),
             ("test \"${{ needs.overflow.result }}\" = success", "true"),
             ("if: ${{ always() }}", "if: ${{ success() }}"),
