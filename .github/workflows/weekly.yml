@@ -72,6 +72,30 @@ jobs:
           - scope: walk
             tests: --test=alignment --test=stress_alignment
             select: -f src/alignment.rs --re from_costs|valid_path|check_grid
+          # Exact projection of a gradient onto each rounded step. Unit tests avoid
+          # relinking every binary for each mutation.
+          - scope: gradient arithmetic
+            tests: --lib
+            select: -f src/gradient.rs --re ExactSum|decode_f32|get_bit|any_bit_below|extract_53_bits|cmp_unsigned|power_of_two_exp|within_budget
+          # The rules that turn those numbers into a verdict.
+          - scope: gradient probe
+            tests: --lib --test=gradient
+            select: -f src/gradient.rs --re probe|exact_dot_diff
+          - scope: gradient rules
+            tests: --lib --test=gradient
+            select: -f src/gradient.rs --re classify_verdict|stable_with|validate|valid_input|owned_vjp
+          - scope: gradient descent
+            tests: --lib --test=gradient
+            select: -f src/gradient.rs --re decreased|descent
+          - scope: installed gradient
+            tests: --bin=installed-gradient
+            select: -f src/bin/installed-gradient.rs --re same|judge|check|corrupted_gradients
+          - scope: controls
+            tests: --bin=controls --test=controls
+            select: -f src/bin/controls.rs --re check_|compare_|recount|report|ulp_rank|scan_installed|module_map_digest|read_candidate|replay
+          - scope: rank keys and tolerances
+            tests: --lib --bin=odaq --test=odaq_compare --test=compare
+            select: -f src/odaq.rs -f src/compare.rs --re valid_distance|checked_google_rank_key|effective_tolerance|check_policy
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

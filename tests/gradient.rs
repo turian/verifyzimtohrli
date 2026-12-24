@@ -125,6 +125,18 @@ fn rejects_missing_leaking_and_nonfinite_gradients() {
         owned_vjp(Some(&g), 6, 3..6),
         Err(Error::NonfiniteGradient(1))
     );
+    // A vector for a different clip length must not be silently truncated.
+    let long = [1.0, 2.0, 2.0, 0.0];
+    for (direction, gradient, expected) in [
+        (&EARLY[..1], &G[..], Error::InvalidDirection),
+        (&EARLY[..], &long[..], Error::Shape),
+        (&EARLY[..], &G[..2], Error::Shape),
+    ] {
+        assert_eq!(
+            probe(&X, direction, gradient, true, analytic).unwrap_err(),
+            expected
+        );
+    }
     let report = conditioning(&g).unwrap();
     assert_eq!((report.samples, report.zeros, report.nonfinite), (6, 2, 1));
     assert!(report.norms.is_none());
@@ -682,6 +694,21 @@ fn cancellation_witness_rejects_wrong_gradient_and_accepts_true_gradient() {
             diff.projected_changes,
             [-f64::from(diff.h), f64::from(diff.h)]
         );
+    }
+}
+
+// The other cases here have slopes near 1, where 0.005 * slope and 0.005 / slope
+// nearly agree. At slope 1/4 the second would accept a gradient 4% too large.
+#[test]
+fn tolerance_shrinks_with_a_gentle_slope() {
+    let gentle = |v: &[f32]| Ok(linear_observation(0.25 + v[0] / 4.0));
+    for (gradient, expected) in [(0.25, Verdict::Agreement), (0.26, Verdict::Mismatch)] {
+        let result = probe(&[0.25], &[1.0], &[gradient], true, gentle).unwrap();
+        assert_eq!(result.verdict, expected);
+        for d in &result.differences {
+            assert_eq!(d.slope, 0.25);
+            assert_eq!(d.budget, 2.0_f64.powi(-22) / f64::from(d.h) + 0.00125);
+        }
     }
 }
 
