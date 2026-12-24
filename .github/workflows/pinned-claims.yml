@@ -28,6 +28,9 @@ on:
       - src/metric_state.rs
       - src/metric_state/sync_reset.rs
       - verification/autograd_edges.rs
+      - verification/jit_trace.rs
+      - verification/jit-trace-0.9.5.json
+      - verification/jit-trace-refused.json
       - verification/metric_state.rs
       - tests/autograd_edges.rs
       - tests/metric_state.rs
@@ -111,11 +114,12 @@ jobs:
           rustc --version --verbose | grep -Fx "release: $rust"
       - name: Build the pinned claims and score replay
         working-directory: verifier
-        run: cargo build --locked --bin autograd-edges-claims --bin metric-state-claims --bin score-laws --bin installed-gradient --bin walk-paths --bin front-end-gradient --bin negated-cotangent
+        run: cargo build --locked --bin autograd-edges-claims --bin metric-state-claims --bin jit-trace-claims --bin score-laws --bin installed-gradient --bin walk-paths --bin front-end-gradient --bin negated-cotangent
       - name: Run planted negative controls for both claim binaries
         working-directory: verifier
         run: >-
           target/debug/autograd-edges-claims --controls &&
+          target/debug/jit-trace-claims --controls &&
           target/debug/metric-state-claims --controls
       - name: Prepare the locked CPU runtime with torchmetrics
         working-directory: observers
@@ -206,6 +210,16 @@ jobs:
           repository: turian/torchzimtohrli
           ref: 8c3a9b91789cc938fa40684ebb7f9bcdb725a300
           path: path-product
+          persist-credentials: false
+      - name: Get the separately pinned trace observer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torchzimtohrli
+          ref: 8fdf89b44fd027173a24c677a52819378faa146d
+          path: trace-observer
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tools/verification/observe_jit_trace.py
           persist-credentials: false
       - name: Get the torchzimtohrli source with equal one-cell alignment costs
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -324,6 +338,20 @@ jobs:
           helper="$GITHUB_WORKSPACE/gradient-observer/tools/verification/verify_wheel.py" &&
           claims="$GITHUB_WORKSPACE/verifier/target/debug/metric-state-claims" &&
           "$claims" inputs --contract sync-reset |
+          env/bin/python -IB "$helper" "$observer" |
+          "$claims" check --wheel "$wheel" --observer "$observer" --installation-helper "$helper"
+      - name: Replay torch.jit.trace, a known failure in 0.9.5
+        working-directory: ${{ runner.temp }}
+        env:
+          VIRTUAL_ENV: ${{ runner.temp }}/env
+          ZIMT_WHEEL_SHA256: 1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645
+        run: >-
+          set -o pipefail &&
+          wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.5-py3-none-any.whl" &&
+          observer="$GITHUB_WORKSPACE/trace-observer/tools/verification/observe_jit_trace.py" &&
+          helper="$GITHUB_WORKSPACE/gradient-observer/tools/verification/verify_wheel.py" &&
+          claims="$GITHUB_WORKSPACE/verifier/target/debug/jit-trace-claims" &&
+          "$claims" inputs |
           env/bin/python -IB "$helper" "$observer" |
           "$claims" check --wheel "$wheel" --observer "$observer" --installation-helper "$helper"
       - name: Check gradients from the published 0.9.5 wheel and reject three faulty gradient paths
