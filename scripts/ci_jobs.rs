@@ -24,6 +24,10 @@ pub const CI: Jobs = &[
         "Offline Rust tests and Lean model",
         &["Require the Rust tests and every replay shard"],
     ),
+    (
+        "Rust tests and Lean build on arm64",
+        &["Run the Rust tests and Lean build on arm64"],
+    ),
 ];
 
 pub const NATIVE: Jobs = &[(

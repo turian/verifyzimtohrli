@@ -1,0 +1,48 @@
+# Advisory. It is a separate workflow that no branch rule, release reader or suite reader
+# reads, so its failure shows here and blocks nothing.
+name: macOS CPU tests (advisory)
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    name: Rust tests and Lean build on macOS arm64 (advisory)
+    runs-on: macos-14
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Stage the pinned toolchains and locked crates
+        run: |
+          rustup show active-toolchain
+          rustc --version --verbose
+          cargo fetch --locked
+          cargo build --locked --offline --bins
+          target/debug/toolchains lean
+      - name: Build the Lean model and audit its axioms
+        run: |
+          test "$(uname -m)" = arm64
+          lean --version
+          lake --wfail build
+          lake --wfail build Stress
+          target/debug/check_axioms
+          target/debug/walk_bridge > "$RUNNER_TEMP/walks.txt"
+          lake env lean -DautoImplicit=false -DrelaxedAutoImplicit=false --run scripts/WalkBridge.lean "$RUNNER_TEMP/walks.txt"
+      # Some tests need Linux tools such as bubblewrap, so we report every failure.
+      - name: Run the Rust tests
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: cargo test --workspace --locked --offline --no-fail-fast

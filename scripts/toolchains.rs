@@ -1,5 +1,6 @@
 //! Validate the shared pins before exporting them or installing Lean on a hosted runner.
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -32,6 +33,8 @@ struct Charon {
 struct Lean {
     version: String,
     linux_x86_64_sha256: String,
+    linux_aarch64_sha256: String,
+    darwin_aarch64_sha256: String,
     mathlib_revision: String,
 }
 
@@ -71,6 +74,8 @@ impl Pins {
             ("AENEAS_SHA256", &a.linux_x86_64_sha256, 64),
             ("CHARON_REVISION", &c.revision, 40),
             ("LEAN_SHA256", &lean.linux_x86_64_sha256, 64),
+            ("LEAN_LINUX_AARCH64_SHA256", &lean.linux_aarch64_sha256, 64),
+            ("LEAN_DARWIN_AARCH64_SHA256", &lean.darwin_aarch64_sha256, 64),
             ("MATHLIB_REVISION", &lean.mathlib_revision, 40),
         ] {
             if !hex(value, length) {
@@ -112,13 +117,26 @@ fn output(cmd: &mut Command) -> Result<String> {
         .to_owned())
 }
 
+impl Lean {
+    /// The release archive suffix and its pinned digest for a runner.
+    fn archive(&self, os: &str, arch: &str) -> Result<(&'static str, &str)> {
+        match (os, arch) {
+            ("linux", "x86_64") => Ok(("linux", &self.linux_x86_64_sha256)),
+            ("linux", "aarch64") => Ok(("linux_aarch64", &self.linux_aarch64_sha256)),
+            ("macos", "aarch64") => Ok(("darwin_aarch64", &self.darwin_aarch64_sha256)),
+            _ => Err(format!("no pinned Lean archive for {os} {arch}").into()),
+        }
+    }
+}
+
 fn stage_lean(lean: &Lean) -> Result {
     let temp = PathBuf::from(env::var("RUNNER_TEMP")?);
     if !temp.is_absolute() {
         return Err("expected absolute RUNNER_TEMP".into());
     }
     let version = &lean.version;
-    let release = format!("lean-{version}-linux");
+    let (suffix, pin) = lean.archive(env::consts::OS, env::consts::ARCH)?;
+    let release = format!("lean-{version}-{suffix}");
     let archive = format!("{release}.tar.zst");
     let url = format!("https://github.com/leanprover/lean4/releases/download/v{version}/{archive}");
     output(Command::new("curl").current_dir(&temp).args([
@@ -133,11 +151,14 @@ fn stage_lean(lean: &Lean) -> Result {
         &archive,
         &url,
     ]))?;
-    let digest = output(Command::new("sha256sum").current_dir(&temp).arg(&archive))?;
-    if digest != format!("{}  {archive}", lean.linux_x86_64_sha256) {
+    // macOS 14 has no sha256sum, so we hash here.
+    let mut hasher = Sha256::new();
+    std::io::copy(&mut fs::File::open(temp.join(&archive))?, &mut hasher)?;
+    let digest = format!("{:x}", hasher.finalize());
+    if digest != pin {
         return Err(format!("Lean archive checksum mismatch: {digest}").into());
     }
-    println!("{digest}");
+    println!("{digest}  {archive}");
     output(
         Command::new("tar")
             .current_dir(&temp)
@@ -218,6 +239,20 @@ fn validate_before_writing_runner_variables() {
     pins.validate(model).unwrap();
     pins.lean.linux_x86_64_sha256.pop();
     assert!(pins.validate(model).is_err());
+}
+
+#[test]
+fn each_runner_gets_its_own_lean_archive() {
+    let pins: Pins = toml::from_str(include_str!("../extraction.toml")).unwrap();
+    let lean = &pins.lean;
+    let chosen = [("linux", "x86_64"), ("linux", "aarch64"), ("macos", "aarch64")]
+        .map(|(os, arch)| lean.archive(os, arch).unwrap());
+    assert_eq!(chosen.map(|(suffix, _)| suffix), ["linux", "linux_aarch64", "darwin_aarch64"]);
+    assert_ne!(chosen[0].1, chosen[1].1);
+    assert_ne!(chosen[1].1, chosen[2].1);
+    for (os, arch) in [("macos", "x86_64"), ("windows", "x86_64"), ("linux", "x86")] {
+        assert!(lean.archive(os, arch).is_err(), "{os} {arch}");
+    }
 }
 
 #[test]

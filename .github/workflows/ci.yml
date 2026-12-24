@@ -121,10 +121,45 @@ jobs:
       - name: Replay the model and reject a weaker theorem in a clean sandbox
         run: target/debug/check_statement --shard ${{ matrix.shard }}
 
+  # The same tests and Lean build on an arm64 CPU. The required check below waits for it.
+  arm64:
+    name: Rust tests and Lean build on arm64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Stage the pinned toolchains and locked crates
+        run: |
+          rustup show active-toolchain
+          rustc --version --verbose
+          cargo fetch --locked
+          cargo build --locked --offline --bins
+          target/debug/stage-bubblewrap
+          target/debug/toolchains lean
+      - name: Run the Rust tests and Lean build on arm64
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: |
+          test "$(uname -m)" = aarch64
+          cargo test --workspace --locked --offline
+          target/debug/wav-guard --controls
+          cargo install --locked --offline --debug --path . --bin synthetic --root "$RUNNER_TEMP/fixtures"
+          (cd "$RUNNER_TEMP/fixtures" && ./bin/synthetic check)
+          lean --version
+          lake --wfail build
+          lake --wfail build Stress
+          target/debug/check_axioms
+          cargo run --locked --offline --bin walk_bridge > "$RUNNER_TEMP/walks.txt"
+          lake env lean -DautoImplicit=false -DrelaxedAutoImplicit=false --run scripts/WalkBridge.lean "$RUNNER_TEMP/walks.txt"
+          git diff --exit-code -- Cargo.lock lake-manifest.json
+
   # The branch rules require this name, so it fails unless every job above passed.
   core:
     name: Offline Rust tests and Lean model
-    needs: [tests, overflow, replay]
+    needs: [tests, overflow, replay, arm64]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -134,3 +169,4 @@ jobs:
           test "${{ needs.tests.result }}" = success
           test "${{ needs.overflow.result }}" = success
           test "${{ needs.replay.result }}" = success
+          test "${{ needs.arm64.result }}" = success

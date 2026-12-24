@@ -1427,7 +1427,7 @@ mod tests {
             ("/conclusion", json!("cancelled")),
             ("/status", json!("unknown")),
             ("/jobs", json!([])),
-            ("/jobs", json!([job, job, view["jobs"][1], view["jobs"][2], view["jobs"][3], view["jobs"][4]])),
+            ("/jobs", json!([job, job, view["jobs"][1], view["jobs"][2], view["jobs"][3], view["jobs"][4], view["jobs"][5]])),
             ("/jobs/0/conclusion", json!("cancelled")),
             ("/jobs/0/steps", json!([steps[0], steps[1], steps[2], steps[0]])),
             ("/jobs/0/steps", json!([steps[0], steps[1]])),
@@ -1439,6 +1439,8 @@ mod tests {
             ("/jobs/3/steps/0/conclusion", json!("skipped")),
             ("/jobs/3/name", json!("Lean replay (other)")),
             ("/jobs/4/steps/0/conclusion", json!("skipped")),
+            ("/jobs/5/conclusion", json!("skipped")),
+            ("/jobs/5/steps/0/conclusion", json!("skipped")),
         ] {
             let mut changed = view.clone();
             *changed.pointer_mut(path).unwrap() = value;
@@ -1562,10 +1564,12 @@ mod tests {
             matrix.as_str(),
             "\n    name: Lean replay (${{ matrix.shard }})\n",
             "\n        run: target/debug/check_statement --shard ${{ matrix.shard }}\n",
-            "\n    name: Offline Rust tests and Lean model\n    needs: [tests, overflow, replay]\n    if: ${{ always() }}\n",
+            "\n    name: Offline Rust tests and Lean model\n    needs: [tests, overflow, replay, arm64]\n    if: ${{ always() }}\n",
             "\n          test \"${{ needs.tests.result }}\" = success\n",
             "\n          test \"${{ needs.overflow.result }}\" = success\n",
             "\n          test \"${{ needs.replay.result }}\" = success\n",
+            "\n          test \"${{ needs.arm64.result }}\" = success\n",
+            "\n    name: Rust tests and Lean build on arm64\n    runs-on: ubuntu-24.04-arm\n",
         ]
         .iter()
         .all(|line| workflow.contains(line))
@@ -1578,7 +1582,10 @@ mod tests {
         for (old, new) in [
             ("shard: [restore, statements]", "shard: [statements]"),
             ("--shard ${{ matrix.shard }}", "--shard restore"),
-            ("needs: [tests, overflow, replay]", "needs: [tests, replay]"),
+            ("needs: [tests, overflow, replay, arm64]", "needs: [tests, replay, arm64]"),
+            ("needs: [tests, overflow, replay, arm64]", "needs: [tests, overflow, replay]"),
+            ("test \"${{ needs.arm64.result }}\" = success", "true"),
+            ("runs-on: ubuntu-24.04-arm", "runs-on: ubuntu-24.04"),
             ("test \"${{ needs.overflow.result }}\" = success", "true"),
             ("if: ${{ always() }}", "if: ${{ success() }}"),
             ("test \"${{ needs.replay.result }}\" = success", "true"),
