@@ -170,7 +170,18 @@ const NO_CLAIMS: &[&str] = &[];
 // Each word bypasses the kernel, hides an implementation, adds an axiom, reopens
 // auto-bound names, adds a Lean token or invokes metaprogramming commands or
 // attributes. `_parser` covers every parser attribute, such as `term_parser`.
-const ESCAPES: [&str; 49] = [
+// `doc.verso` runs code blocks in comments, and a simproc is code Lean runs.
+// This is a list of the words we know, not a proof that no other way exists.
+const ESCAPES: [&str; 58] = [
+    "verso",
+    "simproc",
+    "simproc_decl",
+    "dsimproc",
+    "dsimproc_decl",
+    "builtin_simproc",
+    "builtin_simproc_decl",
+    "builtin_dsimproc",
+    "builtin_dsimproc_decl",
     "notation",
     "notation3",
     "infix",
@@ -1646,6 +1657,26 @@ mod tests {
             "t: uses notation3",
         )
         .unwrap();
+    }
+
+    #[test]
+    fn refuse_code_that_lean_runs_from_comments_and_simprocs() {
+        // Under `doc.verso` Lean runs the block that we mask as a comment.
+        let block = "set_option doc.verso true\n/-!\n```lean\nunsafe def _b := 0\n```\n-/";
+        require_rejection(escape_free("t", block), "t: uses verso").unwrap();
+        for word in [
+            "simproc",
+            "simproc_decl",
+            "dsimproc",
+            "dsimproc_decl",
+            "builtin_simproc",
+            "builtin_simproc_decl",
+            "builtin_dsimproc",
+            "builtin_dsimproc_decl",
+        ] {
+            let source = format!("{word} _p (Nat.succ _) := fun _ => pure .continue");
+            require_rejection(escape_free("t", &source), &format!("t: uses {word}")).unwrap();
+        }
     }
 
     #[test]
