@@ -27,6 +27,8 @@ use verifyzimtohrli::claim_provenance::{
 };
 use verifyzimtohrli::json::{parse_unique_str, record_from_value};
 
+mod compiled_jacobian;
+
 const RECIPE_SCHEMA: &str = "autograd-edges-recipe-v1";
 const OBSERVATION_SCHEMA: &str = "autograd-edges-observation-v1";
 
@@ -2449,7 +2451,36 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        ["--controls"] => match run_controls() {
+        ["compiled-inputs"] => {
+            if let Err(err) = io::stdout().write_all(&compiled_jacobian::recipe()) {
+                eprintln!("write recipe failed: {err}");
+                return ExitCode::from(1);
+            }
+            ExitCode::SUCCESS
+        }
+        ["compiled-check", rest @ ..] => {
+            let result = parse_check_args("autograd-edges-claims", rest).and_then(|opts| {
+                let prov = resolve_cli_provenance(&opts)?;
+                let mut buf = String::new();
+                io::stdin()
+                    .read_to_string(&mut buf)
+                    .map_err(|err| format!("read stdin failed: {err}"))?;
+                compiled_jacobian::check(&buf, &prov, opts.pin_policy)
+            });
+            match result {
+                Ok(message) => {
+                    println!("{message}");
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("autograd-edges-claims compiled-check failed: {err}");
+                    ExitCode::from(1)
+                }
+            }
+        }
+        ["--controls"] => match run_controls()
+            .and_then(|(pos, neg)| Ok((pos, neg + compiled_jacobian::controls()?)))
+        {
             Ok((pos, neg)) => {
                 println!(
                     "Autograd-edges claim controls passed: {pos} positive controls, {neg} planted negative controls."
@@ -2505,7 +2536,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "usage: autograd-edges-claims <inputs | --controls | check [--wheel <path>|--wheel-sha256 <hex>] [--observer <path>|--observer-sha256 <hex>] [--installation-helper <path>|--installation-sha256 <hex>] [--allow-candidate-pins]>"
+                "usage: autograd-edges-claims <inputs | compiled-inputs | compiled-check [check options] | --controls | check [--wheel <path>|--wheel-sha256 <hex>] [--observer <path>|--observer-sha256 <hex>] [--installation-helper <path>|--installation-sha256 <hex>] [--allow-candidate-pins]>"
             );
             ExitCode::from(2)
         }
