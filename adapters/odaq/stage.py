@@ -238,7 +238,8 @@ def _forward_stream(stream, data):
 
 def run_strict_ffmpeg(args):
     result = subprocess.run(args, capture_output=True, check=False)
-    _forward_stream(sys.stdout, result.stdout)
+    # The Hub step's stdout is public. Both decoder streams go to the private one.
+    _forward_stream(sys.stderr, result.stdout)
     _forward_stream(sys.stderr, result.stderr)
     if result.returncode != 0:
         raise subprocess.CalledProcessError(

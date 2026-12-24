@@ -184,11 +184,18 @@ struct DeviceBudget<'a> {
 
 // Every unordered pair of trial rows contributes one ordering. This includes
 // repeated audio because the study assigns ranks to trials, not unique files.
-fn rank_changes(manifest: &Manifest, google: &[Observation], torch: &[Observation]) -> Value {
+// The second value names the first split and reversal. It belongs only in the
+// private locator.
+fn rank_changes(
+    manifest: &Manifest,
+    google: &[Observation],
+    torch: &[Observation],
+) -> (Value, [Value; 2]) {
     use std::cmp::Ordering::Equal;
 
     let (mut repeated, mut google_mismatch, mut torch_mismatch) = (0, 0, 0);
     let (mut splits, mut merges, mut reversals) = (0, 0, 0);
+    let [mut first_split, mut first_reversal] = [Value::Null, Value::Null];
     for (i, a) in manifest.pairs.iter().enumerate() {
         for (j, b) in manifest.pairs[..i].iter().enumerate() {
             let same = a.reference_sha256 == b.reference_sha256
@@ -200,10 +207,30 @@ fn rank_changes(manifest: &Manifest, google: &[Observation], torch: &[Observatio
             google_mismatch += usize::from(same != (g == Equal));
             torch_mismatch += usize::from(same != (t == Equal));
             if g != t {
-                match (g, t) {
-                    (Equal, _) => splits += 1,
-                    (_, Equal) => merges += 1,
-                    _ => reversals += 1,
+                // `b` precedes `a` in the manifest.
+                let witness = || {
+                    json!({
+                        "ids": [b.id, a.id],
+                        "google": [google[j].rms, google[i].rms],
+                        "torch": [torch[j].rms, torch[i].rms],
+                    })
+                };
+                let first = match (g, t) {
+                    (Equal, _) => {
+                        splits += 1;
+                        &mut first_split
+                    }
+                    (_, Equal) => {
+                        merges += 1;
+                        continue;
+                    }
+                    _ => {
+                        reversals += 1;
+                        &mut first_reversal
+                    }
+                };
+                if first.is_null() {
+                    *first = witness();
                 }
             }
         }
@@ -218,12 +245,13 @@ fn rank_changes(manifest: &Manifest, google: &[Observation], torch: &[Observatio
         (Ok(g), Ok(t)) => json!({"signed": t - g, "absolute": t.abs() - g.abs()}),
         _ => Value::Null,
     };
-    json!({
+    let summary = json!({
         "same_pcm_pairs": repeated, "google_tie_pcm_disagreements": google_mismatch,
         "torch_tie_pcm_disagreements": torch_mismatch, "split_ties": splits,
         "new_ties": merges, "reversals": reversals, "changed_midranks": moved,
         "spearman_delta": delta,
-    })
+    });
+    (summary, [first_split, first_reversal])
 }
 
 fn compare(
@@ -277,9 +305,10 @@ fn compare(
         }
     }
     let rms_checked = policy.is_some();
+    let (ranks, [first_split, first_reversal]) = rank_changes(manifest, &google, &torch);
     let mut summary = json!({
         "pairs": manifest.pairs.len(), "channels": manifest.pairs.len() * 2,
-        "ranks": rank_changes(manifest, &google, &torch),
+        "ranks": ranks,
         "different_channels": different_channels, "different_rms": different_rms,
         "max_abs_channel": max_abs_channel, "max_abs_rms": max_abs_rms,
         "rms_checked": rms_checked,
@@ -287,6 +316,7 @@ fn compare(
     let mut locator = json!({
         "manifest_sha256": pin, "channel": channel, "rms": rms,
         "rms_checked": rms_checked,
+        "first_split": first_split, "first_reversal": first_reversal,
     });
     if let Some(b) = budget {
         let rms_budget = if b.selected.policy.rms.is_some() {

@@ -55,7 +55,9 @@ fn valid_distance(d: f64, google: bool) -> bool {
 fn predictions(pairs: &[Pair], scores: Scores, google: bool) -> Option<Vec<f64>> {
     if pairs.len() != PAIRS
         || scores.rows.len() != PAIRS
-        || !pairs.iter().all(|p| (0.0..=100.0).contains(&p.mos))
+        || !pairs
+            .iter()
+            .all(|p| (0.0..=100.0).contains(&p.mos) && !p.mos.is_sign_negative())
     {
         return None;
     }
@@ -245,7 +247,7 @@ mod tests {
         });
         assert!(predictions(&base_pairs, unknown, true).is_none());
 
-        for bad_mos in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0, 101.0] {
+        for bad_mos in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0, -0.0, 101.0] {
             let mut bad_pairs = pairs();
             bad_pairs[0].mos = bad_mos;
             assert!(
@@ -254,6 +256,37 @@ mod tests {
             );
         }
         assert!(predictions(&base_pairs, scores(), true).is_some());
+    }
+
+    // The production copy stays independent of the crate. Only this test links them.
+    #[test]
+    fn local_distance_domain_matches_the_library() {
+        let step = 2.0_f64.powi(-24);
+        for d in [
+            -1.0,
+            -step,
+            -0.0,
+            0.0,
+            step / 2.0,
+            step,
+            0.25,
+            0.5_f64.next_up(),
+            1.0 - step,
+            1.0,
+            f64::from(1.0_f32.next_up()),
+            2.0,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ] {
+            for google in [false, true] {
+                assert_eq!(
+                    valid_distance(d, google),
+                    verifyzimtohrli::odaq::valid_distance(d, google),
+                    "d={d}, google={google}"
+                );
+            }
+        }
     }
 
     #[test]

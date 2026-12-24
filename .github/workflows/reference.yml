@@ -145,12 +145,14 @@ jobs:
         if: *hub
         working-directory: ${{ runner.temp }}
         run: umask 077 && python3 -I "$GITHUB_WORKSPACE/adapters/odaq/stage.py" --decoder-pin > decoder.sha256 2>stage.stderr
-      - name: Stage the two 2024 cohorts from the pinned Hub revision
+      - name: Stage the two 2024 cohorts from the requested Hub revision
         if: *hub
         working-directory: ${{ runner.temp }}
         env:
           REVISION: ${{ steps.odaq_source.outputs.revision }}
         run: umask 077 && python3 -I collection.py --decoder-sha256 "$(cat decoder.sha256)" -- "$REVISION" "$GITHUB_WORKSPACE/adapters/odaq/stage.py" odaq 2>stage.stderr
+      # The first full replay produced this manifest digest:
+      # https://github.com/turian/verifyzimtohrli/actions/runs/49482834679/job/152330316932
       - name: Require the historical decoded manifest
         if: *hub
         working-directory: ${{ runner.temp }}
@@ -173,6 +175,7 @@ jobs:
           importer="$GITHUB_WORKSPACE/adapters/odaq/stage.py"
           python3 -I "$importer" --decoder-pin > decoder.sha256
           python3 -I "$importer" ODAQ.zip BSU.zip odaq --decoder-sha256 "$(cat decoder.sha256)" > manifest.sha256
+          echo '42ad571d4e6d04da2bc067e900d860efbe989fd999d06a306703d695ffc5ab6d  odaq/manifest.json' | sha256sum -c -
           python3 -I "$importer" --verify-receipt odaq --decoder-sha256 "$(cat decoder.sha256)" --manifest-sha256 "$(cat manifest.sha256)"
           "$GITHUB_WORKSPACE/target/debug/check_stage" odaq
       - name: Validate and bind the full Google study before preparing the candidate

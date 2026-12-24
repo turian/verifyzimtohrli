@@ -48,7 +48,7 @@ Each contains `version` 1, a nonempty `id` and `budgets`. We include one
 `channel_distance` rule and optionally a `distance` rule for the declared
 fold. We leave unlisted operands exact. Each rule names its `field`, uses
 `units` equal to `dimensionless` and supplies finite nonnegative `absolute`
-and `relative` numbers. For Google value $x$ we allow $a+r|x|$, so only
+and `relative` numbers and rejects negative zero. For Google value $x$ we allow $a+r|x|$, so only
 $a$ contributes at zero. A zero allowance requires the exact word,
 including the sign of zero. Different policy bytes require different IDs.
 These files cannot grant tolerances for branches, paths or other stages.

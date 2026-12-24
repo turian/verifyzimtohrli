@@ -1113,6 +1113,10 @@ mod tests {
 
     #[test]
     fn matrix_exclude_filters_combinations_and_fails_closed() {
+        let rejected = |text: &str, expected: &str| {
+            let error = Inventory::default().workflow(text).unwrap_err().to_string();
+            assert!(error.contains(expected), "expected {expected:?}, got {error:?}");
+        };
         // Excluding an un-checksummed axis combination leaves only rows covered by matrix.include.
         let excluded_valid = format!(
             r#"jobs:
@@ -1141,11 +1145,7 @@ mod tests {
 
         // Planted negative control: excluding a non-matching OS leaves macos-15 without uv_checksum.
         let non_matching_exclude = excluded_valid.replace("- os: macos-15", "- os: windows-2025");
-        assert!(
-            Inventory::default()
-                .workflow(&non_matching_exclude)
-                .is_err()
-        );
+        rejected(&non_matching_exclude, "value for every matrix row");
 
         // Planted negative control: excluding only one bad (os, uv_checksum) pair leaves the other
         // bad pair live and must fail closed; excluding all bad pairs passes.
@@ -1165,11 +1165,7 @@ mod tests {
           version: '0.13.10'
           checksum: ${{{{ matrix.uv_checksum }}}}"#
         );
-        assert!(
-            Inventory::default()
-                .workflow(&partial_bad_exclude)
-                .is_err()
-        );
+        rejected(&partial_bad_exclude, "value for every matrix row");
 
         let full_bad_exclude = format!(
             r#"jobs:
@@ -1190,11 +1186,7 @@ mod tests {
 
         // Planted negative control: empty mapping in matrix.exclude fails closed.
         let empty_exclude_entry = excluded_valid.replace("- os: macos-15", "- {}");
-        assert!(
-            Inventory::default()
-                .workflow(&empty_exclude_entry)
-                .is_err()
-        );
+        rejected(&empty_exclude_entry, "expected a list of non-empty mappings in matrix.exclude");
 
         // Planted negative control: excluding every combination with no include leaves an empty matrix.
         let exclude_all = format!(
@@ -1212,7 +1204,7 @@ mod tests {
           version: '0.13.10'
           checksum: ${{{{ matrix.uv_checksum }}}}"#
         );
-        assert!(Inventory::default().workflow(&exclude_all).is_err());
+        rejected(&exclude_all, "empty strategy matrix for setup-uv checksum");
     }
 
     #[test]
