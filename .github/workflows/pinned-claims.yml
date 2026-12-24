@@ -272,6 +272,15 @@ jobs:
           curl --proto '=https' -fsS --retry 2 -o "$wheel" https://files.pythonhosted.org/packages/ec/3a/0fe35685204c3163e1f65174d89fea6206896be5290f7772fadd7846c7a2/torchzimtohrli-0.9.4-py3-none-any.whl &&
           echo "$ZIMT_WHEEL_SHA256  $wheel" | sha256sum --strict --check &&
           uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel"
+      - name: Replay score laws, reject four installed faults and restore the 0.9.4 wheel
+        working-directory: ${{ runner.temp }}
+        env:
+          VIRTUAL_ENV: ${{ runner.temp }}/env
+          OMP_NUM_THREADS: "1"
+          MKL_NUM_THREADS: "1"
+        run: >-
+          "$GITHUB_WORKSPACE/verifier/target/debug/score-laws"
+          "$GITHUB_WORKSPACE/law-observer/tools/verification"
       - name: Replay metric-state v2 on the pinned 0.9.4 wheel
         working-directory: ${{ runner.temp }}
         env:
@@ -317,15 +326,6 @@ jobs:
           curl --proto '=https' -fsS --retry 2 -o "$wheel" https://files.pythonhosted.org/packages/a7/a6/e1c766d7ead5171a21b5ec64a68e75d40833f321a8317747125ac69893b0/torchzimtohrli-0.9.5-py3-none-any.whl &&
           echo "$WHEEL_SHA  $wheel" | sha256sum --strict --check &&
           uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel"
-      - name: Replay score laws, reject four installed faults and restore the 0.9.5 wheel
-        working-directory: ${{ runner.temp }}
-        env:
-          VIRTUAL_ENV: ${{ runner.temp }}/env
-          OMP_NUM_THREADS: "1"
-          MKL_NUM_THREADS: "1"
-        run: >-
-          "$GITHUB_WORKSPACE/verifier/target/debug/score-laws"
-          "$GITHUB_WORKSPACE/law-observer/tools/verification"
       - name: Replay a manual sync and an interrupted reset, known failures in 0.9.5
         working-directory: ${{ runner.temp }}
         env:

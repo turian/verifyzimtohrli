@@ -126,14 +126,22 @@ aligns the recordings and check the tests used to validate it.
 - **Google’s CPU scorer can be faster.** For [one generated eight-second stereo pair](https://github.com/turian/torchzimtohrli/issues/11#issuecomment-7734305783),
   one Google CPU worker took 0.254 s and our L4 took 0.967 s. Four CPU
   workers also beat the L4 at 14 and 16 pairs. The L4 was faster at 32.
-- **Version 0.9.5 has known faults that `main` has fixed.** On
-  [three pairs we constructed](docs/reference-bugs.md#equal-alignment-costs-rounded-differently-by-position),
-  CPU scores differ from Google’s by up to 0.00148 because equal alignment costs round
-  differently. [Traced programs skip the input checks](docs/reference-bugs.md#torchjittrace-drops-torchzimtohrlis-input-checks),
-  [a manual metric sync can return a stale mean](docs/reference-bugs.md#torchzimtohrli-returns-a-cached-mean-after-a-manual-sync)
-  and [forward-over-forward second derivatives are wrong](docs/reference-bugs.md#torchzimtohrli-loses-second-derivatives-of-forward-mode).
-  We replay the first three on the published wheel in [CI](.github/workflows/pinned-claims.yml)
-  and require each failure to appear. We have not measured these four on CUDA.
+- **Version 0.9.5 has known faults.** We measured four on the published CPU wheel.
+  `main` has fixes for each, and no release has them yet. We have not measured them on CUDA.
+  - On [three constructed pairs](docs/reference-bugs.md#equal-alignment-costs-rounded-differently-by-position)
+    with AVX2 or AVX-512, the score differs from Google’s by up to 0.00148 because
+    equal alignment costs round differently.
+  - A program made with [`torch.jit.trace`](docs/reference-bugs.md#torchjittrace-drops-torchzimtohrlis-input-checks)
+    accepts invalid audio without an error. It returns NaN for NaN or infinite samples
+    and a finite score for out-of-range ones.
+  - A metric with `sync_on_compute=False` can return [a stale mean](docs/reference-bugs.md#torchzimtohrli-returns-a-cached-mean-after-a-manual-sync)
+    after a manual `sync()`, as can one whose `reset()` or `unsync()` was interrupted.
+  - Second derivatives taken as [`jvp` of `jvp`](docs/reference-bugs.md#torchzimtohrli-loses-second-derivatives-of-forward-mode)
+    are wrong. This fault leaves scores and first derivatives right.
+
+  This list is partial. From its source we also expect 0.9.5 to
+  [merge differently configured metrics in one collection](docs/reference-bugs.md#torchzimtohrli-merges-differently-configured-metrics-in-one-collection),
+  which we measured on 0.9.4.
 
 **Release evidence.** We track release-wheel qualification, including
 [alignment](#one-float32-step-can-change-the-alignment) and [ODAQ compatibility](docs/odaq.md),
