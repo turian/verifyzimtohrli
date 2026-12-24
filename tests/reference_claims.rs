@@ -166,7 +166,7 @@ fn check_pin_summary_rejects_case_count_overflow_and_single_field_mutations() {
         assert_eq!(actual, expected_err, "unexpected error for {label}");
     };
 
-    // Regression test for cargo-fuzz usize addition overflow in mirror.cpu_cases + mirror.cuda_cases:
+    // Regression test for cargo-fuzz addition overflow in mirror.cpu_cases + mirror.cuda_cases:
     // both overflow-checked (panic) and unchecked release (wraparound) paths must fail closed.
     let mut overflow_zero = base.clone();
     overflow_zero["lanes"]["bidirectional_torch_mirror"]["cpu_cases"] = json!(1_u64 << 63);
