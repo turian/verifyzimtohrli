@@ -25,6 +25,22 @@ impl Budget {
         }
         Ok(tolerance)
     }
+
+    /// The allowances a policy may state: finite, with no sign bit. Zero and
+    /// subnormal allowances pass.
+    pub fn valid_allowance(absolute: f64, relative: f64) -> bool {
+        absolute.is_finite()
+            && relative.is_finite()
+            && !absolute.is_sign_negative()
+            && !relative.is_sign_negative()
+    }
+
+    /// Whether one operand agrees. Without a positive tolerance we require equal
+    /// words. Equal words agree whatever they decode to, so callers must first
+    /// reject nonfinite words, as `Array::values` does.
+    fn operand_agrees(same_word: bool, expected: f64, actual: f64, tolerance: f64) -> bool {
+        same_word || (tolerance > 0.0 && (expected - actual).abs() <= tolerance)
+    }
 }
 
 #[derive(Deserialize)]
@@ -126,10 +142,7 @@ fn check_policy(policy: &Policy, expected: &Bundle) -> Result<(), String> {
     for budget in &policy.budgets {
         if !seen.insert(&budget.field)
             || budget.units.trim().is_empty()
-            || !budget.absolute.is_finite()
-            || !budget.relative.is_finite()
-            || budget.absolute.is_sign_negative()
-            || budget.relative.is_sign_negative()
+            || !Budget::valid_allowance(budget.absolute, budget.relative)
         {
             return Err(format!("invalid or duplicate budget for {}", budget.field));
         }
@@ -324,7 +337,7 @@ fn compare_array(
         let tolerance = Budget::effective_tolerance(budget, x)
             .map_err(|why| format!("{}/{}: {why}", case.id, name))?;
         // Zero tolerance requires exact word equality, including the sign of zero.
-        if expected.words[i] == actual.words[i] || (tolerance > 0.0 && (x - y).abs() <= tolerance) {
+        if Budget::operand_agrees(expected.words[i] == actual.words[i], x, y, tolerance) {
             continue;
         }
         let index = coordinates(i, &expected.shape);
@@ -463,3 +476,7 @@ pub fn compare(pin: &str, expected: &[u8], policy: &[u8], actual: &[u8], explore
     evaluate(&expected, &actual, &policy, explore)
         .unwrap_or_else(|e| Report::stop(Verdict::Blocked, e))
 }
+
+#[cfg(kani)]
+#[path = "proofs/compare.rs"]
+mod proofs;
