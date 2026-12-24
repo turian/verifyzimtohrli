@@ -860,3 +860,38 @@ fn update_decreased_revalidates_recorded_invariants_after_mutation() {
 
     assert!(make().decreased());
 }
+
+/// Both witnesses have D = 1/2 + the sum of the changes, plus `kink` times |v0 - x0|.
+/// Returns the v3 verdict for the gradient `g`.
+fn rounding_witness(x: &[f32], d: &[f32], g: &[f32], kink: f64) -> Verdict {
+    let score = |v: &[f32]| {
+        let sum: f64 = v.iter().zip(x).map(|(&a, &b)| f64::from(a) - f64::from(b)).sum();
+        let corner = kink * (f64::from(v[0]) - f64::from(x[0])).abs();
+        Ok(linear_observation((0.5 + sum + corner) as f32))
+    };
+    probe(x, d, g, true, score).unwrap().verdict
+}
+
+// https://github.com/turian/verifyzimtohrli/issues/259
+#[test]
+fn v3_leaves_an_exact_linear_gradient_unresolved_under_uneven_rounding() {
+    // Above 1/2 the small steps round away at h = 2^-11. Below 1/2 they are exact,
+    // so the one-sided gap picks up a linear term that is not curvature.
+    let mut d = vec![2.0_f32.powi(-14); 4096];
+    d[0] = 1.0;
+    let verdict = rounding_witness(&[0.5; 4096], &d, &[1.0; 4096], 0.0);
+    assert_eq!(verdict, Verdict::Unresolved);
+}
+
+// https://github.com/turian/verifyzimtohrli/pull/254#issuecomment-7786515573
+#[test]
+fn uneven_rounding_cannot_let_a_gradient_cancel_a_kink() {
+    // This gradient agrees with the slope along each rounded chord, but its two large
+    // components cancel. Subtracting the asymmetry that it predicts from the one-sided
+    // gap would hide the 1/8 kink, and reject the same gradient without the kink.
+    let x = [0.25, 0.5, 0.5];
+    let d = [1.0, 2.0_f32.powi(-14), 2.0_f32.powi(-15)];
+    let g = [1.0416666, -1364.3334, 2731.6667];
+    assert_eq!(rounding_witness(&x, &d, &g, 0.125), Verdict::Unresolved);
+    assert_eq!(rounding_witness(&x, &d, &g, 0.0), Verdict::Agreement);
+}

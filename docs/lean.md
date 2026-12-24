@@ -265,7 +265,8 @@ we also require nonempty trimmed `challenge_module` and `solution_module`
 names that differ from each other, and a nonempty `theorem_names` array of
 nonempty trimmed strings (`expected distinct modules and nonempty theorem list`),
 checked by unit tests alongside the policy mutations. For the axiom policy
-we try removing, adding and repeating a name, substituting an object for
+we try removing, adding and repeating a name, replacing one name with
+`sorryAx` at the same list length, substituting an object for
 the list and repeating the policy key in each configuration. We also insert
 an unknown top-level key. Only `challenge_module`, `solution_module`,
 `theorem_names` and `permitted_axioms` are allowed. We require rejection of

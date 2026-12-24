@@ -148,10 +148,7 @@ pub fn compare(root: &Path, work: &Path, temp: &Path) -> Result {
     }
     fs::write(SOLUTION, controls::fourth_axiom(&solution)?)?;
     let axiom = comparator(&work.join("axiom.log"), &[], 1)?;
-    if !axiom.lines().any(|line| {
-        line.contains("VerifyZimtohrli.Extracted.fourth")
-            && line.to_ascii_lowercase().contains("axiom")
-    }) {
+    if !axiom.contains("Illegal axiom detected: 'VerifyZimtohrli.Extracted.fourth'") {
         return Err("expected rejection naming the fourth axiom".into());
     }
 

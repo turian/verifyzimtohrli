@@ -82,6 +82,15 @@ cancel the term proportional to *h* from smooth quadratic curvature.
 We count the budget once per side at each weight. Excess disagreement
 is unresolved even if every recorded branch matches.
 
+The gap assumes that the two rounded displacements are equal and
+opposite. When *x* ± *h d* rounds unevenly, *q(h)* also picks up a term
+that is linear rather than curvature, so v3 can leave an [exact linear
+function unresolved](https://github.com/turian/verifyzimtohrli/issues/259).
+This is never read as agreement. We do not remove the term with the
+candidate gradient: components that cancel in the slope can then [cancel
+a real kink](https://github.com/turian/verifyzimtohrli/pull/254#issuecomment-7786515573).
+The [tests](../tests/gradient.rs) keep both witnesses.
+
 For example, along a displacement *t* we test ½ + *t* + 64*t*².
 Adding ⅛|*t*| preserves the centered slope of one at every step while
 the limiting one-sided slopes become ⅞ and 9⁄8. We also perturb only
