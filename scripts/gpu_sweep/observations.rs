@@ -186,6 +186,14 @@ mod tests {
                 assert!(matches!(result, Err(Failed(_))), "{field}");
             }
         }
+        // The key itself absent, as opposed to present and null.
+        let mut raw = original.clone();
+        raw.as_object_mut().unwrap().remove("quiet_bands").unwrap();
+        bundle.add("T4.json", &serde_json::to_vec(&raw).unwrap());
+        assert_eq!(
+            run(&bundle.args()),
+            Err(Blocked("missing T4 quiet-band scores".into()))
+        );
         bundle.add("T4.json", &serde_json::to_vec(&original).unwrap());
         // Restore the index on disk and require the original digest.
         assert_eq!(bundle.args(), args[..3]);

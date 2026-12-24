@@ -128,5 +128,9 @@ name = "metric-state-claims"
 path = "verification/metric_state.rs"
 
 [[bin]]
+name = "metric-subclass-claims"
+path = "verification/metric_subclass_merge.rs"
+
+[[bin]]
 name = "check_stage"
 path = "adapters/odaq/check_stage.rs"

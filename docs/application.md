@@ -36,7 +36,7 @@ a known-good pair and a stereo pair with unequal channel distances.
 We use absolute paths for these already staged inputs:
 
 - `AF` points to the read-only [audio-factors checkout at c51dd342](https://github.com/turian-2027/audio-factors/blob/c51dd342b248ff88ad715777991c3e2c6c0861d6/metric_environments/zimtohrli/README.md),
-  whose worker follows [the clipping policy](https://github.com/turian-2027/audio-factors/pull/7795).
+  whose worker follows [the clipping policy](https://github.com/turian-2027/audio-factors/issues/7795).
   `RUNTIME` is the unpacked sealed runtime whose archive was verified against
   the [zimtohrli runtime_sha256](https://github.com/turian-2027/audio-factors/blob/c51dd342b248ff88ad715777991c3e2c6c0861d6/config/reconstruction_scoring.yaml#L151-L155).
 - `TZ_ROOT` points to the [adapter checkout at v0.9.3 (3bfe4d3f)](https://github.com/turian/torchzimtohrli/blob/3bfe4d3f4282052256942e57eb884c85b37d80ca/docs/adapter.md)
@@ -81,11 +81,11 @@ with `fmt`, `fact` and `data` chunks. We reject other layouts, mismatched
 shapes, empty WAVs and nonfinite samples.
 
 A sample outside [−1, 1] no longer excludes a pair. Since
-[audio-factors #7795](https://github.com/turian-2027/audio-factors/pull/7795)
+[audio-factors #7795](https://github.com/turian-2027/audio-factors/issues/7795)
 the native worker clips each side to [−1, 1] and scores the pair
 ([`unit_range.py` lines 42-54](https://github.com/turian-2027/audio-factors/blob/c51dd342b248ff88ad715777991c3e2c6c0861d6/metric_environments/zimtohrli/unit_range.py#L42-L54)).
 So we require every channel of all three results to be scored. We refuse the
-earlier `ineligible` rows. Beside the distances, the native worker reports
+earlier `ineligible` rows with their own message. Beside the distances, the native worker reports
 each raw side's largest magnitude over every channel and sample, and its count
 of samples with magnitude above 1
 ([lines 24-29](https://github.com/turian-2027/audio-factors/blob/c51dd342b248ff88ad715777991c3e2c6c0861d6/metric_environments/zimtohrli/unit_range.py#L24-L29)).
@@ -97,7 +97,10 @@ reported or all four omitted. The historical 0.9.1 adapter reports none and
 marks an out-of-range pair ineligible, which blocks a recount. The downstream
 worker clips and reports all four levels even with 0.9.1. We refuse any other
 output name. The summary counts the scored pairs that had a side out of range
-as `clipped_pairs`.
+as `clipped_pairs`. This count is what the worker's rule should have clipped.
+The recount does not clip, score or observe clipping, and it takes the
+distances of those pairs from the workers. `scored_pairs` always equals
+`pairs`.
 
 We require one block in manifest order for `zimtohrli_challenge_era`
 followed by one for `zimtohrli_google_latest`. The Torch file must contain

@@ -1455,6 +1455,19 @@ mod tests {
     }
 
     #[test]
+    fn utc_parsing_follows_the_gregorian_calendar() {
+        for (text, secs) in [
+            ("2000-02-29T00:00:00Z", Some(951_782_400_u64)),
+            ("2100-03-01T00:00:00Z", Some(4_107_542_400)),
+            ("2100-02-29T00:00:00Z", None),
+            ("1969-12-31T23:59:59Z", None),
+            ("2026-12-17T06:34:60Z", None),
+        ] {
+            assert_eq!(parse_utc_timestamp(text), secs, "{text}");
+        }
+    }
+
+    #[test]
     fn utc_formatting_and_receipt_round_trip() {
         for (secs, text) in [
             (0_u64, "1970-01-01T00:00:00Z"),

@@ -90,9 +90,11 @@ constructor requires an edge. A singleton at a starting edge remains valid.
   walk and rejects a forced step to the far corner. This tests the
   abstract stop rule. It makes no waveform claim.
 
-The [Rust walker](../src/alignment.rs) passes three binary64 comparisons
-to the [integer step](../src/alignment_step.rs). We check the selected
-coordinates against a stable sort when we compute the margin.
+The [Rust walker](../src/alignment.rs) turns each binary64 cost into an
+integer key and passes the keys to the [integer walk](../src/alignment_step.rs).
+[We prove](extraction.md) that this walk returns the path of `runWalk` on
+every full grid of keys. We check each selected cell against a stable sort of the
+costs when we compute the margin.
 Our [tests](../tests/alignment.rs) compare each
 decision on 689 small grids against the inequalities above and check
 the allowed steps and first-edge stop independently. In the
