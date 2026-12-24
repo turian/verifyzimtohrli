@@ -73,7 +73,7 @@ keeps every binary32 word.
 | C++ `compare.cc` | 4.78625e-05 | 0.000146627 | 1.65701e-05 | **0.000153482** |
 | Go `compare.go` | 4.78625e-05 | **0.000146449** | **1.66297e-05** | one estimate per run |
 | `Pyohrli.distance` | 4.78625e-05 | 0.000146627 | 1.65701e-05 | 0.000146627 |
-| `zimtohrli==0.2.1.post1` | **3.11136e-05** | **9.56059e-05** | **1.2815e-05** | 9.56059e-05 |
+| `zimtohrli==0.2.1.post1` | **3.11136e-05** | **9.56059e-05** | **1.2815e-05** | not observed |
 
 These fixtures tell the interfaces apart.
 
@@ -83,7 +83,7 @@ These fixtures tell the interfaces apart.
 | `compare.go` from the other Google interfaces | `gain` or `louder` | It decodes through 16-bit PCM. `between` is already on the 16-bit grid, so its score does not change. |
 | `compare.cc` from the other Google interfaces | `louder` then `gain` in one command. The other order gives the same six digits as `compare.go`. | It scores the second estimate against a [rescaled reference](reference-bugs.md#comparecc-repeats-output-rows-and-scores-later-estimates-against-a-rescaled-reference). |
 | `ChunkedAnalyzer` from the others | Identical clips (`center`) through one analyzer, flushed after each | The second clip starts with [state left by the first](reference-bugs.md#chunkedanalyzer-keeps-filter-state-after-a-flush), so the distance is 0.000479877 instead of 0. |
-| The C++ library from `Pyohrli` | `gain` scored twice | A second `Distance` call on the same spectrograms gives 9.32217e-05. The binding analyzes the clips again and repeats its first score. |
+| The C++ library from `Pyohrli` | `gain` scored twice, or `gain` and `louder` against one kept reference spectrogram | `Distance` rescales its inputs. A second call on the same spectrograms gives 9.32217e-05, and `gain` after `louder` on one reference gives 0.000153482. The binding analyzes the clips again and repeats its first score. |
 
 One ordinary call per pair cannot separate the C++ library, `ChunkedAnalyzer`,
 `compare.cc` and `Pyohrli`. They agree on all 11 channels, to the six digits
@@ -96,8 +96,8 @@ Truncating instead does not. We recompute both stereo folds, binary32 RMS
 in `compare.cc` and binary64 RMS in Go. We require `permuted` to exchange the
 two channel distances of `asymmetric`, and each channel of `dual` to match
 `gain`. Without flags both commands print an opinion score, 5 for identical
-clips. The [tests](../tests/surface_matrix.rs) plant 14 mistakes in the record
-and require each to fail.
+clips. The [tests](../tests/surface_matrix.rs) plant 20 mistakes in the record
+and require each to fail for the expected reason.
 
 On Linux with GCC 14.2, Go, FFmpeg and Bubblewrap we can measure the record
 again. `REFERENCE_INPUTS` names a directory with the pinned downloads and
@@ -121,9 +121,10 @@ make surface-matrix REFERENCE_INPUTS="$HOME/reference-inputs"
 - The wheel's stride, spectrograms and alignment, and its scores on clips too
   short for eight frames. Its source predicts a [stride](#clock-and-tail-probes) of 563 here
   against Google's 564. The scores differ, but they do not show why.
-- `ChunkedAnalyzer` on clips above 17 seconds in this run. The
-  [earlier framing measurement](#does-streaming-give-the-same-frames) separates it from
-  `Analyze` at 16,777,309 and 25,233,924 samples without reusing an analyzer.
+- Any clip length other than 5,075 samples, for any interface. Separately, the
+  [framing measurement](#does-streaming-give-the-same-frames) found that `ChunkedAnalyzer`
+  and `Analyze` emit different frame counts at 16,777,309 and 25,233,924 samples.
+  Above 17 seconds it covers only those two lengths. It compares frames, not scores.
 
 ## Clock and tail probes
 

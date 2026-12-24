@@ -288,6 +288,11 @@ pub fn separations(record: &Record) -> Result<BTreeMap<(Surface, Surface), Vec<S
         for shared in record.shared_reference.iter().filter(|s| s.estimates[1] == row.pair) {
             let mut second = single.clone();
             second.insert(CompareCc, shared.compare_cc[1].clone());
+            // We scored the wheel once for each pair, so we have no second estimate from it.
+            second.remove(&Wheel);
+            // Library callers can keep one reference spectrogram. The binding cannot.
+            let kept = [(Library, shared.library[1].clone()), (Pyohrli, row.pyohrli_repeated.clone())];
+            fixtures.push((format!("{} after {} on one reference", row.pair, shared.estimates[0]), kept.into()));
             fixtures.push((format!("{} after {}", row.pair, shared.estimates[0]), second));
         }
         fixtures.push((name, single));
