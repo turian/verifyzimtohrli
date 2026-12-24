@@ -8,3 +8,4 @@ fixtures/synthetic/v1.json -text
 /CLAUDE.md export-ignore
 fixtures/interrupted-modes/*.json -text
 fixtures/compiled-entry-points/*.json -text
+fixtures/nsim-bad-lane/*.json -text

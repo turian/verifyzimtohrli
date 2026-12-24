@@ -275,11 +275,9 @@ fn readable(cmd: &mut Command, path: &Path) -> Result<bool> {
     }
 }
 
-fn predict(root: &Path, wheel: &str, device: &str, blind_pin: &str, odaq_pin: &str) -> Result {
+fn predict(root: &Path, wheel: &str, device: &str, blind_pin: &str) -> Result {
     let venv = root.join("candidate-wheel");
     let sandbox = Sandbox::new(&venv)?;
-    // The caller pins the bytes, as it does for the other inputs.
-    pinned_inputs::check_file(&sandbox.workspace.join(pinned_inputs::ODAQ.0), Some(odaq_pin))?;
     let container = || sandbox.container(root, wheel, device);
     let output = root.join("blind-output");
     fs::DirBuilder::new().mode(0o700).create(&output)?;
@@ -356,13 +354,24 @@ fn wheel_sha256(root: &Path) -> Result<String> {
         .to_owned())
 }
 
-fn torch(root: &Path, device: &str, odaq_pin: &str) -> Result {
-    let pin = fs::read_to_string(root.join("manifest.sha256"))?;
+// Decoder, JSON and file errors can quote private values, and the job log is public.
+// Report only which phase failed. The private evidence stays on the worker.
+fn torch(root: &Path, device: &str, odaq_pin: &str) -> std::result::Result<(), &'static str> {
+    let pin = fs::read_to_string(root.join("manifest.sha256")).map_err(|_| "manifest pin")?;
     let pin = pin.trim_end_matches('\n');
-    let wheel = wheel_sha256(root)?;
-    let blind_pin = inputs(root, pin)?;
-    predict(root, &wheel, device, &blind_pin, odaq_pin)?;
-    join(root, pin, &blind_pin, &wheel, device)?;
+    let wheel = wheel_sha256(root).map_err(|_| "wheel identity")?;
+    let blind_pin = inputs(root, pin).map_err(|_| "input staging")?;
+    // The caller pins the scorer bytes, as it does for the other inputs. Recheck them
+    // just before mounting. A refusal here names only this public file's phase.
+    env::current_dir()
+        .and_then(|dir| pinned_inputs::check_file(&dir.join(pinned_inputs::ODAQ.0), Some(odaq_pin)))
+        .map_err(|_| "scorer pin")?;
+    predict(root, &wheel, device, &blind_pin).map_err(|_| "scoring")?;
+    join(root, pin, &blind_pin, &wheel, device).map_err(|_| "score join")?;
+    evaluate(root, pin).map_err(|_| "evaluation")
+}
+
+fn evaluate(root: &Path, pin: &str) -> Result {
     let manifest = root.join("odaq/manifest.json");
     let score = root.join("torch.json");
     checked(
@@ -408,7 +417,10 @@ fn main() -> Result<ExitCode> {
             let odaq_pin = env::args()
                 .nth(2)
                 .ok_or("usage: check_adapters torch|torch-cuda ODAQ_SHA256")?;
-            torch(&root.canonicalize()?, device, &odaq_pin)?;
+            if let Err(phase) = torch(&root.canonicalize()?, device, &odaq_pin) {
+                eprintln!("Private ODAQ replay failed during {phase}");
+                return Ok(ExitCode::FAILURE);
+            }
         }
         Some("crosscheck") => {
             if let Err(reason) = crosscheck::check(
@@ -784,6 +796,27 @@ mod tests {
                 ok
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn private_replay_reports_only_the_failed_phase() -> Result {
+        let dir = support::Scratch::new();
+        let root = &dir.0;
+        assert_eq!(torch(root, "cpu", ""), Err("manifest pin"));
+        fs::create_dir(root.join("odaq"))?;
+        let manifest = root.join("odaq/manifest.json");
+        let canary = "private-trial-canary";
+        fs::write(
+            &manifest,
+            json!({"version":"odaq-v1-bsu", "sample_rate":canary, "pairs":[]}).to_string(),
+        )?;
+        let pin = digest(&manifest)?;
+        fs::write(root.join("manifest.sha256"), &pin)?;
+        fs::write(root.join("match.json"), r#"{"wheel_sha256":"wheel"}"#)?;
+        // Without the wrapper the decoder's error quotes the value it rejected.
+        assert!(inputs(root, &pin).unwrap_err().to_string().contains(canary));
+        assert_eq!(torch(root, "cpu", ""), Err("input staging"));
         Ok(())
     }
 

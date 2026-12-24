@@ -16,6 +16,7 @@ use verifyzimtohrli::json::parse_unique_str;
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const PACKAGE: &str = "verifyzimtohrli";
+const UNSANDBOXED: &str = "CHECK_LAKE_UNSANDBOXED";
 const EXPECTED_TARGETS: [&str; 2] = ["VerifyZimtohrli", "PaperChannels"];
 const LAKEFILE_LEAN_CONTROL: &str = "\
 import Lake
@@ -453,6 +454,8 @@ fn check_consumer_manifest(text: &str, expected_rev: &str) -> Result {
     if pkg["name"].as_str() != Some(PACKAGE)
         || pkg["type"].as_str() != Some("git")
         || pkg["rev"].as_str() != Some(expected_rev)
+        // The configuration file Lake actually read for the dependency.
+        || pkg["configFile"].as_str() != Some("lakefile.toml")
     {
         return Err(format!(
             "consumer lake-manifest.json did not resolve {PACKAGE} at {expected_rev}: {pkg}"
@@ -460,6 +463,24 @@ fn check_consumer_manifest(text: &str, expected_rev: &str) -> Result {
         .into());
     }
     Ok(())
+}
+
+// A longer name that starts with the token is a different name. A prime ends it
+// only when it closes a quote that opened before the token.
+fn names_token(line: &str, token: &str) -> bool {
+    line.match_indices(token).any(|(start, _)| {
+        let mut rest = line[start + token.len()..].chars();
+        match rest.next() {
+            None => true,
+            Some('\'') => line[..start].ends_with('\''),
+            Some('.') => !rest.next().is_some_and(identifier_char),
+            Some(next) => !identifier_char(next),
+        }
+    })
+}
+
+fn identifier_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '\'' | '!' | '?')
 }
 
 fn require_broken_import_rejection(output: &Output, token: &str) -> Result<String> {
@@ -474,7 +495,7 @@ fn require_broken_import_rejection(output: &Output, token: &str) -> Result<Strin
     let witness = combined
         .lines()
         .map(str::trim)
-        .find(|line| line.starts_with("error:") && line.contains(token))
+        .find(|line| line.starts_with("error:") && names_token(line, token))
         .ok_or_else(|| {
             format!("broken import failure did not report an error mentioning {token:?}:\n{combined}")
         })?;
@@ -488,21 +509,25 @@ struct LakeRunner {
 
 impl LakeRunner {
     fn detect() -> Result<Self> {
+        let set = |name| env::var_os(name).is_some_and(|value| !value.is_empty());
         Self::select(
             env::var_os("COMPARATOR_BWRAP"),
-            env::var_os("GITHUB_ACTIONS").is_some_and(|v| !v.is_empty()),
+            set("GITHUB_ACTIONS"),
+            env::var_os(UNSANDBOXED).is_some_and(|value| value == "1"),
             probe_bwrap,
         )
     }
 
+    // Running without the sandbox takes an explicit request, and CI never allows one.
     fn select(
         configured: Option<OsString>,
         in_ci: bool,
-        probe_bwrap: impl Fn(&Path) -> Result,
+        unsandboxed: bool,
+        probe: impl Fn(&Path) -> Result,
     ) -> Result<Self> {
-        if let Some(bwrap) = configured.filter(|s| !s.is_empty()) {
+        if let Some(bwrap) = configured.filter(|value| !value.is_empty()) {
             let path = PathBuf::from(bwrap);
-            probe_bwrap(&path)?;
+            probe(&path)?;
             return Ok(Self { bwrap: Some(path) });
         }
         if in_ci {
@@ -511,13 +536,15 @@ impl LakeRunner {
                     .into(),
             );
         }
-        if cfg!(target_os = "linux") {
-            let path = PathBuf::from("bwrap");
-            if probe_bwrap(&path).is_ok() {
-                return Ok(Self { bwrap: Some(path) });
-            }
+        let path = PathBuf::from("bwrap");
+        match probe(&path) {
+            Ok(()) => Ok(Self { bwrap: Some(path) }),
+            Err(_) if unsandboxed => Ok(Self { bwrap: None }),
+            Err(error) => Err(format!(
+                "no usable bubblewrap ({error}); set COMPARATOR_BWRAP, or set {UNSANDBOXED}=1 to build with network access"
+            )
+            .into()),
         }
-        Ok(Self { bwrap: None })
     }
 
     fn bwrap_args(
@@ -743,7 +770,7 @@ fn check(root: &Path, work: &Path) -> Result {
         fs::copy(root.join(file), clean_root.join(file))?;
     }
     let committed_manifest = fs::read(clean_root.join("lake-manifest.json"))?;
-    run_checked(&mut runner.command(&clean_root, &[], &["build"]))?;
+    run_checked(&mut runner.command(&clean_root, &[], &["--wfail", "build"]))?;
     if fs::read(clean_root.join("lake-manifest.json"))? != committed_manifest {
         return Err("lake build mutated lake-manifest.json".into());
     }
@@ -833,7 +860,11 @@ fn check(root: &Path, work: &Path) -> Result {
         &fs::read_to_string(consumer.join("lake-manifest.json"))?,
         &head,
     )?;
-    run_checked(&mut runner.command(&consumer, &[canonical_root.as_path()], &["build", "Consumer"]))?;
+    run_checked(&mut runner.command(
+        &consumer,
+        &[canonical_root.as_path()],
+        &["--wfail", "build", "Consumer"],
+    ))?;
 
     // Negative controls: reject a broken public declaration and missing module, then restore.
     for (label, source, token) in [
@@ -861,7 +892,11 @@ fn check(root: &Path, work: &Path) -> Result {
 
     fs::write(&consumer_lean, CONSUMER_SOURCE)?;
     clear_consumer_artifacts(&consumer)?;
-    run_checked(&mut runner.command(&consumer, &[canonical_root.as_path()], &["build", "Consumer"]))?;
+    run_checked(&mut runner.command(
+        &consumer,
+        &[canonical_root.as_path()],
+        &["--wfail", "build", "Consumer"],
+    ))?;
 
     // Negative control: rename a public declaration in a scratch commit of the package
     // and show that the unchanged consumer pinned to that commit fails to build.
@@ -1323,11 +1358,11 @@ mod tests {
         let works = |_: &Path| -> Result { Ok(()) };
         let broken = |_: &Path| -> Result { Err("broken".into()) };
         for configured in [None, Some(OsString::new())] {
-            let error = LakeRunner::select(configured, true, works).unwrap_err();
+            let error = LakeRunner::select(configured, true, false, works).unwrap_err();
             assert!(error.to_string().contains("COMPARATOR_BWRAP"), "{error}");
         }
-        assert!(LakeRunner::select(Some("bwrap".into()), true, broken).is_err());
-        let runner = LakeRunner::select(Some("bwrap".into()), true, works).unwrap();
+        assert!(LakeRunner::select(Some("bwrap".into()), true, false, broken).is_err());
+        let runner = LakeRunner::select(Some("bwrap".into()), true, false, works).unwrap();
         assert_eq!(runner.bwrap, Some(PathBuf::from("bwrap")));
     }
 
@@ -1433,6 +1468,43 @@ mod tests {
     }
 
     #[test]
+    fn unsandboxed_runs_need_an_explicit_request_outside_ci() {
+        let usable = |_: &Path| -> Result { Ok(()) };
+        let unusable = |_: &Path| -> Result { Err("no user namespaces".into()) };
+        let path = || Some(PathBuf::from("/opt/bwrap"));
+        let configured = || Some(OsString::from("/opt/bwrap"));
+        for in_ci in [false, true] {
+            for unsandboxed in [false, true] {
+                // A configured or found sandbox is always used.
+                assert!(LakeRunner::select(configured(), in_ci, unsandboxed, usable).unwrap().bwrap == path());
+                assert!(LakeRunner::select(configured(), in_ci, unsandboxed, unusable).is_err());
+            }
+        }
+        assert!(LakeRunner::select(None, true, true, usable).is_err());
+        assert!(LakeRunner::select(None, false, false, unusable).is_err());
+        assert_eq!(
+            LakeRunner::select(None, false, true, unusable).unwrap().bwrap,
+            None
+        );
+        assert!(LakeRunner::select(None, false, true, usable).unwrap().bwrap.is_some());
+    }
+
+    #[test]
+    fn witness_tokens_reject_near_misses() {
+        for line in [
+            "Unknown identifier `A.missing`",
+            "bad import 'missing'",
+            "no such declaration missing.",
+            "missing",
+        ] {
+            assert!(names_token(line, "missing"), "{line}");
+        }
+        for line in ["missing_more", "missing2", "missing'", "missing.more", "missing?"] {
+            assert!(!names_token(line, "missing"), "{line}");
+        }
+    }
+
+    #[test]
     fn consumer_config_manifest_and_broken_import_rejection() {
         let rev = "0123456789abcdef0123456789abcdef01234567";
         let toml_text = consumer_lakefile("/tmp/repo", rev).unwrap();
@@ -1442,9 +1514,13 @@ mod tests {
         assert_eq!(parsed["require"][0]["rev"], rev);
 
         let good_manifest = format!(
-            r#"{{"version":"1.3.0","packages":[{{"type":"git","name":"{PACKAGE}","rev":"{rev}"}}]}}"#
+            r#"{{"version":"1.3.0","packages":[{{"type":"git","name":"{PACKAGE}","rev":"{rev}","configFile":"lakefile.toml"}}]}}"#
         );
         check_consumer_manifest(&good_manifest, rev).unwrap();
+        for config in ["\"lakefile.lean\"", "null"] {
+            let other = replace_once(&good_manifest, "\"lakefile.toml\"", config).unwrap();
+            assert!(check_consumer_manifest(&other, rev).is_err(), "{config}");
+        }
         assert!(check_consumer_manifest(&good_manifest, &"f".repeat(40)).is_err());
         assert!(
             check_consumer_manifest(r#"{"version":"1.3.0","packages":[]}"#, rev).is_err()

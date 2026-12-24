@@ -1,0 +1,1 @@
+{"cases":[{"fault":"length","bad_lane":0,"good_lane":1,"reference":[[[1,2],[3,4]],[[5,6],[7,8]]],"estimate":[[[2,1],[4,6]],[[6,5],[9,7]]]},{"fault":"path","bad_lane":0,"good_lane":1,"reference":[[[1,2],[3,4]],[[5,6],[7,8]]],"estimate":[[[2,1],[4,6]],[[6,5],[9,7]]]}]}
