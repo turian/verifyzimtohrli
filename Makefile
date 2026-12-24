@@ -75,12 +75,6 @@ define need_build_tools
     { echo "BLOCKED make $@: need $(RUSTC) $(RUST_PIN)" >&2; exit 2; }
 endef
 
-# Fetch the locked crates from crates.io. Everything after this runs offline.
-define fetch_crates
-@RUSTUP_AUTO_INSTALL=0 cargo fetch --quiet --locked --manifest-path $(1) || \
-    { echo "BLOCKED make $@: cargo fetch --locked failed for $(1:.toml=.lock)" >&2; exit 2; }
-endef
-
 lean-proof:
 	$(need_build_tools)
 	$(call fetch_crates,Cargo.toml)
