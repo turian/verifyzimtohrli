@@ -270,14 +270,19 @@ generated pairs, and 8 scores still differed by one step. Highway's `Pow` is
 inside NSIM, so it can explain them. On Google's own frames and paths for 768
 pairs, 2 scores differed, and using Highway's `Pow` removed both.
 
+**Which Google build we ran.** For this section's results after the first sweep
+we compiled Google's source with Clang (through Zig 0.13.0) and glibc's math
+functions, not with the pinned GCC 14.2 image. The SSE2 build reproduced the
+paths and scores of all 28 pairs recorded from that image (**MEASURED**).
+
 **What the reference must link.** These results hold for a Google build that
-imports `cosf`, `sinf`, `logf` and `expf` from glibc. One of our own builds linked
-the copies bundled with the Zig compiler. On 4,096 pairs constructed to tie, 72
-then took a different path from the glibc build, with score gaps up to `0.0031`
-(**MEASURED**). glibc 2.31, 2.36, 2.39, 2.41 and 2.44 agreed on every bin, path
-and score on those pairs and 576 ordinary ones. musl and macOS are
-**UNMEASURED**. The [native build](../adapters/reference/README.md) now fails
-unless these functions are glibc imports.
+imports `cosf`, `sinf`, `logf`, `expf` and `pow` from glibc. One of our own
+builds linked Zig's bundled copies of the first four. On 4,096 pairs constructed
+to tie, 72 then took a different path from the glibc build, with score gaps up
+to `0.0031` (**MEASURED**). glibc 2.31, 2.36, 2.39, 2.41 and 2.44 agreed on
+every bin, path and score on those pairs and 576 ordinary ones. musl and macOS
+are **UNMEASURED**. The [native build](../adapters/reference/README.md) now
+fails unless these functions are glibc imports.
 
 We keep `torchzimtohrli`'s frontend unchanged and record these `cpu/torch` and
 `cuda/torch` differences here. Eliminating the first three would abandon AVX/CUDA

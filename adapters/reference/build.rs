@@ -174,7 +174,7 @@ fn missing_glibc_imports(symbols: &str) -> Vec<&'static str> {
     };
     // GCC can merge a sine and a cosine of the same angle.
     let merged = imported("sincosf");
-    ["cosf", "sinf", "logf", "expf"]
+    ["cosf", "sinf", "logf", "expf", "pow"]
         .into_iter()
         .filter(|name| !imported(name) && !(merged && matches!(*name, "cosf" | "sinf")))
         .collect()
@@ -344,7 +344,7 @@ int main() {
 extern "C" float logf(float x) noexcept { return x; }
 int main(int n, char**) {
   const float x = n;
-  return std::cos(x) + std::sin(x + 1) + std::log(x) + std::exp(x) > 9;
+  return std::cos(x) + std::sin(x + 1) + std::log(x) + std::exp(x) + std::pow(double(x), 0.3) > 9;
 }
 "#,
     ));
@@ -425,16 +425,16 @@ mod tests {
 
     #[test]
     fn math_functions_must_be_glibc_imports() {
-        let imports =
-            "U cosf@GLIBC_2.2.5\n U sinf@GLIBC_2.2.5\n U logf@GLIBC_2.27\n U expf@GLIBC_2.27\n";
+        let imports = "U cosf@GLIBC_2.2.5\n U sinf@GLIBC_2.2.5\n U logf@GLIBC_2.27\n \
+                       U expf@GLIBC_2.27\n U pow@GLIBC_2.29\n";
         assert!(missing_glibc_imports(imports).is_empty());
-        let merged = "U sincosf@GLIBC_2.2.5\n U logf@GLIBC_2.27\n U expf@GLIBC_2.27\n";
-        assert!(missing_glibc_imports(merged).is_empty());
+        let merged = imports.replace("cosf", "sincosf").replace("U sinf@GLIBC_2.2.5\n", "");
+        assert!(missing_glibc_imports(&merged).is_empty());
 
         // Planted mistakes: a bundled function, another C library, and no imports at all.
         assert_eq!(missing_glibc_imports(&imports.replace("U logf", "T logf")), ["logf"]);
         assert_eq!(missing_glibc_imports(&imports.replace("expf@GLIBC_2.27", "expf")), ["expf"]);
-        assert_eq!(missing_glibc_imports(""), ["cosf", "sinf", "logf", "expf"]);
+        assert_eq!(missing_glibc_imports(""), ["cosf", "sinf", "logf", "expf", "pow"]);
     }
 
     #[test]
