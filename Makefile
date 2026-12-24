@@ -47,6 +47,47 @@ rust-tests:
 	@$(RUSTC) --edition=2024 scripts/rust_tests.rs -o target/rust_tests
 	@target/rust_tests
 
+# Checks that fetch the locked crates and then run offline. A failed fetch, or a missing or
+# wrong-version tool or input, prints BLOCKED and exits 2.
+# lean-proof builds the default Lean targets and Stress and audits their axioms.
+# reference-differential needs REFERENCE_INPUTS, a directory of pre-staged pinned inputs.
+# Set SEED and CASES to replay. PLANT=1 plants a mistake that must fail either target.
+.PHONY: lean lean-proof reference-differential offline-help
+help: offline-help
+offline-help:
+	@echo "make lean-proof (or lean) fetches the locked crates, then builds the Lean targets and Stress offline and audits their axioms."
+	@echo "make reference-differential compares the pinned wheel with pinned Google on fresh inputs from REFERENCE_INPUTS."
+
+lean: lean-proof
+
+# Both targets compile Rust before their own checks, so check the compiler and linker here.
+RUST_PIN = $(shell sed -n 's/^channel = "\(.*\)"$$/\1/p' rust-toolchain.toml)
+define need_build_tools
+@command -v cc >/dev/null || { echo "BLOCKED make $@: missing tool cc" >&2; exit 2; }
+@test "$$(RUSTUP_AUTO_INSTALL=0 $(RUSTC) --version 2>/dev/null | cut -d' ' -f2)" = "$(RUST_PIN)" || \
+    { echo "BLOCKED make $@: need $(RUSTC) $(RUST_PIN)" >&2; exit 2; }
+endef
+
+# Fetch the locked crates from crates.io. Everything after this runs offline.
+define fetch_crates
+@RUSTUP_AUTO_INSTALL=0 cargo fetch --quiet --locked --manifest-path $(1) || \
+    { echo "BLOCKED make $@: cargo fetch --locked failed for $(1:.toml=.lock)" >&2; exit 2; }
+endef
+
+lean-proof:
+	$(need_build_tools)
+	$(call fetch_crates,Cargo.toml)
+	@mkdir -p target
+	@RUSTUP_AUTO_INSTALL=0 $(RUSTC) --edition=2024 scripts/lean_proof.rs -o target/lean_proof
+	@PLANT="$(PLANT)" target/lean_proof
+
+reference-differential:
+	$(need_build_tools)
+	$(call fetch_crates,Cargo.toml)
+	@RUSTUP_AUTO_INSTALL=0 cargo build --quiet --locked --offline --bin build_reference --bin reference_differential
+	@REFERENCE_INPUTS="$(REFERENCE_INPUTS)" SEED="$(SEED)" CASES="$(CASES)" PLANT="$(PLANT)" \
+	    target/debug/reference_differential
+
 .PHONY: maintenance-help
 help: maintenance-help
 maintenance-help:
