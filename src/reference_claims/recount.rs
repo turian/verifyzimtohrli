@@ -1,4 +1,4 @@
-//! Recompute the characterization counts from rows we copied out of the linked evidence comments.
+//! Recompute the characterization counts from rows we copied out of the linked evidence.
 
 use super::CharacterizationSummary;
 use crate::budgets::STOCK_CROSS_ISA_DISPERSION;
@@ -14,6 +14,7 @@ struct Evidence {
     cross_isa_and_fma: CrossIsa,
     sanitizer_fuzz: Fuzz,
     stochastic_rounding: Rounding,
+    numerical_stability_sanitizer: Nsan,
     bidirectional_torch_mirror: Mirror,
 }
 
@@ -50,6 +51,18 @@ struct Rounding {
     source: String,
     sse2_operations_millions: f64,
     emu128_operations_millions: f64,
+}
+
+#[derive(Deserialize)]
+struct Nsan {
+    source: String,
+    compile_seconds: f64,
+    /// Control and outcome. The clean control must give no warnings.
+    controls: Vec<(String, String)>,
+    /// Case, baseline binary32 word and NSan build's word.
+    bit_exact: Vec<(String, String, String)>,
+    /// SSE2 case, invalid loads and unknown loads.
+    shadow_loads: Vec<(String, usize, usize)>,
 }
 
 #[derive(Deserialize)]
@@ -90,7 +103,7 @@ pub(super) fn check(summary: &CharacterizationSummary) -> Result<(), &'static st
     let budget = STOCK_CROSS_ISA_DISPERSION;
     let cross_matches = cross.evidence == rows.source
         && cross.verified_targets.len() == verified.len()
-        && cross.verified_targets.iter().all(|t| verified.contains(t))
+        && BTreeSet::from_iter(cross.verified_targets.iter().cloned()) == verified
         && cross.expected_compile_fail_targets == rows.failed_targets
         && cross.identical_pair_zero_count == rows.identical_pairs_zero
         && cross.identical_pair_total == rows.identical_pairs
@@ -120,10 +133,24 @@ pub(super) fn check(summary: &CharacterizationSummary) -> Result<(), &'static st
     let rounding_matches = rounding.evidence == rows.source
         && rounding.highway_sse2_ops_matched_emu128_within_pct == within;
 
-    // The NSan comment was deleted without a repost, so we have no rows to recount.
-    // We only freeze the counts we recorded from it.
-    let nsan = &lanes.numerical_stability_sanitizer;
-    let nsan_matches = (nsan.planted_controls_total, nsan.bit_exact_total) == (2, 8);
+    let (nsan, rows) = (
+        &lanes.numerical_stability_sanitizer,
+        &evidence.numerical_stability_sanitizer,
+    );
+    let (clean, planted): (Vec<_>, Vec<_>) =
+        rows.controls.iter().partition(|(name, _)| name == "clean");
+    let caught = planted.iter().filter(|(_, outcome)| outcome == "CAUGHT").count();
+    let exact = rows.bit_exact.iter().filter(|(_, base, nsan)| base == nsan).count();
+    let invalid: usize = rows.shadow_loads.iter().map(|(_, invalid, _)| invalid).sum();
+    let nsan_matches = nsan.evidence == rows.source
+        && nsan.compile_seconds == rows.compile_seconds
+        && clean.len() == 1
+        && clean[0].1 == "0_WARNINGS"
+        && nsan.planted_controls_caught == caught
+        && nsan.planted_controls_total == planted.len()
+        && nsan.invalid_shadow_loads == invalid
+        && nsan.bit_exact_cases == exact
+        && nsan.bit_exact_total == rows.bit_exact.len();
 
     let (mirror, rows) = (&lanes.bidirectional_torch_mirror, &evidence.bidirectional_torch_mirror);
     let on = |device: &str| rows.cases.iter().filter(|(d, ..)| d == device).count();

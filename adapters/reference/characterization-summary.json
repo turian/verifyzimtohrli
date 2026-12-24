@@ -50,7 +50,7 @@
     },
     "numerical_stability_sanitizer": {
       "status": "passed",
-      "evidence": "https://github.com/turian/verifyzimtohrli/issues/307#issuecomment-7815940171",
+      "evidence": "https://github.com/turian/verifyzimtohrli/actions/runs/50120240852",
       "host": "ubuntu-24.04 native Linux x86_64",
       "compiler": "Ubuntu clang 20.1.2",
       "compile_seconds": 3.71,

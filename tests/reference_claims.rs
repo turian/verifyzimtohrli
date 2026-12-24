@@ -119,6 +119,10 @@ fn summary_counts_must_match_the_recorded_evidence() {
         ("cross_isa_and_fma", json!({"max_finite_step_ulp_of_one": 1})),
         ("cross_isa_and_fma", json!({"finite_pairs_without_traps": 96})),
         ("cross_isa_and_fma", json!({"verified_targets": ["EMU128", "SSE2", "SSSE3", "SSE4", "AVX2"]})),
+        // Same length and all known, but AVX3 is missing.
+        ("cross_isa_and_fma", json!({
+            "verified_targets": ["EMU128", "SSE2", "SSSE3", "SSE4", "AVX2", "AVX2"]
+        })),
         ("cross_isa_and_fma", json!({"expected_compile_fail_targets": []})),
         ("cross_isa_and_fma", json!({
             "fma_only_divergence_counts": {"SSE2": 0, "SSSE3": 0, "SSE4": 0, "AVX2": 2, "AVX3": 5}
@@ -131,6 +135,10 @@ fn summary_counts_must_match_the_recorded_evidence() {
         ("stochastic_rounding", json!({"highway_sse2_ops_matched_emu128_within_pct": 0.0})),
         ("numerical_stability_sanitizer", json!({"planted_controls_caught": 3, "planted_controls_total": 3})),
         ("numerical_stability_sanitizer", json!({"bit_exact_cases": 9, "bit_exact_total": 9})),
+        ("numerical_stability_sanitizer", json!({"compile_seconds": 3.72})),
+        ("numerical_stability_sanitizer", json!({
+            "evidence": "https://github.com/turian/verifyzimtohrli/actions/runs/1"
+        })),
         ("bidirectional_torch_mirror", json!({"cpu_cases": 29, "cuda_cases": 31})),
         ("bidirectional_torch_mirror", json!({"cpu_cases": 29, "cases_total": 61})),
     ] {

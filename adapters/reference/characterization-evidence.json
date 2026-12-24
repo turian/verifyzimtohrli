@@ -1,5 +1,6 @@
 {
  "schema": "reference-characterization-evidence-v1",
+ "note": "We copied these rows from each source by hand or script. The code recounts the rows. It does not fetch a source or check source_sha256, which only records the comment body we read. NSan rows are: control and outcome; case, baseline word and NSan word; SSE2 case, invalid loads and unknown loads.",
  "cross_isa_and_fma": {
   "source": "https://github.com/turian/verifyzimtohrli/issues/307#issuecomment-7824301185",
   "source_sha256": "3c0d4a5ff2bccaedef7f0004b1860dd68a5235f9e91d0c11c54e0f61a3b68082",
@@ -54,6 +55,32 @@
   "source_sha256": "192241813ce048a6530f0c454c40863c143499ec01ec261e6feefa8efde3baf9",
   "sse2_operations_millions": 175.8,
   "emu128_operations_millions": 175.5
+ },
+ "numerical_stability_sanitizer": {
+  "source": "https://github.com/turian/verifyzimtohrli/actions/runs/50120240852",
+  "commit": "ff845f0beafa40f2fc9fb0396995da0c485a50f2",
+  "log_expires": "2027-03-17",
+  "compile_seconds": 3.71,
+  "controls": [
+   ["cancel", "CAUGHT"],
+   ["spike", "CAUGHT"],
+   ["clean", "0_WARNINGS"]
+  ],
+  "bit_exact": [
+   ["tones_05s", "36b60000", "36b60000"],
+   ["silence_zero", "00000000", "00000000"],
+   ["loud_burst_quiet_tail", "35700000", "35700000"],
+   ["loud_burst_100x", "35800000", "35800000"],
+   ["impulse", "35100000", "35100000"],
+   ["len_564_exact_block", "35100000", "35100000"],
+   ["window_mean_spike_ch1", "be800000", "be800000"],
+   ["window_mean_spike_ch5_nsim", "35900000", "35900000"]
+  ],
+  "shadow_loads": [
+   ["len_564_exact_block", 0, 17596],
+   ["loud_burst_quiet_tail", 0, 767516],
+   ["window_mean_spike_ch1", 0, 0]
+  ]
  },
  "bidirectional_torch_mirror": {
   "source": "https://github.com/turian/verifyzimtohrli/issues/307#issuecomment-7818018307",
