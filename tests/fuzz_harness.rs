@@ -47,6 +47,26 @@ fn every_planted_mistake_is_found_by_a_seed() {
 }
 
 #[test]
+fn past_disagreements_between_a_reader_and_its_rules_stay_fixed() {
+    for (name, seed, accept) in [
+        // An unreadable count beside a readable one with the same label.
+        ("test_tally", "overflow-beside-readable-count", false),
+        // A unit variant written as an object.
+        ("comparison", "authority-as-object", false),
+        ("comparison", "dtype-as-object", false),
+        // A pin record that the reader ignores need not be an object.
+        ("reference_summary", "ignored-pin-record", true),
+    ] {
+        let (_, target) = TARGETS.into_iter().find(|&(n, _)| n == name).unwrap();
+        let (_, data) = seeds(name)
+            .into_iter()
+            .find(|(path, _)| path.ends_with(seed))
+            .unwrap();
+        assert_eq!(target(&data, false), accept, "{name}/{seed}");
+    }
+}
+
+#[test]
 fn inserting_or_deleting_one_byte_never_breaks_a_rule() {
     // Offsets step by a prime, so the sweep stays small and still crosses every field.
     for (target, what) in [

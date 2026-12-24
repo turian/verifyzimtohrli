@@ -420,7 +420,9 @@ pub fn reference_summary(data: &[u8], planted: bool) -> bool {
     }
     let accepted = accepted_json(&summary);
     same_records(&accepted_json(SUMMARY.as_bytes()), &accepted);
-    same_records(&accepted_json(PINS.as_bytes()), &accepted_json(&pins));
+    // Of the pins, the reader reads only these records and ignores the others.
+    let read_pins = serde_json::json!({"downloads": {"google": {}, "highway": {}}});
+    same_records(&read_pins, &accepted_json(&pins));
     assert_eq!(accepted["pins_sha256"], sha(&pins), "oracle: accepted other pins");
     let lanes = accepted["lanes"].as_object().expect("oracle: lanes");
     assert_eq!(lanes.len(), 5, "oracle: accepted a missing lane");

@@ -233,21 +233,31 @@ impl Tally {
             let (status, counts) = rest.split_once(". ").unwrap_or_default();
             // How often we read each of the passed, failed and ignored counts.
             let mut read = [0; 3];
+            // A part that is neither a count nor the duration could hide a failure.
+            let mut unreadable = false;
             for part in counts.split("; ") {
-                if let Some((n, label)) = part.split_once(' ')
-                    && let Ok(n) = n.parse::<u64>()
-                {
-                    let (i, total) = match label {
-                        "passed" => (0, &mut self.passed),
-                        "failed" => (1, &mut self.failed),
-                        "ignored" => (2, &mut self.ignored),
-                        _ => continue,
-                    };
-                    read[i] += 1;
-                    *total = total.saturating_add(n);
+                if part.strip_prefix("finished in ").is_some_and(|time| !time.contains(';')) {
+                    continue;
                 }
+                let (n, label) = part.split_once(' ').unwrap_or_default();
+                let Ok(n) = n.parse::<u64>() else {
+                    unreadable = true;
+                    continue;
+                };
+                let (i, total) = match label {
+                    "passed" => (0, &mut self.passed),
+                    "failed" => (1, &mut self.failed),
+                    "ignored" => (2, &mut self.ignored),
+                    "measured" | "filtered out" => continue,
+                    _ => {
+                        unreadable = true;
+                        continue;
+                    }
+                };
+                read[i] += 1;
+                *total = total.saturating_add(n);
             }
-            if status != "ok" || read != [1; 3] {
+            if status != "ok" || read != [1; 3] || unreadable {
                 self.not_ok += 1;
             }
         } else if let Some(rest) = line.strip_prefix("test ")
@@ -433,7 +443,16 @@ mod tests {
             good.replace("result: ok.", "result: FAILED."),
             good.replace("0 failed", "99999999999999999999 failed"),
             good.replace("0 failed; ", ""),
+            // An unreadable count fails even beside a readable one with the same label.
+            good.replace("0 failed", "99999999999999999999 failed; 0 failed"),
+            good.replace("0 failed", "0 failed;  failed"),
+            good.replace("0 failed", "0 failed; failed"),
+            good.replace("0 failed", "0 failed; 5  failed"),
+            good.replace("0 failed", "0 failed;5 failed"),
+            good.replace("0 measured", "x measured"),
+            good.replace("0.00s", "0.00s;5 failed"),
         ] {
+            assert_ne!(bad, good);
             assert!(read(&bad).verdict(true).is_err(), "{bad}");
         }
     }

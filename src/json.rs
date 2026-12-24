@@ -93,8 +93,8 @@ pub fn parse_unique_str(text: &str) -> Result<Value, serde_json::Error> {
     Ok(value)
 }
 
-/// Decode a typed record. Require unique keys at every depth, and named fields
-/// except inside a tagged enum (see [`record_from_value`]).
+/// Decode a typed record. Require unique keys at every depth, enum variants written
+/// as strings, and named fields except inside a tagged enum (see [`record_from_value`]).
 ///
 /// Derived structs also accept a positional array, and maps keep the last value of
 /// a repeated key. Either would let evidence pass without the names we document.
@@ -181,12 +181,18 @@ impl<'de> Deserializer<'de> for Named {
         visitor.visit_newtype_struct(self)
     }
 
+    /// Accept a variant only as its name. Serde also reads `{"name": null}`, a second
+    /// spelling that we never write and that a check on the text would not expect.
+    /// Our record enums carry no data.
     fn deserialize_enum<V: Visitor<'de>>(
         self,
         name: &'static str,
         variants: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, Self::Error> {
+        if !self.0.is_string() {
+            return Err(de::Error::custom("expected a variant name"));
+        }
         self.0.deserialize_enum(name, variants, visitor)
     }
 
@@ -282,6 +288,7 @@ mod tests {
                 r#"{"kind":"measured","pair":[-0.0,1],"step":[2,-3]}"#,
                 r#"["measured",[-0.0,1],[2,-3],null]"#,
             ),
+            (r#""measured""#, r#"{"measured":null}"#),
             // An ignored field can still repeat.
             (r#""kind":"#, r#""x":0,"x":1,"kind":"#),
         ] {
