@@ -28,6 +28,9 @@ on:
       - src/metric_state.rs
       - src/metric_state/sync_reset.rs
       - verification/autograd_edges.rs
+      - verification/jit_trace.rs
+      - verification/jit-trace-0.9.5.json
+      - verification/jit-trace-refused.json
       - verification/metric_state.rs
       - tests/autograd_edges.rs
       - tests/metric_state.rs
@@ -69,7 +72,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: turian/torchzimtohrli
-          ref: a54beeab5cdd2710a8885bdf17cdf7c0774f4fbd
+          ref: 232435c20ac2c2aab345fc89f094a8f8d990cef6
           path: gradient-observer
           sparse-checkout-cone-mode: false
           sparse-checkout: |
@@ -111,11 +114,12 @@ jobs:
           rustc --version --verbose | grep -Fx "release: $rust"
       - name: Build the pinned claims and score replay
         working-directory: verifier
-        run: cargo build --locked --bin autograd-edges-claims --bin metric-state-claims --bin score-laws --bin installed-gradient --bin walk-paths --bin front-end-gradient --bin negated-cotangent
+        run: cargo build --locked --bin autograd-edges-claims --bin metric-state-claims --bin jit-trace-claims --bin score-laws --bin installed-gradient --bin walk-paths --bin front-end-gradient --bin negated-cotangent
       - name: Run planted negative controls for both claim binaries
         working-directory: verifier
         run: >-
           target/debug/autograd-edges-claims --controls &&
+          target/debug/jit-trace-claims --controls &&
           target/debug/metric-state-claims --controls
       - name: Prepare the locked CPU runtime with torchmetrics
         working-directory: observers
@@ -206,6 +210,23 @@ jobs:
           repository: turian/torchzimtohrli
           ref: 8c3a9b91789cc938fa40684ebb7f9bcdb725a300
           path: path-product
+          persist-credentials: false
+      - name: Get the separately pinned trace observer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torchzimtohrli
+          ref: 8fdf89b44fd027173a24c677a52819378faa146d
+          path: trace-observer
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tools/verification/observe_jit_trace.py
+          persist-credentials: false
+      - name: Get the torchzimtohrli source with equal one-cell alignment costs
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torchzimtohrli
+          ref: 140914dcc7a490745886630b7d040cda241db859
+          path: tie-product
           persist-credentials: false
       - name: Verify the autograd observer
         run: >-
@@ -319,7 +340,21 @@ jobs:
           "$claims" inputs --contract sync-reset |
           env/bin/python -IB "$helper" "$observer" |
           "$claims" check --wheel "$wheel" --observer "$observer" --installation-helper "$helper"
-      - name: Check gradients from the published 0.9.5 wheel and reject two cut gradient paths
+      - name: Replay torch.jit.trace, a known failure in 0.9.5
+        working-directory: ${{ runner.temp }}
+        env:
+          VIRTUAL_ENV: ${{ runner.temp }}/env
+          ZIMT_WHEEL_SHA256: 1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645
+        run: >-
+          set -o pipefail &&
+          wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.5-py3-none-any.whl" &&
+          observer="$GITHUB_WORKSPACE/trace-observer/tools/verification/observe_jit_trace.py" &&
+          helper="$GITHUB_WORKSPACE/gradient-observer/tools/verification/verify_wheel.py" &&
+          claims="$GITHUB_WORKSPACE/verifier/target/debug/jit-trace-claims" &&
+          "$claims" inputs |
+          env/bin/python -IB "$helper" "$observer" |
+          "$claims" check --wheel "$wheel" --observer "$observer" --installation-helper "$helper"
+      - name: Check gradients from the published 0.9.5 wheel and reject three faulty gradient paths
         working-directory: ${{ runner.temp }}
         env:
           VIRTUAL_ENV: ${{ runner.temp }}/env
@@ -353,6 +388,22 @@ jobs:
           wheel=torchzimtohrli-0.9.5-py3-none-any.whl &&
           "$GITHUB_WORKSPACE/verifier/target/debug/front-end-gradient" "$GITHUB_WORKSPACE/front-end-observer/tools/verification" "$wheel" &&
           rm "env/$wheel"
+      - name: Require equal one-cell alignment costs on PyTorch 2.16.0 and reject the old code
+        working-directory: ${{ runner.temp }}
+        env:
+          OMP_NUM_THREADS: "1"
+          MKL_NUM_THREADS: "1"
+          TORCH_WHEEL: torch-2.16.0+cpu-cp313-cp313-manylinux_2_28_x86_64.whl
+        run: >-
+          mkdir tie &&
+          curl --proto '=https' --proto-redir '=https' -fsS --retry 2 -o "tie/$TORCH_WHEEL" https://download-r2.pytorch.org/whl/cpu/torch-2.16.0%2Bcpu-cp313-cp313-manylinux_2_28_x86_64.whl &&
+          echo "fc57e4c0ab24a187090e631e778c9519cdd3ed2ebf8950444e3daa8648ee2595  tie/$TORCH_WHEEL" | sha256sum --strict --check &&
+          (cd "$GITHUB_WORKSPACE/observers" && UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/tie/env" uv sync --locked --no-default-groups --no-install-project --python 3.13.18) &&
+          uv pip install --python tie/env/bin/python --no-deps --no-index --reinstall "tie/$TORCH_WHEEL" &&
+          uv build --no-sources --wheel --out-dir tie/env "$GITHUB_WORKSPACE/tie-product" &&
+          uv pip install --python tie/env/bin/python --no-deps --no-index tie/env/torchzimtohrli-0.9.5-py3-none-any.whl &&
+          VIRTUAL_ENV="$RUNNER_TEMP/tie/env" RUNNER_TEMP="$RUNNER_TEMP/tie" "$GITHUB_WORKSPACE/verifier/target/debug/walk-paths" "$GITHUB_WORKSPACE/path-observer/tools/verification" torchzimtohrli-0.9.5-py3-none-any.whl one-cell &&
+          rm -r tie
       - name: Check the memory the CUDA adjoint hands its kernels, and reject the removed fix
         working-directory: ${{ runner.temp }}
         env:

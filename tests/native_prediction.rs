@@ -146,7 +146,7 @@ fn replay_requires_original_scores_build_and_independent_receipt_pin() {
     write("input-observers/benchmarks/odaq.py", b"changed scorer");
     let changed = replay();
     assert!(!changed.status.success());
-    assert!(String::from_utf8_lossy(&changed.stderr).contains("differs from its pinned revision"));
+    assert_eq!(changed.stderr, b"Private ODAQ replay failed during scorer pin\n");
     assert!(!root.join("blind-output").exists());
     fs::remove_dir_all(root.join("blind-input")).unwrap();
     write("input-observers/benchmarks/odaq.py", b"pinned scorer");

@@ -25,12 +25,25 @@ impl<T: std::fmt::Display> From<T> for Failure {
 type Result<T = ()> = std::result::Result<T, Failure>;
 
 fn main() -> ExitCode {
-    match run_in_scratch() {
+    let args: Vec<_> = env::args().skip(1).collect();
+    let result = parse_shard(&args).and_then(run_in_scratch);
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(Failure(code, message)) => {
             eprintln!("{message}");
             ExitCode::from(code)
         }
+    }
+}
+
+// CI runs one shard per runner. Without an argument we run every task.
+const SHARDS: [&str; 2] = ["restore", "statements"];
+
+fn parse_shard(args: &[String]) -> Result<Option<&str>> {
+    match args {
+        [] => Ok(None),
+        [flag, name] if flag == "--shard" && SHARDS.contains(&name.as_str()) => Ok(Some(name)),
+        _ => Err(Failure(2, format!("usage: check_statement [--shard {}]", SHARDS.join("|")))),
     }
 }
 
@@ -62,11 +75,11 @@ impl Drop for ScratchDir {
     }
 }
 
-fn run_in_scratch() -> Result {
+fn run_in_scratch(shard: Option<&str>) -> Result {
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let scratch =
         ScratchDir::create(env::temp_dir().join(format!("lean-{}-{nonce}", process::id())))?;
-    let result = check(scratch.path());
+    let result = check(scratch.path(), shard);
     scratch.remove()?;
     result
 }
@@ -236,16 +249,16 @@ fn require_rejection(status: ExitStatus, action: &str, output: &str, expected: &
 
 const TOTAL_PHASES: u64 = WEAKENINGS.len() as u64 + 4;
 
-fn progress(io_lock: &Mutex<()>, start: Instant, done: u64, phase: &str) {
+fn progress(io_lock: &Mutex<()>, start: Instant, done: u64, total: u64, phase: &str) {
     let clock = |s: u64| format!("{}m{:02}s", s / 60, s % 60);
     let elapsed = start.elapsed().as_secs();
-    let eta = (elapsed * (TOTAL_PHASES - done))
+    let eta = (elapsed * (total - done))
         .checked_div(done)
         .map(clock)
         .unwrap_or("unknown".into());
     let _guard = io_lock.lock().unwrap_or_else(|e| e.into_inner());
     eprintln!(
-        "Lean {done}/{TOTAL_PHASES} complete | {phase} | elapsed {} | ETA {eta}",
+        "Lean {done}/{total} complete | {phase} | elapsed {} | ETA {eta}",
         clock(elapsed)
     );
 }
@@ -289,10 +302,91 @@ const WEAKENINGS: &[(&str, &str, &str)] = &[
         "\ntheorem runWalk_spec (c : Grid) (a b : Nat)",
         " (_square : a = b)",
     ),
+    // The bundle below assumes this bound, which the lemma alone must not.
+    (
+        "forward_walk_incomplete_endpoint",
+        "\ntheorem forward_walk_incomplete_endpoint (diagWeight axialWeight : Nat)",
+        " (_near : axialWeight < 2 * diagWeight)",
+    ),
     (
         "forward_walk_incomplete_and_suboptimal",
         "\ntheorem forward_walk_incomplete_and_suboptimal (diagWeight axialWeight : Nat)",
         " (_unit : diagWeight = axialWeight)",
+    ),
+    (
+        "axial_priority",
+        "\ntheorem axial_priority (d r : Nat)",
+        " (_zero : r = 0)",
+    ),
+    (
+        "choose_spec",
+        "\ntheorem choose_spec (d r e : Nat)",
+        " (_same : r = e)",
+    ),
+    (
+        "preferred_unique",
+        "\ntheorem preferred_unique {d r e : Nat} {m n : Move}",
+        " (_same : r = e)",
+    ),
+    (
+        "interior_step",
+        "\ntheorem interior_step (c : Grid) {a b i j : Nat}",
+        " (_square : a = b)",
+    ),
+    (
+        "step_unique",
+        "\ntheorem step_unique {c : Grid} {a b i j k l u v : Nat}",
+        " (_square : a = b)",
+    ),
+    (
+        "step_bounds",
+        "\ntheorem step_bounds {c : Grid} {a b i j k l : Nat}",
+        " (_square : a = b)",
+    ),
+    (
+        "walk_bounds",
+        "\ntheorem walk_bounds {c : Grid} {a b i j x y n : Nat}",
+        " (_square : a = b)",
+    ),
+    (
+        "walk_exists",
+        "\ntheorem walk_exists (c : Grid) (a b fuel : Nat)",
+        " (_square : a = b)",
+    ),
+    (
+        "from_origin",
+        "\ntheorem from_origin (c : Grid) (a b : Nat)",
+        " (_square : a = b)",
+    ),
+    (
+        "route_walk",
+        "\ntheorem route_walk {c : Grid} {a b i j x y : Nat} {ps : List (Nat × Nat)}",
+        " (_square : a = b)",
+    ),
+    (
+        "runWalk_route",
+        "\ntheorem runWalk_route (c : Grid) (a b fuel : Nat)",
+        " (_square : a = b)",
+    ),
+    (
+        "zero_fuel_rejected",
+        "\ntheorem zero_fuel_rejected (c : Grid) {a b i j : Nat}",
+        " (_square : a = b)",
+    ),
+    (
+        "fuel_required",
+        "\ntheorem fuel_required",
+        " (_false : False)",
+    ),
+    (
+        "tie_mutation",
+        "\ntheorem tie_mutation",
+        " (_false : False)",
+    ),
+    (
+        "forced_tail_rejected",
+        "\ntheorem forced_tail_rejected (c : Grid)",
+        " (_zero : c 0 0 = 0)",
     ),
     (
         "jasa_and_unit_interval_claims",
@@ -394,7 +488,19 @@ fn control_module(source: &str, name: &str) -> Result<String> {
         .ok_or("missing alignment extensions")?;
     let anchor = format!("\ntheorem {name} ");
     if original.contains(&anchor) {
-        return Ok(format!("{original}\nend VerifyZimtohrli\n"));
+        // Later theorems call earlier ones by position, so a weakened control stops
+        // at the first theorem after both its target and the selector theorem.
+        let after = |needle: &str| {
+            original
+                .find(needle)
+                .map(|at| at + needle.len())
+                .ok_or_else(|| format!("missing {needle:?}"))
+        };
+        let last = after(&anchor)?.max(after(THEOREM)?);
+        let end = original[last..]
+            .find("\ntheorem ")
+            .map_or(original.len(), |at| last + at);
+        return Ok(format!("{}\nend VerifyZimtohrli\n", &original[..end]));
     }
     let start = source.find("\ninductive Move ").ok_or("missing Move")?;
     let stop = source
@@ -445,6 +551,14 @@ fn control_config(config: &str, changed: &str) -> Result<String> {
     ))
 }
 
+// The trimmed challenge decides which theorems we compare. The solution can
+// hold more: the changed selector keeps every theorem before the axial one.
+fn control_challenge(challenge: &str, config: &str, name: &str) -> Result<(String, String)> {
+    let independent = control_module(challenge, name)?;
+    let selected = control_config(config, &independent)?;
+    Ok((independent, selected))
+}
+
 fn write_control(
     sandbox: &Path,
     check_axioms: &Path,
@@ -452,9 +566,12 @@ fn write_control(
     altered: &str,
 ) -> Result {
     let challenge = sandbox.join("Challenge.lean");
-    let independent = control_module(&fs::read_to_string(&challenge)?, name)?;
     let config = sandbox.join("comparator.json");
-    let selected = control_config(&fs::read_to_string(&config)?, altered)?;
+    let (independent, selected) = control_challenge(
+        &fs::read_to_string(&challenge)?,
+        &fs::read_to_string(&config)?,
+        name,
+    )?;
     if !selected.contains(&format!("\"VerifyZimtohrli.{name}\"")) {
         return Err(format!("missing control for {name}").into());
     }
@@ -551,6 +668,22 @@ enum Task {
 }
 
 impl Task {
+    // The extra-axiom task runs two Lake checks in one sandbox, so it sets the
+    // length of its shard. The short changed-selector check keeps it company.
+    fn shard(&self) -> &'static str {
+        match self {
+            Task::ExtraAxiomThenRestore | Task::ChangedSelector => SHARDS[0],
+            Task::Original | Task::Weaker { .. } => SHARDS[1],
+        }
+    }
+
+    fn phases(&self) -> u64 {
+        match self {
+            Task::ExtraAxiomThenRestore => 2,
+            _ => 1,
+        }
+    }
+
     fn sandbox_name(&self) -> &str {
         match self {
             Task::ExtraAxiomThenRestore => "extra-axiom-restore",
@@ -561,7 +694,26 @@ impl Task {
     }
 }
 
-fn check(work: &Path) -> Result {
+// Longest first: the extra axiom and restore runs two phases in one sandbox.
+fn all_tasks() -> Vec<Task> {
+    let mut tasks = vec![Task::ExtraAxiomThenRestore, Task::Original];
+    tasks.extend(WEAKENINGS.iter().map(|&(name, anchor, hypothesis)| Task::Weaker {
+        slug: format!("weaker-{name}"),
+        name,
+        anchor,
+        hypothesis,
+    }));
+    tasks.push(Task::ChangedSelector);
+    tasks
+}
+
+fn shard_tasks(shard: Option<&str>) -> Vec<Task> {
+    let mut tasks = all_tasks();
+    tasks.retain(|task| shard.is_none_or(|name| task.shard() == name));
+    tasks
+}
+
+fn check(work: &Path, shard: Option<&str>) -> Result {
     let bwrap = env::var_os("COMPARATOR_BWRAP")
         .filter(|s| !s.is_empty())
         .ok_or("COMPARATOR_BWRAP is unset or empty")?;
@@ -581,20 +733,8 @@ fn check(work: &Path) -> Result {
 
     let source = fs::read_to_string(original_sandbox.join(SOURCE))?;
 
-    // Order longest task first (extra axiom + restore-and-recheck runs two phases in one sandbox)
-    // to minimize makespan across parallel workers while preserving every phase identically.
-    let mut tasks = Vec::with_capacity(WEAKENINGS.len() + 3);
-    tasks.push(Task::ExtraAxiomThenRestore);
-    tasks.push(Task::Original);
-    for &(name, anchor, hypothesis) in WEAKENINGS {
-        tasks.push(Task::Weaker {
-            slug: format!("weaker-{name}"),
-            name,
-            anchor,
-            hypothesis,
-        });
-    }
-    tasks.push(Task::ChangedSelector);
+    let tasks = shard_tasks(shard);
+    let total: u64 = tasks.iter().map(Task::phases).sum();
 
     let available = thread::available_parallelism()
         .map(NonZeroUsize::get)
@@ -609,6 +749,7 @@ fn check(work: &Path) -> Result {
         &io_lock,
         start,
         0,
+        total,
         &format!("starting {workers} clean sandboxes"),
     );
 
@@ -618,7 +759,7 @@ fn check(work: &Path) -> Result {
             Task::Original => {
                 replay(&original_sandbox, &original_tmp, &check_kernels, &io_lock)?;
                 let n = done.fetch_add(1, Ordering::AcqRel) + 1;
-                progress(&io_lock, start, n, "original statement");
+                progress(&io_lock, start, n, total, "original statement");
                 Ok(())
             }
             Task::Weaker {
@@ -652,7 +793,7 @@ fn check(work: &Path) -> Result {
                     &io_lock,
                 )?;
                 let n = done.fetch_add(1, Ordering::AcqRel) + 1;
-                progress(&io_lock, start, n, &format!("weaker {name}"));
+                progress(&io_lock, start, n, total, &format!("weaker {name}"));
                 Ok(())
             }
             Task::ChangedSelector => {
@@ -668,7 +809,7 @@ fn check(work: &Path) -> Result {
                     &io_lock,
                 )?;
                 let n = done.fetch_add(1, Ordering::AcqRel) + 1;
-                progress(&io_lock, start, n, "changed selector");
+                progress(&io_lock, start, n, total, "changed selector");
                 Ok(())
             }
             Task::ExtraAxiomThenRestore => {
@@ -690,26 +831,29 @@ fn check(work: &Path) -> Result {
                     &io_lock,
                 )?;
                 let n = done.fetch_add(1, Ordering::AcqRel) + 1;
-                progress(&io_lock, start, n, "extra axiom");
+                progress(&io_lock, start, n, total, "extra axiom");
 
                 fs::write(&target, &source)?;
                 replay(&sandbox, &tmp, &check_kernels, &io_lock)?;
                 let n = done.fetch_add(1, Ordering::AcqRel) + 1;
-                progress(&io_lock, start, n, "restore and recheck");
+                progress(&io_lock, start, n, total, "restore and recheck");
                 Ok(())
             }
         })
     })?;
 
     let finished = done.load(Ordering::Acquire);
-    if finished != TOTAL_PHASES {
-        return Err(format!("expected {TOTAL_PHASES} completed Lean phases, got {finished}").into());
+    if finished != total || (shard.is_none() && total != TOTAL_PHASES) {
+        return Err(format!("expected {total} completed Lean phases, got {finished}").into());
     }
-    progress(&io_lock, start, TOTAL_PHASES, "verified");
-    println!(
-        "Rejected {} weaker claims, changed selector and fourth axiom, then rechecked the original.",
-        WEAKENINGS.len()
-    );
+    progress(&io_lock, start, total, total, "verified");
+    match shard {
+        None => println!(
+            "Rejected {} weaker claims, changed selector and fourth axiom, then rechecked the original.",
+            WEAKENINGS.len()
+        ),
+        Some(name) => println!("Shard {name}: completed its {total} of {TOTAL_PHASES} Lean phases."),
+    }
     Ok(())
 }
 
@@ -718,7 +862,19 @@ fn independent_mutations() {
     let original = include_str!("../VerifyZimtohrli.lean");
     let changed = changed_selector(original).unwrap();
     let config = include_str!("../comparator.json");
-    let selector = control_config(config, &changed).unwrap();
+    let (selector_challenge, selector) = control_challenge(
+        include_str!("../Challenge.lean"),
+        config,
+        "diagonal_priority",
+    )
+    .unwrap();
+    for &(name, _, _) in WEAKENINGS {
+        if selector.contains(&format!("\"VerifyZimtohrli.{name}\"")) {
+            let declaration = format!("theorem {name} ");
+            assert!(selector_challenge.contains(&declaration), "challenge lacks {name}");
+            assert!(changed.contains(&declaration), "changed selector lacks {name}");
+        }
+    }
     for &(name, anchor, hypothesis) in WEAKENINGS {
         let module = control_module(original, name).unwrap();
         let challenge = control_module(include_str!("../Challenge.lean"), name).unwrap();
@@ -733,10 +889,6 @@ fn independent_mutations() {
         assert_eq!(weak.replace(hypothesis, ""), module);
         assert!(weaker(&original.repeat(2), anchor, hypothesis).is_err());
         assert!(original.contains(&format!("theorem {name} ")));
-        assert_eq!(
-            selector.contains(&format!("\"VerifyZimtohrli.{name}\"")),
-            changed.contains(&format!("theorem {name} "))
-        );
     }
     assert!(changed.contains("if reference < diagonal then\n    .reference\n"));
     assert!(changed.contains("example : choose 3 2 1 = .reference := by decide"));
@@ -837,4 +989,51 @@ fn scratch_dir_removes_temp_directory_on_panic() {
     });
     assert!(result.is_err());
     assert!(!path.exists(), "scratch dir was not removed on panic");
+}
+
+// Every task runs in exactly one of the listed shards.
+#[cfg(test)]
+fn shards_cover_tasks(shards: &[&str]) -> bool {
+    let mut ran: Vec<_> = shards
+        .iter()
+        .flat_map(|&name| shard_tasks(Some(name)))
+        .map(|task| task.sandbox_name().to_owned())
+        .collect();
+    let mut wanted: Vec<_> = all_tasks()
+        .iter()
+        .map(|task| task.sandbox_name().to_owned())
+        .collect();
+    ran.sort();
+    wanted.sort();
+    ran == wanted
+}
+
+#[test]
+fn shards_run_every_task_exactly_once() {
+    assert!(shards_cover_tasks(&SHARDS));
+    // Planted mistakes: a dropped shard and a repeated shard must fail.
+    for planted in [&SHARDS[..1], &SHARDS[1..], &["restore", "restore", "statements"]] {
+        assert!(!shards_cover_tasks(planted), "{planted:?}");
+    }
+    let phases: u64 = SHARDS
+        .iter()
+        .flat_map(|&name| shard_tasks(Some(name)))
+        .map(|task| task.phases())
+        .sum();
+    assert_eq!(phases, TOTAL_PHASES);
+    let workflow = include_str!("../.github/workflows/ci.yml");
+    assert!(workflow.contains(&format!("shard: [{}]", SHARDS.join(", "))));
+}
+
+#[test]
+fn shard_arguments() {
+    let parse = |args: &[&str]| {
+        let args: Vec<_> = args.iter().map(|s| s.to_string()).collect();
+        parse_shard(&args).map(|shard| shard.map(str::to_owned)).ok()
+    };
+    assert_eq!(parse(&[]), Some(None));
+    assert_eq!(parse(&["--shard", "restore"]), Some(Some("restore".into())));
+    for bad in [&["--shard"][..], &["--shard", "other"], &["restore"], &["--shard", "restore", "x"]] {
+        assert_eq!(parse(bad), None, "{bad:?}");
+    }
 }
