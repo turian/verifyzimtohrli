@@ -31,6 +31,29 @@ The [689-grid replay](walk-bridge.md) checks complete paths on a finite
 inventory. Neither study proves waveform reachability or verifies C++,
 Torch or CUDA.
 
+## Can the caller misuse a correct step?
+
+We state what the loop owes on a supplied prefix matrix in
+[`loop_contract.rs`](../tests/support/loop_contract.rs). The whole path,
+from the origin to the first edge, equals a Rust restatement of
+`runWalk`. Each decision starts at the live cell, records the diagonal,
+reference-only and estimate-only successor costs bit for bit, and moves
+to the next cell of the path.
+
+The [caller tests](../tests/alignment_loop.rs) check this on the 689
+grids and on the longest axes under the cell guard. They also compile
+altered copies of [`alignment.rs`](../src/alignment.rs) beside an
+unaltered step, and pin the first grid that rejects each copy. A wrong
+neighbor read passes the caller's own tie check, because its flags and
+recorded costs agree with each other. With that check removed, a changed
+tie on the 3 × 3 zero grid changes the route while both routes give
+distance zero.
+
+This is a finite comparison, not a proof about the loop. We trust that
+the Rust restatement says what Lean's `runWalk` says, and we take the
+prefix matrix as given. The loop, the neighbor reads and the index
+conversion remain outside extraction.
+
 ## How we challenge the connection
 
 On a staged worker we run `cargo test --locked --offline --test alignment_step`.
