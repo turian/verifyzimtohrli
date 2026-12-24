@@ -6,6 +6,7 @@ on:
       - src/bin/installed-gradient.rs
       - src/bin/score-laws.rs
       - src/bin/walk-paths.rs
+      - src/bin/front-end-gradient.rs
       - src/alignment_step.rs
       - src/alignment.rs
       - src/gradient.rs
@@ -15,6 +16,7 @@ on:
       - verification/wheel_control.rs
       - verification/wheel_edit.rs
       - verification/wheel_replay.rs
+      - verification/filter_tables.rs
       - .github/workflows/pinned-claims.yml
       - Cargo.toml
       - Cargo.lock
@@ -108,7 +110,7 @@ jobs:
           rustc --version --verbose | grep -Fx "release: $rust"
       - name: Build the pinned claims and score replay
         working-directory: verifier
-        run: cargo build --locked --bin autograd-edges-claims --bin metric-state-claims --bin score-laws --bin installed-gradient --bin walk-paths
+        run: cargo build --locked --bin autograd-edges-claims --bin metric-state-claims --bin score-laws --bin installed-gradient --bin walk-paths --bin front-end-gradient
       - name: Run planted negative controls for both claim binaries
         working-directory: verifier
         run: >-
@@ -168,7 +170,18 @@ jobs:
             /tools/verification/observe_walk_paths.py
             /tools/verification/verify_wheel.py
           persist-credentials: false
-      - name: Get the torchzimtohrli main source for the path comparison
+      - name: Get the separately pinned front-end gradient observer and installation helper
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torchzimtohrli
+          ref: 990c08ce2e66ada8fc689a17127ace66eb4e3570
+          path: front-end-observer
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tools/verification/observe_front_end_gradient.py
+            /tools/verification/verify_wheel.py
+          persist-credentials: false
+      - name: Get the torchzimtohrli main source for the path and gradient comparisons
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: turian/torchzimtohrli
@@ -310,7 +323,16 @@ jobs:
           rm "env/$wheel" &&
           uv build --no-sources --wheel --out-dir "$VIRTUAL_ENV" "$GITHUB_WORKSPACE/path-product" &&
           uv pip install --python env/bin/python --no-deps --no-index --reinstall "env/$wheel" &&
-          "$paths" "$tools" "$wheel" &&
+          "$paths" "$tools" "$wheel"
+      - name: Compare the hand-written front-end gradient on main with our own, and reject five wrong gradients
+        working-directory: ${{ runner.temp }}
+        env:
+          VIRTUAL_ENV: ${{ runner.temp }}/env
+          OMP_NUM_THREADS: "1"
+          MKL_NUM_THREADS: "1"
+        run: >-
+          wheel=torchzimtohrli-0.9.5-py3-none-any.whl &&
+          "$GITHUB_WORKSPACE/verifier/target/debug/front-end-gradient" "$GITHUB_WORKSPACE/front-end-observer/tools/verification" "$wheel" &&
           rm "env/$wheel"
       - name: Fetch, verify and install the pinned torchzimtohrli 0.9.3 wheel
         working-directory: ${{ runner.temp }}
