@@ -15,6 +15,11 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # As in ci.yml: skip incremental state, keep line tables for backtraces.
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
 jobs:
   macos:
     name: Rust tests and Lean build on macOS arm64 (advisory)
