@@ -5,6 +5,7 @@ on:
     paths: &inputs
       - .github/workflows/candidate.yml
       - scripts/stage_candidate.rs
+      - scripts/check_permissions.rs
       - rust-toolchain.toml
       - src/bin/candidate.rs
       - tests/candidate.rs
@@ -51,5 +52,17 @@ jobs:
           rustup show active-toolchain
           rustc --version --verbose
           cargo build --locked --bins
+      - name: Check the archive reader on every published archive
+        env:
+          PUBLISHED_ARCHIVES: ${{ runner.temp }}/published
+        run: |
+          for version in 0.9.{0..5}; do
+            base=https://files.pythonhosted.org/packages
+            curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --output-dir "$PUBLISHED_ARCHIVES" --create-dirs \
+              -O "$base/py3/t/torchzimtohrli/torchzimtohrli-$version-py3-none-any.whl" \
+              -O "$base/source/t/torchzimtohrli/torchzimtohrli-$version.tar.gz"
+          done
+          cargo test --locked --bin check_permissions -- --ignored --exact tests::every_published_archive_passes | tee "$RUNNER_TEMP/published.log"
+          grep -F "1 passed" "$RUNNER_TEMP/published.log"
       - name: Build the verifier and stage the pinned producer
         run: target/debug/stage_candidate
