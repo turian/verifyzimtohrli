@@ -18,6 +18,11 @@ unit impulses at samples 0, 31 and 564, and an impulse of −0.25 at 31.
 Each dot product has at most one nonzero term. The impulse at 31 therefore
 tests every tap in reverse order without uncertainty about a summation tree.
 
+A trace records the digest of the whole `trace.py` file, so any edit to it
+changes that digest. A private stage built before the edit then fails the
+[energy check](energy.md) with `filter provenance`, and we rebuild it. CI and
+`release_verify` build the stage in the same run.
+
 We require byte-identical outputs for both 128-band frames. We also split
 the C++ input after 1, 31, 32, 563 and 564 samples, then flush once at the
 end. The recorded transitions must match the one-shot run exactly, including
