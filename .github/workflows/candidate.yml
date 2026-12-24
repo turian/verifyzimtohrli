@@ -10,6 +10,8 @@ on:
       - src/bin/candidate.rs
       - scripts/archive_requirements.rs
       - scripts/gpu_sweep/manifest.json
+      - src/lib.rs
+      - src/json.rs
       - tests/candidate.rs
       - tests/support/mod.rs
       - Cargo.toml
