@@ -60,7 +60,8 @@ jobs:
   mutations:
     name: Mutation audit with nextest (${{ matrix.scope }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    # The walk scope has taken 21 minutes on a slow runner.
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -68,7 +69,7 @@ jobs:
           - scope: step
             tests: --test=alignment_step
             select: -f src/alignment_step.rs
-          # The caller supplies the neighbors, comparisons and loop guard to the step.
+          # The walk reads the neighbors, compares them and stops itself. We audit its caller.
           - scope: walk
             tests: --test=alignment --test=stress_alignment
             select: -f src/alignment.rs --re from_costs|valid_path|check_grid

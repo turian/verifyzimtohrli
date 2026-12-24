@@ -373,7 +373,7 @@ for the later 0.9.4 ODAQ comparison.
 | Earlier Torch wheel on CPU | Against Google, 87 of 420 channel dissimilarity scores differed over 210 full stereo ODAQ trials. The largest absolute difference was 8.34465 × 10⁻⁷ (rounded). [Paired CPU receipt](https://github.com/turian/verifyzimtohrli/issues/6#issuecomment-7728879522) | We cannot use this development result to set tolerances or qualify the release wheel. |
 | Earlier synthetic CUDA check | On one NVIDIA L4, float32, all 28 synthetic channel paths matched CPU and 18 raw dissimilarity scores differed, with a maximum difference of 2.98023 × 10⁻⁷ (rounded). [CUDA 13.0 and Torch 2.14.1 receipt](https://github.com/turian/torchzimtohrli/issues/22#issuecomment-7727599518) | These controls contribute zero real benchmark pairs. |
 | Development Torch backward on CPU and L4 | A 96-sample directional derivative agreed with finite differences on both devices. Both 1,137-sample directions remained unresolved on each. [Case, environment and step results](https://github.com/turian/torchzimtohrli/issues/8#issuecomment-7730292674) | We [check the 0.9.5 CPU wheel separately](docs/gradient.md#checking-an-installed-wheel). Training utility is unmeasured. |
-| Rust and Lean | We compared complete routes on 689 grids and checked one extracted Rust alignment step against its Lean specification. [Grid replay](https://github.com/turian/verifyzimtohrli/issues/10#issuecomment-7729415397) · [Pinned extraction run](https://github.com/turian/verifyzimtohrli/actions/runs/49514288474) | The proof covers the step under its ordering assumptions. Floating-point front ends and framework gradients remain outside it. |
+| Rust and Lean | We compared complete routes on 689 grids. We check the extracted Rust forward walk against its Lean specification ([what the proof covers](docs/extraction.md)). [Grid replay](https://github.com/turian/verifyzimtohrli/issues/10#issuecomment-7729415397) · [Earlier extraction run, one step only](https://github.com/turian/verifyzimtohrli/actions/runs/49514288474) | The proof covers the walk over ordered integer keys for the costs. Floating-point front ends and framework gradients remain outside it. |
 | Exact release wheel, CPU and CUDA | On the [0.9.4 wheel](https://github.com/turian/verifyzimtohrli/issues/9#issuecomment-7878203306), CPU and A100 CUDA each differed from Google on 47 of 210 ODAQ stereo RMS scores by at most 3.09 × 10⁻⁸. All 21,945 pairwise orderings and ties agreed. Changing one channel by 2⁻¹⁰ broke agreement. | These trials concern the exposed ODAQ set. We report [short-window gradients](docs/gradient.md) separately. |
 
 For speed comparisons, see the
@@ -453,7 +453,7 @@ To see how equal scores can hide different paths, [replay a tie](docs/comparison
 
 To use the proofs, [import the Lean model with Lake](docs/lean.md#use-the-model-in-another-project).
 The [Lean guide](docs/lean.md) documents the alignment theorems and extracted
-Rust step.
+Rust walk.
 
 ### Maintainer checks
 
