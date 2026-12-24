@@ -122,10 +122,10 @@ In `google/zimtohrli` (`bca3c9cd`), the `DTW` forward walk (`cpp/zimt/zimtohrli.
 Google documents no range check and applies none. We measured what a caller gets ([issue #366](https://github.com/turian/verifyzimtohrli/issues/366)) with GCC 14.2.0, `-O3 -march=x86-64 -ffp-contract=off -DHWY_COMPILE_ONLY_STATIC`, `torchzimtohrli==0.9.2` and `torch 2.16.0` (`MEASURED`).
 
 - **int16 values passed as float32** (`±32768`) did not crash or return `NaN`. The distances stayed finite and differed from those of the same signals at `[-1, 1]` by up to `0.0139`.
-- **Small overshoots** matter because clipping is not neutral. At a gain of `1.01` on five peak-normalized signals, scoring the raw and the clipped samples differed by up to `0.0107`. The clipped score itself stayed within `2.4e-5` of the score at unit gain, so the difference comes from clipping rather than level.
+- **Small overshoots** matter because clipping is not neutral. At a gain of `1.01` on five peak-normalized signals, scoring the raw and the clipped samples differed by up to `0.0107`. The raw score stayed within `2.4e-5` of the score at unit gain, so the difference comes from clipping and not from level.
 - **Clipped input is safe on the signals tried.** Full-scale square, Nyquist, DC, noise and sine pairs at 8 and 17 seconds were finite in Google and within one `float32` step of torchzimtohrli.
 
-torchzimtohrli refuses these inputs instead of clipping them, so a caller chooses between normalizing and clipping. Much larger amplitudes are the separate [termination defect](#dtw-non-termination-and-memory-exhaustion-on-out-of-range-or-non-finite-inputs). Google’s Go tool is not affected in the same way, since its `ffmpeg` conversion to 16-bit PCM saturates (`MEASURED`, `ffmpeg 6.1.1`).
+torchzimtohrli refuses these inputs instead of clipping them, so a caller chooses between normalizing and clipping. Much larger amplitudes are the separate [termination defect](#dtw-non-termination-and-memory-exhaustion-on-out-of-range-or-non-finite-inputs). Google’s Go tool clips silently instead, since its `ffmpeg` conversion to 16-bit PCM saturates (`MEASURED`, `ffmpeg 6.1.1`).
 
 ### Direct C++ helper APIs omit caller precondition checks
 
