@@ -155,3 +155,13 @@ cli-reuse:
 	@mkdir -p target
 	@$(RUSTC) --edition=2024 scripts/cli_reuse.rs -o target/cli_reuse
 	@target/cli_reuse
+
+.PHONY: out-of-range out-of-range-help
+help: out-of-range-help
+out-of-range-help:
+	@echo "make out-of-range shows that Google scores some non-finite audio on a Linux devbox, with a control that must be rejected."
+out-of-range:
+	@test "$$(uname -s)" = "Linux" || { echo "BLOCKED make out-of-range runs on a Linux devbox, not $$(uname -s)" >&2; exit 2; }
+	@mkdir -p target
+	@$(RUSTC) --edition=2024 scripts/out_of_range.rs -o target/out_of_range
+	@target/out_of_range

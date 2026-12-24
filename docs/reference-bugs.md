@@ -19,7 +19,7 @@ We catalog measured and observed defects, numerical sensitivities, specification
 Severity labels reflect potential impact when unguarded.
 
 - **Critical** marks unbounded allocation or missing preconditions that can hang, exhaust memory, or corrupt memory.
-- **High** marks deterministic score/frame divergences on valid inputs.
+- **High** marks deterministic score/frame divergences on valid inputs, and finite scores for unusable audio that can change which candidate wins.
 - **Medium** marks localized floating-point precision, library-rounding, or profile discrepancies, including implementation-only `torchzimtohrli` bugs against a correctly behaved reference.
 - **Low / Quirk** marks upstream tests, paper/CLI discrepancies, or auditing-tool caveats.
 
@@ -47,6 +47,7 @@ Alongside severity, we classify every finding by its **remediation class**:
 
 | Finding | Severity, class & reachability | Pinned reference behavior | Bidirectional PyTorch status | Evidence & links |
 | --- | --- | --- | --- | --- |
+| [A NaN or infinite sample in one input still gets a finite score](#a-nan-or-infinite-sample-in-one-input-still-gets-a-finite-score) | **High · Class A** (upstream-only, invalid input) · `Analyze` and `Distance`, one input non-finite after the first frames (`Pyohrli` reachability inferred) | `MEASURED`: a NaN or `±Inf` sample halfway through the estimate gives `0.0258`, better than the `0.0309` of a clean, noisier estimate. In the last frame the score is within `1e-5` of the clean one. | **Guarded**: `torchzimtohrli` refuses non-finite samples with `ValueError`. [make reference-differential](../scripts/reference_differential.rs) feeds it non-finite cases; we did not rerun it here. | [Probe](../scripts/out_of_range.rs), [issue #366](https://github.com/turian/verifyzimtohrli/issues/366) |
 | [compare.cc repeats output rows and scores later estimates against a rescaled reference](#comparecc-repeats-output-rows-and-scores-later-estimates-against-a-rescaled-reference) | **High · Class A** (upstream-only defect) · Public C++ `compare` command with two or more `--path_b` files | `MEASURED`: N estimates print N × N lines without `--per_channel`. A later estimate’s score depends on the earlier ones. | `torchzimtohrli` scores the same clips as each pair alone ([test](https://github.com/turian/torchzimtohrli/blob/8a01437203ec2a96e792a378efada789ba9aed25/tests/test_shared_reference.py)). CUDA not probed. | [`scripts/cli_reuse.rs`](../scripts/cli_reuse.rs), [issue #185](https://github.com/turian/verifyzimtohrli/issues/185) |
 | [DTW forward greedy walk instead of backward traceback](#dtw-forward-greedy-walk-instead-of-backward-traceback) | **High · Class C** (co-adapted upstream algorithmic/specification behavior) · Public `Analyze` + `Distance` and direct `DTW` on valid `[-1, 1]` waveforms (synthetic, ODAQ, and FSD50K) | `DTW` (`cpp/zimt/zimtohrli.cc:567-618`) fills the DP table forward and then walks greedily from `(0, 0)` instead of backtracking from `(N - 1, M - 1)`; terminates strictly before `(N - 1, M - 1)` on `190/420` ODAQ channels (up to `628` frames / `7.38 s` omitted) and incurs strictly higher DTW path cost on `405/420` ODAQ channels (`\|Δ\|` up to `0.022673` RMS) | **Intentionally mirrored for `bca3c9cd` parity**: `torchzimtohrli` (`c02af9ef`) reproduces the forward greedy walk (`0 ULP` on matrices, synthetic waveforms, FSD50K witnesses, and `9/10` top-5 ODAQ channels); upstream switching to backward traceback without parameter reoptimization (`google/zimtohrli#223`) is a **breaking profile shift** (drops ODAQ `\|Spearman\|` from `0.8369` to `0.8211`; decomposed in [#368](https://github.com/turian/verifyzimtohrli/issues/368)) | [google/zimtohrli#223](https://github.com/google/zimtohrli/issues/223), [verifyzimtohrli#350](https://github.com/turian/verifyzimtohrli/issues/350), [verifyzimtohrli#368](https://github.com/turian/verifyzimtohrli/issues/368), [`VerifyZimtohrli.lean`](../VerifyZimtohrli.lean), [`tests/dtw_forward_walk.rs`](../tests/dtw_forward_walk.rs) |
 | [Whole-signal and streaming analysis disagree on frame count and distance](#whole-signal-and-streaming-analysis-disagree-on-frame-count-and-distance) | **High · Class B** (upstream-only DSP/framing defect) · Public `Analyze` vs `ChunkedAnalyzer` on recordings longer than `816,000` samples (`17 s`) | `SpectrogramSteps` (`cpp/zimt/zimtohrli.h:518-523`) rounds a `float32` ratio while streaming counts 564-sample blocks; the copy loop (`cpp/zimt/zimtohrli.cc:620-634`) drops a nonzero row at `16,777,309` samples and appends a zero row at `25,233,924` samples, changing distance from `0` to positive | **Outside public limit**: both witnesses exceed torchzimtohrli’s 17-second (`816,000`-sample) limit; shapes and bytes agree within that limit | [issue #150](https://github.com/turian/verifyzimtohrli/issues/150#issuecomment-7743245580), [issue #217](https://github.com/turian/verifyzimtohrli/issues/217), [profile ledger](profiles.md#clock-and-tail-probes) |
@@ -115,7 +116,7 @@ Distinct from the general model properties above, five measured behaviors violat
 
 ### DTW non-termination and memory exhaustion on out-of-range or non-finite inputs
 
-In `google/zimtohrli` (`bca3c9cd`), the `DTW` forward walk (`cpp/zimt/zimtohrli.cc:602-616`) initializes `min_cost = std::numeric_limits<double>::max()` and advances `pos` only when a candidate cost satisfies `cost < min_cost` (`OBSERVED`). When all three candidate cells hold `NaN`, `+Inf`, or values at least `DBL_MAX`, `pos` stops advancing and `result.push_back(pos)` loops until `std::bad_alloc`.
+In `google/zimtohrli` (`bca3c9cd`), the `DTW` forward walk (`cpp/zimt/zimtohrli.cc:602-616`) initializes `min_cost = std::numeric_limits<double>::max()` and advances `pos` only when a candidate cost satisfies `cost < min_cost` (`OBSERVED`). When all three candidate cells hold `NaN`, `+Inf`, or values at least `DBL_MAX`, `pos` stops advancing and `result.push_back(pos)` loops until `std::bad_alloc`. A non-finite input does not always get there: [one bad input can instead score](#a-nan-or-infinite-sample-in-one-input-still-gets-a-finite-score).
 
 - **Origin of non-finite values (`MEASURED`):** Using a `feenableexcept(FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW)` trap driver under GCC 14 (`-O2` and `-O3`), extreme finite out-of-range waveforms (`|x| >> 1`) trapped `SIGFPE` (`FPE_FLTOVF`) inside `IncrementAndAccumulateRotators` at `cpp/zimt/zimtohrli.cc:177-178`. Those exact pairs threw `std::bad_alloc` inside `Zimtohrli::Distance` once `FE_OVERFLOW` was untrapped ([cross-ISA and trap trial](https://github.com/turian/verifyzimtohrli/issues/307#issuecomment-7824301185)). Separately, `RescaleToMatchEnergy` can overflow to `+Inf` and yield `NaN` on unclamped extreme-ratio spectrograms, and `FuzzTest` found short out-of-range finite pairs returning `NaN` ([fuzzing trial](https://github.com/turian/verifyzimtohrli/issues/307#issuecomment-7824196456)).
 - **Valid-domain and guarded-domain fuzzing (`MEASURED`):**
@@ -127,6 +128,25 @@ In `google/zimtohrli` (`bca3c9cd`), the `DTW` forward walk (`cpp/zimt/zimtohrli.
   - `torchzimtohrli.distance()` was **`UNMEASURED`** (`3` probe calls, `1` CPU + `2` CUDA, raised `TypeError` because the probe passed an unsupported `backend` keyword argument).
   - Internal `_api._score` bypassing the public `[-1, 1]` check raised `FloatingPointError` (`8/8`: `3` CPU + `5` CUDA).
   - Private `_alignment.align` on extreme-ratio spectrograms (including the fused CUDA walk) terminated in bounded steps (`5/5`: `2` CPU + `3` CUDA) with `0` hangs and `0` OOMs.
+
+### A NaN or infinite sample in one input still gets a finite score
+
+Does a finite distance from Google show that both waveforms were usable? It does not. `make out-of-range` builds pinned `bca3c9cd` (static SSE2, GCC 14.2) and scores generated one-second clips with one bad sample (`MEASURED`, one x86-64 host).
+
+| Bad sample (NaN, `+Inf` or `-Inf`) | In one input only | In both inputs |
+| --- | --- | --- |
+| Sample 100, first frame | process fails | process fails |
+| Sample 2,000 | `0.0436` (estimate), `0.0420` (reference) | process fails |
+| Sample 24,000, halfway | `0.0258` (estimate), `0.0256` (reference) | process fails |
+| Sample 47,900, last frame | `0.000571` | process fails |
+
+Without the bad sample the estimate scores `0.000566`, and a noisier one scores `0.0309`. A candidate whose audio turns to NaN halfway therefore beats a clean, worse candidate. A finite `1e30` failed in every position and in either input.
+
+We infer the mechanism from [`zimtohrli.cc`](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L602-L616). The recurrent filter keeps a non-finite value, so every later frame of that input is non-finite. The walk never steps into those frames: it holds that input at its last finite frame and advances the other to the end. With both inputs affected, or no finite frame after the first, it cannot move and allocates until it fails.
+
+The probe's planted control refuses a non-finite spectrogram and must be rejected by the recorded claim. It is a manual replay and does not run in pull-request CI. Callers of Google should check every sample before the call, as [`validate_reference_waveform`](../src/reference_claims.rs) does.
+
+Pinned McGill `PQevalAudio-v1r0` also returns a grade for such audio when a permissive `wavread` stand-in lets float32 WAVs through (`MEASURED`, Octave 9.4.0, same generator design): with NaN or `±Inf` at samples 100, 24,000 and 47,900 of the estimate, ODG was `-3.31`, `-3.61` and `-3.91`, against `-3.29` clean and `-3.91` for the noisier estimate. A bad sample in the first frame therefore leaves a grade that looks clean. The strict `verify2fmodel` stand-in accepts only 16-bit files, and `torch2fmodel` refuses these samples.
 
 ### Out-of-range samples give finite scores without an error
 
