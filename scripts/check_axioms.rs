@@ -438,7 +438,11 @@ fn ambiguous_token(s: &str, prev: Option<char>) -> bool {
         .any(|t| s.starts_with(t))
         || s.strip_prefix('r')
             .is_some_and(|rest| rest.trim_start_matches('#').starts_with('"'));
-    literal && prev.is_some_and(|c| !c.is_whitespace() && !"([{⟨,".contains(c))
+    literal && !stands_apart(prev)
+}
+
+fn stands_apart(prev: Option<char>) -> bool {
+    prev.is_none_or(|c| c.is_whitespace() || "([{⟨,".contains(c))
 }
 
 // Return the length in bytes of a non-code token at the cursor.
@@ -600,6 +604,10 @@ fn scan_code<'a>(
         }
         let n = noncode(text, boundary)?;
         if n > 0 {
+            // Lean may read a literal found here as part of a name.
+            if text.starts_with(['\'', 'r']) && !stands_apart(prev) {
+                return Err(AMBIGUOUS_TOKEN.into());
+            }
             mask(code, &text[..n]);
             boundary = true;
             prev = text[..n].chars().next_back();
