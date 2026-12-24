@@ -498,6 +498,76 @@ example : ¬ adjacentCell 0 0 2 1 ∧
 -- would exceed the positive signed range of eleven 64-bit limbs.
 example : 148 + 48 + 2*253 < 11*64-1 ∧ ¬ (149 + 48 + 2*253 < 11*64-1) := by decide
 
+/-! ## Can the newer hypotheses all hold at once?
+
+Each example instantiates a whole statement, so an impossible premise would
+fail to build here. -/
+
+-- `triangle_violation`: a score that is one exactly on equal means.
+example : (1 : Nat) - (2 + 1) / 3 + (1 - (2 + 1) / 3) < 1 - (2 + 0) / 3 := by
+  have witness := triangle_violation (R := Nat)
+    (fun m n p q v => if m = n ∧ p = q ∧ q = v then 1 else 0) (fun z => 1 - z)
+  have law := witness (by intro m p; simp) (by
+      intro m n p q v means _
+      have differ : m ≠ n := by
+        intro same
+        subst same
+        have square : (m + m) ^ 2 = 4 * m * m := by
+          simp only [Nat.pow_two, Nat.add_mul, Nat.mul_add, Nat.mul_assoc]
+          omega
+        omega
+      simp [differ]) rfl (by intro z low; omega) rfl 1 2 1 3 (by decide) (by decide)
+    (by decide) (by decide)
+  have positive := law.2.2.2
+  revert positive
+  decide
+
+-- `causal_suffix`: the input changes after the prefix and the score does not.
+example : ((fun _ : Fin 33 → Int => (0 : Int)) 0 - 0) / 1 = 0 := by decide
+example : SuffixLaw (R := Int) (P := Int) 1 (fun w _ => w 0) (fun _ => 0)
+    (fun t k => if k < 33 then 0 else t) (fun _ => True) :=
+  causal_suffix _ _ _ _ _
+example : ∀ t : Int, t ≠ 0 →
+    ((fun k => if k < 33 then (0 : Int) else t) 0 - 0) / t = 0 :=
+  fun t nz => causal_suffix (R := Int) (P := Int) 1 (fun w _ => w 0) (fun _ => 0)
+    (fun t k => if k < 33 then 0 else t) (fun _ => True)
+    (fun t _ k low => by simp [show k < 33 from low]) (fun _ _ => rfl) Int.sub_self
+    (fun t _ => Int.zero_ediv t) t trivial nz
+
+example (s : Int) : (3 * -s) * (3 * -s) + -s * -s = 3 * s * (3 * s) + s * s :=
+  polarity_energy (X := Int) (R := Int) (fun s => 3 * s) (fun s => s)
+    (fun s => Int.mul_neg 3 s) (fun _ => rfl) Int.neg_mul Int.mul_neg Int.neg_neg s
+
+-- `jasa_and_unit_interval_claims`, with a two-move route that reaches the corner.
+example := jasa_and_unit_interval_claims 1 2 1 2 0 1 1 2 2 1 3 1 1 1 0 1 1 9 10 1 0
+  [(0, 0), (1, 0), (1, 1)] 0 1 41 41 0 1 1 1 1 0 1 1 1 1
+  (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+  (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+  (by decide) (by decide) (by decide) (by decide) (.ref (.est (.nil 1 1)))
+  (by decide) (by decide) (by decide) (by decide) (by decide)
+
+example := metric_state_checked_addition_contract (int64Max - 1) 1 3 1 0 0
+  (by decide) (by decide) (fun h => nomatch h) (fun _ => rfl)
+
+-- `stability_gap`: two different grids meet both premises over a whole walk.
+example : runWalk (fun i j => if i = j then 0 else 10) 1 1 2 0 0 =
+    runWalk (fun i j => if i = j then 1 else 11) 1 1 2 0 0 := by
+  apply stability_gap (fun i j => if i = j then 0 else 10)
+    (fun i j => if i = j then 1 else 11) 1 1 1
+  · intro x y _ _
+    by_cases same : x = y <;> simp [same]
+  · decide
+  · decide
+  · simp [onDecisions, separated]
+
+-- `backward_minimum`: an interior cost below the sentinel.
+example : dtwCost (fun _ _ => 1) 1 1 5 2 2 < 5 := by decide
+
+/- `finite_candidates` cannot describe a border cell. A border predecessor
+holds the cap itself, which breaks the headroom premise for any positive cost. -/
+example (r e x w cap : Nat) (cost : 0 < w * x) (fits : w * x ≤ cap) :
+    ¬ max cap (max r e) ≤ cap - w * x := by omega
+
 #print axioms halfDist_tri
 #print axioms half_substitution
 #print axioms cyclic_obstruction
