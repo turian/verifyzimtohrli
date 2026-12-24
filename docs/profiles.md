@@ -81,7 +81,7 @@ These fixtures tell the interfaces apart.
 | --- | --- | --- |
 | The wheel from everything else | `between`, or any pair of different clips here | It scores all of them differently. |
 | `compare.go` from the other Google interfaces | `gain` or `louder` | It decodes through 16-bit PCM. `between` is already on the 16-bit grid, so its score does not change. |
-| `compare.cc` from the other Google interfaces | `gain` and `louder` in one command, in either order | It scores the second estimate against a [rescaled reference](reference-bugs.md#comparecc-repeats-output-rows-and-scores-later-estimates-against-a-rescaled-reference). |
+| `compare.cc` from the other Google interfaces | `louder` then `gain` in one command. The other order gives the same six digits as `compare.go`. | It scores the second estimate against a [rescaled reference](reference-bugs.md#comparecc-repeats-output-rows-and-scores-later-estimates-against-a-rescaled-reference). |
 | `ChunkedAnalyzer` from the others | Identical clips (`center`) through one analyzer, flushed after each | The second clip starts with [state left by the first](reference-bugs.md#chunkedanalyzer-keeps-filter-state-after-a-flush), so the distance is 0.000479877 instead of 0. |
 | The C++ library from `Pyohrli` | `gain` scored twice | A second `Distance` call on the same spectrograms gives 9.32217e-05. The binding analyzes the clips again and repeats its first score. |
 
