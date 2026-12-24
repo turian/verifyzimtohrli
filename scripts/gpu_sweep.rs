@@ -11,6 +11,7 @@ use std::process::ExitCode;
 mod capabilities;
 mod gradient;
 mod observations;
+mod outage;
 mod quiet;
 use Problem::*;
 
@@ -165,6 +166,12 @@ fn verify(dir: &Path, index_hash: &str, wheel: &Path, observations_only: bool) -
         &mut coverage,
     )?;
     coverage.complete()?;
+    // A submitted driver-580 lane is judged in both modes.
+    if outage::check(dir, &index, outage::unread)? == Some(outage::Lane::Reused) {
+        coverage
+            .warnings
+            .push("driver-580 reuses a prior live result for identical wheel and lockfile".into());
+    }
     if !observations_only {
         scan(&wheel)?;
     }
@@ -203,7 +210,7 @@ fn run(args: &[String]) -> Check<()> {
         // Neither product currently emits the remaining bound observations.
         // A successful partial replay must never silently open the release gate.
         return Err(Blocked(format!(
-            "{} Full sweep requires a bound run, L40S ODAQ and sanitizer evidence, two L40S devices, old-runtime and driver-580 controls. Reuse unsupported.",
+            "{} Full sweep requires a bound run, L40S ODAQ and sanitizer evidence, two L40S devices, old-runtime and driver-580 controls.",
             observations::LIMIT
         )));
     }

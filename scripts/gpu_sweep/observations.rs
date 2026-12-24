@@ -1,5 +1,5 @@
 use super::super::{Status, gpu_loader};
-use super::{Blocked, Check, Coverage, Failed, Index, Path, Value, gradient, quiet};
+use super::{Blocked, Check, Coverage, Failed, Index, Path, Value, gradient, outage, quiet};
 use verifyzimtohrli::json::parse_unique_value;
 
 pub(super) const PRODUCT: &str = "torchzimtohrli";
@@ -43,6 +43,8 @@ pub(super) fn replay(
             requests.push(cell.sku.clone());
         }
     }
+    // The outage rule reads these after the architectures.
+    known += outage::FILES.iter().filter(|name| index.files.contains_key(**name)).count();
     if known != index.files.len() {
         return Err(Blocked("unexpected GPU evidence attachment".into()));
     }
@@ -95,7 +97,7 @@ pub(super) fn replay(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::{Coverage, digest, run, tests::Bundle};
     use super::*;
     use serde_json::json;
@@ -130,7 +132,7 @@ mod tests {
     }
 
     // This synthetic bundle exercises the reader. It is never run evidence.
-    fn synthetic() -> Bundle {
+    pub(in super::super) fn synthetic() -> Bundle {
         synthetic_with_wheel(&super::super::capabilities::fixture(|_| {}))
     }
 

@@ -134,6 +134,41 @@ gradients. The cases have up to 1,500 samples.
 
 **No GPU has produced such a record yet (`UNMEASURED`).** Our tests use synthetic records.
 
+## What if the driver-580 job cannot run?
+
+An outage may stop the Hugging Face H200 job. We allow one attempt and two retries. After
+that the sweep is **BLOCKED**, unless we can reuse a prior live result for the same wheel
+bytes and the same freshly resolved lockfile bytes. The
+[outage rule](../scripts/gpu_sweep/outage.rs) reads three files, each pinned in `files`.
+
+| File | Contents |
+| --- | --- |
+| `driver-580.lock` | The dependency lock freshly resolved for this run |
+| `driver-580.json` | This run's attempts |
+| `driver-580.prior.json` | The record of the run whose live result we reuse |
+
+A record has the `schema` `driver-580-lane-v1`, the `wheel_sha256`, the `lockfile_sha256`
+and a list of `attempts`. An attempt is `{"outcome": "outage"}`, or `"observed"` with the
+raw `observation`.
+
+- A record holds one to three attempts. Only the last may be observed, so we never retry
+  after a result. Any observed failure fails the sweep.
+- Fewer than three outages block with a request to retry.
+- We reuse only after three outages. Both records must name the wheel under test and the
+  digest of `driver-580.lock`. We compare the whole wheel, which is stricter than the
+  [executable bytes](https://github.com/turian/verifyzimtohrli/issues/300) alone: a change
+  to the version or other metadata also refuses reuse.
+- We read no recorded verdict. The prior record must hold the raw live observation, and the
+  same reader judges it again. A blocked or reused run has no observation to pass on.
+- A submitted record is checked with `--observations-only` too.
+
+**No reader for the driver-580 controls exists yet.** Every observation, new or reused, is
+**BLOCKED**, so this rule cannot yet pass the lane. A reader must also check that the
+observation itself names the wheel and lock digests it is given. The rule cannot tell a real
+outage from a job that crashed and was recorded as one, show that the lock was freshly
+resolved, or show that the prior run belonged to a release. We rely on the review of the
+pinned index for those.
+
 ## How to interpret a new result
 
 Use the SHA-256 of an independently reviewed `sweep.json` from the approval
@@ -156,7 +191,7 @@ submitted B300 observation.
   replay. We scan the pinned wheel after complete architecture coverage.
   We still need the shared run receipt, L40S ODAQ and sanitizer results, dual-L40S
   isolation, the old-runtime job and the driver-580 controls. We accept
-  no reuse claim. A PyPI reinstall and periodic monitoring remain separate.
+  reuse only under the [driver-580 rule](#what-if-the-driver-580-job-cannot-run). A PyPI reinstall and periodic monitoring remain separate.
 
 We exercise the reader and its negative controls with
 `cargo test --locked --bin release gpu_sweep`.
