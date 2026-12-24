@@ -3,6 +3,12 @@
 //! The wheel supplies every observed path. We compute the expected paths here with
 //! `alignment::align`, whose loop is `alignment_step::walk`. Then we plant four wrong
 //! walks in the installed package, require each to fail, and restore it.
+//!
+//! With `one-cell` we also plant the cost code from before
+//! <https://github.com/turian/torchzimtohrli/issues/468>. The first and last diagonals
+//! of one pair hold one cell, which PyTorch treats as contiguous whatever its stride.
+//! PyTorch 2.16.0 then rounds it with another routine. 2.14.1 does not, so this mode
+//! needs 2.16.0, or the planted mistake escapes and the run fails.
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::env;
@@ -294,6 +300,12 @@ const FAULTS: [(&str, &str, &str); 4] = [
     ),
 ];
 
+/// The installed cost code, then the code that left one-cell diagonals contiguous.
+const ONE_CELL_FAULT: (&str, &str) = (
+    "    total = square.new_zeros((a.numel() + 1, 2))[:, 0]\n    total[:-1] = a.add_(c).add_(b.add_(d)).reshape(-1)\n    return total.pow_(_POWER)[:-1].view_as(a)\n",
+    "    total = square.new_empty((*a.shape, 2))[..., 0]\n    total[:] = a.add_(c).add_(b.add_(d))\n    return total.pow_(_POWER)\n",
+);
+
 fn observe(replay: &Replay, recipe: &Recipe, pin: &str) -> Result<Report> {
     let raw = serde_json::to_vec(recipe)?;
     let report: Report = parse_record(&replay.observe(&raw, pin)?)?;
@@ -305,8 +317,10 @@ fn observe(replay: &Replay, recipe: &Recipe, pin: &str) -> Result<Report> {
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
-    let [dir, name] = args.as_slice() else {
-        return Err("usage: walk-paths OBSERVER_DIR WHEEL_NAME".into());
+    let (dir, name, one_cell) = match args.as_slice() {
+        [dir, name] => (dir, name, false),
+        [dir, name, mode] if mode == "one-cell" => (dir, name, true),
+        _ => return Err("usage: walk-paths OBSERVER_DIR WHEEL_NAME [one-cell]".into()),
     };
     let version = version(name).ok_or("unexpected wheel name")?;
     let replay = Replay::new(Path::new(dir), "observe_walk_paths.py", OBSERVER_PIN, name)?;
@@ -329,6 +343,25 @@ fn main() -> Result<()> {
             match wrong_path(&supplied, &report.paths)? {
                 Some(wrong) => println!("Rejected a walk that {fault}: {wrong}"),
                 None => return Err(format!("accepted a walk that {fault}").into()),
+            }
+        }
+        if one_cell {
+            let (old, new) = ONE_CELL_FAULT;
+            let wheel = wheel_edit::rewrite(&original, &pin, version, (TARGET, old, new))?;
+            replay.install(&wheel)?;
+            let costs = Recipe {
+                pairs: vec![],
+                equal_costs: full.equal_costs.clone(),
+                waves: vec![],
+            };
+            let report = observe(&replay, &costs, &sha256(&wheel))?;
+            match uneven(&costs, &report.equal_costs)? {
+                0 => return Err("accepted contiguous one-cell diagonals".into()),
+                count => println!(
+                    "Rejected contiguous one-cell diagonals: {count} of {} repeated distances \
+                     have unequal costs",
+                    costs.equal_costs.len()
+                ),
             }
         }
         Ok(())
@@ -398,6 +431,34 @@ mod tests {
         costs[0][1][1] = cost + 1e-6;
         assert!(uneven(&recipe, &costs).is_err());
         assert!(uneven(&recipe, &[]).is_err());
+    }
+
+    #[test]
+    fn a_cost_grid_of_the_wrong_shape_is_reported() {
+        let recipe = Recipe {
+            pairs: vec![],
+            equal_costs: vec![(1.5, 3, 4)],
+            waves: vec![],
+        };
+        let cost = 1.5_f64.powf(2.0 * f64::from(0.32264042946823823_f32));
+        let count = |rows, cols| uneven(&recipe, &[vec![vec![cost; cols]; rows]]);
+        assert_eq!(count(2, 3).unwrap(), 0);
+        for (rows, cols) in [(1, 3), (3, 3), (2, 2), (2, 4)] {
+            assert!(count(rows, cols).is_err(), "{rows} by {cols}");
+        }
+    }
+
+    #[test]
+    fn a_cost_exactly_at_the_allowed_distance_is_accepted() {
+        // The cost of a zero distance is zero, so the difference here is exact.
+        let recipe = Recipe {
+            pairs: vec![],
+            equal_costs: vec![(0.0, 2, 2)],
+            waves: vec![],
+        };
+        let at = |cost: f64| uneven(&recipe, &[vec![vec![cost]]]);
+        assert_eq!(at(1e-12).unwrap(), 0);
+        assert!(at(1e-12_f64.next_up()).is_err());
     }
 
     #[test]

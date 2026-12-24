@@ -40,15 +40,41 @@ fn yaml(text: &str) -> Result<Value> {
     Ok(serde_json::to_value(document)?)
 }
 
-// Separate product and observer checkouts keep their own pins.
-fn workspace_checkout(step: &Value) -> bool {
-    const REPO: &str = concat!("turian/", env!("CARGO_PKG_NAME"));
+fn checkout(step: &Value) -> bool {
     step["uses"]
         .as_str()
         .is_some_and(|s| s.to_ascii_lowercase().starts_with("actions/checkout@"))
+}
+
+// Separate product and observer checkouts keep their own pins.
+fn workspace_checkout(step: &Value) -> bool {
+    const REPO: &str = concat!("turian/", env!("CARGO_PKG_NAME"));
+    checkout(step)
         && step["with"]["repository"].as_str().is_none_or(|repo| {
             repo == "${{ github.repository }}" || repo.eq_ignore_ascii_case(REPO)
         })
+}
+
+// Without a full commit, another repository's checkout follows a branch or tag.
+// A ref may name one `env` entry; the innermost definition wins.
+fn pinned_ref(step: &Value, job: &Value, document: &Value) -> bool {
+    let Some(mut reference) = step["with"]["ref"].as_str() else {
+        return false;
+    };
+    if let Some(name) = reference
+        .strip_prefix("${{ env.")
+        .and_then(|s| s.strip_suffix(" }}"))
+    {
+        reference = [step, job, document]
+            .iter()
+            .find_map(|scope| scope["env"].get(name))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+    }
+    reference.len() == 40
+        && reference
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn check_policy(text: &str, expected: &Coverage) -> Result<()> {
@@ -406,6 +432,9 @@ impl Inventory {
             if let Some(steps) = job.get("steps") {
                 for step in array(steps)? {
                     self.action(step, job)?;
+                    if checkout(step) && !workspace_checkout(step) && !pinned_ref(step, job, &doc) {
+                        return Err("another repository's checkout must name a full commit".into());
+                    }
                     if tests_pull_request
                         && workspace_checkout(step)
                         && let Some(reference) = step["with"].get("ref")
@@ -879,6 +908,31 @@ mod tests {
             let bad = override_ref.replace("[pull_request, push]", trigger);
             let err = inventory.workflow(&bad).unwrap_err();
             assert!(err.to_string().contains("merge commit"));
+        }
+    }
+
+    #[test]
+    fn other_repository_checkouts_name_a_commit() {
+        let workflow = format!(
+            "env: {{PIN: main}}\njobs:\n  check:\n    env: {{PIN: {SHA}}}\n    steps:\n      - uses: actions/checkout@{SHA}\n        with:\n          repository: other/observer\n          ref: {SHA}\n"
+        );
+        let literal = format!("ref: {SHA}");
+        let named = workflow.replace(&literal, "ref: ${{ env.PIN }}");
+        for good in [&workflow, &named] {
+            Inventory::default().workflow(good).unwrap();
+        }
+        for planted in [
+            workflow.replace(&format!("          {literal}\n"), ""),
+            workflow.replace(&literal, "ref: main"),
+            workflow.replace(&literal, "ref: v1.2.3"),
+            workflow.replace(&literal, &format!("ref: {}", &SHA[..12])),
+            workflow.replace(&literal, "ref: ${{ inputs.ref }}"),
+            named.replace("env.PIN", "env.ABSENT"),
+            // Without the job's value, the workflow's branch name applies.
+            named.replace(&format!("    env: {{PIN: {SHA}}}\n"), ""),
+        ] {
+            let error = Inventory::default().workflow(&planted).unwrap_err();
+            assert!(error.to_string().contains("full commit"), "{planted}");
         }
     }
 

@@ -46,7 +46,7 @@ jobs:
   bounded:
     name: Kani decision check
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,13 +58,21 @@ jobs:
           echo "32e2b484d73ede0bbf64a2cf0879c4259422497d8aec4ee67d448de9ae7843d3  $RUNNER_TEMP/kani.tar.gz" | sha256sum -c -
           cargo kani setup --use-local-bundle "$RUNNER_TEMP/kani.tar.gz"
           kani weekly/bounds.rs --harness decision
+      - name: Check the verdict rules with make kani
+        run: |
+          cat "$HOME/.cargo/.crates.toml"
+          make kani
+          git diff --exit-code -- Cargo.lock
 
   mutations:
     name: Mutation audit with nextest (${{ matrix.scope }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    # The walk scope has taken 21 minutes on a slow runner.
+    timeout-minutes: 40
     strategy:
       fail-fast: false
+      # Eight scopes at once would take over a large share of the account's runners.
+      max-parallel: 3
       matrix:
         # Each name in `functions` needs a mutant that compiles. `survivors` lists
         # the changes the tests are known to miss, not all of them equivalent.
@@ -75,7 +83,7 @@ jobs:
             select: -f src/alignment_step.rs
             functions: step order_key walk
             survivors: ""
-          # The caller supplies the neighbors, comparisons and loop guard to the step.
+          # The walk reads the neighbors, compares them and stops itself. We audit its caller.
           - scope: walk
             tests: --test=alignment --test=stress_alignment
             select: -f src/alignment.rs --re from_costs|valid_path|check_grid
@@ -86,23 +94,18 @@ jobs:
             tests: --bin=walk-paths
             select: -f src/bin/walk-paths.rs --re wrong_path|uneven
             functions: wrong_path uneven
-            survivors: |
-              src/bin/walk-paths.rs: replace || with && in uneven
-              src/bin/walk-paths.rs: replace > with >= in uneven
+            survivors: ""
           # We compare the hand-written gradient of an installed wheel with our own.
           - scope: front-end gradient
             tests: --bin=front-end-gradient
             select: -f src/bin/front-end-gradient.rs --re pull_back|worst_error|error
             functions: pull_back worst_error error
-            survivors: |
-              src/bin/front-end-gradient.rs: replace / with * in error
-              src/bin/front-end-gradient.rs: replace / with % in worst_error
-              src/bin/front-end-gradient.rs: replace / with * in worst_error
+            survivors: ""
           # The gradient check and the rules that turn its numbers into a verdict.
           - scope: gradient probe
             tests: --lib --test=gradient
-            select: -f src/gradient.rs --re probe|exact_dot_diff
-            functions: probe exact_dot_diff
+            select: -f src/gradient.rs --re probe|exact_dot_diff|centered_slope
+            functions: probe exact_dot_diff centered_slope
             survivors: |
               src/gradient.rs: replace || with && in exact_dot_diff
               src/gradient.rs: replace - with / in probe
@@ -121,15 +124,15 @@ jobs:
           - scope: installed gradient
             tests: --bin=installed-gradient
             select: -f src/bin/installed-gradient.rs --re same|judge|check|corrupted_gradients
-            functions: same judge check check_fault corrupted_gradients
+            functions: same judge check check_batch check_fault check_leak corrupted_gradients
             survivors: |
               src/bin/installed-gradient.rs: replace == with != in check
               src/bin/installed-gradient.rs: replace ^ with & in corrupted_gradients
               src/bin/installed-gradient.rs: replace && with || in check_fault
           - scope: rank keys and tolerances
             tests: --lib --bin=odaq --test=odaq_compare --test=compare
-            select: -f src/odaq.rs -f src/compare.rs --re valid_distance|checked_google_rank_key|effective_tolerance|check_policy
-            functions: valid_distance checked_google_rank_key effective_tolerance check_policy
+            select: -f src/odaq.rs -f src/compare.rs --re valid_distance|checked_google_rank_key|effective_tolerance|valid_allowance|operand_agrees|check_policy
+            functions: valid_distance checked_google_rank_key effective_tolerance valid_allowance operand_agrees check_policy
             survivors: |
               src/compare.rs: replace || with && in check_policy
     steps:
