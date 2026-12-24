@@ -1585,7 +1585,8 @@ mod tests {
         for letter in ['\u{3f6}', '\u{1fbd}', '\u{1fce}', '\u{3a2}', '\u{1d49d}'] {
             let name = format!("_f{letter}'");
             let source = format!(
-                "def _a := {name}/'\"'\nunsafe def _b := 0\ndef _c := {name}/'\"'"
+                "instance : HDiv Nat Char Nat := ⟨fun a _ => a⟩\ndef {name} : Nat := 0\n\
+                 def _a := {name}/'\"'\nunsafe def _b := 0\ndef _c := {name}/'\"'"
             );
             require_rejection(escape_free("t", &source), "t: uses unsafe").unwrap();
         }
