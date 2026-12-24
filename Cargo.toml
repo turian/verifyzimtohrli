@@ -67,6 +67,10 @@ name = "mutants_gate"
 path = "scripts/mutants_gate.rs"
 
 [[bin]]
+name = "fuzz"
+path = "scripts/fuzz.rs"
+
+[[bin]]
 name = "source-visibility"
 path = ".github/source-visibility.rs"
 
@@ -117,6 +121,10 @@ path = "extraction/check.rs"
 [[bin]]
 name = "check_adapters"
 path = "scripts/check_adapters.rs"
+
+[[bin]]
+name = "extraction_preflight"
+path = "scripts/extraction_preflight.rs"
 
 [[bin]]
 name = "build_reference"

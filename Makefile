@@ -28,6 +28,18 @@ release-verify:
 	@$(RUSTC) --edition=2024 scripts/release_bootstrap.rs -o target/release_bootstrap
 	@OUT_DIR="$(OUT_DIR)" target/release_bootstrap
 
+# The offline form of .github/workflows/extraction.yml. It needs DEVBOX_DATA_DIR and
+# MATHLIB_CACHE_DIR; docs/extraction.md lists the inputs. BLOCKED exits 2.
+.PHONY: extraction extraction-help
+help: extraction-help
+extraction-help:
+	@echo "make extraction re-extracts the Rust alignment step offline and checks the Lean proof and its mutation."
+extraction:
+	@command -v $(RUSTC) >/dev/null || { echo "BLOCKED make extraction: missing tool $(RUSTC)" >&2; exit 2; }
+	@mkdir -p target
+	@RUSTUP_AUTO_INSTALL=0 $(RUSTC) --edition=2024 scripts/extraction_preflight.rs -o target/extraction_preflight || { echo "BLOCKED make extraction: rustc cannot build the preflight" >&2; exit 2; }
+	@target/extraction_preflight
+
 .PHONY: rust-tests
 rust-tests:
 	@test "$$(uname -s)" = "Linux" || { echo "BLOCKED make rust-tests runs on a Linux devbox, not $$(uname -s); run it through devbox run" >&2; exit 2; }
@@ -78,3 +90,15 @@ help: verdict-help
 verdict-help:
 	@echo "make kani proves the verdict rules on non-finite, subnormal and zero inputs with Kani 0.68.0; planted mistakes must fail."
 	@echo "make mutants FILES='src/compare.rs ...' audits those files with cargo-mutants 27.1.0; survivors, timeouts and zero caught mutants fail."
+
+# Bounded fuzzing of the verdict readers on a devbox, offline, with a planted-mistake control.
+TARGET ?=
+RUNS ?=
+.PHONY: fuzz fuzz-help
+fuzz:
+	@mkdir -p target
+	@$(RUSTC) --edition=2024 scripts/fuzz.rs -o target/fuzz_driver
+	@target/fuzz_driver "$(TARGET)" "$(RUNS)"
+help: fuzz-help
+fuzz-help:
+	@echo "make fuzz TARGET=comparison|receipt|reference_summary|test_tally [RUNS=100000] fuzzes one verdict reader on a Linux devbox."

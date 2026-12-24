@@ -296,6 +296,23 @@ binary32. This checks accumulation without assuming a particular power
 approximation. We restore the floor and require the original output and
 trace byte for byte. The private build log records the first difference.
 
+## Where do the CUDA walk's constants come from?
+
+torchzimtohrli's CUDA kernel writes two constants into its source
+([issue #472](https://github.com/turian/verifyzimtohrli/issues/472)). Both have
+an authority outside that repository, and both are binary64 on each side.
+
+| Literal in the kernel | Authority | Binary64 word |
+| --- | --- | --- |
+| `0.90394786214451761` | [`static const double kMul00`](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L579) at the pinned revision | `3feced24112664ec` |
+| `1.7976931348623157e308` | The largest finite binary64 value, `std::numeric_limits<double>::max()`, with which Google [fills the matrix](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L555-L561) and [starts each walk step](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/zimtohrli.cc#L604) | `7fefffffffffffff` |
+
+torchzimtohrli's `tests/test_constants_parity.py` compares the kernel's literals
+with these values and rejects a changed discount. This reads source text. It
+does not observe the compiled kernel, and no table has been compared with a
+dump from the C++ reference. Our [constant tables](../tests/constant_tables.rs)
+are rebuilt independently in Rust.
+
 ## Replay and limits
 
 On a staged build worker we run `cargo run --locked --offline --bin witness`

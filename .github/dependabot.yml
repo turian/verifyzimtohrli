@@ -43,6 +43,12 @@ updates:
       - dependency-name: "sha2"
         update-types: ["version-update:semver-minor"]
   - package-ecosystem: "cargo"
+    directory: "/fuzz"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 14
+  - package-ecosystem: "cargo"
     directory: "/weekly"
     schedule:
       interval: "weekly"
