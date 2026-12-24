@@ -1,6 +1,7 @@
 //! Validate both device decisions and keep the exact policies we authenticated.
 use crate::{
     holdout::read_pinned,
+    json::parse_record,
     odaq::{ScorePolicy, score_policy, validate_manifest},
 };
 use serde::Deserialize;
@@ -192,7 +193,7 @@ fn policy(dir: &Path, file: &str, decision: Decision) -> Result<RegisteredPolicy
 pub fn check(dir: &Path, pin: &str) -> Result<CheckedRegistration, &'static str> {
     let raw = read_pinned(&dir.join("registration.json"), pin)
         .map_err(|_| "missing or changed registration")?;
-    let r: Registration = serde_json::from_slice(&raw).map_err(|_| "invalid registration")?;
+    let r: Registration = parse_record(&raw).map_err(|_| "invalid registration")?;
     let pins = include_bytes!("../adapters/reference/pins.json");
     if r.schema != "forward-budgets-v1"
         || r.profile != "google_latest"
@@ -202,7 +203,7 @@ pub fn check(dir: &Path, pin: &str) -> Result<CheckedRegistration, &'static str>
     }
     let bytes = read_pinned(&dir.join("manifest.json"), &r.manifest_sha256)
         .map_err(|_| "missing or changed ODAQ manifest")?;
-    let manifest = serde_json::from_slice(&bytes).map_err(|_| "invalid ODAQ manifest")?;
+    let manifest = parse_record(&bytes).map_err(|_| "invalid ODAQ manifest")?;
     validate_manifest(&manifest).map_err(|_| "invalid ODAQ manifest")?;
     let mut references = HashSet::new();
     let mut pairs = HashSet::new();

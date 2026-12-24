@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{env, fs, path::Path, process::ExitCode};
+use verifyzimtohrli::json::parse_record;
 
 type Check<T> = Result<T, &'static str>;
 type Bands = Vec<String>;
@@ -92,9 +93,9 @@ fn read(path: impl AsRef<Path>) -> Check<Vec<u8>> {
 
 fn native(stage: &Path, candidate: &Export) -> Check<Trace> {
     let raw = read(stage.join("v07-v08.json"))?;
-    let smoke: Smoke = serde_json::from_slice(&read(stage.join("smoke.json"))?)
+    let smoke: Smoke = parse_record(&read(stage.join("smoke.json"))?)
         .map_err(|_| "native smoke format")?;
-    let trace: Trace = serde_json::from_slice(&raw).map_err(|_| "filter trace format")?;
+    let trace: Trace = parse_record(&raw).map_err(|_| "filter trace format")?;
     let provenance: Value = serde_json::from_str(include_str!("../../provenance/source.json"))
         .map_err(|_| "source inventory")?;
     let google = &provenance["google"];
@@ -202,8 +203,8 @@ fn run() -> Check<Summary> {
         return Err("probe receipt");
     }
     let data = record.strip_prefix("CPU_FRAME_ENERGY ").ok_or("probe record")?;
-    let claim: Summary = serde_json::from_str(data).map_err(|_| "probe summary format")?;
-    let candidate: Export = serde_json::from_slice(&raw).map_err(|_| "energy export format")?;
+    let claim: Summary = parse_record(data.as_bytes()).map_err(|_| "probe summary format")?;
+    let candidate: Export = parse_record(&raw).map_err(|_| "energy export format")?;
     if candidate.schema != "torch-supplied-energy-v1" {
         return Err("energy schema");
     }

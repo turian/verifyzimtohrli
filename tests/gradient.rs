@@ -432,6 +432,16 @@ fn file_replay_checks_bytes_and_recomputes_the_verdict() {
     }
     assert_eq!(check(&good, 0, "AGREEMENT"), report);
     let mut bad = good.clone();
+    let branch = &mut bad["rows"][8]["observation"]["branch"];
+    *branch = ["frames", "bands", "maxima", "scale", "path", "nonlinear"]
+        .iter()
+        .map(|name| branch[*name].clone())
+        .collect();
+    assert_eq!(
+        check(&bad, 2, "BLOCKED")["detail"],
+        "invalid sweep: expected an object with named fields"
+    );
+    let mut bad = good.clone();
     bad["rows"][0]["offset_bits"] = json!(0x80000000_u32);
     assert_eq!(check(&bad, 2, "BLOCKED")["detail"], "SweepInventory");
     let mut bad = good.clone();

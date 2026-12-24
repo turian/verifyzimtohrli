@@ -1,4 +1,5 @@
 //! Ordered comparison of a trusted, hash-pinned set of observations and a submission.
+use crate::json::parse_record;
 use crate::schema::{Array, Authority, Bundle, Case, Dtype, Field};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -420,7 +421,7 @@ fn evaluate(expected: &Bundle, actual: &Bundle, policy: &Policy, explore: bool) 
 }
 
 fn read_bundle(bytes: &[u8]) -> Result<Bundle, String> {
-    let bundle: Bundle = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    let bundle: Bundle = parse_record(bytes).map_err(|e| e.to_string())?;
     bundle.validate()?;
     Ok(bundle)
 }
@@ -445,7 +446,7 @@ pub fn compare(pin: &str, expected: &[u8], policy: &[u8], actual: &[u8], explore
     if format!("{:x}", Sha256::digest(policy)) != expected.policy_sha256 {
         return Report::stop(Verdict::Blocked, "policy digest changed");
     }
-    let policy: Policy = match serde_json::from_slice(policy) {
+    let policy: Policy = match parse_record(policy) {
         Ok(p) => p,
         Err(e) => return Report::stop(Verdict::Blocked, format!("policy: {e}")),
     };

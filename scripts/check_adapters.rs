@@ -16,7 +16,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, ExitCode, Stdio};
 use verifyzimtohrli::{
-    json::{parse_unique_str, parse_unique_value},
+    json::{parse_record, parse_unique_str, parse_unique_value},
     odaq::Manifest,
 };
 
@@ -146,7 +146,7 @@ fn inputs(root: &Path, pin: &str) -> Result<String> {
     if format!("{:x}", Sha256::digest(&raw)) != pin {
         return Err("wrong ODAQ manifest pin".into());
     }
-    let study: Manifest = serde_json::from_slice(&raw)?;
+    let study: Manifest = parse_record(&raw)?;
     let blind = odaq_calls::project_blind_manifest(&study)?;
     let dir = root.join("blind-input");
     fs::DirBuilder::new().mode(0o700).create(&dir)?;

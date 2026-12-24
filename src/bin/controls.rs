@@ -7,7 +7,7 @@ use serde_json::{Number, Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, env, fs, path::Path, process::ExitCode, sync::OnceLock};
 use verifyzimtohrli::{
-    json::{UniqueValue, deserialize_unique_value, parse_unique_value},
+    json::{UniqueValue, deserialize_unique_value, parse_record, parse_unique_value},
     odaq::valid_distance,
     releases::{PINNED_RELEASES, PinnedRelease},
     synthetic,
@@ -616,7 +616,7 @@ fn check_installed(dir: &Path) -> Check<String> {
 
 fn read_candidate(path: &Path) -> Check<(Candidate, Vec<u8>)> {
     let data = fs::read(path).map_err(|_| "missing candidate rows")?;
-    let cpu: Candidate = serde_json::from_slice(&data).map_err(|_| "candidate format")?;
+    let cpu: Candidate = parse_record(&data).map_err(|_| "candidate format")?;
     if cpu.schema != "torch-cpu-controls-v1"
         || cpu.inventory_sha256 != INVENTORY
         || cpu.sample_rate != 48000
@@ -655,7 +655,7 @@ fn energy_report(raw: &str) -> Check<Value> {
         .lines()
         .filter_map(|line| line.strip_prefix("CPU_FRAME_ENERGY "));
     let line = records.next().ok_or("missing energy observation")?;
-    let record: Energy = serde_json::from_str(line).map_err(|_| "energy format")?;
+    let record: Energy = parse_record(line.as_bytes()).map_err(|_| "energy format")?;
     if records.next().is_some() || (record.frames, record.carry) != (1280, 640) {
         return Err("energy coverage");
     }
@@ -845,11 +845,9 @@ fn check_distinct(first: &Path, second: &Path) -> Check<()> {
 
 fn read_native(native: &Path, repeat: &Path, google_pin: &str) -> Check<(Native, Vec<u8>)> {
     let raw = fs::read(native).map_err(|_| "missing native rows")?;
-    parse_unique_value(&raw).map_err(|_| "native format")?;
-    let native: Native = serde_json::from_slice(&raw).map_err(|_| "native format")?;
+    let native: Native = parse_record(&raw).map_err(|_| "native format")?;
     let receipt = fs::read(repeat).map_err(|_| "missing repeatability receipt")?;
-    parse_unique_value(&receipt).map_err(|_| "repeatability format")?;
-    let repeat: Repeat = serde_json::from_slice(&receipt).map_err(|_| "repeatability format")?;
+    let repeat: Repeat = parse_record(&receipt).map_err(|_| "repeatability format")?;
     check_native(&raw, &native, &repeat, google_pin)?;
     Ok((native, receipt))
 }
