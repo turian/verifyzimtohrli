@@ -2,6 +2,7 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use verifyzimtohrli::json::parse_record;
 
 const SAMPLES: usize = 565;
 const CASES: [(&str, usize, f32); 5] = [
@@ -90,7 +91,7 @@ pub fn drive_recipe() -> Value {
 
 impl Native {
     pub fn parse(raw: &[u8]) -> Check<Self> {
-        let trace: Trace = serde_json::from_slice(raw).map_err(|_| "native trace format")?;
+        let trace: Trace = parse_record(raw).map_err(|_| "native trace format")?;
         if trace.fields != FIELDS || trace.cases.len() != CASES.len() {
             return Err("native trace fields or cases".into());
         }
@@ -124,7 +125,7 @@ impl Native {
     /// Compare all seven operands of both schedules. Zeros of either sign are equal here.
     pub fn check_drive(&self, raw: &[u8]) -> Check<()> {
         let schedules: [Schedule; 2] =
-            serde_json::from_slice(raw).map_err(|_| "resonator observation format")?;
+            parse_record(raw).map_err(|_| "resonator observation format")?;
         for (name, observed) in ["whole", "split"].into_iter().zip(&schedules) {
             for lanes in [
                 &observed.reso_fir,
@@ -189,8 +190,7 @@ impl Native {
 
     /// Return the three summary lines and the private word export.
     pub fn check_energy(&self, raw: &[u8]) -> Check<(String, Vec<u8>)> {
-        let observed: Energy =
-            serde_json::from_slice(raw).map_err(|_| "energy observation format")?;
+        let observed: Energy = parse_record(raw).map_err(|_| "energy observation format")?;
         if observed.frames.len() != CASES.len() || observed.carry.len() != CASES.len() {
             return Err("energy observation shape".into());
         }
@@ -320,7 +320,12 @@ mod tests {
 
     #[test]
     fn candidate_recipes_hold_inputs_and_no_answers() {
-        let native = parse(&native());
+        let trace = native();
+        // A trace without field names is refused.
+        let unnamed = json!([trace["fields"], trace["cases"]]).to_string();
+        assert!(serde_json::from_str::<Trace>(&unnamed).is_ok());
+        assert!(Native::parse(unnamed.as_bytes()).is_err());
+        let native = parse(&trace);
         let keys = |recipe: &Value| -> Vec<String> {
             recipe.as_object().unwrap().keys().cloned().collect()
         };
@@ -351,6 +356,19 @@ mod tests {
                 reason
             );
         }
+        // Without names, nothing shows which operand each array holds.
+        let names = ["reso_fir", "linear_fir", "x_after", "y_after", "drive"];
+        let mut unnamed = original.clone();
+        unnamed[1] = names
+            .iter()
+            .map(|name| original[1][*name].clone())
+            .collect::<Value>();
+        let unnamed = unnamed.to_string();
+        assert!(serde_json::from_str::<[Schedule; 2]>(&unnamed).is_ok());
+        assert_eq!(
+            native.check_drive(unnamed.as_bytes()).unwrap_err(),
+            "resonator observation format"
+        );
         let mut short = original;
         short[1]["drive"][0].as_array_mut().unwrap().pop();
         assert!(native.check_drive(short.to_string().as_bytes()).is_err());
@@ -374,6 +392,15 @@ mod tests {
         assert!(text.ends_with(&format!("{:x}\n", Sha256::digest(&export))));
         assert_eq!(summary(&text)["frames"], 1280);
         assert_eq!(summary(&text)["carry_different"], 0);
+
+        // The three energy arrays need their names too.
+        let unnamed = json!([
+            observed["frames"],
+            observed["carry"],
+            observed["split_frames"]
+        ]);
+        assert!(serde_json::from_value::<Energy>(unnamed.clone()).is_ok());
+        assert_eq!(run(&unnamed).unwrap_err(), "energy observation format");
 
         observed["carry"][4][127] = json!("3e654322");
         assert_eq!(summary(&run(&observed).unwrap().0)["carry_different"], 1);
