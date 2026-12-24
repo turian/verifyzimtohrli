@@ -26,6 +26,10 @@ zip = { version = "=9.9.0", default-features = false, features = ["deflate"] }
 tar = "=0.4.47"
 flate2 = "=1.1.11"
 
+# The debug tests hash many megabytes. We optimize only this dependency, never our own code.
+[profile.dev.package.sha2]
+opt-level = 3
+
 [[bin]]
 name = "dependencies"
 path = "scripts/dependencies.rs"

@@ -78,14 +78,12 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Stage the pinned toolchains and locked crates
+      # No test here runs Lean or Bubblewrap; the other jobs stage both.
+      - name: Stage the pinned Rust and locked crates
         run: |
           rustup show active-toolchain
           rustc --version --verbose
           cargo fetch --locked
-          cargo build --locked --offline --bins
-          target/debug/stage-bubblewrap
-          target/debug/toolchains lean
       # The default run is 64-bit debug. Optimized code must keep the overflow
       # checks, and 32-bit usize overflows much earlier.
       - name: Install the 32-bit target and linker support
