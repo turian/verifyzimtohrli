@@ -14,6 +14,7 @@ use devbox_receipt::{
     matches_rustc_version, parse_sidecar, valid_run_id, write_receipt,
 };
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::env;
 use std::ffi::OsString;
 use std::fs;
@@ -580,6 +581,7 @@ fn stage_extraction(
     pins: &RepoPins,
     lean_bin: &Path,
     archives: Option<&Path>,
+    mathlib_cache: Option<&Path>,
 ) -> Result<(PathBuf, PathBuf, PathBuf), String> {
     run_status(Command::new("target/debug/toolchains").arg("pins"))
         .map_err(|e| format!("toolchains pins: {}", e.message))?;
@@ -662,21 +664,24 @@ fn stage_extraction(
     }
 
     let ext_path = prepend_path(&[release_dir.as_path(), lean_bin])?;
-    run_status(
-        Command::new("rustup")
-            .args([
-                "toolchain",
-                "install",
-                &pins.charon_rust,
-                "--no-self-update",
-                "--profile",
-                "minimal",
-                "--component",
-                "rustc-dev,rust-src,llvm-tools-preview",
-            ])
-            .env("PATH", &ext_path),
-    )
-    .map_err(|e| format!("install Charon nightly {}: {}", pins.charon_rust, e.message))?;
+    // Offline, the preflight has checked that the toolchain is already installed.
+    if mathlib_cache.is_none() {
+        run_status(
+            Command::new("rustup")
+                .args([
+                    "toolchain",
+                    "install",
+                    &pins.charon_rust,
+                    "--no-self-update",
+                    "--profile",
+                    "minimal",
+                    "--component",
+                    "rustc-dev,rust-src,llvm-tools-preview",
+                ])
+                .env("PATH", &ext_path),
+        )
+        .map_err(|e| format!("install Charon nightly {}: {}", pins.charon_rust, e.message))?;
+    }
     run_status(
         Command::new("charon")
             .arg("version")
@@ -705,13 +710,27 @@ fn stage_extraction(
         staged_archives::install_packages(root, &backend_dir)?;
     }
     let (_, before_manifest) = write_backend_manifest_sha256(&extraction_temp, &backend_dir)?;
+    // `get` downloads; `unpack` only reads MATHLIB_CACHE_DIR.
+    let fetch = if mathlib_cache.is_some() { "unpack" } else { "get" };
     run_status(
         Command::new("lake")
             .current_dir(&backend_dir)
             .env("PATH", &ext_path)
-            .args(["exe", "cache", "get"]),
+            .args(["exe", "cache", fetch]),
     )
-    .map_err(|e| format!("lake exe cache get in Aeneas backend: {}", e.message))?;
+    .map_err(|e| format!("lake exe cache {fetch} in Aeneas backend: {}", e.message))?;
+    if mathlib_cache.is_some() {
+        // Otherwise an incomplete cache would rebuild Mathlib from source for hours.
+        let modules = mathlib_imports(&backend_dir)?;
+        run_status(
+            Command::new("lake")
+                .current_dir(&backend_dir)
+                .env("PATH", &ext_path)
+                .args(["build", "--no-build"])
+                .args(modules.iter().map(|module| format!("+{module}"))),
+        )
+        .map_err(|e| format!("MATHLIB_CACHE_DIR does not cover the backend: {}", e.message))?;
+    }
     run_status(
         Command::new("lake")
             .current_dir(&backend_dir)
@@ -725,6 +744,99 @@ fn stage_extraction(
     }
 
     Ok((extraction_temp, release_dir, backend_dir))
+}
+
+/// Mathlib modules that the Aeneas backend's own sources import.
+fn mathlib_imports(backend: &Path) -> Result<BTreeSet<String>, String> {
+    fn visit(dir: &Path, found: &mut BTreeSet<String>) -> io::Result<()> {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if entry.file_type()?.is_dir() {
+                if entry.file_name() != ".lake" {
+                    visit(&path, found)?;
+                }
+            } else if path.extension().is_some_and(|ext| ext == "lean") {
+                for line in fs::read_to_string(&path)?.lines() {
+                    let mut words = line.split_whitespace();
+                    let import = words.find(|word| !matches!(*word, "public" | "meta"));
+                    if import == Some("import")
+                        && let Some(module) = words.find(|word| *word != "all")
+                        && module.starts_with("Mathlib.")
+                    {
+                        found.insert(module.to_owned());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    let mut found = BTreeSet::new();
+    visit(backend, &mut found).map_err(|e| format!("read backend imports: {e}"))?;
+    if found.is_empty() {
+        return Err("no Mathlib import in the Aeneas backend".into());
+    }
+    Ok(found)
+}
+
+/// Stage from the pinned export alone, then run the hosted extraction check.
+/// Staging failures block (exit 2). A failed check of our code exits 1.
+fn extraction_only(scratch: &Path) -> ExitCode {
+    let setup = || -> Result<(StagedEnv, RepoPins), String> {
+        check_platform(env::consts::OS)?;
+        let pins = RepoPins::load_from_dir(Path::new("."))?;
+        let head = git_clean_head(Path::new("."))?;
+        let input = env::var_os("DEVBOX_DATA_DIR").ok_or("missing input DEVBOX_DATA_DIR")?;
+        let cache = env::var_os("MATHLIB_CACHE_DIR").ok_or("missing input MATHLIB_CACHE_DIR")?;
+        let sandbox = detect_and_probe_bwrap()?;
+        let archives = scratch.join("verified-archives");
+        let receipt = staged_archives::prepare(Path::new(&input), &archives, &head)?;
+        let (lean_bin, lean, lake) = stage_pinned_lean(scratch, &pins, Some(&archives))?;
+        let (extraction_temp, aeneas_release, aeneas_backend) = stage_extraction(
+            scratch,
+            &pins,
+            &lean_bin,
+            Some(&archives),
+            Some(Path::new(&cache)),
+        )?;
+        let staged = StagedEnv {
+            archives: Some(archives),
+            archive_receipt: Some(receipt),
+            sandbox,
+            // Only a receipt records these, and this mode writes none.
+            toolchains: Toolchains {
+                rustc: String::new(),
+                cargo: String::new(),
+                lean,
+                lake,
+            },
+            lean_bin,
+            cff_schema: PathBuf::new(),
+            validator_dir: None,
+            extraction_temp,
+            aeneas_release,
+            aeneas_backend,
+        };
+        Ok((staged, pins))
+    };
+    let (staged, pins) = match setup() {
+        Ok(ready) => ready,
+        Err(reason) => {
+            let reason = reason.strip_prefix("BLOCKED ").unwrap_or(&reason);
+            eprintln!("BLOCKED make extraction: {}", reason.replace('\n', " "));
+            return ExitCode::from(2);
+        }
+    };
+    match run_extraction(&staged, &pins) {
+        Ok(()) => {
+            println!("make extraction passed");
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("make extraction FAILED ({}): {}", err.summary(), err.message);
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn run_setup(scratch: &Path, pins: &RepoPins) -> Result<StagedEnv, String> {
@@ -753,7 +865,7 @@ fn run_setup(scratch: &Path, pins: &RepoPins) -> Result<StagedEnv, String> {
     let (lean_bin, lean, lake) = stage_pinned_lean(scratch, pins, archives)?;
     let (cff_schema, validator_dir) = stage_cff_validator(scratch, archives)?;
     let (extraction_temp, aeneas_release, aeneas_backend) =
-        stage_extraction(scratch, pins, &lean_bin, archives)?;
+        stage_extraction(scratch, pins, &lean_bin, archives, None)?;
 
     Ok(StagedEnv {
         archives: archives.map(Path::to_owned),
@@ -1337,6 +1449,15 @@ fn run(cli: CliArgs<'_>) -> ExitCode {
 
 fn main() -> ExitCode {
     let raw: Vec<String> = env::args().skip(1).collect();
+    if raw == ["--extraction"] {
+        return match ScratchDir::new("verifyzimtohrli-extraction") {
+            Ok(scratch) => extraction_only(scratch.path()),
+            Err(err) => {
+                eprintln!("BLOCKED make extraction: {err}");
+                ExitCode::from(2)
+            }
+        };
+    }
     let argv: Vec<&str> = raw.iter().map(String::as_str).collect();
     match parse_cli(&argv) {
         Ok(None) => {
@@ -1712,6 +1833,24 @@ mod tests {
         assert!(stage_file(staged, "https://invalid.example/schema.json", &dest).is_err());
         stage_file(staged, CFF_SCHEMA_URL, &dest).unwrap();
         assert_eq!(fs::read(&dest).unwrap(), b"verified bytes");
+    }
+
+    #[test]
+    fn mathlib_imports_skip_built_packages_and_other_libraries() {
+        let backend = ScratchDir::new("mathlib-imports").unwrap();
+        let dir = backend.path();
+        assert!(mathlib_imports(dir).is_err());
+        fs::create_dir_all(dir.join("Aeneas")).unwrap();
+        fs::create_dir_all(dir.join(".lake")).unwrap();
+        fs::write(
+            dir.join("Aeneas/A.lean"),
+            "module\nimport Mathlib.Data.List\npublic meta import Mathlib.Tactic\n\
+             public import all Mathlib.Order\nimport Aeneas.Std\n-- import Mathlib.No\n",
+        )
+        .unwrap();
+        fs::write(dir.join(".lake/B.lean"), "import Mathlib.Hidden\n").unwrap();
+        let found: Vec<_> = mathlib_imports(dir).unwrap().into_iter().collect();
+        assert_eq!(found, ["Mathlib.Data.List", "Mathlib.Order", "Mathlib.Tactic"]);
     }
 
     #[test]
