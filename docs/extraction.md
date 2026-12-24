@@ -158,3 +158,30 @@ unmeasured. Replay covers the exported proof dependencies. We still trust
 the compiler, Charon and Aeneas translation, exporter and sandbox. We
 reuse the built Aeneas library and downloaded Mathlib cache and do not
 rebuild every imported module from source.
+
+## Offline run
+
+`make extraction` asks whether the same check holds on a devbox with no access
+to GitHub. It reuses the [release driver](../scripts/release_verify.rs) for
+staging and then runs the same
+[extraction driver](../extraction/check.rs), including the changed Rust branch,
+the weaker statement and the fourth axiom. It writes no receipt. A missing or
+wrong-version tool or input prints one `BLOCKED` line and exits 2. A failed
+check of the staged inputs' translation or proof exits 1.
+
+We stage these inputs before the job:
+
+| Input | Pin |
+| --- | --- |
+| `DEVBOX_DATA_DIR`, the export of [the archive manifest](../.devbox/pinned-archives.json) for the tested commit | each entry by SHA-256 or Git revision and tree |
+| In that export, the Aeneas release with Charon and the Lean backend, and `charon-pin` | [extraction.toml](../extraction.toml) |
+| In that export, the Lean release archive | [extraction.toml](../extraction.toml) |
+| In that export, Mathlib and the eight other Lake packages | the manifest, matched against the backend's `lake-manifest.json` |
+| `MATHLIB_CACHE_DIR`, the `.ltar` files `lake exe cache get` writes in the pinned backend | Mathlib revision in [extraction.toml](../extraction.toml) |
+| Rust in rustup with `rustc-dev`, `rust-src` and `llvm-tools-preview` | `charon.rust` in [extraction.toml](../extraction.toml) |
+| Rust for the drivers and the crates in `Cargo.lock` in Cargo's cache | [rust-toolchain.toml](../rust-toolchain.toml) |
+| bubblewrap, at `COMPARATOR_BWRAP`, `/opt/lean-check/bin/bwrap` or on `PATH` | 0.13.1 |
+
+The cache files and the installed Rust toolchains are trusted as staged. We
+check their presence and version, not their bytes.
+
