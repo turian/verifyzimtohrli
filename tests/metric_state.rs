@@ -63,6 +63,10 @@ fn ieee_binary16_rounding_matches_witness_expectations() {
     );
     assert!(WITNESS_B_LOADED_F64 + live_delta > WITNESS_B_LOADED_F64);
 
+    // Exact halfway cases round to the even significand, down and then up.
+    assert_eq!(round_normal_to_binary16_as_f64(2049.0), 2048.0);
+    assert_eq!(round_normal_to_binary16_as_f64(2051.0), 2052.0);
+
     assert_eq!(
         sha256_f32_le(&WITNESS_B_REFERENCE),
         "20d79fc476c49426f65c8122df57c661f2689a62699b7537b04c9c45cc128e67"
@@ -218,6 +222,50 @@ fn pinned_live_observation_passes_and_planted_mistakes_are_rejected() {
         verify_metric_state_observation(&baseline.to_string()),
         Ok(())
     );
+}
+
+/// Each row changes one observed value and names the check that must reject it.
+#[test]
+fn each_accumulation_verdict_check_rejects_its_own_mistake() {
+    let baseline = parse_unique_str(PINNED_LIVE_OBSERVATION_JSON).unwrap();
+    let rejects = |bad: &serde_json::Value, expected: &str| {
+        let err = verify_metric_state_observation(&bad.to_string()).unwrap_err();
+        assert!(err.contains(expected), "expected {expected:?}, got {err:?}");
+    };
+    // A float64 scalar that is consistent in every representation, one ULP off.
+    let nudge = |scalar: &mut serde_json::Value| {
+        let value = f64::from_bits(scalar["value"].as_f64().unwrap().to_bits() + 1);
+        scalar["value"] = json!(value);
+        scalar["decimal"] = json!(format!("{value:?}"));
+        scalar["f64_bits_hex"] = json!(format!("{:016x}", value.to_bits()));
+    };
+
+    for case in 0..3 {
+        let mut bad = baseline.clone();
+        nudge(&mut bad["cases"][case]["merge_state"]["receiver"]["sum_distance"]);
+        rejects(&bad, ".merge_state.receiver: expected");
+    }
+
+    let mut bad = baseline.clone();
+    for snapshot in ["/update/after_update", "/merge_state/receiver"] {
+        let total = bad["cases"][1].pointer_mut(snapshot).unwrap();
+        total["total"]["value"] = json!(1002);
+        total["total"]["decimal"] = json!("1002");
+    }
+    rejects(&bad, "after_update.total: expected 1001");
+
+    let mut bad = baseline.clone();
+    nudge(&mut bad["cases"][1]["update"]["delta_sum_distance"]);
+    rejects(&bad, "disagrees with updated_sum - 2048.0");
+
+    let mut bad = baseline.clone();
+    bad["cases"].as_array_mut().unwrap().pop();
+    rejects(&bad, "expected 3 witnesses, observed 2");
+
+    // Only the state tensor narrows; the metric still reports float64.
+    let mut bad = baseline.clone();
+    bad["cases"][0]["after_load"]["sum_distance"]["dtype"] = json!("torch.float16");
+    rejects(&bad, "after_load.sum_distance: expected dtype torch.float64");
 }
 
 #[test]

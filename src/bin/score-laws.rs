@@ -18,6 +18,8 @@ mod wheel_control;
 use inputs::MARGIN;
 use tied_pairs::TIED_PAIRS;
 use wheel_control::Fault;
+#[path = "../../verification/restore_report.rs"]
+mod restore_report;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const VERSION: &str = "0.9.4";
@@ -293,12 +295,15 @@ fn main() -> Result<()> {
         Ok(())
     })();
     // Always restore, even if a mutant failed to install or observe.
-    replay.install(&original)?;
-    if replay.positive()? != pristine {
-        return Err("restored scores differ from pristine".into());
-    }
-    println!("Restored the published wheel and reproduced all pristine scores");
-    controls
+    let restored = (|| -> Result<()> {
+        replay.install(&original)?;
+        if replay.positive()? != pristine {
+            return Err("restored scores differ from pristine".into());
+        }
+        println!("Restored the published wheel and reproduced all pristine scores");
+        Ok(())
+    })();
+    restore_report::join(controls, restored)
 }
 
 #[cfg(test)]
