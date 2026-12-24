@@ -85,26 +85,6 @@ early stop and a jump to the far corner. Each must fail, and the restored wheel
 must pass. We also repeat one distance across a grid and require
 bit-identical costs. On 0.9.5 with AVX2 or AVX-512 we require the known failure.
 
-## Does the caller hand on what the walk returns?
-
-The walk theorem stops at `walk`. The caller still converts the bounds and
-the path, records each decision and returns the result. We state what it
-owes on a supplied prefix matrix in
-[`loop_contract.rs`](../tests/support/loop_contract.rs). The whole path
-equals a Rust restatement of `runWalk`. Each decision starts at the live
-cell, records the diagonal, reference-only and estimate-only successor
-costs bit for bit, records the margin and moves to the next cell of the
-path.
-
-The [caller tests](../tests/alignment_loop.rs) check this on the 689 grids
-and on the longest axes under the cell guard. They also compile altered
-copies of [`alignment.rs`](../src/alignment.rs) beside the unaltered walk,
-and pin the first grid that rejects each copy.
-
-This is a finite comparison, not a proof about the caller. We trust that
-the Rust restatement says what Lean's `runWalk` says, and we take the
-prefix matrix as given.
-
 ## How we challenge the connection
 
 On a staged worker we run `cargo test --locked --offline --test alignment_step`.
