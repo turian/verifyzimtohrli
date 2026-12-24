@@ -19,8 +19,8 @@ permissions:
   contents: read
 
 jobs:
-  core:
-    name: Offline Rust tests and Lean model
+  tests:
+    name: Rust tests and Lean build
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -60,6 +60,27 @@ jobs:
           cargo run --locked --offline --bin walk_bridge > "$RUNNER_TEMP/walks.txt"
           lake env lean -DautoImplicit=false -DrelaxedAutoImplicit=false --run scripts/WalkBridge.lean "$RUNNER_TEMP/walks.txt"
           git diff --exit-code -- Cargo.lock lake-manifest.json
+      - name: Check Lake package metadata and independent consumer import
+        run: target/debug/check_lake
+
+  # A second compile of the whole suite, so it gets its own runner.
+  overflow:
+    name: Rust tests in release and on i686
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Stage the pinned toolchains and locked crates
+        run: |
+          rustup show active-toolchain
+          rustc --version --verbose
+          cargo fetch --locked
+          cargo build --locked --offline --bins
+          target/debug/stage-bubblewrap
+          target/debug/toolchains lean
       # The default run is 64-bit debug. Optimized code must keep the overflow
       # checks, and 32-bit usize overflows much earlier.
       - name: Install the 32-bit target and linker support
@@ -75,7 +96,41 @@ jobs:
         run: |
           RUSTFLAGS="-C overflow-checks=yes" cargo test --workspace --release --locked --offline
           cargo test --workspace --target i686-unknown-linux-gnu --locked --offline
-      - name: Check Lake package metadata and independent consumer import
-        run: target/debug/check_lake
+
+  # The replay is the longest work, so it runs beside the tests on its own runners.
+  replay:
+    name: Lean replay (${{ matrix.shard }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [restore, statements]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Stage the pinned toolchains and locked crates
+        run: |
+          rustup show active-toolchain
+          rustc --version --verbose
+          cargo fetch --locked
+          cargo build --locked --offline --bin stage-bubblewrap --bin toolchains --bin check_statement --bin check_axioms --bin check_kernels
+          target/debug/stage-bubblewrap
+          target/debug/toolchains lean
       - name: Replay the model and reject a weaker theorem in a clean sandbox
-        run: target/debug/check_statement
+        run: target/debug/check_statement --shard ${{ matrix.shard }}
+
+  # The branch rules require this name, so it fails unless every job above passed.
+  core:
+    name: Offline Rust tests and Lean model
+    needs: [tests, overflow, replay]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require the Rust tests and every replay shard
+        run: |
+          test "${{ needs.tests.result }}" = success
+          test "${{ needs.overflow.result }}" = success
+          test "${{ needs.replay.result }}" = success

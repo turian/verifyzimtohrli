@@ -8,7 +8,7 @@ help test verify deploy: target/suite
 	@target/suite "$@"
 
 RUSTC ?= rustc
-target/suite: src/bin/suite.rs rust-toolchain.toml
+target/suite: src/bin/suite.rs scripts/ci_jobs.rs rust-toolchain.toml
 	@mkdir -p "$(@D)"
 	@$(RUSTC) --edition=2024 "$<" -o "$@"
 

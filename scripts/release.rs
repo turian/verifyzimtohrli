@@ -1,5 +1,6 @@
 //! Read exact-main CI receipts or a hash-pinned devbox receipt from the repository root. This never publishes.
 mod archive_requirements;
+mod ci_jobs;
 #[cfg(test)]
 #[path = "../tests/support/candidate_archives.rs"]
 mod candidate_archives;
@@ -22,37 +23,26 @@ const CONTROLS: &str = "target/debug/controls";
 struct Gate {
     workflow: &'static str,
     name: &'static str,
-    job: &'static str,
-    steps: &'static [&'static str],
+    jobs: ci_jobs::Jobs,
 }
 
 const CORE: Gate = Gate {
     workflow: "ci.yml",
     name: "ci",
-    job: "Offline Rust tests and Lean model",
-    steps: &[
-        "Run the checked-in fixtures without dependency downloads",
-        "Check Lake package metadata and independent consumer import",
-        "Replay the model and reject a weaker theorem in a clean sandbox",
-        "Check all tracked Markdown links",
-    ],
+    jobs: ci_jobs::CI,
 };
 const NATIVE: Gate = Gate {
     workflow: "reference.yml",
     name: "Native references",
-    job: "Native reference smoke",
-    steps: &[
-        "Check the software citation and update policy",
-        "Build pinned references and replay offline",
-        "Replay the independent synthetic corpus",
-        "Check exact repeatability in fresh native processes",
-    ],
+    jobs: ci_jobs::NATIVE,
 };
 const EXTRACTION: Gate = Gate {
     workflow: "extraction.yml",
     name: "Rust alignment step extraction",
-    job: "Check the extracted Rust step and its mutation in Lean",
-    steps: &["Regenerate the step and check the refinement and controls"],
+    jobs: &[(
+        "Check the extracted Rust step and its mutation in Lean",
+        &["Regenerate the step and check the refinement and controls"],
+    )],
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -352,8 +342,7 @@ fn hosted_gate(
     let Gate {
         workflow,
         name,
-        job,
-        steps,
+        jobs,
     } = *gate;
     let rows = gh(
         run,
@@ -441,27 +430,29 @@ fn hosted_gate(
         };
         return Ok((status, format!("run concluded {conclusion} at {link}")));
     }
-    let required = unique_named(&view["jobs"], job)?.filter(|j| j["status"] == "completed");
-    let required = match required.map(|j| (j, j["conclusion"].as_str())) {
-        Some((_, Some(reason @ ("failure" | "timed_out")))) => {
-            return Ok((Fail, format!("{job} concluded {reason} at {link}")));
-        }
-        Some((j, Some("success"))) => j,
-        _ => return Ok((Blocked, format!("incomplete {job} at {link}"))),
-    };
-    for step in steps {
-        let matched =
-            unique_named(&required["steps"], step)?.filter(|s| s["status"] == "completed");
-        match matched.and_then(|s| s["conclusion"].as_str()) {
-            Some("failure" | "timed_out") => {
-                return Ok((Fail, format!("failed step '{step}' at {link}")));
+    for &(job, steps) in jobs {
+        let required = unique_named(&view["jobs"], job)?.filter(|j| j["status"] == "completed");
+        let required = match required.map(|j| (j, j["conclusion"].as_str())) {
+            Some((_, Some(reason @ ("failure" | "timed_out")))) => {
+                return Ok((Fail, format!("{job} concluded {reason} at {link}")));
             }
-            Some("success") => (),
-            _ => {
-                return Ok((
-                    Blocked,
-                    format!("expected one successful step '{step}' at {link}"),
-                ));
+            Some((j, Some("success"))) => j,
+            _ => return Ok((Blocked, format!("incomplete {job} at {link}"))),
+        };
+        for step in steps {
+            let matched =
+                unique_named(&required["steps"], step)?.filter(|s| s["status"] == "completed");
+            match matched.and_then(|s| s["conclusion"].as_str()) {
+                Some("failure" | "timed_out") => {
+                    return Ok((Fail, format!("failed step '{step}' at {link}")));
+                }
+                Some("success") => (),
+                _ => {
+                    return Ok((
+                        Blocked,
+                        format!("expected one successful step '{step}' at {link}"),
+                    ));
+                }
             }
         }
     }
@@ -890,13 +881,17 @@ mod tests {
     const SOURCE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
     fn receipt(gate: &Gate, id: u64, revision: &str) -> [Value; 2] {
-        let steps: Vec<_> = gate
-            .steps
+        let jobs: Vec<_> = gate
+            .jobs
             .iter()
-            .map(|step| {
-                json!({
-                    "name":step,"status":"completed","conclusion":"success"
-                })
+            .map(|&(job, steps)| {
+                let steps: Vec<_> = steps
+                    .iter()
+                    .map(|step| {
+                        json!({"name":step,"status":"completed","conclusion":"success"})
+                    })
+                    .collect();
+                json!({"name":job,"status":"completed","conclusion":"success","steps":steps})
             })
             .collect();
         [
@@ -905,7 +900,7 @@ mod tests {
                 "databaseId":id, "attempt":1, "headSha":revision, "event":"push",
                 "headBranch":"main", "workflowName":gate.name, "status":"completed",
                 "conclusion":"success", "url":format!("https://github.com/{REPO}/actions/runs/{id}"),
-                "jobs":[{"name":gate.job,"status":"completed","conclusion":"success","steps":steps}]
+                "jobs":jobs
             }),
         ]
     }
@@ -1396,7 +1391,8 @@ mod tests {
         // Plant the failure before each conclusion: the run's, its job's and every step's.
         let key = r#""conclusion":"success""#;
         let places: Vec<_> = good.match_indices(key).map(|(at, _)| at).collect();
-        assert_eq!(places.len(), 2 + CORE.steps.len());
+        let rows_expected = 1 + CORE.jobs.iter().map(|(_, s)| 1 + s.len()).sum::<usize>();
+        assert_eq!(places.len(), rows_expected);
         for at in places {
             let planted = format!(r#"{}"conclusion":"failure",{}"#, &good[..at], &good[at..]);
             // A plain parser keeps the last value and sees the passing run.
@@ -1413,6 +1409,12 @@ mod tests {
         let [rows, view] = receipt(&CORE, 11, REF);
         let job = &view["jobs"][0];
         let steps = &job["steps"];
+        // Every replay shard and the gate must appear.
+        for absent in 0..CORE.jobs.len() {
+            let mut changed = view.clone();
+            changed["jobs"].as_array_mut().unwrap().remove(absent);
+            assert_eq!(verdict(&rows, &changed).0, Blocked, "job {absent}");
+        }
         for (path, value) in [
             ("/headSha", json!(SOURCE)),
             ("/event", json!("pull_request")),
@@ -1425,13 +1427,18 @@ mod tests {
             ("/conclusion", json!("cancelled")),
             ("/status", json!("unknown")),
             ("/jobs", json!([])),
-            ("/jobs", json!([job, job])),
+            ("/jobs", json!([job, job, view["jobs"][1], view["jobs"][2], view["jobs"][3], view["jobs"][4]])),
             ("/jobs/0/conclusion", json!("cancelled")),
-            ("/jobs/0/steps", json!([steps[0], steps[1], steps[2], steps[3], steps[0]])),
-            ("/jobs/0/steps", json!([steps[0], steps[1], steps[2]])),
+            ("/jobs/0/steps", json!([steps[0], steps[1], steps[2], steps[0]])),
+            ("/jobs/0/steps", json!([steps[0], steps[1]])),
             ("/jobs/0/steps/1/conclusion", json!("skipped")),
             ("/jobs/0/steps/2/conclusion", json!("skipped")),
-            ("/jobs/0/steps/3/conclusion", json!("skipped")),
+            ("/jobs/1/conclusion", json!("skipped")),
+            ("/jobs/1/steps/0/conclusion", json!("skipped")),
+            ("/jobs/2/steps/0/conclusion", json!("skipped")),
+            ("/jobs/3/steps/0/conclusion", json!("skipped")),
+            ("/jobs/3/name", json!("Lean replay (other)")),
+            ("/jobs/4/steps/0/conclusion", json!("skipped")),
         ] {
             let mut changed = view.clone();
             *changed.pointer_mut(path).unwrap() = value;
@@ -1449,7 +1456,8 @@ mod tests {
                 "/conclusion",
                 "/jobs/0/conclusion",
                 "/jobs/0/steps/0/conclusion",
-                "/jobs/0/steps/3/conclusion",
+                "/jobs/3/steps/0/conclusion",
+                "/jobs/4/conclusion",
             ] {
                 let mut changed = view.clone();
                 *changed.pointer_mut(path).unwrap() = json!(reason);
@@ -1542,6 +1550,43 @@ mod tests {
         }
     }
 
+    // The ci.yml gate must wait for every job, run when one fails, and name both shards.
+    fn gate_covers_every_job(workflow: &str) -> bool {
+        let shards: Vec<_> = CORE
+            .jobs
+            .iter()
+            .filter_map(|(job, _)| job.strip_prefix("Lean replay (")?.strip_suffix(')'))
+            .collect();
+        let matrix = format!("\n        shard: [{}]\n", shards.join(", "));
+        [
+            matrix.as_str(),
+            "\n    name: Lean replay (${{ matrix.shard }})\n",
+            "\n    name: Offline Rust tests and Lean model\n    needs: [tests, overflow, replay]\n    if: ${{ always() }}\n",
+            "\n          test \"${{ needs.tests.result }}\" = success\n",
+            "\n          test \"${{ needs.overflow.result }}\" = success\n",
+            "\n          test \"${{ needs.replay.result }}\" = success\n",
+        ]
+        .iter()
+        .all(|line| workflow.contains(line))
+    }
+
+    #[test]
+    fn the_required_check_waits_for_every_shard() {
+        let workflow = fs::read_to_string(".github/workflows/ci.yml").unwrap();
+        assert!(gate_covers_every_job(&workflow));
+        for (old, new) in [
+            ("shard: [restore, statements]", "shard: [statements]"),
+            ("needs: [tests, overflow, replay]", "needs: [tests, replay]"),
+            ("test \"${{ needs.overflow.result }}\" = success", "true"),
+            ("if: ${{ always() }}", "if: ${{ success() }}"),
+            ("test \"${{ needs.replay.result }}\" = success", "true"),
+        ] {
+            let planted = workflow.replacen(old, new, 1);
+            assert_ne!(planted, workflow, "{old}");
+            assert!(!gate_covers_every_job(&planted), "{old}");
+        }
+    }
+
     #[test]
     fn receipt_readers_track_the_hosted_names() {
         let rust = fs::read_to_string("src/bin/suite.rs").unwrap();
@@ -1556,24 +1601,24 @@ mod tests {
                 .unwrap()
                 .contains(&format!("-workflow \"{}\"", EXTRACTION.name))
         );
-        for gate in [&CORE, &NATIVE] {
-            let (_, body) = rust.split_once(&format!("\"{}\" => (", gate.name)).unwrap();
-            let (body, _) = body.split_once("],").unwrap();
-            let names = body
-                .lines()
-                .map(str::trim)
-                .filter(|s| s.starts_with('"'))
-                .map(|s| s.trim_matches(['"', ',']));
-            assert!(names.eq(std::iter::once(gate.job).chain(gate.steps.iter().copied())));
+        for (gate, jobs) in [(&CORE, "ci_jobs::CI"), (&NATIVE, "ci_jobs::NATIVE")] {
+            assert!(rust.contains(&format!("\"{}\" => {jobs},", gate.name)));
         }
         for gate in [&CORE, &NATIVE, &EXTRACTION] {
             let workflow =
                 fs::read_to_string(format!(".github/workflows/{}", gate.workflow)).unwrap();
             let lines: Vec<_> = workflow.lines().collect();
             assert!(lines.contains(&format!("name: {}", gate.name).as_str()));
-            assert!(lines.contains(&format!("    name: {}", gate.job).as_str()));
-            for step in gate.steps {
-                assert!(lines.contains(&format!("      - name: {step}").as_str()));
+            for &(job, steps) in gate.jobs {
+                let job = if job.starts_with("Lean replay (") {
+                    "Lean replay (${{ matrix.shard }})"
+                } else {
+                    job
+                };
+                assert!(lines.contains(&format!("    name: {job}").as_str()));
+                for step in steps {
+                    assert!(lines.contains(&format!("      - name: {step}").as_str()));
+                }
             }
         }
     }
