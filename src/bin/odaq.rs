@@ -261,7 +261,11 @@ fn compare(
             }
             different_channels +=
                 usize::from(a.channels[index].to_bits() != b.channels[index].to_bits());
-            if diff > max_abs_channel {
+            // A flipped zero differs in bits with no magnitude. Keep the first one
+            // until a larger difference replaces it.
+            if diff > max_abs_channel
+                || (channel.is_null() && a.channels[index].to_bits() != b.channels[index].to_bits())
+            {
                 max_abs_channel = diff;
                 channel = json!({"id": pair.id, "index": index});
             }

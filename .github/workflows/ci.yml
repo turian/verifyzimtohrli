@@ -54,15 +54,13 @@ jobs:
           cargo install --locked --offline --debug --path . --bin synthetic --root "$RUNNER_TEMP/fixtures"
           (cd "$RUNNER_TEMP/fixtures" && ./bin/synthetic check)
           lean --version
-          lake build
-          lake build Stress
+          lake --wfail build
+          lake --wfail build Stress
           target/debug/check_axioms
           cargo run --locked --offline --bin walk_bridge > "$RUNNER_TEMP/walks.txt"
           lake env lean -DautoImplicit=false -DrelaxedAutoImplicit=false --run scripts/WalkBridge.lean "$RUNNER_TEMP/walks.txt"
           git diff --exit-code -- Cargo.lock lake-manifest.json
       - name: Check Lake package metadata and independent consumer import
-        env:
-          CARGO_NET_OFFLINE: "true"
         run: target/debug/check_lake
       - name: Replay the model and reject a weaker theorem in a clean sandbox
         run: target/debug/check_statement

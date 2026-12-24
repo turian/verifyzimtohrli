@@ -833,11 +833,15 @@ fn run_lean_build(scratch: &Path, staged: &StagedEnv) -> Result<(), StepFailure>
             .env("PATH", &lean_path)
             .arg("--version"),
     )?;
-    run_status(Command::new("lake").env("PATH", &lean_path).arg("build"))?;
     run_status(
         Command::new("lake")
             .env("PATH", &lean_path)
-            .args(["build", "Stress"]),
+            .args(["--wfail", "build"]),
+    )?;
+    run_status(
+        Command::new("lake")
+            .env("PATH", &lean_path)
+            .args(["--wfail", "build", "Stress"]),
     )?;
     let walks = capture_stdout(
         Command::new("cargo")
@@ -876,7 +880,6 @@ fn run_lean_checks(staged: &StagedEnv) -> Result<(), StepFailure> {
     run_status(
         Command::new("target/debug/check_lake")
             .env("PATH", &lean_path)
-            .env("CARGO_NET_OFFLINE", "true")
             .env("COMPARATOR_BWRAP", &staged.sandbox.binary),
     )?;
     run_status(

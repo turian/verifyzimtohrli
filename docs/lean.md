@@ -413,5 +413,12 @@ import VerifyZimtohrli
 ```
 
 Lake records the resolved revision in `lake-manifest.json`. We commit that
-file to reproduce the build. The [proof review](proof-review.md) explains
+file to reproduce the build.
+
+[`check_lake`](../scripts/check_lake.rs) builds the package and such a consumer
+with `lake --wfail` inside bubblewrap, so warnings fail and the build has no
+network. It reads the sandbox's interface table and requires loopback alone, and
+requires the manifest to name `lakefile.toml` as the file Lake read. CI requires
+the sandbox. Elsewhere, a machine without bubblewrap needs
+`CHECK_LAKE_UNSANDBOXED=1`, which builds with network access. The [proof review](proof-review.md) explains
 which statements and assumptions we check.

@@ -368,9 +368,7 @@ struct ObservedCall {
 
 // Join the candidate's distances to the native rows outside its container.
 fn assemble(native: &[Row], raw: &[u8], batched: bool, pin: &str) -> Check<Value> {
-    parse_unique_value(raw).map_err(|_| "control observation format")?;
-    let observed: Observation =
-        serde_json::from_slice(raw).map_err(|_| "control observation format")?;
+    let observed: Observation = parse_record(raw).map_err(|_| "control observation format")?;
     let pairs = inventory()?;
     let plan = call_plan(&pairs, batched);
     if observed.calls.len() != plan.len() {
@@ -1232,6 +1230,24 @@ mod tests {
                 );
             } else {
                 assert!(result["order"].is_null());
+            }
+
+            // Serde alone reads these arrays as the observation and its first call.
+            let call = &observed["calls"][0];
+            let mut unnamed_call = observed.clone();
+            unnamed_call["calls"][0] = json!([
+                call["shape"],
+                call["output_shape"],
+                call["reference_sha256"],
+                call["estimate_sha256"],
+                call["distances"],
+            ]);
+            for unnamed in [
+                json!([observed["environment"], observed["calls"]]),
+                unnamed_call,
+            ] {
+                assert!(serde_json::from_str::<Observation>(&unnamed.to_string()).is_ok());
+                assert_eq!(run(&unnamed).err(), Some("control observation format"));
             }
 
             let mut swapped = observed.clone();

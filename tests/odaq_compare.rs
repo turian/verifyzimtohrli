@@ -882,6 +882,11 @@ fn signed_zero_channel_counts_as_different_and_fails_zero_tolerance() {
     assert_eq!(compare_report["different_channels"], 1);
     assert_eq!(compare_report["different_rms"], 0);
     assert_eq!(compare_report["max_abs_channel"], 0.0);
+    let locator: Value = serde_json::from_slice(&fs::read(root.join("locator")).unwrap()).unwrap();
+    assert_eq!(
+        locator["channel"],
+        json!({"id": "private0/file0.wav", "index": 0})
+    );
     fs::remove_file(root.join("locator")).unwrap();
 
     // Under a zero-tolerance channel budget, +0.0 vs -0.0 fails; under a positive budget, it passes.
