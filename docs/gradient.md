@@ -308,6 +308,11 @@ disagreed. The detached loudness scale failed in three of the eight agreeing
 combinations. The detached filter state failed in seven. Agreement in one
 direction says little about a path that direction barely uses.
 
+The allowance is also coarse. A gradient that is wrong by a uniform few percent can
+pass all three directions. We cover one signal family and first
+derivatives on CPU. Pooled channel scores, CUDA and longer clips remain unmeasured
+here.
+
 ### Does a batch keep its lanes apart?
 
 A gradient can be right for one waveform and still cross examples or channels in a batch.
@@ -315,18 +320,12 @@ We score four different 2,820-sample pairs as one public `[2, 2, T]` call, take 
 of each of the four scores over the whole batch, and score each lane alone. We require every
 entry outside a score's own lane to be exactly zero. Inside it, the gradient must match the
 lane's gradient alone within 1/4096 of its largest entry, and the distance within 1/65536 of
-the lane's own. The
-first lane is the `gain` pair, whose gradient alone must equal the checked one bit for bit.
+the lane's own. The first lane is the `gain` pair, whose gradient alone must equal the checked one bit for bit.
 
 The third faulty wheel adds a term to the scaled estimate that is zero for a lone lane but
 passes gradient to the neighbouring lane in a batch. Every score and every mono verdict stays
 the same, so only this comparison can fail it. It says nothing about CUDA, about pooling two
 channels into one score, or about whether the other three lanes' gradients alone are right.
-
-The allowance is also coarse. A gradient that is wrong by a uniform few percent can
-pass all three directions. We cover one signal family and first
-derivatives on CPU. Pooled channel scores, CUDA and longer clips remain unmeasured
-here.
 
 ## Checking the hand-written filter gradient
 
