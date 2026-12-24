@@ -45,7 +45,7 @@ jobs:
   bounded:
     name: Kani decision check
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,6 +57,11 @@ jobs:
           echo "32e2b484d73ede0bbf64a2cf0879c4259422497d8aec4ee67d448de9ae7843d3  $RUNNER_TEMP/kani.tar.gz" | sha256sum -c -
           cargo kani setup --use-local-bundle "$RUNNER_TEMP/kani.tar.gz"
           kani weekly/bounds.rs --harness decision
+      - name: Check the verdict rules with make kani
+        run: |
+          cat "$HOME/.cargo/.crates.toml"
+          make kani
+          git diff --exit-code -- Cargo.lock
 
   mutations:
     name: Mutation audit with nextest (${{ matrix.scope }})
@@ -96,8 +101,8 @@ jobs:
           # The gradient check and the rules that turn its numbers into a verdict.
           - scope: gradient probe
             tests: --lib --test=gradient
-            select: -f src/gradient.rs --re probe|exact_dot_diff
-            functions: probe exact_dot_diff
+            select: -f src/gradient.rs --re probe|exact_dot_diff|centered_slope
+            functions: probe exact_dot_diff centered_slope
             survivors: |
               src/gradient.rs: replace || with && in exact_dot_diff
               src/gradient.rs: replace - with / in probe
@@ -123,8 +128,8 @@ jobs:
               src/bin/installed-gradient.rs: replace && with || in check_fault
           - scope: rank keys and tolerances
             tests: --lib --bin=odaq --test=odaq_compare --test=compare
-            select: -f src/odaq.rs -f src/compare.rs --re valid_distance|checked_google_rank_key|effective_tolerance|check_policy
-            functions: valid_distance checked_google_rank_key effective_tolerance check_policy
+            select: -f src/odaq.rs -f src/compare.rs --re valid_distance|checked_google_rank_key|effective_tolerance|valid_allowance|operand_agrees|check_policy
+            functions: valid_distance checked_google_rank_key effective_tolerance valid_allowance operand_agrees check_policy
             survivors: |
               src/compare.rs: replace || with && in check_policy
     steps:
