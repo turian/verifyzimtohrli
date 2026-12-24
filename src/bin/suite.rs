@@ -1,4 +1,7 @@
 //! Report hosted checks for this checkout. Keep this file buildable with rustc alone.
+#[path = "../../scripts/ci_jobs.rs"]
+mod ci_jobs;
+
 use std::io::Write;
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::mpsc;
@@ -84,26 +87,10 @@ fn receipt_id<'a>(line: &'a str, code: i32, head: &str) -> Option<&'a str> {
     (!id.is_empty() && !id.starts_with('0') && id.bytes().all(|b| b.is_ascii_digit())).then_some(id)
 }
 
-fn required(workflow: &str) -> (&'static str, &'static [&'static str]) {
+fn required(workflow: &str) -> ci_jobs::Jobs {
     match workflow {
-        "ci" => (
-            "Offline Rust tests and Lean model",
-            &[
-                "Run the checked-in fixtures without dependency downloads",
-                "Check Lake package metadata and independent consumer import",
-                "Replay the model and reject a weaker theorem in a clean sandbox",
-                "Check all tracked Markdown links",
-            ],
-        ),
-        "Native references" => (
-            "Native reference smoke",
-            &[
-                "Check the software citation and update policy",
-                "Build pinned references and replay offline",
-                "Replay the independent synthetic corpus",
-                "Check exact repeatability in fresh native processes",
-            ],
-        ),
+        "ci" => ci_jobs::CI,
+        "Native references" => ci_jobs::NATIVE,
         _ => unreachable!("only the two suite workflows are requested"),
     }
 }
@@ -129,11 +116,15 @@ fn main_push(workflow: &str, head: &str) -> Option<(String, String)> {
 }
 
 fn details(workflow: &str, id: &str) -> Option<String> {
-    let (job, _) = required(workflow);
+    let names: Vec<_> = required(workflow)
+        .iter()
+        .map(|(job, _)| format!(".name == {job:?}"))
+        .collect();
+    let jobs = names.join(" or ");
     let query = format!(
         r#"([.databaseId,.headSha,.event,.headBranch,.workflowName,.url,.attempt,.status,.conclusion] | @tsv),
-           (.jobs[] | select(.name == {job:?}) | (["job",.status,.conclusion] | @tsv),
-           (.steps[] | ["step",.name,.status,.conclusion] | @tsv))"#
+           (.jobs[] | select({jobs}) | . as $job | (["job",.name,.status,.conclusion] | @tsv),
+           (.steps[] | ["step",$job.name,.name,.status,.conclusion] | @tsv))"#
     );
     let output = Command::new("gh")
         .args(["run", "view", id, "-R", "turian/verifyzimtohrli", "--json",
@@ -175,17 +166,21 @@ fn step_status(workflow: &str, id: &str, head: &str, view: &str, push_attempt: O
             _ => BLOCKED,
         }
     };
-    let job = exactly_one("job\t");
-    if job != 0 {
-        return job;
+    for (job, _) in required(workflow) {
+        let result = exactly_one(&format!("job\t{job}\t"));
+        if result != 0 {
+            return result;
+        }
     }
     if *conclusion != "success" {
         return BLOCKED;
     }
-    for step in required(workflow).1 {
-        let result = exactly_one(&format!("step\t{step}\t"));
-        if result != 0 {
-            return result;
+    for (job, steps) in required(workflow) {
+        for step in *steps {
+            let result = exactly_one(&format!("step\t{job}\t{step}\t"));
+            if result != 0 {
+                return result;
+            }
         }
     }
     0
@@ -280,7 +275,7 @@ fn main() -> ExitCode {
                 with_heartbeat(Duration::from_secs(30), || wait(workflow), |elapsed| {
                     let _ = writeln!(std::io::stderr(),
                         "{done}/{total} workflows complete | waiting for {} | elapsed {}s | ETA unavailable",
-                        required(workflow).0, elapsed.as_secs());
+                        workflow, elapsed.as_secs());
                 })
             };
             report(target, clean_head, follow, details, main_push, |line| println!("{line}")).into()
@@ -313,10 +308,13 @@ mod tests {
 
     fn finished(workflow: &str, id: &str) -> Option<String> {
         let mut view = format!(
-            "{id}\t{HEAD}\tpush\tmain\t{workflow}\t{RUNS}{id}\t1\tcompleted\tsuccess\njob\tcompleted\tsuccess\n"
+            "{id}\t{HEAD}\tpush\tmain\t{workflow}\t{RUNS}{id}\t1\tcompleted\tsuccess\n"
         );
-        for step in required(workflow).1 {
-            view.push_str(&format!("step\t{step}\tcompleted\tsuccess\n"));
+        for (job, steps) in required(workflow) {
+            view.push_str(&format!("job\t{job}\tcompleted\tsuccess\n"));
+            for step in *steps {
+                view.push_str(&format!("step\t{job}\t{step}\tcompleted\tsuccess\n"));
+            }
         }
         Some(view)
     }
@@ -424,7 +422,7 @@ mod tests {
     fn require_the_citation_step_on_the_same_run_before_emitting_pass() {
         let native = "Native references";
         let view = finished(native, "12").unwrap();
-        let citation = "step\tCheck the software citation and update policy\tcompleted\tsuccess\n";
+        let citation = "step\tNative reference smoke\tCheck the software citation and update policy\tcompleted\tsuccess\n";
         for (evidence, expected) in [
             (None, BLOCKED),
             (Some(view.replace(HEAD, OTHER)), BLOCKED),
@@ -436,8 +434,8 @@ mod tests {
             (Some(format!("{view}{citation}")), BLOCKED),
             (Some(view.replace(citation, &citation.replace("success", "skipped"))), BLOCKED),
             (Some(view.replace(citation, &citation.replace("success", "failure"))), FAIL),
-            (Some(view.replace("job\tcompleted\tsuccess", "job\tcompleted\tcancelled")), BLOCKED),
-            (Some(view.replace("job\tcompleted\tsuccess", "job\tcompleted\ttimed_out")), FAIL),
+            (Some(view.replace("smoke\tcompleted\tsuccess", "smoke\tcompleted\tcancelled")), BLOCKED),
+            (Some(view.replace("smoke\tcompleted\tsuccess", "smoke\tcompleted\ttimed_out")), FAIL),
             (Some(view.replace("1\tcompleted", "1\tin_progress")), PENDING),
             (Some(view.replace("push\tmain", "pull_request\tfeature")), 0),
             (Some(view.clone()), 0),
@@ -470,7 +468,7 @@ mod tests {
     #[test]
     fn require_the_lake_check_step_on_the_same_run_before_emitting_pass() {
         let view = finished("ci", "11").unwrap();
-        let lake = "step\tCheck Lake package metadata and independent consumer import\tcompleted\tsuccess\n";
+        let lake = "step\tRust tests and Lean build\tCheck Lake package metadata and independent consumer import\tcompleted\tsuccess\n";
         for (evidence, expected) in [
             (None, BLOCKED),
             (Some(view.replace(HEAD, OTHER)), BLOCKED),
@@ -538,7 +536,7 @@ mod tests {
             (Some(push.replace("push", "pull_request")), BLOCKED),
             (Some(push.replace("push", "workflow_dispatch")), BLOCKED),
             (Some(push.replace(HEAD, OTHER)), BLOCKED),
-            (Some(push.replace("step\tCheck the software citation", "step\tOther")), BLOCKED),
+            (Some(push.replace("Check the software citation", "Other")), BLOCKED),
             (Some(push.clone()), 0),
         ] {
             let mut lines = Vec::new();

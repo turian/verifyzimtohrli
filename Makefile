@@ -8,7 +8,7 @@ help test verify deploy: target/suite
 	@target/suite "$@"
 
 RUSTC ?= rustc
-target/suite: src/bin/suite.rs rust-toolchain.toml
+target/suite: src/bin/suite.rs scripts/ci_jobs.rs rust-toolchain.toml
 	@mkdir -p "$(@D)"
 	@$(RUSTC) --edition=2024 "$<" -o "$@"
 
@@ -75,12 +75,6 @@ define need_build_tools
     { echo "BLOCKED make $@: need $(RUSTC) $(RUST_PIN)" >&2; exit 2; }
 endef
 
-# Fetch the locked crates from crates.io. Everything after this runs offline.
-define fetch_crates
-@RUSTUP_AUTO_INSTALL=0 cargo fetch --quiet --locked --manifest-path $(1) || \
-    { echo "BLOCKED make $@: cargo fetch --locked failed for $(1:.toml=.lock)" >&2; exit 2; }
-endef
-
 lean-proof:
 	$(need_build_tools)
 	$(call fetch_crates,Cargo.toml)
@@ -100,7 +94,7 @@ help: maintenance-help
 maintenance-help:
 	@echo "make rust-tests runs the ordinary Rust tests on a Linux devbox with the pinned toolchain, checked by SHA-256."
 	@echo "make release-verify runs offline Rust tests, Lean model/checks, extraction and native smoke on a Linux devbox and writes a SHA-256-pinned receipt."
-	@echo "make verify-extraction reads the separate hosted proof on changes to the alignment step."
+	@echo "make verify-extraction reads the separate hosted proof on changes to the alignment walk."
 	@echo "make check-deps checks update rules. make audit queries GitHub and OSV for advisories."
 	@echo "make cite prints BibTeX for this commit. make update-citation refreshes the citation."
 
@@ -116,6 +110,28 @@ check-deps:
 
 audit:
 	@cargo run --quiet --locked --bin dependencies -- --audit
+
+# Checks of the verdict rules. Both need tools already staged on the worker. They
+# fetch the locked crates first and then build offline.
+.PHONY: kani mutants verdict-help
+kani:
+	@command -v $(RUSTC) >/dev/null || { echo "BLOCKED make kani: rustc is not on PATH" >&2; exit 2; }
+	$(call fetch_crates,Cargo.toml)
+	@mkdir -p target
+	@$(RUSTC) --edition=2024 scripts/kani_gate.rs -o target/kani_gate
+	@target/kani_gate
+
+mutants:
+	@command -v $(RUSTC) >/dev/null || { echo "BLOCKED make mutants: rustc is not on PATH" >&2; exit 2; }
+	$(call fetch_crates,Cargo.toml)
+	@mkdir -p target
+	@$(RUSTC) --edition=2024 scripts/mutants_gate.rs -o target/mutants_gate
+	@target/mutants_gate $(FILES)
+
+help: verdict-help
+verdict-help:
+	@echo "make kani proves the verdict rules on non-finite, subnormal and zero inputs with Kani 0.68.0; planted mistakes must fail."
+	@echo "make mutants FILES='src/compare.rs ...' audits those files with cargo-mutants 27.1.0; survivors, timeouts and zero caught mutants fail."
 
 # Bounded fuzzing of the verdict readers on a devbox, with a planted-mistake control.
 # We fetch both lockfiles first; the build and the run are offline.

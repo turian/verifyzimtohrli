@@ -73,6 +73,11 @@ and no ties. That makes 356 pairs and one waveform call.
 [pinned-claims.yml](../.github/workflows/pinned-claims.yml) runs this on pull requests
 and on `main`, whenever a file it reads changes. It checks two wheels: the published 0.9.5, and one built from
 torchzimtohrli `main` at [8c3a9b9](https://github.com/turian/torchzimtohrli/commit/8c3a9b91789cc938fa40684ebb7f9bcdb725a300).
+We also repeated both comparisons once outside CI with PyTorch 2.14.1 forced to AVX2
+(`ATEN_CPU_CAPABILITY=avx2`) on an AMD Ryzen 9 7950X3D, which would otherwise use
+AVX-512. Both wheels reported `dispatch=AVX2`, agreed on every path and rejected all four
+wrong walks. 0.9.5 showed the known cost failure and the `main` wheel did not.
+
 It does not follow `main`. After the next torchzimtohrli release:
 
 - Point the download step at the new wheel, with its version, URL and SHA-256 digest.
@@ -152,7 +157,7 @@ axiom before we restore and replay the original proof.
 
 The workflow records hashes and elapsed time. Run `make verify-extraction`
 to read the separate receipt on changes to the extraction files, pins,
-Rust step or caller, Lean model, audit scripts or sandbox setup. A missing
+Rust walk or caller, Lean model, audit scripts or sandbox setup. A missing
 receipt leaves [the check](https://github.com/turian/verifyzimtohrli/issues/85)
 unmeasured. Replay covers the exported proof dependencies. We still trust
 the compiler, Charon and Aeneas translation, exporter and sandbox. We
