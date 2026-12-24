@@ -512,9 +512,7 @@ example : (1 : Nat) - (2 + 1) / 3 + (1 - (2 + 1) / 3) < 1 - (2 + 0) / 3 := by
       have differ : m ≠ n := by
         intro same
         subst same
-        have square : (m + m) ^ 2 = 4 * m * m := by
-          simp only [Nat.pow_two, Nat.add_mul, Nat.mul_add, Nat.mul_assoc]
-          omega
+        simp only [Nat.pow_two, Nat.add_mul, Nat.mul_add, Nat.mul_assoc] at means
         omega
       simp [differ]) rfl (by intro z low; omega) rfl 1 2 1 3 (by decide) (by decide)
     (by decide) (by decide)
@@ -523,7 +521,6 @@ example : (1 : Nat) - (2 + 1) / 3 + (1 - (2 + 1) / 3) < 1 - (2 + 0) / 3 := by
   decide
 
 -- `causal_suffix`: the input changes after the prefix and the score does not.
-example : ((fun _ : Fin 33 → Int => (0 : Int)) 0 - 0) / 1 = 0 := by decide
 example : SuffixLaw (R := Int) (P := Int) 1 (fun w _ => w 0) (fun _ => 0)
     (fun t k => if k < 33 then 0 else t) (fun _ => True) :=
   causal_suffix _ _ _ _ _
@@ -558,7 +555,7 @@ example : runWalk (fun i j => if i = j then 0 else 10) 1 1 2 0 0 =
     by_cases same : x = y <;> simp [same]
   · decide
   · decide
-  · simp [onDecisions, separated]
+  · simp [onDecisions, separated, choose, advance]
 
 -- `backward_minimum`: an interior cost below the sentinel.
 example : dtwCost (fun _ _ => 1) 1 1 5 2 2 < 5 := by decide
