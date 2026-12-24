@@ -7,6 +7,7 @@ use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Output};
+use verifyzimtohrli::json::parse_unique_value;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const WHEEL: &str = "torchzimtohrli-0.9.0-py3-none-any.whl";
@@ -116,7 +117,7 @@ fn check_launcher(work: &Path, modules: &Path, reviewed: &Path, pin: &str) -> Re
     let origin = modules
         .with_file_name("torchzimtohrli-0.9.0.dist-info")
         .join("direct_url.json");
-    let record: Value = serde_json::from_slice(&fs::read(&origin)?)?;
+    let record: Value = parse_unique_value(&fs::read(&origin)?)?;
     let mut changed = record.clone();
     changed["url"] = json!(format!(
         "{}.other",
@@ -148,7 +149,7 @@ fn check_launcher(work: &Path, modules: &Path, reviewed: &Path, pin: &str) -> Re
 fn recount(temp: &Path, reviewed: &Path, archive: &Value, pin: &str, sdist: &str) -> Result<()> {
     let verifier = text(Command::new("git").args(["rev-parse", "HEAD"]))?;
     let first = temp.join("candidate-controls-first.json");
-    let scalar: Value = serde_json::from_slice(&fs::read(&first)?)?;
+    let scalar: Value = parse_unique_value(&fs::read(&first)?)?;
     let receipt = temp.join("candidate-wheel-replay.json");
     let session = json!({
         "schema":"installed-wheel-replay-v1", "qualification":"UNMEASURED",
@@ -200,7 +201,7 @@ fn recount(temp: &Path, reviewed: &Path, archive: &Value, pin: &str, sdist: &str
     if !restored.status.success() || restored.stdout != baseline.stdout {
         return Err("restored CPU recount".into());
     }
-    let report: Value = serde_json::from_slice(&baseline.stdout)?;
+    let report: Value = parse_unique_value(&baseline.stdout)?;
     if report["cpu_controls"] != "MATCH"
         || report["benchmark_pairs"] != 0
         || report["qualification"] != "UNMEASURED"
@@ -233,7 +234,7 @@ fn run() -> Result<()> {
     let commit = text(Command::new("git").args(["-C", "candidate", "rev-parse", "HEAD"]))?;
     let lock = digest("candidate/uv.lock")?;
     let matched = fs::read(identity)?;
-    let archive: Value = serde_json::from_slice(&matched)?;
+    let archive: Value = parse_unique_value(&matched)?;
     let manifest = archive["manifest_sha256"].as_str().ok_or("manifest pin")?;
     let sdist = archive["sdist_sha256"].as_str().ok_or("sdist pin")?;
     let pin = archive["wheel_sha256"].as_str().ok_or("wheel pin")?;

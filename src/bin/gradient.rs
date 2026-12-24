@@ -3,7 +3,10 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{env, fs, path::Path, process::ExitCode};
-use verifyzimtohrli::gradient::{Observation, RecordedSweep, Verdict, replay_probe};
+use verifyzimtohrli::{
+    gradient::{Observation, RecordedSweep, Verdict, replay_probe},
+    json::parse_record,
+};
 
 fn read(path: &Path, role: &str) -> Result<Vec<u8>, String> {
     fs::read(path).map_err(|e| format!("{role}: {:?}", e.kind()))
@@ -66,7 +69,7 @@ fn run() -> Result<ExitCode, String> {
         return Err("usage: gradient REFERENCE ESTIMATE DIRECTION GRADIENT SWEEP.json".into());
     };
     let bytes = read(record, "sweep")?;
-    let sweep: RecordedSweep = serde_json::from_slice(&bytes)
+    let sweep: RecordedSweep = parse_record(&bytes)
         .map_err(|e| format!("invalid sweep at line {}, column {}", e.line(), e.column()))?;
     let probe = replay_probe(
         &samples(reference, "reference")?,

@@ -1,35 +1,12 @@
 //! Bind private Torch call observations to an already authenticated ODAQ stage.
-use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
-use serde::{Deserialize, Deserializer};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, fs, path::Path};
 use verifyzimtohrli::{
-    json::parse_unique_value,
+    json::{parse_record, parse_unique_value},
     odaq::{Manifest, Pair, VERSION, valid_distance, validate_manifest},
 };
-
-// Derived structs also accept positional arrays. Require named fields and
-// preserve duplicate keys for the derived deserializers to reject.
-struct Object<T>(T);
-
-impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct Fields<T>(std::marker::PhantomData<T>);
-        impl<'de, T: Deserialize<'de>> Visitor<'de> for Fields<T> {
-            type Value = Object<T>;
-
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("a JSON object")
-            }
-
-            fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
-                T::deserialize(MapAccessDeserializer::new(map)).map(Object)
-            }
-        }
-        d.deserialize_map(Fields(std::marker::PhantomData))
-    }
-}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -48,7 +25,7 @@ struct Predictions {
     manifest_sha256: String,
     profile: String,
     device: String,
-    rows: Vec<Object<Row>>,
+    rows: Vec<Row>,
 }
 
 #[derive(Deserialize)]
@@ -104,7 +81,7 @@ pub fn restore(
         return Err("changed ODAQ manifest".into());
     }
     let study: Manifest =
-        serde_json::from_slice(&manifest).map_err(|_| "invalid ODAQ manifest")?;
+        parse_record(&manifest).map_err(|_| "invalid ODAQ manifest")?;
     let expected_blind = project_blind_manifest(&study)?;
     if blind != expected_blind {
         return Err("non-canonical blind ODAQ manifest".into());
@@ -145,10 +122,10 @@ pub fn restore(
 }
 
 fn verify(raw: &[u8], scores: &[u8], calls: &[u8]) -> Result<(), &'static str> {
-    let manifest: Manifest = serde_json::from_slice(raw).map_err(|_| "invalid ODAQ manifest")?;
+    let manifest: Manifest = parse_record(raw).map_err(|_| "invalid ODAQ manifest")?;
     validate_manifest(&manifest).map_err(|_| "invalid ODAQ manifest")?;
-    let Object(scores): Object<Predictions> =
-        serde_json::from_slice(scores).map_err(|_| "invalid ODAQ predictions")?;
+    let scores: Predictions =
+        parse_record(scores).map_err(|_| "invalid ODAQ predictions")?;
     if scores.version != VERSION
         || scores.manifest_sha256 != format!("{:x}", Sha256::digest(raw))
         || scores.profile != "torch"
@@ -169,12 +146,12 @@ fn verify(raw: &[u8], scores: &[u8], calls: &[u8]) -> Result<(), &'static str> {
         groups[*i].push(pair);
     }
 
-    let calls: Vec<Object<Call>> =
-        serde_json::from_slice(calls).map_err(|_| "invalid ODAQ calls")?;
+    let calls: Vec<Call> =
+        parse_record(calls).map_err(|_| "invalid ODAQ calls")?;
     let mut calls = calls.into_iter();
     let mut returned = HashMap::new();
     for batch in groups.iter().flat_map(|group| group.chunks(14)) {
-        let Object(call) = calls.next().ok_or("missing ODAQ call")?;
+        let call = calls.next().ok_or("missing ODAQ call")?;
         if call.fs != manifest.sample_rate
             || call.dtype != "torch.float32"
             || call.preds.len() != batch.len()
@@ -200,7 +177,7 @@ fn verify(raw: &[u8], scores: &[u8], calls: &[u8]) -> Result<(), &'static str> {
     }
 
     // The scorer restores manifest order after batching. Preserve even signed zero.
-    for (pair, Object(row)) in manifest.pairs.iter().zip(scores.rows) {
+    for (pair, row) in manifest.pairs.iter().zip(scores.rows) {
         if row.id != pair.id
             || returned.remove(row.id.as_str()) != Some(row.distances.map(f64::to_bits))
         {

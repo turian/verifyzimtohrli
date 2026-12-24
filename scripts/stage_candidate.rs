@@ -7,6 +7,7 @@ use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use verifyzimtohrli::json::parse_unique_value;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const SOURCE: &str = "torchzimtohrli-0.9.0.tar.gz";
@@ -168,7 +169,7 @@ fn main() -> Result<()> {
     let original = Path::new("candidate/dist");
     let stage = temp.join("staged-archives");
     fs::DirBuilder::new().mode(0o700).create(&stage)?;
-    let report: Value = serde_json::from_slice(&fs::read(original.join(MANIFEST))?)?;
+    let report: Value = parse_unique_value(&fs::read(original.join(MANIFEST))?)?;
     if report["build"]["python"] != python {
         return Err("wrong producer Python".into());
     }
@@ -194,7 +195,7 @@ fn main() -> Result<()> {
     let expected = json!({"schema":"candidate-identity-v1", "identity":"MATCH",
         "qualification":"UNMEASURED", "manifest_sha256":manifest, "commit":commit,
         "uv_lock_sha256":lock, "source_modules_checked":11, "sdist_sha256":source, "wheel_sha256":wheel});
-    if serde_json::from_slice::<Value>(&matched)? != expected {
+    if parse_unique_value(&matched)? != expected {
         return Err("unexpected candidate identity".into());
     }
     private(&temp.join("match.json"))?.write_all(&matched)?;
@@ -235,7 +236,7 @@ fn main() -> Result<()> {
         let expected = json!({"schema":"candidate-identity-v1", "identity":"BLOCKED",
             "qualification":"UNMEASURED", "detail":detail});
         if result.status.code() != Some(2)
-            || serde_json::from_slice::<Value>(&result.stdout)? != expected
+            || parse_unique_value(&result.stdout)? != expected
         {
             return Err(format!("expected rejection: {detail}").into());
         }

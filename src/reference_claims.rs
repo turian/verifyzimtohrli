@@ -4,6 +4,7 @@
 #[path = "../verification/guarded_child.rs"]
 mod guarded_child;
 
+use crate::json::parse_record;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -188,9 +189,9 @@ pub fn check_pin_summary(
     pins_bytes: &[u8],
     summary_bytes: &[u8],
 ) -> Result<CharacterizationSummary, &'static str> {
-    let pins: ReferencePins = serde_json::from_slice(pins_bytes).map_err(|_| "invalid pins.json")?;
+    let pins: ReferencePins = parse_record(pins_bytes).map_err(|_| "invalid pins.json")?;
     let summary: CharacterizationSummary =
-        serde_json::from_slice(summary_bytes).map_err(|_| "invalid characterization summary")?;
+        parse_record(summary_bytes).map_err(|_| "invalid characterization summary")?;
 
     if summary.schema != SUMMARY_SCHEMA {
         return Err("unexpected characterization summary schema");

@@ -2,72 +2,12 @@
 //! The external digest authenticates the review, including run IDs and conclusions.
 //! We do not infer those conclusions from raw scores or treat this as publication approval.
 use super::{Blocked, Error, Fail, Pass, Read, Result, Status, sha};
-use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 use std::path::Path;
-use verifyzimtohrli::{budgets, holdout::read_pinned};
-
-// serde_json's normal Value decoder keeps the last value for a repeated key.
-// Reject duplicates at every depth when reading pinned review JSON.
-struct Unique(Value);
-
-impl<'de> Deserialize<'de> for Unique {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
-        struct Json;
-        impl<'de> Visitor<'de> for Json {
-            type Value = Unique;
-            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("JSON with unique keys")
-            }
-            fn visit_unit<E>(self) -> std::result::Result<Unique, E> {
-                Ok(Unique(Value::Null))
-            }
-            fn visit_bool<E>(self, v: bool) -> std::result::Result<Unique, E> {
-                Ok(Unique(v.into()))
-            }
-            fn visit_i64<E>(self, v: i64) -> std::result::Result<Unique, E> {
-                Ok(Unique(v.into()))
-            }
-            fn visit_u64<E>(self, v: u64) -> std::result::Result<Unique, E> {
-                Ok(Unique(v.into()))
-            }
-            fn visit_f64<E>(self, v: f64) -> std::result::Result<Unique, E> {
-                Ok(Unique(v.into()))
-            }
-            fn visit_str<E>(self, v: &str) -> std::result::Result<Unique, E> {
-                Ok(Unique(v.into()))
-            }
-            fn visit_seq<A: SeqAccess<'de>>(
-                self,
-                mut seq: A,
-            ) -> std::result::Result<Unique, A::Error> {
-                let mut items = Vec::new();
-                while let Some(Unique(item)) = seq.next_element()? {
-                    items.push(item);
-                }
-                Ok(Unique(Value::Array(items)))
-            }
-            fn visit_map<A: MapAccess<'de>>(
-                self,
-                mut map: A,
-            ) -> std::result::Result<Unique, A::Error> {
-                let mut fields = serde_json::Map::new();
-                while let Some((key, Unique(value))) = map.next_entry::<String, Unique>()? {
-                    if fields.insert(key, value).is_some() {
-                        return Err(de::Error::custom("duplicate JSON key"));
-                    }
-                }
-                Ok(Unique(Value::Object(fields)))
-            }
-        }
-        d.deserialize_any(Json)
-    }
-}
+use verifyzimtohrli::{budgets, holdout::read_pinned, json::parse_unique_value};
 
 fn parse_unique(bytes: &[u8], name: &str) -> Result<Value> {
-    serde_json::from_slice::<Unique>(bytes)
-        .map(|Unique(value)| value)
-        .map_err(|_| missing(name))
+    parse_unique_value(bytes).map_err(|_| missing(name))
 }
 
 fn missing(name: &str) -> Error {

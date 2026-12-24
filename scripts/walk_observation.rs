@@ -118,7 +118,7 @@ struct Walk {
 }
 
 pub fn check(raw: &[u8], device: &str) -> Result<(), String> {
-    let walks: [Walk; 3] = serde_json::from_slice(raw)
+    let walks: [Walk; 3] = verifyzimtohrli::json::parse_record(raw)
         .map_err(|_| "invalid walk observations or tensor dimensions")?;
     let (target, calls) = match device {
         "cpu" => ("cpu", 0),

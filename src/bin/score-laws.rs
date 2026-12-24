@@ -7,7 +7,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::{env, fs};
-use verifyzimtohrli::json::parse_unique_value;
+use verifyzimtohrli::json::{parse_unique_value, record_from_value};
 
 #[path = "../../verification/score_law_inputs.rs"]
 mod inputs;
@@ -95,7 +95,7 @@ struct Scores {
 
 fn check_scores(scores: Value) -> Result<()> {
     println!("Scores by reference row {scores}");
-    let groups: BTreeMap<String, Scores> = serde_json::from_value(scores)?;
+    let groups: BTreeMap<String, Scores> = record_from_value(scores)?;
     let shapes = [
         ("triangles", 7),
         ("cycle", 3),

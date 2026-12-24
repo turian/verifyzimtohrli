@@ -144,7 +144,8 @@ different word with zero absolute and ULP error.
 We test a signed-zero change, a false claim of agreement and restoration
 in the [binary tests](../src/bin/controls.rs). The [CLI tests](../tests/controls.rs)
 exercise the [native receipt encoder](../adapters/reference/repeat.rs)
-on dummy rows. We reject duplicate module names, exchanged file hashes,
+on dummy rows. We reject repeated JSON keys at any depth, positional records
+in place of named fields, duplicate module names, exchanged file hashes,
 unrecognized or changed dispatch, a stale receipt, linked replay files,
 reordered or duplicated channels, changed samples and fabricated native
 scores. We run these with

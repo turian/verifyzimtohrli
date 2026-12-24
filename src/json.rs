@@ -1,6 +1,9 @@
 //! JSON decoding that rejects repeated object keys at every depth.
 use serde::Deserialize;
-use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde::de::value::{MapDeserializer, SeqDeserializer};
+use serde::de::{
+    self, DeserializeOwned, Deserializer, IntoDeserializer, MapAccess, SeqAccess, Visitor,
+};
 use serde_json::{Map, Number, Value};
 
 /// A JSON value whose objects are required to have unique keys at every depth.
@@ -90,6 +93,104 @@ pub fn parse_unique_str(text: &str) -> Result<Value, serde_json::Error> {
     Ok(value)
 }
 
+/// Decode a typed record. Require unique keys and named fields at every depth.
+///
+/// Derived structs also accept a positional array, and maps keep the last value of
+/// a repeated key. Either would let evidence pass without the names we document.
+pub fn parse_record<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, serde_json::Error> {
+    // Decode the text first because only this pass reports a line and column.
+    serde_json::from_slice::<T>(bytes)?;
+    record_from_value(parse_unique_value(bytes)?)
+}
+
+/// Decode a typed record from parsed JSON, requiring named fields at every depth.
+pub fn record_from_value<T: DeserializeOwned>(value: Value) -> Result<T, serde_json::Error> {
+    T::deserialize(Named(value))
+}
+
+struct Named(Value);
+
+impl Named {
+    fn field((key, value): (String, Value)) -> (String, Self) {
+        (key, Self(value))
+    }
+}
+
+impl<'de> IntoDeserializer<'de, serde_json::Error> for Named {
+    type Deserializer = Self;
+
+    fn into_deserializer(self) -> Self {
+        self
+    }
+}
+
+impl<'de> Deserializer<'de> for Named {
+    type Error = serde_json::Error;
+
+    fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        match self.0 {
+            Value::Array(items) => {
+                let items = items.into_iter().map(Named);
+                let mut seq = SeqDeserializer::<_, serde_json::Error>::new(items);
+                let value = visitor.visit_seq(&mut seq)?;
+                // Refuse elements beyond a fixed-size array or tuple.
+                seq.end()?;
+                Ok(value)
+            }
+            Value::Object(fields) => {
+                let fields = fields.into_iter().map(Named::field);
+                let mut map = MapDeserializer::<_, serde_json::Error>::new(fields);
+                let value = visitor.visit_map(&mut map)?;
+                map.end()?;
+                Ok(value)
+            }
+            value => value.deserialize_any(visitor),
+        }
+    }
+
+    fn deserialize_struct<V: Visitor<'de>>(
+        self,
+        _name: &'static str,
+        _fields: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        if !self.0.is_object() {
+            return Err(de::Error::custom("expected an object with named fields"));
+        }
+        self.deserialize_any(visitor)
+    }
+
+    fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        if self.0.is_null() {
+            visitor.visit_none()
+        } else {
+            visitor.visit_some(self)
+        }
+    }
+
+    fn deserialize_newtype_struct<V: Visitor<'de>>(
+        self,
+        _name: &'static str,
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        visitor.visit_newtype_struct(self)
+    }
+
+    fn deserialize_enum<V: Visitor<'de>>(
+        self,
+        name: &'static str,
+        variants: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        self.0.deserialize_enum(name, variants, visitor)
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf
+        unit unit_struct seq tuple tuple_struct map identifier ignored_any
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -130,6 +231,7 @@ mod tests {
             r#"{"\u0061":1,"a":2}"#,
             r#"{"a":1,"\u0061":2}"#,
             r#"{"\u0061":1,"\u0061":2}"#,
+            r#"{"\ud83d\ude00":1,"😀":2}"#,
             r#"[{"\u0073tatus":"MISMATCH","status":"MATCH"}]"#,
             r#"{"a":1} trailing"#,
             r#"{"a":1e999}"#,
@@ -142,6 +244,55 @@ mod tests {
         let deep = format!("{}{}", "[".repeat(100_000), "]".repeat(100_000));
         let err = parse_unique_str(&deep).unwrap_err().to_string();
         assert!(err.contains("recursion limit"), "{err}");
+    }
+
+    #[test]
+    fn records_require_unique_names_and_exact_lengths() {
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(rename_all = "lowercase")]
+        enum Kind {
+            Measured,
+        }
+        #[derive(Debug, PartialEq, Deserialize)]
+        struct Item {
+            kind: Kind,
+            pair: [f64; 2],
+            step: (usize, i32),
+            note: Option<String>,
+        }
+        #[derive(Debug, PartialEq, Deserialize)]
+        struct Record {
+            items: Vec<Item>,
+            counts: std::collections::BTreeMap<String, u32>,
+        }
+
+        let good = r#"{"items":[{"kind":"measured","pair":[-0.0,1],"step":[2,-3]}],"counts":{"a":1}}"#;
+        let record: Record = parse_record(good.as_bytes()).unwrap();
+        assert_eq!(record, serde_json::from_str(good).unwrap());
+        assert!(record.items[0].pair[0].is_sign_negative());
+        for (old, new) in [
+            (r#"{"a":1}"#, r#"{"a":0,"a":1}"#),
+            (r#"{"a":1}"#, r#"{"\u0061":0,"a":1}"#),
+            (
+                r#"{"kind":"measured","pair":[-0.0,1],"step":[2,-3]}"#,
+                r#"["measured",[-0.0,1],[2,-3],null]"#,
+            ),
+            // An ignored field can still repeat.
+            (r#""kind":"#, r#""x":0,"x":1,"kind":"#),
+        ] {
+            let bad = good.replacen(old, new, 1);
+            assert_ne!(bad, good);
+            // Serde alone accepts each of these.
+            assert!(serde_json::from_str::<Record>(&bad).is_ok(), "{bad}");
+            assert!(parse_record::<Record>(bad.as_bytes()).is_err(), "{bad}");
+        }
+        let positional = r#"[[],{}]"#;
+        assert!(serde_json::from_str::<Record>(positional).is_ok());
+        assert!(parse_record::<Record>(positional.as_bytes()).is_err());
+        for (old, new) in [("[-0.0,1]", "[-0.0,1,2]"), ("[2,-3]", "[2]"), ("measured", "other")] {
+            let value = serde_json::from_str(&good.replacen(old, new, 1)).unwrap();
+            assert!(record_from_value::<Record>(value).is_err(), "{new}");
+        }
     }
 
     #[test]

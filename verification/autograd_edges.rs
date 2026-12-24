@@ -24,7 +24,7 @@ use verifyzimtohrli::claim_provenance::{
     PinPolicy, ProvenanceInput, is_lower_hex_64, parse_check_args, resolve_cli_provenance,
     sha256_hex,
 };
-use verifyzimtohrli::json::parse_unique_str;
+use verifyzimtohrli::json::{parse_unique_str, record_from_value};
 
 const RECIPE_SCHEMA: &str = "autograd-edges-recipe-v1";
 const OBSERVATION_SCHEMA: &str = "autograd-edges-observation-v1";
@@ -1306,7 +1306,7 @@ fn verify_observation_json(
     let parsed =
         parse_unique_str(raw_json).map_err(|e| format!("invalid observation JSON: {e}"))?;
     let obs: AutogradEdgesObservation =
-        serde_json::from_value(parsed).map_err(|e| format!("schema decode failed: {e}"))?;
+        record_from_value(parsed).map_err(|e| format!("schema decode failed: {e}"))?;
 
     if obs.schema != OBSERVATION_SCHEMA {
         return Err(format!(

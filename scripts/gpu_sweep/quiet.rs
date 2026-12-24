@@ -57,7 +57,7 @@ struct Record {
 }
 
 pub(super) fn check(raw: Value, sku: &str) -> Check<()> {
-    let r: Record = serde_json::from_value(raw)
+    let r: Record = verifyzimtohrli::json::record_from_value(raw)
         .map_err(|e| Blocked(format!("{sku} quiet-band record: {e}")))?;
     if r.observer_sha256 != SOURCE || r.input_sha256 != INPUT {
         return Err(Blocked(format!("{sku} quiet-band observer or inputs changed")));
@@ -70,7 +70,12 @@ pub(super) fn check(raw: Value, sku: &str) -> Check<()> {
             let tolerance = if identity { 0. } else { LIMIT };
             let batch = scores.reversed_batch[j];
             let [channel] = scores.channels[j];
-            if (actual - expected).abs() > tolerance || batch != actual || channel != actual {
+            // An identical pair must give the exact zero word.
+            if (actual - expected).abs() > tolerance
+                || (identity && actual.to_bits() != 0)
+                || batch.to_bits() != actual.to_bits()
+                || channel.to_bits() != actual.to_bits()
+            {
                 let hz = [1000, 15000, 23000][i / 4];
                 return Err(Failed(format!(
                     "{sku} {backend} {hz} Hz pair {}: expected {expected} ± {tolerance}, single {actual}, batch {batch}, channel {channel}",
@@ -113,6 +118,14 @@ mod tests {
             } else {
                 assert!(matches!(result, Err(Failed(_))));
             }
+        }
+        for negated in [&["single"][..], &["reversed_batch"], &["single", "reversed_batch", "channels"]] {
+            let mut raw = fixture();
+            for &field in negated {
+                let value = &mut raw["cpu"][field][if field == "single" { 0_usize } else { 11 }];
+                *value = if field == "channels" { json!([-0.0]) } else { json!(-0.0) };
+            }
+            assert!(matches!(check(raw, "test"), Err(Failed(_))), "{negated:?}");
         }
     }
 }

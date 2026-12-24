@@ -1,6 +1,7 @@
 //! Offline checks for an independently frozen corpus and unpacked private artifacts.
 //! We validate bytes and declared permissions, not the truth of a rights decision.
 
+use crate::json::parse_record;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -399,11 +400,11 @@ fn lineages(grants: &[Grant]) -> Vec<usize> {
 
 /// Pass only pinned inputs here. No rights decision comes from the candidate.
 pub fn check_stage(root: &Path, plan: &[u8], grants: &[u8]) -> Result<Counts, String> {
-    let plan: Plan = serde_json::from_slice(plan).map_err(|e| format!("plan: {e}"))?;
+    let plan: Plan = parse_record(plan).map_err(|e| format!("plan: {e}"))?;
     if plan.version != "real-v2" || plan.sample_rate != 48_000 {
         return Err("expected real-v2 at 48000 Hz".into());
     }
-    let grants: Vec<Grant> = serde_json::from_slice(grants).map_err(|e| format!("grants: {e}"))?;
+    let grants: Vec<Grant> = parse_record(grants).map_err(|e| format!("grants: {e}"))?;
     let mut approved = HashMap::new();
     let mut exposed_groups = HashMap::<usize, Exposure>::new();
     let mut variant_ids = HashSet::new();
@@ -679,7 +680,7 @@ struct Entry {
 /// Refuse symlinks and special files, including paths which point outside the tree.
 pub fn check_bundle(root: &Path, destination: &str, allowlist: &[u8]) -> Result<usize, String> {
     let bundle: Bundle =
-        serde_json::from_slice(allowlist).map_err(|e| format!("allowlist: {e}"))?;
+        parse_record(allowlist).map_err(|e| format!("allowlist: {e}"))?;
     if !matches!(destination, "suite" | "wheel" | "sdist") || bundle.destination != destination {
         return Err("unapproved or mismatched private destination".into());
     }
