@@ -121,15 +121,23 @@ We require exact agreement on every shape and index. We check rejection
 of a missing call, swapped calls, duplicate or missing indices, an
 unrotated group, a changed shape, stale hashes and a changed zero sign.
 Restoring both files must reproduce the original result and file hashes.
-The order check establishes consistency with the reported calls. We
-rely on the pinned producer to observe execution and the two separate
-score recounts to assess numerical agreement.
+The host writes this sidecar from its own call plan, so agreement here
+shows only that the saved receipt still matches the plan. The evidence that
+the scorer followed the plan comes earlier. For every call the pinned observer
+reports the input and output shapes and a SHA-256 digest of each channel it
+passed to the scorer. Before saving a report, the host requires those shapes to
+match the plan and those digests to match the regenerated controls. We rely on
+the observer to report these values faithfully.
 
 ## Read the receipt
 
 We recompute every difference in inventory order, then zero-based channel
-order. We check the adapter's claimed digests, equality decision and entire
-ordered list of changed operands and absolute errors. The `control-recount-v1`
+order. The host computes the saved digests, equality decision and ordered list
+of changed operands and absolute errors from the candidate's distances. The later
+check repeats that calculation with the same Rust function. Thus
+`candidate_report: MATCH` shows that the saved report agrees with its rows. It
+is not a second implementation. We check the native rows against a pinned
+digest and test the calculation on planted changes. The `control-recount-v1`
 receipt compares Google to the first Torch run at the top level.
 Within `candidate_repeat` we report the second file and score hashes,
 whether its Google comparison is accurate, and how the two Torch runs
