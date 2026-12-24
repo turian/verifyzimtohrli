@@ -199,10 +199,11 @@ fn one_low_bit_in_one_equal_cost_is_rejected() {
     }
 }
 
-// One synthetic case still differs after the fix, out of 12,012 searched. Both paths follow
-// from equal treatment of equal costs. Only the order of the 128 additions differs.
+// Google's order of the 128 additions can decide a tie, so it is part of the specification.
+// PyTorch's own sum took another path on 70 of 516,572 synthetic grids. On this one, adding
+// left to right takes PyTorch's path.
 #[test]
-fn the_remaining_synthetic_difference_is_the_order_of_additions() {
+fn another_order_of_additions_is_rejected() {
     let case = fixture().sum_order;
     let google = case.grid.walk(&case.grid.costs(google_sum));
     check_path(&google, &case.google_path).unwrap();
