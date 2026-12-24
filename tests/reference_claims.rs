@@ -730,8 +730,8 @@ fn native_scoring_entry_points_enforce_rlimit_as_and_timeouts() {
     assert!(!odaq(&no_timeout));
     assert!(!ssse3(&no_limit));
 
-    // The C++ canary source contains unindented lines. Anchor these checks
-    // at the first statement after each embedded source block.
+    // The embedded C++ sources contain unindented lines. Anchor each check
+    // at the first statement after the source block before it.
     assert!(guarded_call(
         BUILD_RS, "    let alloc_status = run_guarded_status(",
         r#"&mut guarded_command("/tmp/alloc-canary", CANARY_RLIMIT_AS_BYTES),
@@ -739,16 +739,20 @@ fn native_scoring_entry_points_enforce_rlimit_as_and_timeouts() {
         );
         if !alloc_canary_outcome_ok(alloc_status) {"#,
     ));
-    assert!(guarded_call(
-        BUILD_RS, "    let alloc_status = run_guarded_status(",
-        r#"run_guarded(
-            &mut guarded_adapter_command(
-                &["/filter/trace.py", "--check", "/stage/v07-v08.json"],
-                WORKER_RLIMIT_AS_BYTES,
-            ),
-            Duration::from_secs(WORKER_TIMEOUT_SECS),
-        );"#,
-    ));
+    const FILTER: &str = r#"run_guarded(
+        &mut guarded_adapter_command(
+            &["/filter/trace.py", "--check", "/stage/v07-v08.json"],
+            WORKER_RLIMIT_AS_BYTES,
+        ),
+        Duration::from_secs(WORKER_TIMEOUT_SECS),
+    );"#;
+    let filter = |source| {
+        let anchor = r#"    run(compile().args(["/tmp/own-logf.cc", "-o", "/tmp/own-logf"]));"#;
+        guarded_call(source, anchor, FILTER)
+    };
+    assert!(filter(BUILD_RS));
+    let no_limit = BUILD_RS.replace("WORKER_RLIMIT_AS_BYTES,", "// WORKER_RLIMIT_AS_BYTES,");
+    assert!(!filter(&no_limit));
 
     // Separate executable tests exercise each Rust command builder. Here
     // we check the production caller, outside those test modules.

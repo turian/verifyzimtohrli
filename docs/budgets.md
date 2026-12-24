@@ -221,8 +221,8 @@ up to `3.58e-7` (`6` steps of `2^-24`; per-stage attribution on
 `cuda/cuda_fused` remains `UNMEASURED`). In our stage-by-stage `cpu/torch`
 ablation across the 150-case discovery smoke suite, supplying pinned Google
 C++ `bca3c9cd` `SSE2` scaled spectrograms directly to `torchzimtohrli`'s
-`_nsim.py` produced `0 / 198` distance differences, confirming zero distance
-drift inside NSIM. All `37 / 198` (`18.7%`) `cpu/torch` non-bit-exact channels
+`_nsim.py` produced `0 / 198` distance differences, so none of that suite’s
+drift came from NSIM. All `37 / 198` (`18.7%`) `cpu/torch` non-bit-exact channels
 originate in three frontend arithmetic differences encoded with
 planted-mistake controls in
 [the frontend rounding characterization checks](../tests/frontend_rounding_drift.rs):
@@ -246,10 +246,48 @@ planted-mistake controls in
    the remaining `13 / 37` `cpu/torch` distance differences (`0 / 198` across
    `drive`, `energy`, and `distance`).
 
-We keep `torchzimtohrli`'s frontend unchanged and record this `1` to `4` ULP
-(`5.96e-8` to `2.38e-7`) `cpu/torch` and `cuda/torch` floor here. Eliminating
-these frontend differences would abandon AVX/CUDA 8-lane vectorization alignment,
-degrade CPU eager throughput by `~30%`, or hardcode glibc 2.36 `1 ULP` trig errors.
+**A CPU score can differ by five steps.** The `1` to `4` steps above are the
+result of that sweep, not a limit. On a [271-sample pair](https://github.com/turian/verifyzimtohrli/issues/518)
+CPU `torch` returns `0x3c966420` and Google's SSE2 build `0x3c9664c0`, a gap of
+`5` steps (`2.98e-7`) on the same path (**MEASURED**). Using Google's filter sums
+closes four of the five. Also separating the multiply-adds gives Google's score,
+and Google's sines and cosines then give every bin. The check stores both
+builds' frames, and one similarity calculation reproduces both scores from them.
+
+**Two rarer differences.** On other inputs we found two more causes, each one
+binary32 step on identical operands (**MEASURED**, witnesses in the same test
+file):
+
+| Function | Input | torchzimtohrli, correctly rounded | Google SSE2 with glibc |
+| --- | --- | --- | --- |
+| `logf` for loudness | `0x49384ddf` | `0x41588cb6` | `0x41588cb7` |
+| Highway `Pow`, exponent 1.0500187 | `0x3f4afa9e` | `0x3f48a2eb` | `0x3f48a2ea` |
+| Highway `Pow`, exponent 0.2580822 | `0x3eec494c` | `0x3f51af6b` | `0x3f51af6c` |
+
+glibc's `logf` missed the rounded word on 10,764 of 113,836,032 consecutive
+inputs. With it and the three causes above matched, every bin agreed on 4,672
+generated pairs, and 8 scores still differed by one step. Highway's `Pow` is
+inside NSIM, so it can explain them. On Google's own frames and paths for 768
+pairs, 2 scores differed, and using Highway's `Pow` removed both.
+
+**Which Google build we ran.** For this section's results after the first sweep
+we compiled Google's source with Clang (through Zig 0.13.0) and glibc's math
+functions, not with the pinned GCC 14.2 image. The SSE2 build reproduced the
+paths and scores of all 28 pairs recorded from that image (**MEASURED**).
+
+**What the reference must link.** These results hold for a Google build that
+imports `cosf`, `sinf`, `logf`, `expf` and `pow` from glibc. One of our own
+builds linked Zig's bundled copies of the first four. On 4,096 pairs constructed
+to tie, 72 then took a different path from the glibc build, with score gaps up
+to `0.0031` (**MEASURED**). glibc 2.31, 2.36, 2.39, 2.41 and 2.44 agreed on
+every bin, path and score on those pairs and 576 ordinary ones. musl and macOS
+are **UNMEASURED**. The [native build](../adapters/reference/README.md) now
+fails unless these functions are glibc imports.
+
+We keep `torchzimtohrli`'s frontend unchanged and record these `cpu/torch` and
+`cuda/torch` differences here. Eliminating the first three would abandon AVX/CUDA
+8-lane vectorization alignment, degrade CPU eager throughput by `~30%`, or
+hardcode glibc 2.36 `1 ULP` trig errors.
 
 ### First differing operands on three self-comparisons
 
