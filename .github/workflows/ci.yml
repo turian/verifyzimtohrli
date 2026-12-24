@@ -87,6 +87,8 @@ jobs:
           rustup show active-toolchain
           rustc --version --verbose
           cargo fetch --locked
+          # wheel_with_implicit_or_explicit_parents in scripts/release.rs runs these two from target/debug.
+          cargo build --locked --offline --bin check_permissions --bin holdout
       # The default run is 64-bit debug. Optimized code must keep the overflow
       # checks, and 32-bit usize overflows much earlier.
       - name: Install the 32-bit target and linker support
