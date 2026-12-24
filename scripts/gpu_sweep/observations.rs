@@ -71,6 +71,13 @@ pub(super) fn replay(
                 )));
             }
         }
+        // Judge the device first: a substituted device is a failure, not missing evidence.
+        let cc = &raw["compute_capability"];
+        coverage.record(
+            requested,
+            raw["gpu_name"].as_str().unwrap(),
+            &format!("{}.{}", cc[0], cc[1]),
+        )?;
         if gradients {
             let record = index.attachment(dir, &format!("{requested}.gradient.json"))?;
             let [forward, adjoint] =
@@ -83,12 +90,6 @@ pub(super) fn replay(
                 )));
             }
         }
-        let cc = &raw["compute_capability"];
-        coverage.record(
-            requested,
-            raw["gpu_name"].as_str().unwrap(),
-            &format!("{}.{}", cc[0], cc[1]),
-        )?;
     }
     Ok(())
 }
