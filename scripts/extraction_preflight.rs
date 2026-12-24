@@ -119,16 +119,8 @@ fn preflight() -> Result<String> {
             "wrong version of cargo: found {cargo:?}, need {rust}"
         ));
     }
-    for tool in ["git", "tar", "sha256sum", "tee", "mktemp"] {
+    for tool in ["git", "tar", "sha256sum", "tee", "mktemp", "zstd"] {
         version(tool)?;
-    }
-    let lean = pin(&extraction, "version")?;
-    if !Path::new(&format!(
-        "/usr/local/lib/devbox-trees/lean-{lean}-linux/bin/lake"
-    ))
-    .is_file()
-    {
-        version("zstd")?;
     }
 
     let mut list = command("rustup");

@@ -125,10 +125,14 @@ Linux devbox or approved Linux worker, `make release-verify` takes these steps.
    and hashes its binary before any Lean check, and stages the pinned Lean/Lake
    toolchain. It also stages the pinned CFF 1.2.0 schema and `jsonschema-cli 0.61.2`,
    and the pinned Charon, Aeneas and Mathlib extraction backend while writing
-   and checking `backend.sha256` for `lake-manifest.json`.
+   and checking `backend.sha256` for `lake-manifest.json`. The receipt states
+   the pinned archive digests, so setup always unpacks Lean, the validator and
+   Aeneas from archives it has hashed. It ignores preinstalled or preset copies.
 3. It runs five timed verification phases in exact order (`rust_tests`, `lean_build`,
    `lean_checks`, `extraction` and `native_smoke`).
-4. It rechecks that `HEAD` and the working tree stayed clean.
+4. It rechecks that `HEAD` and the working tree stayed clean. Before the first
+   phase, `release_verify` also exits `2` `BLOCKED` when it was built from another
+   commit or from a modified tree, so an old executable run by hand signs nothing.
 5. It writes canonical JSON `release-verify.json`
    (schema `devbox-release-verify-v1`) plus `release-verify.sha256` into `OUT_DIR`,
    `DEVBOX_OUT_DIR`, `DEVBOX_DATA_OUT` or `target/release-verify` (in that order).

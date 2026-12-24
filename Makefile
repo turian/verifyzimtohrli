@@ -94,6 +94,7 @@ help: maintenance-help
 maintenance-help:
 	@echo "make rust-tests runs the ordinary Rust tests on a Linux devbox with the pinned toolchain, checked by SHA-256."
 	@echo "make release-verify runs offline Rust tests, Lean model/checks, extraction and native smoke on a Linux devbox and writes a SHA-256-pinned receipt."
+	@echo "make cli-reuse reproduces the repeated rows and reused reference of Google's compare command on a Linux devbox."
 	@echo "make verify-extraction reads the separate hosted proof on changes to the alignment walk."
 	@echo "make check-deps checks update rules. make audit queries GitHub and OSV for advisories."
 	@echo "make cite prints BibTeX for this commit. make update-citation refreshes the citation."
@@ -147,3 +148,10 @@ fuzz:
 help: fuzz-help
 fuzz-help:
 	@echo "make fuzz TARGET=comparison|receipt|reference_summary|test_tally [RUNS=100000] fuzzes one verdict reader on a Linux devbox."
+
+.PHONY: cli-reuse
+cli-reuse:
+	@test "$$(uname -s)" = "Linux" || { echo "BLOCKED make cli-reuse runs on a Linux devbox; run it through devbox run" >&2; exit 2; }
+	@mkdir -p target
+	@$(RUSTC) --edition=2024 scripts/cli_reuse.rs -o target/cli_reuse
+	@target/cli_reuse
