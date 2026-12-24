@@ -88,6 +88,32 @@ On a pushed revision, `make test` waits for the Rust and Lean checks. `make veri
 [native replay](../adapters/reference/README.md). We run expensive checks
 on hosted workers. We leave deployment disabled.
 
+### Replaying the metric state on an installed wheel
+
+The [pinned claims workflow](../.github/workflows/pinned-claims.yml) is the authority for this
+replay. It takes `observe_metric_state.py` and `verify_wheel.py` from torchzimtohrli commit
+`3bfe4d3f4282052256942e57eb884c85b37d80ca`, checks both digests, installs that commit's lock with
+the `metrics` extra on Python 3.13.18 and installs the digest-checked 0.9.3 wheel. It names the
+environment in `VIRTUAL_ENV` and the wheel digest in `ZIMT_WHEEL_SHA256`. With `observers` naming
+that checkout, we pipe the inputs through the observer into the check:
+
+```sh
+set -o pipefail
+target/debug/metric-state-claims inputs |
+  "$VIRTUAL_ENV/bin/python" -IB observers/tools/verification/verify_wheel.py \
+    observers/tools/observe_metric_state.py --recipe - |
+  tee metric-state-obs.json |
+  target/debug/metric-state-claims check \
+    --wheel "$VIRTUAL_ENV/torchzimtohrli-0.9.3-py3-none-any.whl" \
+    --observer observers/tools/observe_metric_state.py \
+    --installation-helper observers/tools/verification/verify_wheel.py
+```
+
+A pass prints the package version and the metric module digest that the observer reported.
+Setting `VERIFYZIMTOHRLI_METRIC_STATE_OBSERVATION=metric-state-obs.json` for
+`cargo test --test metric_state` checks a saved observation again. That test checks the observed
+values only, not which wheel, observer or helper produced them.
+
 | Evidence | Where we inspect it |
 | --- | --- |
 | Scientific studies & benchmarks | [Scientific findings and benchmark characterization](scientific-findings.md) (JASA Oct 2026 blind audit, DTW decomposition, out-of-range OOM cliff, 69-probe psychoacoustic suite, cross-corpus listening validation, L4 speed/memory frontier) |

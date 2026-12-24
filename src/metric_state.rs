@@ -2648,7 +2648,12 @@ pub fn verify_observation_dispatch(
     match req_str(&root, "schema", "observation")? {
         OBSERVATION_SCHEMA => {
             verify_metric_state_observation(raw_json, cli, pin_policy)?;
-            Ok(format!("Verified {OBSERVATION_SCHEMA} (3 witnesses, policy={pin_policy:?})."))
+            // Name what ran. Quoted, because candidate pins accept any version string.
+            let version = req_str(&root, "torchzimtohrli_version", "observation")?;
+            let module = req_str(&root, "metric_module_sha256", "observation")?;
+            Ok(format!(
+                "Verified {OBSERVATION_SCHEMA} (3 witnesses, torchzimtohrli {version:?}, metric_module_sha256 {module}, policy={pin_policy:?})."
+            ))
         }
         CONTRACT_V2_OBSERVATION_SCHEMA => {
             verify_metric_state_contract_v2_observation(raw_json, cli, pin_policy)?;
