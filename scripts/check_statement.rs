@@ -929,13 +929,17 @@ fn shard_arguments() {
 // Everything besides STAGE_FILES that can change this replay's verdict. ci.yml skips the
 // replay on a pull request that changes none of these files.
 #[cfg(test)]
-const OTHER_INPUTS: [&str; 13] = [
+const OTHER_INPUTS: [&str; 17] = [
+    ".cargo",
+    ".gitattributes",
     ".github/stage-bubblewrap.rs",
     ".github/workflows/ci.yml",
     "Cargo.lock",
     "Cargo.toml",
+    "build.rs",
     "extraction.toml",
     "extraction/comparator.json",
+    "rust-toolchain",
     "rust-toolchain.toml",
     "scripts/check_axioms.rs",
     "scripts/check_kernels.rs",
@@ -944,6 +948,9 @@ const OTHER_INPUTS: [&str; 13] = [
     "src/json.rs",
     "src/lib.rs",
 ];
+// Absent today. Adding one can change the build, so it must replay.
+#[cfg(test)]
+const ADDABLE: [&str; 4] = [".cargo", ".gitattributes", "build.rs", "rust-toolchain"];
 
 // The source modules a replay binary imports from our library are inputs too.
 #[test]
@@ -971,17 +978,15 @@ fn only_unrelated_pull_requests_skip_the_replay() {
     listed.sort_unstable();
     wanted.sort_unstable();
     assert_eq!(listed, wanted);
-    for path in &listed {
+    for path in listed.iter().filter(|path| !ADDABLE.contains(path)) {
         assert!(Path::new(env!("CARGO_MANIFEST_DIR")).join(path).is_file(), "{path}");
     }
 
     // The decision step writes its answer, and the replay step reads it.
     let decide = line("run: test \"$GITHUB_EVENT_NAME\"");
     let decide = format!("test \"$GITHUB_EVENT_NAME\"{decide}");
-    let replay = line("run: test \"${{ steps.inputs.outputs.replay }}\"");
-    assert!(replay.ends_with("|| target/debug/check_statement --shard ${{ matrix.shard }}"));
-    assert!(replay.starts_with(" = false && echo "));
-    assert!(workflow.contains("\n        if: steps.inputs.outputs.replay != 'false'\n"));
+    // A skipped step is recorded as skipped, never as a passed replay.
+    assert!(workflow.contains("      - name: Replay the model and reject a weaker theorem in a clean sandbox\n        if: steps.inputs.outputs.replay != 'false'\n        run: target/debug/check_statement --shard ${{ matrix.shard }}\n"));
     assert!(workflow.contains("\n          fetch-depth: 2\n"));
     let command = decide;
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
@@ -1003,11 +1008,12 @@ fn only_unrelated_pull_requests_skip_the_replay() {
         git(&["add", "-A"]);
         git(&["commit", "-qm", path]);
     };
-    let ran = |event: &str| {
+    let ran_on = |event: &str, base: &str| {
         let output = Command::new("bash")
             .current_dir(&repo)
             .args(["--noprofile", "--norc", "-eo", "pipefail", "-c", command.as_str()])
             .env("GITHUB_EVENT_NAME", event)
+            .env("GITHUB_BASE_REF", base)
             .env("GITHUB_OUTPUT", "/dev/stdout")
             .env("REPLAY_INPUTS", listed.join(" "))
             .output()
@@ -1019,12 +1025,15 @@ fn only_unrelated_pull_requests_skip_the_replay() {
             other => panic!("unexpected decision {other:?}"),
         }
     };
+    let ran = |event: &str| ran_on(event, "main");
     git(&["init", "-q"]);
     commit("Challenge.lean", "theorem");
     // Without a parent commit we cannot compare, so we replay.
     assert!(ran("pull_request"));
     commit("unrelated.md", "words");
     assert!(!ran("pull_request"));
+    // A stacked pull request can be retargeted without a new run.
+    assert!(ran_on("pull_request", "stacked-base"));
     for event in ["push", "workflow_dispatch"] {
         assert!(ran(event), "{event}");
     }
@@ -1033,5 +1042,12 @@ fn only_unrelated_pull_requests_skip_the_replay() {
     git(&["mv", "Challenge.lean", "moved.md"]);
     git(&["commit", "-qm", "move an input away"]);
     assert!(ran("pull_request"));
+    fs::create_dir(repo.join(".cargo")).unwrap();
+    for path in [".cargo/config.toml", ".gitattributes", "build.rs", "rust-toolchain"] {
+        commit(path, "added");
+        assert!(ran("pull_request"), "{path}");
+    }
+    commit("unrelated.md", "more words");
+    assert!(!ran("pull_request"));
     fs::remove_dir_all(repo).unwrap();
 }

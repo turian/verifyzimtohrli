@@ -447,7 +447,11 @@ metadata and consumer import check and the native citation check. We stop at the
 first unfinished stage.
 
 A failed or timed-out required step or job gives FAIL 1. Missing, duplicate,
-skipped or cancelled evidence gives BLOCKED 2. In the release command a
+skipped or cancelled evidence gives BLOCKED 2. There is one exception. A pull
+request into main that changes none of the replay's inputs records the replay
+step as skipped. `make verify` accepts that for a pull request run only and
+prints `replay: SKIPPED`, so a PASS there does not say the replay ran. The
+release command reads main pushes, which replay, and does not accept a skip. In the release command a
 queued or running job gives PENDING 3, as does an absent, unpinned run at the
 current main tip. We read the final suite receipt because Make maps nonzero
 recipe exits to 2. Suite PASS 0 leaves wheel behavior unmeasured.
