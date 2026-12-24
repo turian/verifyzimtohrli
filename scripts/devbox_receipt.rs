@@ -61,6 +61,22 @@ pub struct Verification {
     pub verdict: Verdict,
     pub sha256: Option<String>,
     pub detail: String,
+    /// What a passing receipt says about its run, for comparison with devbox's record.
+    pub run: Option<RunIdentity>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunIdentity {
+    pub run_id: String,
+    pub started_utc: String,
+    pub finished_utc: String,
+}
+
+impl RunIdentity {
+    /// The host name in a derived `box:HOST:STARTED:PID` run ID.
+    pub fn host(&self) -> Option<&str> {
+        self.run_id.strip_prefix("box:")?.split(':').next()
+    }
 }
 
 impl Verification {
@@ -69,6 +85,7 @@ impl Verification {
             verdict: Verdict::Blocked,
             sha256: None,
             detail: detail.into(),
+            run: None,
         }
     }
 
@@ -77,20 +94,22 @@ impl Verification {
             verdict: Verdict::Fail,
             sha256: Some(sha256),
             detail: detail.into(),
+            run: None,
         }
     }
 
-    fn pass(sha256: String, run_id: &str, run_id_pinned: bool) -> Self {
+    fn pass(sha256: String, run: RunIdentity, run_id_pinned: bool) -> Self {
         let auth = if run_id_pinned {
             "pinned"
         } else {
             "derived-box"
         };
-        let detail = format!("sha256={sha256} run_id={run_id} run_id_auth={auth}");
+        let detail = format!("sha256={sha256} run_id={} run_id_auth={auth}", run.run_id);
         Self {
             verdict: Verdict::Pass,
             sha256: Some(sha256),
             detail,
+            run: Some(run),
         }
     }
 }
@@ -703,7 +722,7 @@ fn has_exact_keys(obj: &Map<String, Value>, expected: &[&str]) -> bool {
 enum InspectionOutcome {
     Passed {
         sha256: String,
-        run_id: String,
+        run: RunIdentity,
         run_id_pinned: bool,
     },
     Failed {
@@ -835,7 +854,7 @@ fn inspect_receipt_core(
         }
     } else if require_external_auth && !is_derived_box_run_id(run_id) {
         return InspectionOutcome::Blocked(format!(
-            "devbox receipt records external run_id {run_id}; supply --devbox-run-id to pin authenticated run identity"
+            "devbox receipt records external run_id {run_id}; supply --devbox-run-id to pin it"
         ));
     }
     let Some(env) = root["environment"].as_object() else {
@@ -903,14 +922,11 @@ fn inspect_receipt_core(
             "devbox receipt inputs do not match repository pins".into(),
         );
     }
-    let (Some(started_secs), Some(finished_secs)) = (
-        root["started_utc"]
-            .as_str()
-            .and_then(parse_utc_timestamp),
-        root["finished_utc"]
-            .as_str()
-            .and_then(parse_utc_timestamp),
-    ) else {
+    let [started_utc, finished_utc] =
+        ["started_utc", "finished_utc"].map(|key| root[key].as_str().unwrap_or_default());
+    let (Some(started_secs), Some(finished_secs)) =
+        (parse_utc_timestamp(started_utc), parse_utc_timestamp(finished_utc))
+    else {
         return InspectionOutcome::Blocked("invalid UTC timestamps in devbox receipt".into());
     };
     if finished_secs < started_secs {
@@ -1084,7 +1100,11 @@ fn inspect_receipt_core(
     match root["verdict"].as_str() {
         Some("PASS") => InspectionOutcome::Passed {
             sha256: actual_sha256,
-            run_id: run_id.to_owned(),
+            run: RunIdentity {
+                run_id: run_id.to_owned(),
+                started_utc: started_utc.to_owned(),
+                finished_utc: finished_utc.to_owned(),
+            },
             run_id_pinned: expected_run_id.is_some(),
         },
         Some("FAIL") => InspectionOutcome::Failed {
@@ -1095,9 +1115,10 @@ fn inspect_receipt_core(
     }
 }
 
-/// Authoritative verification of a devbox receipt.
-/// Requires an externally supplied SHA-256 pin (and `--devbox-run-id` whenever the receipt
-/// records a non-derived external run identity) so a receipt can never authenticate itself.
+/// Check a devbox receipt against an externally supplied SHA-256 pin (and `--devbox-run-id`
+/// whenever the receipt records a non-derived external run identity).
+/// A hand-written receipt passes with its own digest. The release command also requires
+/// devbox's record of the run (`devbox_run::check`).
 pub fn verify_receipt(
     input: &Path,
     expected_commit: &str,
@@ -1115,9 +1136,9 @@ pub fn verify_receipt(
     ) {
         InspectionOutcome::Passed {
             sha256,
-            run_id,
+            run,
             run_id_pinned,
-        } => Verification::pass(sha256, &run_id, run_id_pinned),
+        } => Verification::pass(sha256, run, run_id_pinned),
         InspectionOutcome::Failed { sha256, detail } => Verification::fail(detail, sha256),
         InspectionOutcome::Blocked(detail) => Verification::blocked(detail),
     }
@@ -1141,7 +1162,7 @@ pub fn check_receipt_structure(
         expected_run_id,
         false,
     ) {
-        InspectionOutcome::Passed { sha256, run_id, .. } => StructureCheck::valid(sha256, &run_id),
+        InspectionOutcome::Passed { sha256, run, .. } => StructureCheck::valid(sha256, &run.run_id),
         InspectionOutcome::Failed { sha256, detail } => StructureCheck::fail(detail, sha256),
         InspectionOutcome::Blocked(detail) => StructureCheck::blocked(detail),
     }

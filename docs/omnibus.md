@@ -96,7 +96,7 @@ on hosted workers. We leave deployment disabled.
 | Reference defects | [Reference bugs, findings, and issues](reference-bugs.md) |
 | Native observations | [Compiled target](dispatch.md), [FIR and drive trace](filter.md) and [repeatability](repeatability.md) |
 | First disagreement | [Portable records](schema.md), [alignment witnesses](alignment.md) and [comparison CLI](comparison.md) |
-| Coverage | [Synthetic inputs](synthetic.md), [ODAQ listening trials](odaq.md), [paired differences](odaq-comparison.md), [post-release confirmation inventory](holdout.md) and [gradient protocol](gradient.md) |
+| Coverage | [Synthetic inputs](synthetic.md), [ODAQ listening trials](odaq.md), [paired differences](odaq-comparison.md), [post-release confirmation inventory](holdout.md), [unrated FSD50K clips](fsd50k.md) and [gradient protocol](gradient.md) |
 
 ## Read the sources together
 

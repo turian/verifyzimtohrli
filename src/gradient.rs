@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use std::cmp::Ordering;
 use std::ops::Range;
 
-pub const PROTOCOL_ID: &str = "directional-f32-v3";
+pub const PROTOCOL_ID: &str = "directional-f32-v4";
 pub const STEPS: [f32; 4] = [1.0 / 256.0, 1.0 / 512.0, 1.0 / 1024.0, 1.0 / 2048.0];
 const EPS: f64 = f32::EPSILON as f64;
 const ACC_LIMBS: usize = 11;
@@ -256,6 +256,17 @@ fn exact_dot_diff(g: &[f32], right: &[f32], left: &[f32]) -> ExactSum {
     acc
 }
 
+/// Whether `shifted` is exactly `x + step * d`, with no binary32 rounding.
+fn exact_step(x: &[f32], d: &[f32], step: f32, shifted: &[f32]) -> bool {
+    x.iter().zip(d).zip(shifted).all(|((&v, &d), &s)| {
+        let mut rest = ExactSum::ZERO;
+        rest.add_f32_product(s, 1.0, false);
+        rest.add_f32_product(v, 1.0, true);
+        rest.add_f32_product(step, d, true);
+        rest.limbs == ExactSum::ZERO.limbs
+    })
+}
+
 fn within_budget(projection_num: ExactSum, span: f64, slope: f64, budget: f64) -> Option<bool> {
     if projection_num.overflow
         || power_of_two_exp(span).is_none()
@@ -469,6 +480,8 @@ pub struct Difference {
     /// Predicted distance changes on the two rounded displacements, minus then plus.
     pub projected_changes: [f64; 2],
     pub budget: f64,
+    /// Both perturbed inputs are exactly x plus or minus h times the direction.
+    pub exact: bool,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -478,6 +491,9 @@ pub enum Verdict {
     BranchUnstable,
     Unresolved,
     Mismatch,
+    /// A small step was rounded, so the gap and slopes cannot tell a kink from
+    /// rounding. This is not evidence for or against the gradient.
+    InexactDisplacement,
 }
 
 #[derive(Debug)]
@@ -527,6 +543,7 @@ pub fn probe(
         let b = offset(h);
         valid_input(&a)?;
         valid_input(&b)?;
+        let exact = exact_step(x, direction, -h, &a) && exact_step(x, direction, h, &b);
         let minus = evaluate(&a)?.checked()?;
         let plus = evaluate(&b)?.checked()?;
         let span = 2.0 * f64::from(h);
@@ -559,6 +576,7 @@ pub fn probe(
             projection,
             projected_changes,
             budget,
+            exact,
         });
     }
     let fine = &differences[STEPS.len() - 2..];
@@ -567,7 +585,7 @@ pub fn probe(
     // one-sided gap to cancel the term proportional to h from curvature.
     let gap = 2.0 * fine[1].one_sided_gap - fine[0].one_sided_gap;
     let gap_budget = 2.0 * (2.0 * fine[1].budget + fine[0].budget);
-    let verdict = classify_verdict(
+    let mut verdict = classify_verdict(
         &original,
         &differences,
         fine,
@@ -576,6 +594,12 @@ pub fn probe(
         gap_budget,
         require_signal,
     );
+    // Rounded steps add a linear term to the gap that can cancel a real kink, so
+    // neither agreement nor a mismatch means anything. Removing the term would
+    // need the gradient we are checking. Only the two smallest steps are gated.
+    if verdict != Verdict::BranchUnstable && !fine.iter().all(|d| d.exact) {
+        verdict = Verdict::InexactDisplacement;
+    }
     Ok(Probe {
         protocol: PROTOCOL_ID,
         original,
@@ -1007,6 +1031,7 @@ mod tests {
             projection: f64::NAN,
             projected_changes: [0.0, 0.0],
             budget,
+            exact: true,
         };
         let fine = [
             Difference {
@@ -1018,6 +1043,7 @@ mod tests {
                 projection: 1.0,
                 projected_changes: [0.0, 0.0],
                 budget,
+                exact: true,
             },
             step,
         ];
