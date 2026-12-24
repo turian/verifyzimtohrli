@@ -345,16 +345,16 @@ The check does not cover the whole score, which [torchzimtohrli's tests](https:/
 
 Reference probe: not applicable, because the reference has no automatic differentiation and no running mean.
 
-`torch.func.grad` and `jvp` wrap every tensor created inside them, even one computed from unrelated inputs. A `Zimtohrli` metric used inside such a function therefore stores wrappers in its running sum, its count or its cached mean, and they outlive the transform. We use a metric that already holds one batch and run one operation on it inside `grad` or `jvp`. The 0.9.5 PyPI wheel gives the following (`MEASURED`, CPU, PyTorch 2.14.1, TorchMetrics 1.9.0):
+`torch.func.grad` and `jvp` wrap every tensor created inside them, even one computed from unrelated inputs. A `Zimtohrli` metric used inside such a function therefore stores wrappers in its running sum, its count or its cached mean, and they outlive the transform. We use a metric that already holds one batch and run one operation on it inside `grad` or `jvp`. For `merge_state()`, we build the source metric outside the transform. The 0.9.5 PyPI wheel gives the following (`MEASURED`, CPU, PyTorch 2.14.1, TorchMetrics 1.9.0):
 
 | Operation inside the transform | 0.9.5 |
 | --- | --- |
-| `update()`, `forward()` or `reset()` | wrapped sum and count; `deepcopy` and pickling raise `NotImplementedError` |
+| `update()`, `forward()`, `reset()` or `merge_state()` | wrapped sum and count; `deepcopy` and pickling raise `NotImplementedError` |
 | `compute()` | a wrapped cached mean; `deepcopy` and pickling raise `NotImplementedError` |
-| construction or `merge_state()` | `NotImplementedError` |
+| construction | `NotImplementedError` |
 | a cast to `float32`, or an `unsync()` with nothing synced | correct |
 
-The failures are loud and leave scores unchanged, so we rate this medium. [torchzimtohrli#457](https://github.com/turian/torchzimtohrli/pull/457) unwraps the state when each call returns. That includes `unsync()`, whose restore after a refused call would otherwise put wrappers back.
+Only construction fails at the call. The other operations raise nothing, and the failure appears at the next copy or pickle. It is an explicit error and scores are unchanged, so we rate this medium. [torchzimtohrli#457](https://github.com/turian/torchzimtohrli/pull/457) unwraps the state when each call returns. That includes `unsync()`, whose restore after a refused call would otherwise put wrappers back.
 
 **Claim.** [`metric-state-claims`](../src/metric_state/transforms.rs) replays these operations on the pinned 0.9.5 wheel. The check requires the results above and reports them as a known failure. Any later release must run every operation, keep plain totals that can be copied and pickled, and return the backward gradient from `forward` inside `grad`. As planted mistakes, we give a later release each wrong result in turn, wrappers after a refused `unsync()`, a changed gradient and a missing case. The check rejects them all. The fix has not been replayed by this claim, because no release holds it. CUDA is `UNMEASURED`.
 

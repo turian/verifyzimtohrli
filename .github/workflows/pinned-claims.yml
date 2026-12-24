@@ -193,7 +193,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: turian/torchzimtohrli
-          ref: ffe7837fd2a865f91fdba2421b48781cf85a684e
+          ref: 95977ae85943316a6f4f3b2ee783818a9e262730
           path: transforms-observer
           sparse-checkout-cone-mode: false
           sparse-checkout: |

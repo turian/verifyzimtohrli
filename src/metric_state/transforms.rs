@@ -8,7 +8,7 @@ pub(super) const OBSERVATION: &str = "metric-transforms-observation-v1";
 const PINS: ReleasePins = ReleasePins {
     version: sync_reset::VERSION,
     wheel: sync_reset::WHEEL,
-    observer: "4c8a9b72b0ea573d29f28be3f9b81566e6fc22a1045521540a6c438217186b1a",
+    observer: "74e836cf34d29ba6cde6eaf7496af4604d1d54f50fac29a9055c5e1cf7a4d4ac",
     // The wheel digest already fixes the module, and this observer does not report it.
     module: None,
     helper: sync_reset::HELPER,
@@ -90,7 +90,7 @@ fn right() -> Observed {
     }
 }
 
-/// Construction and `merge_state()` fail. `update`, `forward` and `reset` leave
+/// Construction fails. `update`, `forward`, `reset` and `merge_state` leave
 /// wrapped totals, and `compute` leaves a wrapped cached mean, so none of those
 /// metrics can be copied or pickled.
 fn wrong() -> Observed {
@@ -98,8 +98,8 @@ fn wrong() -> Observed {
     let refusal = || Some("NotImplementedError".to_string());
     for case in &mut seen.cases {
         match case.operation.as_str() {
-            "construct" | "merge_state" => case.error = refusal(),
-            "update" | "forward" | "reset" => {
+            "construct" => case.error = refusal(),
+            "update" | "forward" | "reset" | "merge_state" => {
                 case.wrapped = vec!["sum_distance".into(), "total".into()];
                 case.deepcopy_error = refusal();
                 case.pickle_error = refusal();
