@@ -408,13 +408,24 @@ fn name_char(c: char) -> bool {
 }
 
 // Whether `c` continues a Lean identifier. A quote or `r` straight after one
-// belongs to the name, not to a literal. `!` and `?` cannot start a name.
+// belongs to the name, not to a literal. `'`, `!` and `?` cannot start a name.
+// The ranges are Lean's `isLetterLike` and `isSubScriptAlnum`.
 fn ident_rest(c: char, in_name: bool) -> bool {
     match c {
-        'λ' | 'Π' | 'Σ' => false,
-        '!' | '?' => in_name,
-        '\u{2100}'..='\u{214f}' => true,
-        _ => word(c),
+        '\'' | '!' | '?' => in_name,
+        'λ' | 'Π' | 'Σ' | '×' | '÷' => false,
+        '_'
+        | '\u{391}'..='\u{3a9}'
+        | '\u{3b1}'..='\u{3fb}'
+        | '\u{1f00}'..='\u{1ffe}'
+        | '\u{2100}'..='\u{214f}'
+        | '\u{1d49c}'..='\u{1d59f}'
+        | '\u{c0}'..='\u{17f}'
+        | '\u{2080}'..='\u{2089}'
+        | '\u{2090}'..='\u{209c}'
+        | '\u{1d62}'..='\u{1d6a}'
+        | '\u{2c7c}' => true,
+        _ => c.is_ascii_alphanumeric(),
     }
 }
 
@@ -607,7 +618,13 @@ fn scan_code<'a>(
             text = interp;
             boundary = true;
         } else if boundary && c.is_ascii_digit() {
-            let len = numeral_len(text);
+            // After a single `.` Lean reads a projection index, digits only:
+            // `p.1.e5'` does not hold the numeral `1.e5`.
+            let len = if code.ends_with('.') && !code.ends_with("..") {
+                text.len() - text.trim_start_matches(|c: char| c.is_ascii_digit()).len()
+            } else {
+                numeral_len(text)
+            };
             code.push_str(&text[..len]);
             text = &text[len..];
         } else {
@@ -1540,24 +1557,50 @@ mod tests {
 
     #[test]
     fn names_ending_in_punctuation_do_not_open_literals() {
-        // Lean reads `f!'`, `f?'`, `f!r` and `f℘'` as names, each followed by a
-        // string. Reading a literal there masks the `unsafe` between them.
-        for (name, text) in [
-            ("_f!'", r#""' ""#),
-            ("_f?'", r#""' ""#),
-            ("_f℘'", r#""' ""#),
-            ("_f!r", r#""\"""#),
-        ] {
+        // Lean reads `f!'`, `f?'` and `f℘'` as names, here divided by a character.
+        // Reading a literal there masks the `unsafe` between them.
+        for name in ["_f!'", "_f?'", "_f℘'"] {
             let source = format!(
-                "def _a := {name}{text}\nunsafe def _b := 0\ndef _c := {name}{text} -- \""
+                "instance : HDiv Nat Char Nat := ⟨fun a _ => a⟩\ndef {name} : Nat := 0\n\
+                 def _a := {name}/'\"'\nunsafe def _b := 0\ndef _c := {name}/'\"'"
             );
             require_rejection(escape_free("t", &source), "t: uses unsafe").unwrap();
         }
+        // Likewise `f!r`, a name before a string.
+        let note = r#"@[deprecated _f!r"\"" (since := "x")]"#;
+        let source = format!(
+            "def _f!r := 0\n{note} def _a := 0\nunsafe def _b := 0\n{note} def _c := 0 -- \""
+        );
+        require_rejection(escape_free("t", &source), "t: uses unsafe").unwrap();
         // After `!` or `?` alone, and after `λ`, a quote still opens a character.
         for prefix in ["!", "?", "a[0]!", "λ"] {
             let code = code_only(&format!("{prefix}'\"' sorry")).unwrap();
             assert!(code.ends_with(" sorry"), "{prefix}: {code:?}");
         }
+    }
+
+    #[test]
+    fn letters_lean_accepts_continue_a_name() {
+        // None of these is alphanumeric to Rust, and Lean accepts each in a name.
+        for letter in ['\u{3f6}', '\u{1fbd}', '\u{1fce}', '\u{3a2}', '\u{1d49d}'] {
+            let name = format!("_f{letter}'");
+            let source = format!(
+                "def _a := {name}/'\"'\nunsafe def _b := 0\ndef _c := {name}/'\"'"
+            );
+            require_rejection(escape_free("t", &source), "t: uses unsafe").unwrap();
+        }
+    }
+
+    #[test]
+    fn a_projection_index_is_not_the_start_of_a_numeral() {
+        let source = "instance : HDiv Nat Char Nat := ⟨fun a _ => a⟩\n\
+                      structure _S where e5' : Nat\n\
+                      def _p : _S × Unit := (⟨0⟩, ())\n\
+                      def _a := _p.1.e5'/'\"'\n\
+                      unsafe def _b := 0\n\
+                      def _c := _p.1.e5'/'\"'\n\
+                      #print _b";
+        require_rejection(escape_free("t", source), "t: uses unsafe").unwrap();
     }
 
     #[test]
