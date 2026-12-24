@@ -2506,9 +2506,12 @@ fn main() -> ExitCode {
                 }
             }
         }
-        ["--controls"] => match run_controls()
-            .and_then(|(pos, neg)| Ok((pos, neg + compiled_jacobian::controls()? + audio_zero_gradient::controls()?)))
-        {
+        ["--controls"] => match run_controls().and_then(|(pos, neg)| {
+            Ok((
+                pos,
+                neg + compiled_jacobian::controls()? + audio_zero_gradient::controls()?,
+            ))
+        }) {
             Ok((pos, neg)) => {
                 println!(
                     "Autograd-edges claim controls passed: {pos} positive controls, {neg} planted negative controls."

@@ -173,11 +173,7 @@ fn verify_provenance(
     cli: &ProvenanceInput,
     policy: PinPolicy,
 ) -> Result<(), String> {
-    let mut pins = vec![(
-        "observer sha256",
-        cli.observer_sha256.as_deref(),
-        OBSERVER,
-    )];
+    let mut pins = vec![("observer sha256", cli.observer_sha256.as_deref(), OBSERVER)];
     // A source tree has no wheel to pin.
     if policy == PinPolicy::PinnedRelease {
         pins.extend([
@@ -201,8 +197,7 @@ fn verify_provenance(
 /// With `--allow-candidate-pins` we judge a source tree, which must be right. Without it
 /// we replay the pinned release and require its known failure.
 pub(super) fn check(buf: &str, cli: &ProvenanceInput, policy: PinPolicy) -> Result<String, String> {
-    let parsed =
-        parse_unique_str(buf).map_err(|e| format!("invalid gradient observation: {e}"))?;
+    let parsed = parse_unique_str(buf).map_err(|e| format!("invalid gradient observation: {e}"))?;
     let obs: Observation = record_from_value(parsed.clone())
         .map_err(|e| format!("invalid gradient observation: {e}"))?;
     let written = serde_json::to_value(&obs).map_err(|e| format!("schema encode failed: {e}"))?;
@@ -277,7 +272,12 @@ pub(super) fn controls() -> Result<usize, String> {
     let mut cells_only = right.clone();
     cells_only.cells = lost.cells.clone();
     let planted = [
-        ("the zeros of a clamp's slope", lost.clone(), false, "cell 1:"),
+        (
+            "the zeros of a clamp's slope",
+            lost.clone(),
+            false,
+            "cell 1:",
+        ),
         (
             "a zero waveform gradient",
             Observation {
@@ -289,8 +289,18 @@ pub(super) fn controls() -> Result<usize, String> {
         ),
         ("zero cell slopes alone", cells_only, false, "cell 1:"),
         ("an ascent direction", negated, false, "gradient:"),
-        ("a probe that reads zero everywhere", control, true, "cell 0:"),
-        ("right gradients from an affected release", right.clone(), true, "cell 1:"),
+        (
+            "a probe that reads zero everywhere",
+            control,
+            true,
+            "cell 0:",
+        ),
+        (
+            "right gradients from an affected release",
+            right.clone(),
+            true,
+            "cell 1:",
+        ),
         (
             "a witness that no longer rounds to zero",
             Observation {
