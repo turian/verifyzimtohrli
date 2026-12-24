@@ -28,14 +28,21 @@ release-verify:
 	@$(RUSTC) --edition=2024 scripts/release_bootstrap.rs -o target/release_bootstrap
 	@OUT_DIR="$(OUT_DIR)" target/release_bootstrap
 
+# Fetch the locked crates from crates.io. Everything after this runs offline.
+define fetch_crates
+@RUSTUP_AUTO_INSTALL=0 cargo fetch --quiet --locked --manifest-path $(1) || \
+    { echo "BLOCKED make $@: cargo fetch --locked failed for $(1:.toml=.lock)" >&2; exit 2; }
+endef
+
 # The offline form of .github/workflows/extraction.yml. It needs DEVBOX_DATA_DIR and
 # MATHLIB_CACHE_DIR; docs/extraction.md lists the inputs. BLOCKED exits 2.
 .PHONY: extraction extraction-help
 help: extraction-help
 extraction-help:
-	@echo "make extraction re-extracts the Rust alignment step offline and checks the Lean proof and its mutation."
+	@echo "make extraction fetches the locked crates, then re-extracts the Rust alignment step offline and checks the Lean proof and its mutation."
 extraction:
 	@command -v $(RUSTC) >/dev/null || { echo "BLOCKED make extraction: missing tool $(RUSTC)" >&2; exit 2; }
+	$(call fetch_crates,Cargo.toml)
 	@mkdir -p target
 	@RUSTUP_AUTO_INSTALL=0 $(RUSTC) --edition=2024 scripts/extraction_preflight.rs -o target/extraction_preflight || { echo "BLOCKED make extraction: rustc cannot build the preflight" >&2; exit 2; }
 	@target/extraction_preflight
@@ -69,11 +76,14 @@ check-deps:
 audit:
 	@cargo run --quiet --locked --bin dependencies -- --audit
 
-# Bounded fuzzing of the verdict readers on a devbox, offline, with a planted-mistake control.
+# Bounded fuzzing of the verdict readers on a devbox, with a planted-mistake control.
+# We fetch both lockfiles first; the build and the run are offline.
 TARGET ?=
 RUNS ?=
 .PHONY: fuzz fuzz-help
 fuzz:
+	$(call fetch_crates,Cargo.toml)
+	$(call fetch_crates,fuzz/Cargo.toml)
 	@mkdir -p target
 	@$(RUSTC) --edition=2024 scripts/fuzz.rs -o target/fuzz_driver
 	@target/fuzz_driver "$(TARGET)" "$(RUNS)"
