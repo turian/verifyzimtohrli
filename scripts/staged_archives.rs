@@ -8,7 +8,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use verifyzimtohrli::json::parse_unique_value;
+use verifyzimtohrli::json::{parse_record, parse_unique_value};
 
 const MANIFEST: &[u8] = include_bytes!("../.devbox/pinned-archives.json");
 const RECEIPT: &str = "pinned-archives.receipt.json";
@@ -205,7 +205,7 @@ impl Entry {
 
 fn stage(input: &Path, dest: &Path, head: &str, pins: &[u8]) -> Check<String> {
     let bytes = metadata(&input.join(RECEIPT))?;
-    let receipt: Receipt = serde_json::from_slice(&bytes)?;
+    let receipt: Receipt = parse_record(&bytes)?;
     let entries = manifest(pins)?;
     if receipt.schema_version != 1
         || receipt.repo != REPOSITORY

@@ -149,9 +149,8 @@ fn scan(wheel: &[u8]) -> Check<()> {
 
 fn verify(dir: &Path, index_hash: &str, wheel: &Path, observations_only: bool) -> Check<Coverage> {
     let data = pinned(&dir.join("sweep.json"), index_hash, 32 << 10)?;
-    let index: Index = observations::unique(&data)
-        .and_then(|value| serde_json::from_value(value).ok())
-        .ok_or_else(|| Blocked("invalid sweep index".into()))?;
+    let index: Index = verifyzimtohrli::json::parse_record(&data)
+        .map_err(|_| Blocked("invalid sweep index".into()))?;
     let mut coverage = Coverage::new();
     if index.schema != coverage.policy.schema || index.product != observations::PRODUCT {
         return Err(Blocked("wrong matrix version or product".into()));

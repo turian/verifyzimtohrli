@@ -169,8 +169,8 @@ fn common_corruption() {
     bad = first.clone();
     take(&mut bad["profiles"][OLD]["rows"][1], "distance").unwrap();
     reject(&bad);
-    assert!(serde_json::from_str::<Unique>("1e999").is_err());
-    assert!(serde_json::from_str::<Unique>(r#"[{"score":0,"sc\u006fre":1}]"#).is_err());
+    assert!(verifyzimtohrli::json::parse_unique_str("1e999").is_err());
+    assert!(verifyzimtohrli::json::parse_unique_str(r#"[{"score":0,"sc\u006fre":1}]"#).is_err());
 }
 
 #[test]

@@ -157,6 +157,7 @@ fn other_faults_cannot_certify_the_predicted_mutation() {
         ("/rows/1/successors/1", json!(0.0), "successors"),
         ("/rows/0/similarity", json!(0.99), "similarity"),
         ("/rows/0/distance", json!(f64::EPSILON), "distance"),
+        ("/rows/0/distance", json!(-0.0), "distance"),
         (
             "/waveform/diagnostic_distance",
             json!(0.5),
@@ -170,6 +171,18 @@ fn other_faults_cannot_certify_the_predicted_mutation() {
             assert_eq!(fail["only_tie_change"], false);
         }
     }
+}
+
+#[test]
+fn waveform_zeros_must_agree_in_sign() {
+    let mut input = observation();
+    input["waveform"]["public_distance"] = json!(0.0);
+    input["waveform"]["diagnostic_distance"] = json!(0.0);
+    check(&input, 0, "PASS");
+    input["waveform"]["diagnostic_distance"] = json!(-0.0);
+    let fail = check(&input, 1, "FAIL");
+    assert_eq!(fail["field"], "diagnostic_distance");
+    assert_eq!(fail["waveform_consistent"], false);
 }
 
 #[test]

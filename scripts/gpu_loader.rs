@@ -4,6 +4,7 @@ use super::{Fail, Pass, Read, Result, Status};
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use verifyzimtohrli::json::record_from_value;
 
 pub(super) const OBSERVER: &str = "5a8a4be76c7bc45a12b2fd98e329900812f220d1";
 const SOURCE: &str = "8b28655dd5ee8973a712a254078c275322c7a50570e534bf6c0af496b9c71675";
@@ -118,7 +119,7 @@ pub(super) fn verify(raw: Value, wheel: &str) -> Result<Status> {
     if raw["fused_executed"] == false || raw["fused_executed"] == 0 {
         return Ok(Fail);
     }
-    let obs: Observation = serde_json::from_value(raw).map_err(|_| Read("GPU loader schema"))?;
+    let obs: Observation = record_from_value(raw).map_err(|_| Read("GPU loader schema"))?;
     let [major, minor] = obs.compute_capability;
     if obs.schema != "torchzimtohrli-gpu-loader-v1"
         || obs.observer_path != "tools/verification/gpu_loader.py"
@@ -189,7 +190,7 @@ pub(super) fn verify(raw: Value, wheel: &str) -> Result<Status> {
     let sum = a + b + d;
     if obs.fused_executed.frontend != c.explicit.completed.bank
         || obs.fused_executed.walk != c.explicit.completed.walk
-        || obs.scores != obs.auto_scores
+        || obs.scores.map(f64::to_bits) != obs.auto_scores.map(f64::to_bits)
         || obs
             .scores
             .iter()
@@ -311,6 +312,7 @@ mod tests {
             ("/calls/right/ambient_after", json!(1)),
             ("/calls/compute/ambient_before", json!(1)),
             ("/auto_scores/2", json!(0.0)),
+            ("/auto_scores/1", json!(-0.0)),
             ("/replicas/0/total", json!(2)),
             ("/replicas/1/sum_distance", json!(0.0)),
             ("/merged/total", json!(2)),

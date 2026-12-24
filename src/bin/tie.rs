@@ -5,7 +5,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{env, fs, process::ExitCode};
-use verifyzimtohrli::alignment::{Position, align, nsim};
+use verifyzimtohrli::{
+    alignment::{Position, align, nsim},
+    json::parse_record,
+};
 
 const ACCEPTED_VERSIONS: [&str; 6] = [
     "0.9.0",
@@ -112,7 +115,8 @@ fn difference(expected: &Row, actual: &Row) -> Option<Value> {
     }
     let (left, right) = (json!(expected), json!(actual));
     for field in ["successors", "length", "terminal", "similarity", "distance"] {
-        if left[field] != right[field] {
+        // Compare the text because JSON numbers treat -0.0 and 0.0 as equal.
+        if left[field].to_string() != right[field].to_string() {
             return Some(json!({"case":case, "field":field, "index":null,
                 "expected":left[field], "actual":right[field]}));
         }
@@ -126,13 +130,7 @@ fn run() -> Result<(ExitCode, Value), &'static str> {
         return Err("usage: tie MODULE_SHA256 OBSERVATION.json");
     };
     let raw = fs::read(path).map_err(|_| "cannot read observation")?;
-    // Deserialize directly to preserve duplicate-key rejection. Serde also accepts
-    // positional structs, so check that all three record types are JSON objects.
-    let obs: Observation = serde_json::from_slice(&raw).map_err(|_| "invalid observation")?;
-    let wire: Value = serde_json::from_slice(&raw).map_err(|_| "invalid JSON")?;
-    if !wire["waveform"].is_object() || !(0usize..2).all(|i| wire["rows"][i].is_object()) {
-        return Err("expected named observation fields");
-    }
+    let obs: Observation = parse_record(&raw).map_err(|_| "invalid observation")?;
     if obs.schema != "installed-tie-v1"
         || !ACCEPTED_VERSIONS.contains(&obs.version.as_str())
         || obs.device != "cpu"
@@ -175,7 +173,7 @@ fn run() -> Result<(ExitCode, Value), &'static str> {
     {
         return Err("invalid first-31 waveform observation");
     }
-    let consistent = wave.public_distance == wave.diagnostic_distance;
+    let consistent = wave.public_distance.to_bits() == wave.diagnostic_distance.to_bits();
     let diff = expected
         .iter()
         .zip(&obs.rows)
@@ -186,7 +184,9 @@ fn run() -> Result<(ExitCode, Value), &'static str> {
         tie.path = vec![(0, 0), (1, 1), (2, 1)];
         tie.diagnostic_path = tie.path.clone();
         tie.terminal = (2, 1);
-        diff["only_tie_change"] = json!(consistent && obs.rows == expected);
+        diff["only_tie_change"] = json!(
+            consistent && json!(obs.rows).to_string() == json!(expected).to_string()
+        );
         (ExitCode::FAILURE, diff)
     } else if !consistent {
         (

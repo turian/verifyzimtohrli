@@ -1,5 +1,4 @@
 //! Compare two native synthetic replays against one trusted, sealed stage.
-use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -8,7 +7,7 @@ use std::io::Write;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::process::ExitCode;
-use verifyzimtohrli::odaq::valid_distance;
+use verifyzimtohrli::{json::parse_unique_value, odaq::valid_distance};
 
 type Check<T> = Result<T, Box<dyn std::error::Error>>;
 const HERE: &str = "adapters/reference";
@@ -41,62 +40,10 @@ fn require(condition: bool, label: &str) -> Check<()> {
     Ok(())
 }
 
-// serde_json's normal object decoder keeps the last value for a repeated key.
-// Reject duplicates at every depth while decoding the exact bytes we hash.
-struct Unique(Value);
-
-impl<'de> Deserialize<'de> for Unique {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct Json;
-        impl<'de> Visitor<'de> for Json {
-            type Value = Unique;
-            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("JSON with unique keys")
-            }
-            fn visit_unit<E>(self) -> Result<Unique, E> {
-                Ok(Unique(Value::Null))
-            }
-            fn visit_bool<E>(self, v: bool) -> Result<Unique, E> {
-                Ok(Unique(v.into()))
-            }
-            fn visit_i64<E>(self, v: i64) -> Result<Unique, E> {
-                Ok(Unique(v.into()))
-            }
-            fn visit_u64<E>(self, v: u64) -> Result<Unique, E> {
-                Ok(Unique(v.into()))
-            }
-            fn visit_f64<E>(self, v: f64) -> Result<Unique, E> {
-                Ok(Unique(v.into()))
-            }
-            fn visit_str<E>(self, v: &str) -> Result<Unique, E> {
-                Ok(Unique(v.into()))
-            }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Unique, A::Error> {
-                let mut items = Vec::new();
-                while let Some(Unique(item)) = seq.next_element()? {
-                    items.push(item);
-                }
-                Ok(Unique(Value::Array(items)))
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Unique, A::Error> {
-                let mut fields = serde_json::Map::new();
-                while let Some((key, Unique(value))) = map.next_entry::<String, Unique>()? {
-                    if fields.insert(key, value).is_some() {
-                        return Err(de::Error::custom("duplicate JSON key"));
-                    }
-                }
-                Ok(Unique(Value::Object(fields)))
-            }
-        }
-        d.deserialize_any(Json)
-    }
-}
-
 pub(crate) fn load_hashed(path: impl AsRef<Path>) -> Check<(Value, String)> {
     let bytes = fs::read(path)?;
     let hash = sha(&bytes);
-    let Unique(value) = serde_json::from_slice(&bytes)?;
-    Ok((value, hash))
+    Ok((parse_unique_value(&bytes)?, hash))
 }
 
 pub(crate) fn inventory(path: impl AsRef<Path>) -> Check<Vec<Value>> {

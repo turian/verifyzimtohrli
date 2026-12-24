@@ -238,7 +238,7 @@ fn ambiguous_or_extended_json_is_rejected_on_both_sides() {
     }
 
     // https://github.com/turian/verifyzimtohrli/issues/186: derived readers accept
-    // positional arrays. The JSON Schema requires objects. Flip to FAIL when fixed.
+    // positional arrays, but the JSON Schema requires objects.
     let order = [
         "version", "profile", "source_revision", "policy_id", "policy_sha256",
         "execution", "redistribution", "cases",
@@ -254,7 +254,10 @@ fn ambiguous_or_extended_json_is_rejected_on_both_sides() {
     );
     for substitute in [positional, nested] {
         let bytes = serde_json::to_vec(&substitute).unwrap();
-        assert_eq!(submit(&bytes).verdict, Verdict::Pass, "issue 186 fixed? {substitute}");
+        assert!(serde_json::from_slice::<Bundle>(&bytes).is_ok(), "serde control");
+        let report = submit(&bytes);
+        assert_eq!(report.verdict, Verdict::Fail, "{substitute}");
+        assert!(report.detail.starts_with("submission: "), "{}", report.detail);
     }
 }
 

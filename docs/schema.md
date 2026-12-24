@@ -120,7 +120,8 @@ go run schemas/example.go -fault hash | sha256sum
 go run schemas/example.go -fault duplicate | sha256sum
 ```
 
-We reject unknown versions and unknown fields.
+We reject unknown versions, unknown or repeated fields and records written as
+arrays without field names.
 For any incompatible change we assign a new version, preserve the old bytes
 and pin, and generate a separately pinned conversion with explicit provenance.
 A converter must mark unavailable observations and retain the original

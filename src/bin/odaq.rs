@@ -11,7 +11,7 @@ use verifyzimtohrli::{
     budgets::{self, RegisteredPolicy},
     compare::Budget,
     holdout::read_pinned,
-    json::parse_unique_value,
+    json::{parse_record, parse_unique_value},
     odaq::{Manifest, TRIALS, VERSION, checked_google_rank_key, valid_distance, validate_manifest},
 };
 
@@ -381,7 +381,7 @@ fn variation(manifest: &Manifest, pin: &str, a: Scores, b: Scores) -> Result<Val
 
 fn read_manifest(path: &str, pin: &str) -> Result<Manifest, &'static str> {
     let raw = read_pinned(Path::new(path), pin).map_err(|_| "cannot verify manifest")?;
-    serde_json::from_slice(&raw).map_err(|_| "invalid manifest")
+    parse_record(&raw).map_err(|_| "invalid manifest")
 }
 
 fn run() -> Result<Value, String> {
@@ -394,7 +394,7 @@ fn run() -> Result<Value, String> {
         };
         let manifest = read_manifest(path, pin)?;
         let read = |file: &str| fs::read(file).map_err(|_| "cannot read predictions");
-        let scores = |raw: &[u8]| serde_json::from_slice::<Scores>(raw).map_err(|_| "invalid prediction data");
+        let scores = |raw: &[u8]| parse_record::<Scores>(raw).map_err(|_| "invalid prediction data");
         let torch_bytes = read(torch)?;
         let torch = scores(&torch_bytes)?;
         // Read the predictions once so the exact bytes we check are the ones we compare.
@@ -461,7 +461,7 @@ fn run() -> Result<Value, String> {
         let manifest = read_manifest(path, pin)?;
         let load = |file: &str| {
             let bytes = fs::read(file).map_err(|_| "cannot read reference scores")?;
-            serde_json::from_slice(&bytes).map_err(|_| "invalid reference data")
+            parse_record(&bytes).map_err(|_| "invalid reference data")
         };
         return variation(&manifest, pin, load(first)?, load(second)?);
     }
@@ -470,7 +470,7 @@ fn run() -> Result<Value, String> {
     };
     let manifest = read_manifest(path, pin)?;
     let rows = fs::read(scores).map_err(|_| "cannot read predictions")?;
-    let scores = serde_json::from_slice(&rows).map_err(|_| "invalid prediction data")?;
+    let scores = parse_record(&rows).map_err(|_| "invalid prediction data")?;
     evaluate(manifest, pin, scores)
 }
 

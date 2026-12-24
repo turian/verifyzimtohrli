@@ -11,7 +11,7 @@ use verifyzimtohrli::gradient::{
     DirectionalScore, Error, Observation, PROTOCOL_ID, RecordedSweep, STEPS, Verdict, replay_probe,
     seeded_direction,
 };
-use verifyzimtohrli::json::parse_unique_value;
+use verifyzimtohrli::json::parse_record;
 
 #[path = "../../verification/wheel_edit.rs"]
 mod wheel_edit;
@@ -317,7 +317,7 @@ impl Replay {
         if !output.status.success() {
             return Err(format!("wheel provenance or observation failed {}", output.status).into());
         }
-        let report: Report = serde_json::from_value(parse_unique_value(&output.stdout)?)?;
+        let report: Report = parse_record(&output.stdout)?;
         if report.input_sha256 != sha256(&self.raw) {
             return Err("the observer read different inputs".into());
         }

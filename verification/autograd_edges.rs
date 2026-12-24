@@ -24,7 +24,7 @@ use verifyzimtohrli::claim_provenance::{
     PinPolicy, ProvenanceInput, is_lower_hex_64, parse_check_args, resolve_cli_provenance,
     sha256_hex,
 };
-use verifyzimtohrli::json::parse_unique_str;
+use verifyzimtohrli::json::{parse_unique_str, record_from_value};
 
 const RECIPE_SCHEMA: &str = "autograd-edges-recipe-v1";
 const OBSERVATION_SCHEMA: &str = "autograd-edges-observation-v1";
@@ -1298,6 +1298,24 @@ fn verify_case(case: &CaseObs, spec: &Value, torch: &str) -> Result<(), String> 
     }
 }
 
+/// Whether every record in `raw` is an object, judged by the decoded record written back out.
+///
+/// Serde buffers a tagged enum such as [`CaseObs`] before decoding it, so
+/// `record_from_value` cannot refuse a positional array inside one.
+fn named(raw: &Value, written: &Value) -> bool {
+    match (raw, written) {
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| named(x, y))
+        }
+        // The written record may omit an empty optional field.
+        (Value::Object(a), Value::Object(b)) => a
+            .iter()
+            .all(|(key, x)| b.get(key).is_none_or(|y| named(x, y))),
+        (Value::Array(_), _) => false,
+        _ => true,
+    }
+}
+
 fn verify_observation_json(
     raw_json: &str,
     cli: &ProvenanceInput,
@@ -1306,7 +1324,11 @@ fn verify_observation_json(
     let parsed =
         parse_unique_str(raw_json).map_err(|e| format!("invalid observation JSON: {e}"))?;
     let obs: AutogradEdgesObservation =
-        serde_json::from_value(parsed).map_err(|e| format!("schema decode failed: {e}"))?;
+        record_from_value(parsed.clone()).map_err(|e| format!("schema decode failed: {e}"))?;
+    let written = serde_json::to_value(&obs).map_err(|e| format!("schema encode failed: {e}"))?;
+    if !named(&parsed, &written) {
+        return Err("schema decode failed: expected named fields, found an array".into());
+    }
 
     if obs.schema != OBSERVATION_SCHEMA {
         return Err(format!(
@@ -2473,6 +2495,46 @@ mod tests {
             PinPolicy::CandidateFormat,
         )
         .unwrap();
+    }
+
+    #[test]
+    fn records_inside_a_tagged_case_need_named_fields() {
+        let verify = |doc: &Value| {
+            verify_observation_json(
+                &doc.to_string(),
+                &ProvenanceInput::default(),
+                PinPolicy::CandidateFormat,
+            )
+        };
+        let observation = synthetic_valid_observation(PINNED_OBSERVER_SHA256);
+        let good = serde_json::to_value(&observation).unwrap();
+        verify(&good).unwrap();
+        let row = observation
+            .results
+            .iter()
+            .position(|case| matches!(case, CaseObs::MaskedRoot(_)))
+            .unwrap();
+        // Serde reads the tag first, then the fields in declaration order.
+        for (path, fields) in [
+            (
+                format!("/results/{row}"),
+                &["kind", "id", "forward", "grad1"][..],
+            ),
+            (
+                format!("/results/{row}/forward"),
+                &["value", "bits", "kind"][..],
+            ),
+        ] {
+            let mut bad = good.clone();
+            let record = bad.pointer_mut(&path).unwrap();
+            let values: Value = fields.iter().map(|name| record[*name].clone()).collect();
+            *record = values;
+            // Decoding alone still accepts the array, so the comparison must refuse it.
+            let decoded: AutogradEdgesObservation = record_from_value(bad.clone()).unwrap();
+            assert_eq!(decoded, observation, "{path}");
+            let error = verify(&bad).unwrap_err();
+            assert!(error.contains("expected named fields"), "{path}: {error}");
+        }
     }
 
     #[test]

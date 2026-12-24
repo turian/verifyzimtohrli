@@ -5,6 +5,7 @@
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{env, fs, process::Command};
+use verifyzimtohrli::json::parse_unique_str;
 
 const WHEEL: &str = "3b2d98b407a057cbdade2dfde1fb3719484bd83d6afc34a3d22853cfa9d70cd1";
 const WORKER: &str = "2d3a730053abbe67bf869bd262dcd8e0acd663fa1e50efe54abd8b57dd325cde";
@@ -59,7 +60,7 @@ fn check_workload(row: &Value, tool: &str, arch: &str) -> Result<Value, String> 
     let [raw] = coverage.as_slice() else {
         return Err("expected one coverage record".into());
     };
-    let input: Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+    let input = parse_unique_str(raw).map_err(|e| e.to_string())?;
     let flag = json!([
         format!("--gpu-architecture={arch}"),
         "--fmad=false",
@@ -148,7 +149,7 @@ fn evaluate(data: &str, mode: &str) -> Result<Value, String> {
             continue;
         };
         let (tag, raw) = rest.split_once(' ').ok_or("truncated record")?;
-        let row: Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+        let row = parse_unique_str(raw).map_err(|e| e.to_string())?;
         let key = match tag {
             "ENV" | "SUMMARY" => tag,
             "SECTION" if row["ok"] == true => {
@@ -364,6 +365,12 @@ mod tests {
             let data = LOG.replacen(old, new, 1);
             assert_ne!(data, LOG, "{old}");
             assert!(evaluate(&data, "test").is_err(), "{old}");
+        }
+        // The later copy would hide the failure from a parser that keeps the last key.
+        for (field, failed) in [(r#""clean": true"#, r#""clean": false"#), (r#""ok": true"#, r#""ok": false"#)] {
+            let data = LOG.replacen(field, &format!("{failed}, {field}"), 1);
+            assert_ne!(data, LOG, "{field}");
+            assert!(evaluate(&data, "test").is_err(), "{field}");
         }
         assert!(evaluate("", "test").is_err());
         assert!(evaluate(&LOG.repeat(2), "test").is_err());
