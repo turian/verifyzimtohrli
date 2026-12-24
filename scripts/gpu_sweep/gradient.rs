@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 #[path = "../../src/bin/front-end-gradient.rs"]
 mod front_end;
 
-pub(super) const OBSERVER: &str = "cc628aa59e3132bcdea72f0464b91d5283f88caa";
+pub(super) const OBSERVER: &str = "b2e06373c584c0b0c0b0730ef2620440dd8ae2c5";
 const SOURCES: [(&str, &str); 3] = [
     (
         "gpu_loader.py",
@@ -21,8 +21,14 @@ const SOURCES: [(&str, &str); 3] = [
     ),
     (
         "observe_gpu_gradient.py",
-        "4ae3b4e5ea1465d091ce7321535023980097012ff8cf5c0fcb015fa9de949248",
+        "61ddd7f36af849833164b25262b31435c90c8ea91119e9bcbef4ac2ec78ff427",
     ),
+];
+/// Wheels known to predate the gradient kernels: the 0.9.5 rehearsal and the published
+/// 0.9.5. We name them by digest, because a scan of the source could miss a moved kernel.
+pub(super) const EXEMPT: [&str; 2] = [
+    "462a1fb219f3be35a380b924160398f2be7b3090688214c44bb0138b397fa162",
+    "1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645",
 ];
 const FORWARD: [&str; 3] = ["fir", "resonate", "bank"];
 const GRADIENT: [&str; 2] = ["resonate_adjoint", "bank_adjoint"];
@@ -42,6 +48,8 @@ struct Record {
     modules: Vec<Module>,
     launches: Vec<BTreeMap<String, u32>>,
     report: front_end::Report,
+    /// The second lane of each case, which the first lane's gradient does not reveal.
+    second_lane: Vec<front_end::Observed>,
 }
 
 #[derive(Deserialize)]
@@ -139,7 +147,10 @@ pub(super) fn check(raw: Value, loader: &Value, wheel: &str, sku: &str) -> Check
     }
     ours.accept(&r.report)
         .map_err(|e| Failed(format!("{sku} gradient: {e}")))?;
-    Ok(pair.map(|m| m.sha256.clone()))
+    let digests = pair.map(|m| m.sha256.clone());
+    ours.accept_second_lane(&r.report, r.second_lane)
+        .map_err(|e| Failed(format!("{sku} gradient of the second lane: {e}")))?;
+    Ok(digests)
 }
 
 /// A synthetic record that agrees with a loader record. It is never run evidence.
@@ -154,10 +165,13 @@ pub(super) fn fixture(loader: &Value, sku: &str) -> Value {
                "sha256": digest(format!("{sku} {names:?}").as_bytes())})
     };
     let ours = ours().unwrap();
-    let cases = ours.expected.iter().map(|gradient| {
-        json!({"plain": {"gradient": gradient, "nodes": ["_FrontendBackward"]},
-               "checkpointed": {"gradient": gradient, "nodes": []}})
-    });
+    let cases = |lane: &[Vec<f64>]| -> Vec<Value> {
+        let case = |gradient: &Vec<f64>| {
+            json!({"plain": {"gradient": gradient, "nodes": ["_FrontendBackward"]},
+                   "checkpointed": {"gradient": gradient, "nodes": []}})
+        };
+        lane.iter().map(case).collect()
+    };
     json!({
         "schema": "torchzimtohrli-gpu-gradient-v1",
         "wheel_sha256": loader["wheel_sha256"],
@@ -171,7 +185,8 @@ pub(super) fn fixture(loader: &Value, sku: &str) -> Value {
             "input_sha256": digest(&[ours.raw.as_slice(), b"\n"].concat()),
             "torch": "2.14.1+cu130",
             "device": loader["gpu_name"],
-            "cases": cases.collect::<Vec<_>>(),
+            "cases": cases(&ours.expected),
         },
+        "second_lane": cases(&ours.second_lane),
     })
 }

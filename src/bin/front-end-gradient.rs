@@ -295,6 +295,15 @@ fn wide(values: &[f32]) -> Vec<f64> {
 }
 
 impl Case {
+    /// Reverse the samples and the frames in time.
+    fn reversed(&self) -> Self {
+        Self {
+            waveform: self.waveform.iter().rev().copied().collect(),
+            drive: self.drive.iter().rev().copied().collect(),
+            energy: self.energy.iter().rev().cloned().collect(),
+        }
+    }
+
     fn weights(&self) -> Outputs {
         Outputs {
             drive: wide(&self.drive),
@@ -356,7 +365,7 @@ struct Route {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Observed {
+pub(crate) struct Observed {
     plain: Route,
     checkpointed: Route,
 }
@@ -525,6 +534,10 @@ fn accept(expected: &[Vec<f64>], report: &Report) -> Result<()> {
 pub(crate) struct Ours {
     pub(crate) raw: Vec<u8>,
     pub(crate) expected: Vec<Vec<f64>>,
+    /// The gradient of each case reversed in time, which the CUDA front end takes as the
+    /// second lane of a pair.
+    #[allow(dead_code)] // The GPU sweep reads it. This program sees one lane.
+    pub(crate) second_lane: Vec<Vec<f64>>,
 }
 
 impl Ours {
@@ -533,6 +546,11 @@ impl Ours {
         Ok(Self {
             raw: serde_json::to_vec(&recipe)?,
             expected: recipe.cases.iter().map(expected).collect::<Result<_>>()?,
+            second_lane: recipe
+                .cases
+                .iter()
+                .map(|case| expected(&case.reversed()))
+                .collect::<Result<_>>()?,
         })
     }
 
@@ -543,6 +561,18 @@ impl Ours {
 
     pub(crate) fn accept(&self, report: &Report) -> Result<()> {
         accept(&self.expected, report)
+    }
+
+    /// Judge the second lanes as a report of their own.
+    #[allow(dead_code)]
+    pub(crate) fn accept_second_lane(&self, first: &Report, cases: Vec<Observed>) -> Result<()> {
+        let report = Report {
+            input_sha256: first.input_sha256.clone(),
+            torch: first.torch.clone(),
+            device: first.device.clone(),
+            cases,
+        };
+        accept(&self.second_lane, &report)
     }
 }
 
@@ -566,7 +596,7 @@ fn main() -> Result<()> {
         [dir, name] => (*dir, *name),
         _ => return Err("usage: front-end-gradient OBSERVER_DIR WHEEL_NAME".into()),
     };
-    let Ours { raw, expected } = ours;
+    let Ours { raw, expected, .. } = ours;
     let version = version(name).ok_or("unexpected wheel name")?;
     let replay = Replay::new(
         Path::new(dir),

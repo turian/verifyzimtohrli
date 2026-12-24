@@ -161,7 +161,7 @@ fn verify(dir: &Path, index_hash: &str, wheel: &Path, observations_only: bool) -
     observations::replay(
         dir,
         &index,
-        !capabilities::forward_only(&wheel),
+        !gradient::EXEMPT.contains(&index.wheel_sha256.as_str()),
         &mut coverage,
     )?;
     coverage.complete()?;

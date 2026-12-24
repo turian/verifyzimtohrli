@@ -282,18 +282,42 @@ mod tests {
     }
 
     #[test]
-    fn a_wheel_without_gradient_kernels_needs_and_takes_no_gradient_evidence() {
-        let loader = "torchzimtohrli/_cuda_fused.py";
+    fn only_wheels_named_by_digest_owe_no_gradient_evidence() {
         let forward = "__global__ void fir( __global__ void resonate( __global__ void bank( \
                        nvrtcCompileProgram(";
-        let mut bundle = synthetic_with_wheel(&super::super::capabilities::fixture(|files| {
-            files.insert(loader.into(), forward.into());
-        }));
-        assert!(matches!(only_observations(&bundle), Err(Blocked(s)) if s.contains("unexpected")));
+        // The loader looks like 0.9.5 and the gradient kernels sit in another module.
+        for module in ["_cuda_gradient.py", "_filterbank.py", "gradient/__init__.py"] {
+            let mut bundle = synthetic_with_wheel(&super::super::capabilities::fixture(|files| {
+                files.insert("torchzimtohrli/_cuda_fused.py".into(), forward.into());
+                files.insert(
+                    format!("torchzimtohrli/{module}"),
+                    "from cuda.bindings import nvrtc\n__global__ void resonate_adjoint( \
+                     __global__ void bank_adjoint("
+                        .into(),
+                );
+            }));
+            bundle.index.files.retain(|name, _| !name.contains("gradient"));
+            assert_eq!(
+                only_observations(&bundle),
+                Err(Blocked("missing T4.gradient.json".into())),
+                "{module}"
+            );
+            bundle.index.gradient_observer_commit = None;
+            assert!(matches!(only_observations(&bundle), Err(Blocked(s)) if s.contains("observer")));
+        }
+        // The archived rehearsal is exempt, and an exempt wheel takes no gradient evidence.
+        let rehearsal = include_str!("../../verification/quiet-bands-0.9.5/sweep.json");
+        let index: Index = serde_json::from_str(rehearsal).unwrap();
+        assert!(gradient::EXEMPT.contains(&index.wheel_sha256.as_str()));
+        let mut bundle = synthetic();
+        let replayed = |bundle: &Bundle| {
+            replay(&bundle.dir, &bundle.index, false, &mut Coverage::new())
+        };
+        assert!(matches!(replayed(&bundle), Err(Blocked(s)) if s.contains("unexpected")));
         bundle.index.gradient_observer_commit = None;
-        assert!(matches!(only_observations(&bundle), Err(Blocked(s)) if s.contains("attachment")));
+        assert!(matches!(replayed(&bundle), Err(Blocked(s)) if s.contains("attachment")));
         bundle.index.files.retain(|name, _| !name.contains("gradient"));
-        only_observations(&bundle).unwrap();
+        replayed(&bundle).unwrap();
     }
 
     #[test]
@@ -306,7 +330,19 @@ mod tests {
         let longest = "/report/cases/3/plain/gradient";
         let scaled: Vec<f64> = original.pointer(longest).unwrap().as_array().unwrap()
             .iter().map(|g| g.as_f64().unwrap() * 1.0005).collect();
+        // The second lane, wrong in the same way or a copy of the first.
+        let second = "/second_lane/3/plain/gradient";
+        let scaled_second: Vec<f64> = original.pointer(second).unwrap().as_array().unwrap()
+            .iter().map(|g| g.as_f64().unwrap() * 1.0005).collect();
         for (field, value, blocked) in [
+            (second, json!(scaled_second), false),
+            (second, original.pointer(longest).unwrap().clone(), false),
+            ("/second_lane/0/checkpointed/gradient", json!([0.0]), false),
+            ("/second_lane/1/plain/nodes", json!(["_ResonateBackward"]), false),
+            ("/second_lane", json!([]), false),
+            ("/driver_version", json!([0, 0]), true),
+            ("/cuda", json!("unknown"), true),
+            ("/modules/0/sha256", json!("bad"), true),
             // The hand-written node fell back to recorded operations.
             ("/launches/2/bank_adjoint", json!(0), false),
             ("/launches/0/resonate_adjoint", json!(0), false),
