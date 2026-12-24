@@ -224,8 +224,15 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: turian/torchzimtohrli
-          ref: 733c4eaad33a6850c59e4509774816a6d6336f77
+          ref: 60d58223dc65ab94d17593083efc2dc02deea8fb
           path: lane-product
+          persist-credentials: false
+      - name: Get the torchzimtohrli main source where a second power hid the fix
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torchzimtohrli
+          ref: 863f8412561eb8178fc4df6f5551d75fb741dfb1
+          path: lane-shadowed
           persist-credentials: false
       - name: Get the torchzimtohrli main source for the path and gradient comparisons
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -439,7 +446,7 @@ jobs:
           uv pip install --python env/bin/python --no-deps --no-index --reinstall "env/$wheel" &&
           "$GITHUB_WORKSPACE/verifier/target/debug/negated-cotangent" "$GITHUB_WORKSPACE/cotangent-observer/tools/verification" "$wheel" &&
           rm "env/$wheel"
-      - name: Require batched lanes to equal lone lanes at every thread count, and reject the old power
+      - name: Require batched lanes to equal lone lanes at every thread count, and reject two whole-batch powers
         working-directory: ${{ runner.temp }}
         env:
           VIRTUAL_ENV: ${{ runner.temp }}/env
@@ -450,6 +457,12 @@ jobs:
           uv build --no-sources --wheel --out-dir "$VIRTUAL_ENV" "$GITHUB_WORKSPACE/lane-product" &&
           uv pip install --python env/bin/python --no-deps --no-index --reinstall "env/$wheel" &&
           "$GITHUB_WORKSPACE/verifier/target/debug/lane-split" "$tools" "$wheel" &&
+          rm "env/$wheel" &&
+          uv build --no-sources --wheel --out-dir "$VIRTUAL_ENV" "$GITHUB_WORKSPACE/lane-shadowed" &&
+          uv pip install --python env/bin/python --no-deps --no-index --reinstall "env/$wheel" &&
+          (! "$GITHUB_WORKSPACE/verifier/target/debug/lane-split" "$tools" "$wheel" 2> shadowed.txt) &&
+          cat shadowed.txt &&
+          grep -F 'values differ, first Difference' shadowed.txt &&
           rm "env/$wheel"
       - name: Fetch, verify and install the pinned torchzimtohrli 0.9.3 wheel
         working-directory: ${{ runner.temp }}

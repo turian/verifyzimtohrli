@@ -89,7 +89,7 @@ Alongside severity, we classify every finding by its **remediation class**:
 | [Inline host-to-device table construction prevents CUDA graph capture in frontend stages](#inline-host-to-device-table-construction-prevents-cuda-graph-capture-in-frontend-stages) | **Low / Quirk · Operational** (implementation-only PyTorch limit) · Internal `torchzimtohrli` CUDA graph capture (`_filterbank._coefficients`, `_perceptual.perceptual`, `_resonator.drive`) | Not applicable (upstream Google C++ has no CUDA path) | **Public API fails closed; pure-device stages capture at `0 ULP`**: public `zimtohrli`, `Zimtohrli`, `_cuda_fused.frontend`, and `_alignment._cuda_walk` reject graph capture cleanly (`RuntimeError`), pure-device stages (`scale_pair`, `align(..., fused=False)`, `nsim`, `reduce_channels`) capture and replay at `0 ULP` on `cuda:1` under ambient `cuda:0`, while inline tuple-to-CUDA table builders raise unpinned H2D capture `RuntimeError` | [issue #394](https://github.com/turian/verifyzimtohrli/issues/394), [`tests/multigpu_receipt.rs`](../tests/multigpu_receipt.rs), [`verification/multigpu-receipt-0.9.3.json`](../verification/multigpu-receipt-0.9.3.json) |
 | [torchzimtohrli can hand a CUDA kernel a cotangent with the wrong sign](#torchzimtohrli-can-hand-a-cuda-kernel-a-cotangent-with-the-wrong-sign) | **Low · Class A** (implementation-only) · Private `_cuda_fused._frontend_adjoint` with a lazily negated energy cotangent; no public call known | **Not applicable**: Google's Zimtohrli has no gradient | **Fixed in source, not in a release**. CPU stand-in kernels only; GPU `UNMEASURED` | [torchzimtohrli#459](https://github.com/turian/torchzimtohrli/issues/459), [`negated-cotangent`](../src/bin/negated-cotangent.rs) |
 | [Quiet-band 15 kHz addition differs by one `2^-24` step](gpu-sweep.md#seven-device-rehearsal) | **Low / Quirk** · Public details call, one synthetic pair of a 15 kHz tone at gain `1e-6` and that tone plus a copy at gain `0.5` | Pinned Google scores it `0.028046607971191406`, the same in both directions ([measured comparison](https://github.com/turian/torchzimtohrli/issues/404)) | torchzimtohrli returned `0.02804654836654663`, exactly `2^-24` lower, on CPU and CUDA on seven devices with the rehearsal wheel. The cause is `UNMEASURED` | [Archived observations](../verification/quiet-bands-0.9.5/sweep.json) · [reader](../scripts/gpu_sweep/quiet.rs) accepts at most `2^-24` |
-| [A batched lane could differ from the same lane alone](#a-batched-lane-could-differ-from-the-same-lane-alone) | **Low · Class A** (implementation-only PyTorch CPU bug) · Internal NSIM intensity and structure in batches of more than 32,768 values; no changed public score observed | **Not applicable**: Google's Zimtohrli scores one pair at a time | **Fixed in source, not in a release**. [torchzimtohrli#524](https://github.com/turian/torchzimtohrli/pull/524) | [verifyzimtohrli issue 188](https://github.com/turian/verifyzimtohrli/issues/188), [installed-wheel check](../src/bin/lane-split.rs) |
+| [A batched lane could differ from the same lane alone](#a-batched-lane-could-differ-from-the-same-lane-alone) | **Low · Class A** (implementation-only PyTorch CPU bug) · Internal NSIM intensity and structure in batches of more than 32,768 values; no changed public score observed | **Not applicable**: Google's Zimtohrli scores one pair at a time | **Fixed in source, not in a release**. [torchzimtohrli#533](https://github.com/turian/torchzimtohrli/pull/533) | [verifyzimtohrli issue 188](https://github.com/turian/verifyzimtohrli/issues/188), [installed-wheel check](../src/bin/lane-split.rs) |
 
 ## Model properties and practitioner guardrails (not upstream bugs)
 
@@ -537,12 +537,15 @@ PyTorch splits a contiguous CPU power over threads once it has more than 32,768 
 computes most elements with a vector routine and the leftovers of each thread's share with
 `std::pow`, which can differ in the last bit. torchzimtohrli raised the NSIM intensity and
 structure of a whole batch at once, so a lane could get another value than the same pair alone.
-[torchzimtohrli#524](https://github.com/turian/torchzimtohrli/pull/524) raises large CPU tensors
-in blocks that run on one thread. We found no waveform pair whose final distance changed.
+[torchzimtohrli#524](https://github.com/turian/torchzimtohrli/pull/524) raised large CPU tensors
+in blocks that run on one thread. A second definition of the same helper on `main` then replaced
+that one, and [torchzimtohrli#533](https://github.com/turian/torchzimtohrli/pull/533) keeps one
+definition with the blocks. We found no waveform pair whose final distance changed.
 
 The [installed-wheel check](../src/bin/lane-split.rs) compares the exact bits of each lane in a
 batch and alone at one to eleven threads, then restores the whole-batch power in the wheel and
-requires a difference in a batched lane. It covers the x86-64 CPU that runs it. It does not
+requires a difference in a batched lane. CI also requires the check to fail on the `main` commit
+with the second definition. It covers the x86-64 CPU that runs it. It does not
 cover CUDA. Reference probe: not applicable, because Google's Zimtohrli scores one pair at a
 time.
 
