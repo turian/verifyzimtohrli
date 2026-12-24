@@ -81,11 +81,13 @@ fn judge(expect: &Expect, succeeded: bool, log: &str) -> Result<(), &'static str
     Ok(())
 }
 
-/// Whether cargo's install record lists this launcher version.
+/// Whether cargo's install record lists this launcher version. The list of
+/// binaries after the package may span several lines.
 fn recorded(crates: &str) -> bool {
-    crates.lines().any(|line| {
-        line.starts_with(&format!("\"kani-verifier {VERSION} (")) && line.contains("\"cargo-kani\"")
-    })
+    crates
+        .split_once(&format!("\n\"kani-verifier {VERSION} ("))
+        .and_then(|(_, entry)| entry.split_once(']'))
+        .is_some_and(|(entry, _)| entry.contains("\"cargo-kani\""))
 }
 
 /// The launcher to run, or the reason we cannot.
@@ -200,10 +202,17 @@ mod tests {
 
     #[test]
     fn only_the_recorded_launcher_version_counts() {
-        let line = r#""kani-verifier 0.68.0 (registry+x)" = ["cargo-kani", "kani"]"#;
-        assert!(recorded(&format!("[v1]\n{line}\n")));
-        assert!(!recorded(&line.replace("0.68.0", "0.67.0")));
-        assert!(!recorded(&line.replace("\"cargo-kani\", ", "")));
+        let pretty = "[v1]\n\"kani-verifier 0.68.0 (registry+x)\" = [\n    \"cargo-kani\",\n    \
+                      \"kani\",\n]\n";
+        let inline = "[v1]\n\"kani-verifier 0.68.0 (registry+x)\" = [\"cargo-kani\", \"kani\"]\n";
+        for record in [pretty, inline] {
+            assert!(recorded(record));
+            assert!(!recorded(&record.replace("0.68.0", "0.67.0")));
+            // Another package's binaries do not count.
+            assert!(!recorded(&record.replace("\"cargo-kani\",", "")));
+        }
+        let other = "[v1]\n\"kani-verifier 0.68.0 (x)\" = []\n\"y 1.0.0 (x)\" = [\"cargo-kani\"]\n";
+        assert!(!recorded(other));
         assert!(!recorded(""));
     }
 

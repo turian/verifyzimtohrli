@@ -59,6 +59,7 @@ jobs:
       - name: Check the verdict rules with make kani
         run: |
           cargo fetch --locked
+          cat "$HOME/.cargo/.crates.toml"
           make kani
           git diff --exit-code -- Cargo.lock
 
