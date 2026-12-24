@@ -908,6 +908,16 @@ fn candidate_requires_both_floors_and_both_embedded_gpu_declarations() {
             wrong["artifacts"][i]["sha256"] = json!(pin);
             run(&wrong, Some(reason));
         }
+        // Correct members do not excuse bytes outside the archive itself.
+        let padded = if i == 0 {
+            [&bytes[i][..], &b"x"[..]].concat()
+        } else {
+            [&b"x"[..], &bytes[i][..]].concat()
+        };
+        fs::write(root.join(name), &padded).unwrap();
+        let mut wrong = current.clone();
+        wrong["artifacts"][i]["sha256"] = json!(hash(&padded));
+        run(&wrong, Some("invalid candidate archive"));
         fs::write(root.join(name), &bytes[i]).unwrap();
         assert_eq!(run(&current, None), accepted);
     }
@@ -1414,6 +1424,28 @@ fn reject_malformed_hex_digests_metadata_and_build_matrix_fields() {
             "{report}"
         );
     }
+
+    // One file under both names satisfies every other check, but it is not a pair of archives.
+    let mut one_file = original.clone();
+    let shared = hash(SOURCE.as_bytes());
+    one_file["artifacts"][1]["sha256"] = json!(shared);
+    fs::write(root.join(WHEEL), SOURCE).unwrap();
+    let new_pin = save(root, &one_file);
+    let out = Command::new(env!("CARGO_BIN_EXE_candidate"))
+        .arg(root)
+        .arg(&new_pin)
+        .arg(COMMIT)
+        .arg(hash(b"lock"))
+        .arg(&shared)
+        .arg(&shared)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "BLOCKED wheel and source archive must have distinct digests\n"
+    );
+    fs::write(root.join(WHEEL), WHEEL).unwrap();
 
     // Malformed module_sha256 and licenses_sha256 digests (matching across both archives).
     for bad_digest in ["a".repeat(63), "A".repeat(64), "g".repeat(64)] {

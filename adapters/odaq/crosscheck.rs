@@ -237,6 +237,14 @@ mod tests {
         torch_ok.rows[0].distances[0] = off_lattice;
         assert!(predictions(&base_pairs, torch_ok, false).is_some());
 
+        // A row for no known pair would not change the correlation. Reject it anyway.
+        let mut unknown = scores();
+        unknown.rows.push(Row {
+            id: "unknown".into(),
+            distances: [0.25, 0.5],
+        });
+        assert!(predictions(&base_pairs, unknown, true).is_none());
+
         for bad_mos in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0, 101.0] {
             let mut bad_pairs = pairs();
             bad_pairs[0].mos = bad_mos;

@@ -5,6 +5,7 @@ on:
     paths: &inputs
       - .github/workflows/candidate.yml
       - scripts/stage_candidate.rs
+      - scripts/check_permissions.rs
       - rust-toolchain.toml
       - src/bin/candidate.rs
       - tests/candidate.rs
@@ -41,7 +42,7 @@ jobs:
           ref: ${{ env.PRODUCER }}
           path: candidate
           persist-credentials: false
-      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.13.10"
           checksum: bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c
@@ -51,5 +52,17 @@ jobs:
           rustup show active-toolchain
           rustc --version --verbose
           cargo build --locked --bins
+      - name: Check the archive reader on every published archive
+        env:
+          PUBLISHED_ARCHIVES: ${{ runner.temp }}/published
+        run: |
+          for version in 0.9.{0..5}; do
+            base=https://files.pythonhosted.org/packages
+            curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --output-dir "$PUBLISHED_ARCHIVES" --create-dirs \
+              -O "$base/py3/t/torchzimtohrli/torchzimtohrli-$version-py3-none-any.whl" \
+              -O "$base/source/t/torchzimtohrli/torchzimtohrli-$version.tar.gz"
+          done
+          cargo test --locked --bin check_permissions -- --ignored --exact tests::every_published_archive_passes | tee "$RUNNER_TEMP/published.log"
+          grep -F "1 passed" "$RUNNER_TEMP/published.log"
       - name: Build the verifier and stage the pinned producer
         run: target/debug/stage_candidate

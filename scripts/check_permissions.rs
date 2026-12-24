@@ -1,5 +1,5 @@
 //! Stage only listed, regular files from a pinned distribution for holdout bundle.
-use flate2::bufread::GzDecoder;
+use flate2::bufread::{DeflateDecoder, GzDecoder};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -264,6 +264,14 @@ fn local_header_sizes(uncomp32: u32, comp32: u32, zip64: Option<&[u8]>) -> Resul
     let uncomp = u64_le(data, 0).ok_or("invalid ZIP member")?;
     let comp = u64_le(data, 8).ok_or("invalid ZIP member")?;
     Ok((uncomp, comp))
+}
+
+/// Whether `raw` is exactly one Deflate stream that expands to `size` bytes.
+fn deflate_fills(raw: &[u8], size: u64) -> bool {
+    let mut stream = DeflateDecoder::new(raw);
+    io::copy(&mut stream.by_ref().take(size.saturating_add(1)), &mut io::sink())
+        .is_ok_and(|written| written == size)
+        && stream.total_in() == raw.len() as u64
 }
 
 fn check_end_records(
@@ -578,6 +586,11 @@ impl Stage<'_> {
                 return Err("archive exceeds expanded size limit");
             }
             let span_end = data_start.checked_add(cd_comp).ok_or(UNREADABLE)?;
+            let span = usize::try_from(data_start).ok().zip(usize::try_from(span_end).ok());
+            let data = span.and_then(|(a, b)| raw.get(a..b)).ok_or(UNREADABLE)?;
+            if cd_method == 8 && !deflate_fills(data, cd_uncomp) {
+                return Err("invalid ZIP member");
+            }
             spans.push((cd_offset, span_end));
             members.push((index, name.to_owned(), directory));
         }
@@ -1059,6 +1072,84 @@ mod tests {
         trailing.extend_from_slice(b"TAIL");
         assert_eq!(check_directory_count(&trailing, 4096), Err("invalid ZIP archive"));
         assert_eq!(check_directory_count(b"invalid distribution", 4096), Err(UNREADABLE));
+    }
+
+    #[test]
+    fn wheel_requires_each_deflate_stream_to_fill_its_span() {
+        let clean = build_test_wheel(&[("a.txt", b"12345")]);
+        let directory = clean.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
+        // One member, so its data ends where the central directory starts.
+        let padded = |hidden: &[u8]| {
+            let mut wheel = clean.clone();
+            wheel.splice(directory..directory, hidden.iter().copied());
+            let central = directory + hidden.len();
+            let end = wheel.len() - 22;
+            for at in [18, central + 20, end + 16] {
+                let value = u32_le(&wheel, at).unwrap() + hidden.len() as u32;
+                wheel[at..at + 4].copy_from_slice(&value.to_le_bytes());
+            }
+            wheel
+        };
+        assert_eq!(padded(b""), clean);
+        for (hidden, expected) in [
+            (&b""[..], Ok(())),
+            (&b"x"[..], Err("invalid ZIP member")),
+            (&b"hidden"[..], Err("invalid ZIP member")),
+        ] {
+            let wheel = padded(hidden);
+            // Isolate our span check from the ZIP library's own checks.
+            let mut archive = ZipArchive::new(Cursor::new(&wheel)).unwrap();
+            archive.validate_header_consistency().unwrap();
+            let mut text = String::new();
+            archive.by_index(0).unwrap().read_to_string(&mut text).unwrap();
+            assert_eq!(text, "12345");
+            let dir = TempStageDir::new("deflate-tail");
+            let mut stage = make_stage(&dir.0, &["a.txt"], ARCHIVE_LIMITS);
+            assert_eq!(stage.wheel(&wheel), expected);
+        }
+    }
+
+    const PUBLISHED: &str = "\
+efde5e8f745114c87e0b1cac0feef7811a4aae9c9913e1d225b62e9276262527  torchzimtohrli-0.9.0-py3-none-any.whl
+d8f90943444d48c061da764fe1d013c60c63d29b033115e2de4f757676f1ccfa  torchzimtohrli-0.9.0.tar.gz
+64df59061702a06a3a64958f1ac89577e0aaa817cf04b812ae7aa88e0ee68993  torchzimtohrli-0.9.1-py3-none-any.whl
+e1f9ed3e6170def2c0a8b42887d83e62ffd81a278baadb8e2447ffd16ede463b  torchzimtohrli-0.9.1.tar.gz
+001829b4b979b8059f30a4bb66e75b916024b0be64ad6b8dc3f045471c431f07  torchzimtohrli-0.9.2-py3-none-any.whl
+64451ddbd1a8fc75f03ebe3d0486f7ac82d0696e3668376e275df7bbdf48e0b0  torchzimtohrli-0.9.2.tar.gz
+534aa7d8aeaeac8fae4766728e0e51cc10c85c2c3c3a1f3fb25385c9690f5a7c  torchzimtohrli-0.9.3-py3-none-any.whl
+516493ef2d17f83cebe5b7bf5b4c3ae21e6866b4d7842e677815f6af4ceb08b2  torchzimtohrli-0.9.3.tar.gz
+3b2d98b407a057cbdade2dfde1fb3719484bd83d6afc34a3d22853cfa9d70cd1  torchzimtohrli-0.9.4-py3-none-any.whl
+1dfb7869aaaf286dfb30127a811f30a056961eef72d1757d90ebb61da6de0e11  torchzimtohrli-0.9.4.tar.gz
+1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645  torchzimtohrli-0.9.5-py3-none-any.whl
+6b18df58125cf760425ada5e5f099f704446eea4baf7f3fdf752e14597975448  torchzimtohrli-0.9.5.tar.gz";
+
+    // candidate.yml downloads these files. Rejecting one would block a release.
+    #[test]
+    #[ignore = "needs PUBLISHED_ARCHIVES, a directory holding every published archive"]
+    fn every_published_archive_passes() {
+        let dir = PathBuf::from(std::env::var_os("PUBLISHED_ARCHIVES").unwrap());
+        for line in PUBLISHED.lines() {
+            let (pin, name) = line.split_once("  ").unwrap();
+            let raw = fs::read(dir.join(name)).unwrap();
+            assert_eq!(format!("{:x}", Sha256::digest(&raw)), pin, "{name}");
+            let wheel = name.ends_with(".whl");
+            let listed: Vec<String> = if wheel {
+                let archive = ZipArchive::new(Cursor::new(&raw)).unwrap();
+                archive.file_names().map(|file| file.unwrap().into_owned()).collect()
+            } else {
+                let mut archive = tar::Archive::new(GzDecoder::new(&raw[..]));
+                let entries = archive.entries().unwrap();
+                entries
+                    .map(|entry| entry.unwrap().path().unwrap().to_str().unwrap().to_owned())
+                    .collect()
+            };
+            let allowed: Vec<&str> = listed.iter().map(String::as_str).collect();
+            let work = TempStageDir::new(name);
+            let mut stage = make_stage(&work.0, &allowed, ARCHIVE_LIMITS);
+            let checked = if wheel { stage.wheel(&raw) } else { stage.sdist(&raw) };
+            assert_eq!(checked, Ok(()), "{name}");
+            assert_eq!(stage.member_count, listed.len(), "{name}");
+        }
     }
 
     #[test]
