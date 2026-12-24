@@ -307,10 +307,12 @@ fn check_tools() -> Result {
     Ok(())
 }
 
-/// A command with a read-only /usr, no network and only the listed mounts.
+/// A command with a read-only /usr, its own session, no network, no capabilities and only the
+/// listed mounts.
 fn sandbox(mounts: &[(&str, &Path, bool)], argv: &[&str]) -> Command {
     let mut cmd = Command::new("/usr/bin/timeout");
-    cmd.args(["900", "/usr/bin/bwrap", "--unshare-all", "--die-with-parent", "--clearenv"]);
+    cmd.args(["900", "/usr/bin/bwrap", "--unshare-all", "--die-with-parent", "--new-session"]);
+    cmd.args(["--cap-drop", "ALL", "--clearenv"]);
     for (key, value) in [
         ("PATH", "/usr/bin:/bin"),
         ("HOME", "/tmp"),
