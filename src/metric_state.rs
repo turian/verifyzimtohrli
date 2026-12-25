@@ -30,6 +30,7 @@ use crate::json::parse_unique_str;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+mod dist_sync;
 mod sync_reset;
 
 pub const RECIPE_SCHEMA: &str = "metric-state-recipe-v1";
@@ -1767,6 +1768,8 @@ pub fn run_controls() -> Result<(usize, usize), String> {
     // It accepts right results from a later release and wrong ones from a published one.
     negative += sync_reset::controls()?;
     positive += 2;
+    negative += dist_sync::controls()?;
+    positive += 2;
 
     Ok((positive, negative))
 }
@@ -2665,11 +2668,18 @@ pub fn verify_observation_dispatch(
             ))
         }
         sync_reset::OBSERVATION => sync_reset::check(&root, cli, pin_policy),
+        dist_sync::OBSERVATION => dist_sync::check(&root, cli, pin_policy),
         other => Err(format!(
-            "observation.schema: expected {OBSERVATION_SCHEMA}, {CONTRACT_V2_OBSERVATION_SCHEMA} or {}, observed {other}",
-            sync_reset::OBSERVATION
+            "observation.schema: expected {OBSERVATION_SCHEMA}, {CONTRACT_V2_OBSERVATION_SCHEMA}, {} or {}, observed {other}",
+            sync_reset::OBSERVATION,
+            dist_sync::OBSERVATION
         )),
     }
+}
+
+/// The inputs for two ranks whose `forward()` calls differ.
+pub fn dist_sync_recipe() -> Vec<u8> {
+    dist_sync::recipe()
 }
 
 /// The inputs for the manual sync and the interrupted reset.
@@ -2719,8 +2729,8 @@ mod tests {
     #[test]
     fn metric_state_controls_pass_cleanly() {
         let (pos, neg) = run_controls().expect("metric-state controls must pass");
-        assert_eq!(pos, 9);
-        assert_eq!(neg, 64);
+        assert_eq!(pos, 11);
+        assert_eq!(neg, 74);
     }
 
     #[test]

@@ -154,7 +154,7 @@ pub(super) fn verify(raw: Value, wheel: &str) -> Result<Status> {
         return Err(Read("GPU loader modules"));
     };
     if frontend.names != ["fir", "resonate", "bank"]
-        || walk.names != ["walk"]
+        || !(walk.names == ["walk"] || walk.names == ["walk", "local_grid"])
         || [frontend, walk]
             .iter()
             .any(|m| !super::devbox_receipt::is_sha256(&m.sha256))
@@ -273,6 +273,13 @@ mod tests {
     }
 
     #[test]
+    fn accept_the_walker_module_with_the_grid_kernel() {
+        let mut v = fixture(WHEEL);
+        v["modules"][1]["names"] = json!(["walk", "local_grid"]);
+        assert_eq!(verify(v, WHEEL).unwrap(), Pass);
+    }
+
+    #[test]
     fn require_identity_version_kernel_and_state_evidence() {
         let base = fixture(WHEEL);
         for field in [
@@ -310,6 +317,7 @@ mod tests {
             ("/inputs_sha256/1", json!("0".repeat(64))),
             ("/modules/1/sha256", json!("bad")),
             ("/modules/0/names/1", json!("walk")),
+            ("/modules/1/names/0", json!("local_grid")),
         ] {
             let mut v = base.clone();
             *v.pointer_mut(path).unwrap() = replacement;

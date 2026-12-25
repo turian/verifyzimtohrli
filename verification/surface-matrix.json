@@ -1,0 +1,238 @@
+{
+  "schema": "surface-matrix-v1",
+  "pins_sha256": "7f12c0fd3b9bf14eaaae0ff978efc3b729d3a170fb9456ca1970e4314c42cc9e",
+  "samples": 5075,
+  "channels": [
+    {
+      "pair": "center",
+      "channel": 0,
+      "library": "00000000",
+      "library_repeated": "00000000",
+      "library_pcm16": "00000000",
+      "chunked_analyzer": "00000000",
+      "chunked_analyzer_reused": "39fb9800",
+      "compare_cc": "0",
+      "compare_go": "0",
+      "pyohrli": "00000000",
+      "pyohrli_repeated": "00000000",
+      "wheel": "00000000"
+    },
+    {
+      "pair": "between",
+      "channel": 0,
+      "library": "3848c000",
+      "library_repeated": "3808c000",
+      "library_pcm16": "3848c000",
+      "chunked_analyzer": "3848c000",
+      "chunked_analyzer_reused": "3a850000",
+      "compare_cc": "4.78625e-05",
+      "compare_go": "4.786252975463867e-05",
+      "pyohrli": "3848c000",
+      "pyohrli_repeated": "3848c000",
+      "wheel": "38028000"
+    },
+    {
+      "pair": "noise",
+      "channel": 0,
+      "library": "3a297c00",
+      "library_repeated": "3a28c800",
+      "library_pcm16": "3a297c00",
+      "chunked_analyzer": "3a297c00",
+      "chunked_analyzer_reused": "3a6a9800",
+      "compare_cc": "0.000646532",
+      "compare_go": "0.0006465315818786621",
+      "pyohrli": "3a297c00",
+      "pyohrli_repeated": "3a297c00",
+      "wheel": "3a28c800"
+    },
+    {
+      "pair": "gain",
+      "channel": 0,
+      "library": "3919c000",
+      "library_repeated": "38c38000",
+      "library_pcm16": "39199000",
+      "chunked_analyzer": "3919c000",
+      "chunked_analyzer_reused": "3b706500",
+      "compare_cc": "0.000146627",
+      "compare_go": "0.00014644861221313477",
+      "pyohrli": "3919c000",
+      "pyohrli_repeated": "3919c000",
+      "wheel": "38c88000"
+    },
+    {
+      "pair": "louder",
+      "channel": 0,
+      "library": "378b0000",
+      "library_repeated": "376a0000",
+      "library_pcm16": "378b8000",
+      "chunked_analyzer": "378b0000",
+      "chunked_analyzer_reused": "395d4000",
+      "compare_cc": "1.65701e-05",
+      "compare_go": "1.6629695892333984e-05",
+      "pyohrli": "378b0000",
+      "pyohrli_repeated": "378b0000",
+      "wheel": "37570000"
+    },
+    {
+      "pair": "dual",
+      "channel": 0,
+      "library": "3919c000",
+      "library_repeated": "38c38000",
+      "library_pcm16": "39199000",
+      "chunked_analyzer": "3919c000",
+      "chunked_analyzer_reused": "3b706500",
+      "compare_cc": "0.000146627",
+      "compare_go": "0.00014644861221313477",
+      "pyohrli": "3919c000",
+      "pyohrli_repeated": "3919c000",
+      "wheel": "38c88000"
+    },
+    {
+      "pair": "dual",
+      "channel": 1,
+      "library": "3919c000",
+      "library_repeated": "38c38000",
+      "library_pcm16": "39199000",
+      "chunked_analyzer": "3919c000",
+      "chunked_analyzer_reused": "3b706500",
+      "compare_cc": "0.000146627",
+      "compare_go": "0.00014644861221313477",
+      "pyohrli": "3919c000",
+      "pyohrli_repeated": "3919c000",
+      "wheel": "38c88000"
+    },
+    {
+      "pair": "asymmetric",
+      "channel": 0,
+      "library": "00000000",
+      "library_repeated": "00000000",
+      "library_pcm16": "00000000",
+      "chunked_analyzer": "00000000",
+      "chunked_analyzer_reused": "39fb9800",
+      "compare_cc": "0",
+      "compare_go": "0",
+      "pyohrli": "00000000",
+      "pyohrli_repeated": "00000000",
+      "wheel": "00000000"
+    },
+    {
+      "pair": "asymmetric",
+      "channel": 1,
+      "library": "3a297c00",
+      "library_repeated": "3a28c800",
+      "library_pcm16": "3a297c00",
+      "chunked_analyzer": "3a297c00",
+      "chunked_analyzer_reused": "3a6a9800",
+      "compare_cc": "0.000646532",
+      "compare_go": "0.0006465315818786621",
+      "pyohrli": "3a297c00",
+      "pyohrli_repeated": "3a297c00",
+      "wheel": "3a28c800"
+    },
+    {
+      "pair": "permuted",
+      "channel": 0,
+      "library": "3a297c00",
+      "library_repeated": "3a28c800",
+      "library_pcm16": "3a297c00",
+      "chunked_analyzer": "3a297c00",
+      "chunked_analyzer_reused": "3a6a9800",
+      "compare_cc": "0.000646532",
+      "compare_go": "0.0006465315818786621",
+      "pyohrli": "3a297c00",
+      "pyohrli_repeated": "3a297c00",
+      "wheel": "3a28c800"
+    },
+    {
+      "pair": "permuted",
+      "channel": 1,
+      "library": "00000000",
+      "library_repeated": "00000000",
+      "library_pcm16": "00000000",
+      "chunked_analyzer": "00000000",
+      "chunked_analyzer_reused": "39fb9800",
+      "compare_cc": "0",
+      "compare_go": "0",
+      "pyohrli": "00000000",
+      "pyohrli_repeated": "00000000",
+      "wheel": "00000000"
+    }
+  ],
+  "folded": [
+    {
+      "pair": "center",
+      "compare_cc": "0",
+      "compare_go": "0"
+    },
+    {
+      "pair": "between",
+      "compare_cc": "4.78625e-05",
+      "compare_go": "4.786252975463867e-05"
+    },
+    {
+      "pair": "noise",
+      "compare_cc": "0.000646532",
+      "compare_go": "0.0006465315818786621"
+    },
+    {
+      "pair": "gain",
+      "compare_cc": "0.000146627",
+      "compare_go": "0.00014644861221313477"
+    },
+    {
+      "pair": "louder",
+      "compare_cc": "1.65701e-05",
+      "compare_go": "1.6629695892333984e-05"
+    },
+    {
+      "pair": "dual",
+      "compare_cc": "0.000146627",
+      "compare_go": "0.00014644861221313477"
+    },
+    {
+      "pair": "asymmetric",
+      "compare_cc": "0.000457167",
+      "compare_go": "0.00045716686579766756"
+    },
+    {
+      "pair": "permuted",
+      "compare_cc": "0.000457167",
+      "compare_go": "0.00045716686579766756"
+    }
+  ],
+  "shared_reference": [
+    {
+      "estimates": [
+        "gain",
+        "louder"
+      ],
+      "library": [
+        "3919c000",
+        "378b8000"
+      ],
+      "compare_cc": [
+        "0.000146627",
+        "1.66297e-05"
+      ]
+    },
+    {
+      "estimates": [
+        "louder",
+        "gain"
+      ],
+      "library": [
+        "378b0000",
+        "3920f000"
+      ],
+      "compare_cc": [
+        "1.65701e-05",
+        "0.000153482"
+      ]
+    }
+  ],
+  "default_output": {
+    "pair": "center",
+    "compare_cc": "5",
+    "compare_go": "5"
+  }
+}
