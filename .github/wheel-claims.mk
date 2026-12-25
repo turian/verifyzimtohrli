@@ -33,6 +33,7 @@ paths: laws/env/$(WHEEL) gradients/env/$(WHEEL)
 	VIRTUAL_ENV="$(RUNNER_TEMP)/env" $(LIMIT) "$(BIN)/walk-paths" "$(PATH_TOOLS)" "$(WHEEL)"
 	rm "env/$(WHEEL)"
 	uv build --no-sources --wheel --out-dir env "$(GITHUB_WORKSPACE)/path-product"
+	echo "a3f5c73f041c789de64dfbe634adcee7c5a64e222a36a26a588d680cdbd1da0f  env/$(WHEEL)" | sha256sum --strict --check
 	uv pip install --python env/bin/python --no-deps --no-index --reinstall "env/$(WHEEL)"
 	VIRTUAL_ENV="$(RUNNER_TEMP)/env" $(LIMIT) "$(BIN)/walk-paths" "$(PATH_TOOLS)" "$(WHEEL)"
 	VIRTUAL_ENV="$(RUNNER_TEMP)/env" $(LIMIT) "$(BIN)/front-end-gradient" "$(GITHUB_WORKSPACE)/front-end-observer/tools/verification" "$(WHEEL)"

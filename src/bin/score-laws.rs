@@ -342,7 +342,10 @@ mod tests {
             }
             fs::write(root.join("verifier/.github/wheel-claims.mk"), include_str!("../../.github/wheel-claims.mk")).unwrap();
             fs::write(root.join(format!("temp/env/torchzimtohrli-{VERSION}-py3-none-any.whl")), "").unwrap();
-            symlink("/bin/true", bin.join("uv")).unwrap();
+            // The planted wheel is empty, so its recorded hash cannot match here.
+            for program in ["uv", "sha256sum"] {
+                symlink("/bin/true", bin.join(program)).unwrap();
+            }
             for (program, _) in programs {
                 let fails = broken.is_some_and(|(name, _)| name == program);
                 symlink(if fails { "/bin/false" } else { "/bin/true" }, bin.join(program)).unwrap();
