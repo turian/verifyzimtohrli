@@ -225,7 +225,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: turian/torchzimtohrli
-          ref: 60d58223dc65ab94d17593083efc2dc02deea8fb
+          ref: 94d681fc32ef94c9e29a086baf931e157bf4e93c
           path: lane-product
           persist-credentials: false
       - name: Get the torchzimtohrli main source where a second power hid the fix
