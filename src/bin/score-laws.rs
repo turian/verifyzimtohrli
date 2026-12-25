@@ -319,6 +319,56 @@ fn main() -> Result<()> {
 mod tests {
     use super::*;
 
+    // Run the workflow's own command with every program replaced by `true`, or one by `false`.
+    #[test]
+    fn a_failing_lane_fails_the_step_and_stops_no_other_lane() {
+        use std::os::unix::fs::symlink;
+        let workflow = include_str!("../../.github/workflows/pinned-claims.yml");
+        let command = workflow
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("run: ").filter(|run| run.contains("wheel-claims.mk")))
+            .unwrap();
+        let programs = [
+            ("score-laws", "laws"),
+            ("installed-gradient", "gradients"),
+            ("walk-paths", "paths"),
+            ("front-end-gradient", "paths"),
+        ];
+        let root = env::temp_dir().join(format!("wheel-lanes-{}", std::process::id()));
+        for broken in [None, Some(programs[0]), Some(programs[1]), Some(programs[2]), Some(programs[3])] {
+            let bin = root.join("verifier/target/debug");
+            for dir in [&bin, &root.join("verifier/.github"), &root.join("observers"), &root.join("temp/env")] {
+                fs::create_dir_all(dir).unwrap();
+            }
+            fs::write(root.join("verifier/.github/wheel-claims.mk"), include_str!("../../.github/wheel-claims.mk")).unwrap();
+            fs::write(root.join(format!("temp/env/torchzimtohrli-{VERSION}-py3-none-any.whl")), "").unwrap();
+            symlink("/bin/true", bin.join("uv")).unwrap();
+            for (program, _) in programs {
+                let fails = broken.is_some_and(|(name, _)| name == program);
+                symlink(if fails { "/bin/false" } else { "/bin/true" }, bin.join(program)).unwrap();
+            }
+            let output = Command::new("bash")
+                .args(["-ec", command])
+                .current_dir(root.join("temp"))
+                .env("PATH", format!("{}:{}", bin.display(), env::var("PATH").unwrap()))
+                .env("GITHUB_WORKSPACE", &root)
+                .env("RUNNER_TEMP", root.join("temp"))
+                .env_remove("MAKEFLAGS")
+                .env_remove("MAKELEVEL")
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert_eq!(output.status.code(), Some(if broken.is_some() { 2 } else { 0 }), "{output:?}");
+            for (program, lane) in programs {
+                let passes = broken.is_none_or(|(_, failed)| failed != lane);
+                assert_eq!(text.contains(&format!("lane {lane} passed")), passes, "{broken:?} {text}");
+                let reached = broken != Some(("walk-paths", "paths")) || program != "front-end-gradient";
+                assert_eq!(text.contains(&format!("/{program}\"")), reached, "{broken:?} {text}");
+            }
+            fs::remove_dir_all(&root).unwrap();
+        }
+    }
+
     #[test]
     fn only_the_planted_fault_counts() {
         let raw = recipe(false);
