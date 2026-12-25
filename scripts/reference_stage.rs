@@ -90,10 +90,12 @@ pub fn check_tools() -> Result {
     Ok(())
 }
 
-/// A command with a read-only /usr, no network and only the listed mounts.
+/// A command with a read-only /usr, its own session, no network, no capabilities and only the
+/// listed mounts.
 pub fn sandbox(mounts: &[(&str, &Path, bool)], argv: &[&str]) -> Command {
     let mut cmd = Command::new("/usr/bin/timeout");
-    cmd.args(["900", "/usr/bin/bwrap", "--unshare-all", "--die-with-parent", "--clearenv"]);
+    cmd.args(["900", "/usr/bin/bwrap", "--unshare-all", "--die-with-parent", "--new-session"]);
+    cmd.args(["--cap-drop", "ALL", "--clearenv"]);
     for (key, value) in [
         ("PATH", "/usr/bin:/bin"),
         ("HOME", "/tmp"),
@@ -318,6 +320,35 @@ mod tests {
             format!("{text}score a 0.5\n"),
         ] {
             assert!(!accepts(&wrong), "{wrong}");
+        }
+    }
+
+    /// The isolation options of `adapters/reference/bubblewrap.rs` that a command lacks.
+    fn missing_isolation(args: &[&str]) -> Vec<&'static str> {
+        // Later words set up the environment and mounts or belong to the sandboxed program.
+        let end = args.iter().position(|a| *a == "--setenv").unwrap_or(args.len());
+        let options = &args[..end];
+        let mut missing: Vec<_> = ["--unshare-all", "--die-with-parent", "--new-session", "--clearenv"]
+            .into_iter()
+            .filter(|flag| !options.contains(flag))
+            .collect();
+        if !options.windows(2).any(|w| w == ["--cap-drop", "ALL"]) {
+            missing.push("--cap-drop ALL");
+        }
+        missing
+    }
+
+    #[test]
+    fn the_sandbox_keeps_every_isolation_option() {
+        let cmd = sandbox(&[("/stage", Path::new("/scratch"), false)], &["/usr/bin/true"]);
+        let args: Vec<_> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
+        assert_eq!(missing_isolation(&args), Vec::<&str>::new());
+        assert!(!args.contains(&"--share-net") && !args.contains(&"--cap-add"));
+        // Planted mistake: leave out one option at a time.
+        for flag in ["--unshare-all", "--die-with-parent", "--new-session", "--clearenv", "--cap-drop"] {
+            let planted: Vec<_> = args.iter().copied().filter(|a| *a != flag).collect();
+            let missing = missing_isolation(&planted);
+            assert!(matches!(missing[..], [one] if one.starts_with(flag)), "{flag}: {missing:?}");
         }
     }
 
