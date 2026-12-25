@@ -399,6 +399,8 @@ before computing a gradient, with `ValueError: cuda_fused requires nonempty pair
 waveforms`. The observer sends one waveform, and the CUDA front end of torchzimtohrli `main`
 refuses an odd number of lanes. The command needs an observer that sends a pair, and then the
 new observer's commit and digest in the workflow and the program.
+The [GPU sweep](gpu-sweep.md#did-the-gradient-kernels-run) already uses such an observer
+and also counts the kernel launches.
 
 ```sh
 target/debug/front-end-gradient inputs > recipe.json

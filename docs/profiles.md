@@ -60,25 +60,71 @@ We still compare the listed operands before interpreting final distances.
 
 ## How can we distinguish the six entry points?
 
-A distance disagreement can begin at decoding, framing, level adjustment or
-channel reduction. We use [synthetic pairs](synthetic.md#recipes-and-distinctions),
-streaming impulses and a separate stride calculation at 48 kHz to locate the first difference. We compare raw channel distances
-before averaging or mapping to MOS. We keep the input hashes and build
-profile with each result. The Google rows use `bca3c9cd`.
+**MEASURED.** We ran eight [synthetic pairs](synthetic.md#recipes-and-distinctions)
+of 5,075 samples at 48 kHz through six interfaces, each built or installed
+from the [pinned inputs](../adapters/reference/pins.json). The Google rows
+use `bca3c9cd`. The table shows raw distances. The [full record](../verification/surface-matrix.json)
+keeps every binary32 word.
 
-| Entry point | First comparison and its status | Evidence and limits |
+| Entry point | `between` | `gain` | `louder` | `gain` scored after `louder` |
+| --- | ---: | ---: | ---: | ---: |
+| C++ `Analyze` and `Distance` | 4.78625e-05 | 0.000146627 | 1.65701e-05 | 0.000146627 with a fresh reference, 0.000153482 with a reused one |
+| C++ `ChunkedAnalyzer` | 4.78625e-05 | 0.000146627 | 1.65701e-05 | 0.000146627 with new analyzers |
+| C++ `compare.cc` | 4.78625e-05 | 0.000146627 | 1.65701e-05 | **0.000153482** |
+| Go `compare.go` | 4.78625e-05 | **0.000146449** | **1.66297e-05** | one estimate per run |
+| `Pyohrli.distance` | 4.78625e-05 | 0.000146627 | 1.65701e-05 | 0.000146627 |
+| `zimtohrli==0.2.1.post1` | **3.11136e-05** | **9.56059e-05** | **1.2815e-05** | not observed |
+
+These fixtures tell the interfaces apart.
+
+| To separate | Use | Why |
 | --- | --- | --- |
-| Google C++ `Analyze` and `Distance` | **Proposed.** On `gain` and `louder`, we analyze fresh copies for each comparison. We record both peaks before and after adjustment, then the path and distance. | [Source and peak probes](#peak-and-path-probes) show why a second call with an already adjusted spectrogram can answer a different question. We have no peak trace for these pairs. |
-| Google C++ `ChunkedAnalyzer` | **Measured.** We count the rows after the final flush and compare their bytes with batch analysis. We include 564 and 565 samples as controls. | [Measured](#does-streaming-give-the-same-frames) counts agree at both controls. At 16,777,309 samples the stream emits one extra row. At 25,233,924 it emits one fewer. Both lengths exceed the torchzimtohrli limit. |
-| Google C++ `compare.cc` | **Measured** on generated clips. Later estimates are scored against a rescaled reference, and without `--per_channel` every score is printed once per estimate. | [The reproduction](reference-bugs.md#comparecc-repeats-output-rows-and-scores-later-estimates-against-a-rescaled-reference) uses stand-ins for flags and audio loading. `gain` and `louder` remain unmeasured. |
-| Google Go `compare.go` | **Proposed.** We use `asymmetric` and `permuted` and compare the decoded channels with their 16-bit PCM round trip. Joint permutation should exchange the channel distances and preserve RMS. | The [source specifies PCM conversion](source-audit.md#distinguishing-the-builds). We have no paired execution of the Go and C++ commands for this test. |
-| Google `Pyohrli.distance` | **Proposed.** We split stereo before calling the wrapper. On `dual`, we compare each channel with the mono `gain` call. A flattened stereo call would change the input length. | The [binding](source-audit.md#the-pinned-google-signal-path) takes fresh spectrograms. We measured [repeatability](repeatability.md) on 154 channels. This leaves the `dual` comparison unmeasured. |
-| `zimtohrli==0.2.1.post1` | **Source prediction.** For a separate 384,000-sample input we predict a stride of 563 versus Google’s 564. | The [repeatability check](repeatability.md) scores 88 channels and excludes 66 short ones. The [stride prediction](#clock-and-tail-probes) does not establish how the wheel was built. |
+| The wheel from everything else | `between`, `gain` or `louder` | Its score differs from every other score that we recorded for the pair. On `noise`, `asymmetric` and `permuted` it differs from each interface's ordinary score, but equals a second library `Distance` call on the same spectrograms. We have not explained that match. |
+| `compare.go` from the other Google interfaces | `gain` or `louder` | It decodes through 16-bit PCM. `between` is already on the 16-bit grid, so its score does not change. |
+| `compare.cc` from the other Google interfaces | `louder` then `gain` in one command. The other order gives the same six digits as `compare.go`. | It scores the second estimate against a [rescaled reference](reference-bugs.md#comparecc-repeats-output-rows-and-scores-later-estimates-against-a-rescaled-reference). |
+| `ChunkedAnalyzer` from the others | Identical clips (`center`) through one analyzer, flushed after each | The second clip starts with [state left by the first](reference-bugs.md#chunkedanalyzer-keeps-filter-state-after-a-flush), so the distance is 0.000479877 instead of 0. |
+| The C++ library from `Pyohrli` | `gain` scored twice, or `gain` and `louder` against one kept reference spectrogram | `Distance` rescales its inputs. A second call on the same spectrograms gives 9.32217e-05, and `gain` after `louder` on one reference gives 0.000153482. The binding analyzes the clips again and repeats its first score. |
 
-For example, if two commands agree on both channel distances but disagree
-on the displayed score, we check the reduction and MOS settings next.
-If the decoded channels already differ, the final scores alone cannot
-tell us whether the alignment implementations agree.
+One ordinary call per pair cannot separate the C++ library, `ChunkedAnalyzer`,
+`compare.cc` and `Pyohrli`. They agree on all 11 channels, to the six digits
+that `compare.cc` prints.
+
+We take the library's scores and the wheel's as measured, and check how the
+other results must relate to them. In [`src/surfaces.rs`](../src/surfaces.rs) we round the clips to 16 bits
+ourselves, and the C++ library then returns exactly the Go command's scores.
+Truncating instead does not. We recompute both stereo folds, binary32 RMS
+in `compare.cc` and binary64 RMS in Go. We require `permuted` to exchange the
+two channel distances of `asymmetric`, and each channel of `dual` to match
+`gain`. Without flags both commands print an opinion score, 5 for identical
+clips. The [tests](../tests/surface_matrix.rs) plant 20 mistakes in the record
+and require each to fail for the expected reason.
+
+On Linux with GCC 14.2, Go, FFmpeg and Bubblewrap we can measure the record
+again. `REFERENCE_INPUTS` names a directory with the pinned downloads and
+torchzimtohrli's `observe_google_scores.py`, under the names that the command
+prints when one is missing.
+
+```sh
+make surface-matrix REFERENCE_INPUTS="$HOME/reference-inputs"
+```
+
+**Not observed.**
+
+- `compare.cc` with libsndfile, SoXR and Abseil. We use [small stand-ins](../adapters/reference/cli/include)
+  that read float32 WAV at 48 kHz, so its decoder and resampler did not run.
+- `compare.go` with `--visqol`, `--pipe_metric` or resampling. Stand-ins
+  replace ViSQOL and the pipe package. We used Go 1.27.4 and FFmpeg 7.1.6, and
+  linked the library with our flags. Google's CMake build and Go 1.23.7 did not run.
+- A stereo array passed whole to `Pyohrli.distance`. We pass one channel per
+  call. The [wrapper source](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/cpp/zimt/pyohrli.py#L47-L62)
+  flattens such an array into one longer clip.
+- The wheel's stride, spectrograms and alignment, and its scores on clips too
+  short for eight frames. Its source predicts a [stride](#clock-and-tail-probes) of 563 here
+  against Google's 564. The scores differ, but they do not show why.
+- Any clip length other than 5,075 samples, for any interface. Separately, the
+  [framing measurement](#does-streaming-give-the-same-frames) found that `ChunkedAnalyzer`
+  and `Analyze` emit different frame counts at 16,777,309 and 25,233,924 samples.
+  Above 17 seconds it covers only those two lengths. It compares frames, not scores.
 
 ## Clock and tail probes
 
