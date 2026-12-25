@@ -472,7 +472,8 @@ For audio scoring, use [torchzimtohrli](https://github.com/turian/torchzimtohrli
 ### Rust
 
 With Git and Rust 1.100.1, we can check the [synthetic inputs](docs/synthetic.md)
-from a clean directory without a local checkout.
+from a clean directory without a local checkout. The command names no `--tag` or
+`--rev`, so it builds the default branch, `main`.
 
 ```sh
 cargo install --locked --git https://github.com/turian/verifyzimtohrli.git --bin synthetic
