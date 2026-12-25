@@ -234,6 +234,10 @@ fn require_rejection(status: ExitStatus, action: &str, output: &str, expected: &
     Ok(())
 }
 
+fn statement_mismatch(name: &str) -> String {
+    format!("theorem statement do not match: 'VerifyZimtohrli.{name}'")
+}
+
 const TOTAL_PHASES: u64 = WEAKENINGS.len() as u64 + 4;
 
 fn progress(io_lock: &Mutex<()>, start: Instant, done: u64, phase: &str) {
@@ -447,8 +451,82 @@ const WEAKENINGS: &[(&str, &str, &str)] = &[
     ),
 ];
 
+// Each group shares one sandbox and one six-kernel run. No proof in a group's module uses
+// another weakened theorem, so every proof still fits. We reject each member alone.
+const GROUPS: &[&[&str]] = &[
+    &[
+        "nsim_rounding_threshold",
+        "polarity_energy",
+        "mutual_zero_substitution",
+        "ranking_cycle_obstruction",
+        "diagonal_priority",
+        "forward_walk_incomplete_and_suboptimal",
+        "jasa_and_unit_interval_claims",
+        "metric_rank_prefix_bound",
+        "metric_state_checked_addition_contract",
+        "axial_priority",
+        "from_origin",
+        "route_unique",
+        "runWalk_spec",
+        "zero_fuel_rejected",
+        "fuel_required",
+        "tie_mutation",
+        "forced_tail_rejected",
+    ],
+    &["route_walk", "runWalk_route"],
+    &["walk_bounds", "walk_exists"],
+    &["interior_step", "step_unique", "step_bounds"],
+    &["choose_spec", "preferred_unique"],
+    &["forward_walk_incomplete_endpoint"],
+    // These come after the alignment extensions and need only their own definitions.
+    &[
+        "backward_minimum",
+        "transpose_law",
+        "stability_gap",
+        "rolling_refinement",
+        "triangle_violation",
+        "resonator_bounds",
+        "causal_suffix",
+        "product_and_step",
+        "finite_candidates",
+    ],
+];
+
 fn weaker(source: &str, anchor: &str, hypothesis: &str) -> Result<String> {
     replace_once(source, anchor, &format!("{anchor}{hypothesis}"))
+}
+
+// Another proof that names a member would rest on its weakened form. The kernels would
+// still accept it, but we could no longer say each weakening stands on its own.
+// Identifiers inside comments also count, which errs towards refusing the group.
+fn require_independent(module: &str, names: &[&str]) -> Result {
+    let ident = |c: char| c.is_alphanumeric() || matches!(c, '_' | '\'' | '!' | '?');
+    for &name in names {
+        let own = [format!("theorem {name}"), format!("#print axioms {name}")];
+        for (at, _) in module.match_indices(name) {
+            let (before, after) = (&module[..at], &module[at + name.len()..]);
+            if before.ends_with(ident) || after.starts_with(ident) {
+                continue;
+            }
+            if !own.iter().any(|own| module[..at + name.len()].ends_with(own.as_str())) {
+                return Err(format!("another declaration in the group's module uses {name}").into());
+            }
+        }
+    }
+    Ok(())
+}
+
+// Weaken every listed theorem except `kept`.
+fn weaken_group(source: &str, names: &[&str], kept: Option<&str>) -> Result<String> {
+    let mut changed = source.to_owned();
+    for &name in names.iter().filter(|&&name| Some(name) != kept) {
+        let &(_, anchor, hypothesis) = WEAKENINGS
+            .iter()
+            .find(|(known, _, _)| *known == name)
+            .ok_or_else(|| format!("no weakening for {name}"))?;
+        changed = weaker(&changed, anchor, hypothesis)?;
+    }
+    Ok(changed)
 }
 
 fn changed_selector(source: &str) -> Result<String> {
@@ -465,25 +543,27 @@ fn changed_selector(source: &str) -> Result<String> {
     Ok(changed)
 }
 
-// Keep one provable mutation per clean sandbox. The original and restored
+// Keep the provable mutations of one group per clean sandbox. The original and restored
 // runs check the full modules. For each negative control we trim both files
-// independently to avoid compiling unrelated proofs once per weakening. The new
+// independently to avoid compiling unrelated proofs once per group. The new
 // statements use only Move through pathCost and their own definitions.
-fn control_module(source: &str, name: &str) -> Result<String> {
+fn control_module(source: &str, names: &[&str]) -> Result<String> {
     let (original, additions) = source
         .split_once("\ndef adjacentCell ")
         .ok_or("missing alignment extensions")?;
-    let anchor = format!("\ntheorem {name} ");
-    if original.contains(&anchor) {
+    let anchors: Vec<_> = names.iter().map(|name| format!("\ntheorem {name} ")).collect();
+    let in_original = anchors.iter().filter(|anchor| original.contains(*anchor)).count();
+    if in_original > 0 {
+        if in_original != names.len() {
+            return Err(format!("group spans both theorem families: {names:?}").into());
+        }
         // Later theorems call earlier ones by position, so a weakened control stops
-        // at the first theorem after both its target and the selector theorem.
-        let after = |needle: &str| {
-            original
-                .find(needle)
-                .map(|at| at + needle.len())
-                .ok_or_else(|| format!("missing {needle:?}"))
-        };
-        let last = after(&anchor)?.max(after(THEOREM)?);
+        // at the first theorem after its targets and the selector theorem.
+        let mut last = 0;
+        for needle in anchors.iter().map(String::as_str).chain([THEOREM]) {
+            let at = original.find(needle).ok_or_else(|| format!("missing {needle:?}"))?;
+            last = last.max(at + needle.len());
+        }
         let end = original[last..]
             .find("\ntheorem ")
             .map_or(original.len(), |at| last + at);
@@ -496,20 +576,22 @@ fn control_module(source: &str, name: &str) -> Result<String> {
     let (definitions, _) = additions
         .split_once("\ntheorem backward_minimum ")
         .ok_or("missing first extended theorem")?;
-    let (_, rest) = additions
-        .split_once(&anchor)
-        .ok_or("missing mutation target")?;
-    let end = ["\ntheorem ", "\nset_option ", "\n#print ", "\nend VerifyZimtohrli"]
-        .iter()
-        .filter_map(|needle| rest.find(needle))
-        .min()
-        .ok_or("unterminated mutation target")?;
     let core = source.get(start..stop).ok_or("reversed core delimiters")?;
-    let proof = &rest[..end];
-    Ok(format!(
-        "import Std\nnamespace VerifyZimtohrli\n{core}\ndef adjacentCell {definitions}\n\
-         set_option exponentiation.threshold 1024 in{anchor}{proof}\nend VerifyZimtohrli\n"
-    ))
+    let mut module = format!("import Std\nnamespace VerifyZimtohrli\n{core}\ndef adjacentCell {definitions}\n");
+    for anchor in &anchors {
+        let (_, rest) = additions
+            .split_once(anchor.as_str())
+            .ok_or("missing mutation target")?;
+        let end = ["\ntheorem ", "\nset_option ", "\n#print ", "\nend VerifyZimtohrli"]
+            .iter()
+            .filter_map(|needle| rest.find(needle))
+            .min()
+            .ok_or("unterminated mutation target")?;
+        let proof = &rest[..end];
+        module.push_str(&format!("set_option exponentiation.threshold 1024 in{anchor}{proof}\n"));
+    }
+    module.push_str("end VerifyZimtohrli\n");
+    Ok(module)
 }
 
 fn control_config(config: &str, changed: &str) -> Result<String> {
@@ -540,8 +622,8 @@ fn control_config(config: &str, changed: &str) -> Result<String> {
 
 // The trimmed challenge decides which theorems we compare. The solution can
 // hold more: the changed selector keeps every theorem before the axial one.
-fn control_challenge(challenge: &str, config: &str, name: &str) -> Result<(String, String)> {
-    let independent = control_module(challenge, name)?;
+fn control_challenge(challenge: &str, config: &str, names: &[&str]) -> Result<(String, String)> {
+    let independent = control_module(challenge, names)?;
     let selected = control_config(config, &independent)?;
     Ok((independent, selected))
 }
@@ -549,7 +631,7 @@ fn control_challenge(challenge: &str, config: &str, name: &str) -> Result<(Strin
 fn write_control(
     sandbox: &Path,
     check_axioms: &Path,
-    name: &str,
+    names: &[&str],
     altered: &str,
 ) -> Result {
     let challenge = sandbox.join("Challenge.lean");
@@ -557,10 +639,12 @@ fn write_control(
     let (independent, selected) = control_challenge(
         &fs::read_to_string(&challenge)?,
         &fs::read_to_string(&config)?,
-        name,
+        names,
     )?;
-    if !selected.contains(&format!("\"VerifyZimtohrli.{name}\"")) {
-        return Err(format!("missing control for {name}").into());
+    for name in names {
+        if !selected.contains(&format!("\"VerifyZimtohrli.{name}\"")) {
+            return Err(format!("missing control for {name}").into());
+        }
     }
     fs::write(challenge, independent)?;
     fs::write(&config, selected)?;
@@ -647,9 +731,7 @@ enum Task {
     Original,
     Weaker {
         slug: String,
-        name: &'static str,
-        anchor: &'static str,
-        hypothesis: &'static str,
+        names: &'static [&'static str],
     },
     ChangedSelector,
 }
@@ -687,16 +769,14 @@ fn check(work: &Path) -> Result {
 
     // Longest first: these three run `lake check` on the whole model, and the extra axiom
     // runs it twice in one sandbox. The short weakenings then fill the idle workers.
-    let mut tasks = Vec::with_capacity(WEAKENINGS.len() + 3);
+    let mut tasks = Vec::with_capacity(GROUPS.len() + 3);
     tasks.push(Task::ExtraAxiomThenRestore);
     tasks.push(Task::Original);
     tasks.push(Task::ChangedSelector);
-    for &(name, anchor, hypothesis) in WEAKENINGS {
+    for &names in GROUPS {
         tasks.push(Task::Weaker {
-            slug: format!("weaker-{name}"),
-            name,
-            anchor,
-            hypothesis,
+            slug: format!("weaker-{}", names[0]),
+            names,
         });
     }
 
@@ -725,44 +805,47 @@ fn check(work: &Path) -> Result {
                 progress(&io_lock, start, n, "original statement");
                 Ok(())
             }
-            Task::Weaker {
-                slug,
-                name,
-                anchor,
-                hypothesis,
-            } => {
+            Task::Weaker { slug, names } => {
                 let (sandbox, tmp) = stage_sandbox(&root, work, slug)?;
-                let changed = weaker(&control_module(&source, name)?, anchor, hypothesis)?;
-                write_control(&sandbox, &check_axioms, name, &changed)?;
+                let module = control_module(&source, names)?;
+                require_independent(&module, names)?;
+                let changed = weaken_group(&module, names, None)?;
+                write_control(&sandbox, &check_axioms, names, &changed)?;
 
-                // Check the selected proofs and their dependencies, including this
-                // weakened target, without exporting all of Std for every mutation.
-                // Only the challenge changes between acceptance and rejection.
+                // Check the selected proofs and their dependencies, including the
+                // weakened targets, without exporting all of Std for every group.
+                // Only the challenge changes between acceptance and each rejection.
                 let challenge = sandbox.join("Challenge.lean");
                 let original = fs::read_to_string(&challenge)?;
-                fs::write(&challenge, weaker(&original, anchor, hypothesis)?)?;
+                require_independent(&original, names)?;
+                fs::write(&challenge, weaken_group(&original, names, None)?)?;
                 compare_and_audit(&sandbox, &tmp, &check_kernels, &io_lock)?;
-                fs::write(&challenge, &original)?;
-                if fs::read_to_string(&challenge)? != original
-                    || fs::read_to_string(sandbox.join(SOURCE))? != changed
-                {
-                    return Err("control sources changed before comparison".into());
+                // Restore one statement at a time. The others still match, so only
+                // the named theorem can cause its rejection.
+                for &name in *names {
+                    let restored = weaken_group(&original, names, Some(name))?;
+                    fs::write(&challenge, &restored)?;
+                    if fs::read_to_string(&challenge)? != restored
+                        || fs::read_to_string(sandbox.join(SOURCE))? != changed
+                    {
+                        return Err("control sources changed before comparison".into());
+                    }
+                    reject(
+                        &sandbox,
+                        &tmp,
+                        "comparator",
+                        &statement_mismatch(name),
+                        &io_lock,
+                    )?;
+                    let n = done.fetch_add(1, Ordering::AcqRel) + 1;
+                    progress(&io_lock, start, n, &format!("weaker {name}"));
                 }
-                reject(
-                    &sandbox,
-                    &tmp,
-                    "comparator",
-                    &format!("theorem statement do not match: 'VerifyZimtohrli.{name}'"),
-                    &io_lock,
-                )?;
-                let n = done.fetch_add(1, Ordering::AcqRel) + 1;
-                progress(&io_lock, start, n, &format!("weaker {name}"));
                 Ok(())
             }
             Task::ChangedSelector => {
                 let (sandbox, tmp) = stage_sandbox(&root, work, sandbox_name)?;
                 let changed = changed_selector(&source)?;
-                write_control(&sandbox, &check_axioms, "diagonal_priority", &changed)?;
+                write_control(&sandbox, &check_axioms, &["diagonal_priority"], &changed)?;
                 run_lake_ok(&sandbox, &tmp, &["check"], "check.log", &io_lock)?;
                 reject(
                     &sandbox,
@@ -825,7 +908,7 @@ fn independent_mutations() {
     let (selector_challenge, selector) = control_challenge(
         include_str!("../Challenge.lean"),
         config,
-        "diagonal_priority",
+        &["diagonal_priority"],
     )
     .unwrap();
     for &(name, _, _) in WEAKENINGS {
@@ -835,21 +918,34 @@ fn independent_mutations() {
             assert!(changed.contains(&declaration), "changed selector lacks {name}");
         }
     }
-    for &(name, anchor, hypothesis) in WEAKENINGS {
-        let module = control_module(original, name).unwrap();
-        let challenge = control_module(include_str!("../Challenge.lean"), name).unwrap();
-        let weak = weaker(&module, anchor, hypothesis).unwrap();
-        let matched = weaker(&challenge, anchor, hypothesis).unwrap();
-        assert_eq!(matched.replace(hypothesis, ""), challenge);
-        assert!(!challenge.contains(hypothesis));
+    for &names in GROUPS {
+        let module = control_module(original, names).unwrap();
+        let challenge = control_module(include_str!("../Challenge.lean"), names).unwrap();
+        let weak = weaken_group(&module, names, None).unwrap();
+        let matched = weaken_group(&challenge, names, None).unwrap();
         assert_eq!(
             control_config(config, &challenge).unwrap(),
             control_config(config, &weak).unwrap()
         );
-        assert_eq!(weak.replace(hypothesis, ""), module);
-        assert!(weaker(&original.repeat(2), anchor, hypothesis).is_err());
-        assert!(original.contains(&format!("theorem {name} ")));
+        let strip = |text: &str| {
+            WEAKENINGS.iter().fold(text.to_owned(), |text, w| text.replace(w.2, ""))
+        };
+        assert_eq!(strip(&challenge), challenge);
+        assert_eq!(strip(&matched), challenge);
+        assert_eq!(strip(&weak), module);
+        for &name in names {
+            let &(_, anchor, hypothesis) = WEAKENINGS.iter().find(|w| w.0 == name).unwrap();
+            // Each rejection differs from the accepted challenge in this statement alone.
+            let restored = weaken_group(&challenge, names, Some(name)).unwrap();
+            assert_ne!(restored, matched);
+            assert_eq!(weaker(&restored, anchor, hypothesis).unwrap(), matched);
+            assert_eq!(restored.matches(&format!("{anchor}{hypothesis}")).count(), 0);
+            assert!(weak.contains(&format!("{anchor}{hypothesis}")));
+            assert!(weaker(&original.repeat(2), anchor, hypothesis).is_err());
+            assert!(module.contains(&format!("theorem {name} ")));
+        }
     }
+    assert!(control_module(original, &["diagonal_priority", "transpose_law"]).is_err());
     assert!(changed.contains("if reference < diagonal then\n    .reference\n"));
     assert!(changed.contains("example : choose 3 2 1 = .reference := by decide"));
     assert!(!changed.contains("theorem axial_priority"));
@@ -857,6 +953,73 @@ fn independent_mutations() {
     assert!(axiom.contains("axiom fourth : False\ntheorem diagonal_priority"));
     assert!(axiom.contains("choose d r e = .diagonal := by\n  exact False.elim fourth\n"));
     assert!(extra_axiom(&original.replace("  simp [choose,", "  simp only [choose,")).is_err());
+}
+
+#[cfg(test)]
+fn groups_cover_weakenings(groups: &[&[&str]]) -> bool {
+    let mut grouped = groups.concat();
+    let mut wanted: Vec<_> = WEAKENINGS.iter().map(|&(name, _, _)| name).collect();
+    grouped.sort();
+    wanted.sort();
+    grouped == wanted
+}
+
+#[test]
+fn every_weakening_runs_in_exactly_one_group() {
+    assert!(groups_cover_weakenings(GROUPS));
+    // Planted mistakes: a dropped group and a repeated theorem must fail.
+    assert!(!groups_cover_weakenings(&GROUPS[1..]));
+    assert!(!groups_cover_weakenings(&[GROUPS, &[&["transpose_law"]]].concat()));
+}
+
+// Comparator stops at its first mismatch, in the order of the configuration. If a second
+// statement also differed, or Lake reused the challenge of the previous member, the log
+// would name another theorem. If Lake reused the accepted challenge, it would exit 0.
+#[test]
+fn a_member_is_rejected_only_under_its_own_name() {
+    let judge = |code: i32, named: &str, wanted: &str| {
+        let output = format!("error: Challenge and solution {}\n", statement_mismatch(named));
+        require_rejection(ExitStatus::from_raw(code << 8), "comparator", &output, &statement_mismatch(wanted))
+    };
+    for names in GROUPS {
+        for wanted in *names {
+            judge(1, wanted, wanted).unwrap();
+            assert!(judge(0, wanted, wanted).is_err());
+            for other in names.iter().filter(|other| *other != wanted) {
+                assert!(judge(1, other, wanted).is_err(), "{other} passed for {wanted}");
+            }
+        }
+    }
+    let failed_build = "error: Lean exited with code 1";
+    let wanted = statement_mismatch("transpose_law");
+    assert!(require_rejection(ExitStatus::from_raw(1 << 8), "comparator", failed_build, &wanted).is_err());
+}
+
+// One theorem's declarations must not reach another's proof.
+#[test]
+fn no_proof_in_a_group_uses_another_member() {
+    let sources = [include_str!("../VerifyZimtohrli.lean"), include_str!("../Challenge.lean")];
+    for source in sources {
+        for names in GROUPS {
+            require_independent(&control_module(source, names).unwrap(), names).unwrap();
+        }
+        // Planted mistakes: each second proof calls the first theorem.
+        for planted in [
+            ["choose_spec", "interior_step"],
+            ["step_bounds", "walk_bounds"],
+            ["forward_walk_incomplete_endpoint", "forward_walk_incomplete_and_suboptimal"],
+        ] {
+            let module = control_module(source, &planted).unwrap();
+            assert!(require_independent(&module, &planted).is_err(), "{planted:?}");
+        }
+        // A tactic could also pick up a member through an attribute.
+        let names = GROUPS[1];
+        let module = control_module(source, names).unwrap();
+        let tagged = format!("{module}\nattribute [simp] {}\n", names[0]);
+        assert!(require_independent(&tagged, names).is_err());
+        let longer = format!("{module}\n-- {}_other\n", names[0]);
+        require_independent(&longer, names).unwrap();
+    }
 }
 
 #[test]

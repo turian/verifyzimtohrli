@@ -156,12 +156,13 @@ nanoda, to accept the proofs.
 
 We run `N + 4` logged phases in [the statement checker](../scripts/check_statement.rs)
 for the `N` [Comparator targets](../comparator.json). We use the original
-checkout and `N + 2` mutated copies. We test one weakening per target,
+checkout and one mutated copy per group of weakenings, plus one each for
+the selector and the fourth axiom. We test one weakening per target,
 including a restriction of `nsim_rounding_threshold` that excludes the
 exact midpoint. We also change the selector to overlook a cheaper estimate.
-For each weaker statement we require all six kernels to accept the proof
-with the matching challenge. We then restore the independent challenge
-and require rejection of that statement by name. The changed selector
+For each group of weaker statements we require all six kernels to accept
+the proofs with the matching challenge. We then restore one statement of the
+independent challenge at a time and require rejection of that statement by name. The changed selector
 passes `lake check` before Comparator rejects its definition.
 One final copy proves `diagonal_priority`
 with a forbidden fourth axiom. We require rejection of that dependency
