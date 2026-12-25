@@ -308,22 +308,28 @@ impl Inventory {
         let lock: Value = toml::from_str(text)?;
         for item in array(&lock["package"])? {
             let source = &item["source"];
-            if path.ends_with("Cargo.lock")
-                && source.as_str().is_some_and(|s| s.starts_with("registry+"))
-            {
-                // Local-only extraction crates need no registry updates.
-                let dir = path.parent().ok_or("missing lock directory")?;
-                self.cover("cargo", &format!("/{}", dir.display()));
-                self.packages.insert((
-                    "crates.io",
-                    string(&item["name"])?.into(),
-                    string(&item["version"])?.into(),
-                ));
+            if path.ends_with("Cargo.lock") {
+                if source.as_str().is_some_and(|s| s.starts_with("registry+")) {
+                    // Local-only extraction crates need no registry updates.
+                    let dir = path.parent().ok_or("missing lock directory")?;
+                    self.cover("cargo", &format!("/{}", dir.display()));
+                    self.packages.insert((
+                        "crates.io",
+                        string(&item["name"])?.into(),
+                        string(&item["version"])?.into(),
+                    ));
+                } else if !source.is_null() {
+                    // Only crates in this repository omit their source.
+                    return Err(format!("untracked lockfile source {source}").into());
+                }
             } else if source.get("registry").is_some() {
                 self.pypi(
                     string(&item["name"])?,
                     public_version(string(&item["version"])?)?,
                 )?;
+            } else if source["editable"] != "." && source["virtual"] != "." {
+                // uv marks the project itself this way. Another path is a local folder.
+                return Err(format!("untracked lockfile source {source}").into());
             }
         }
         Ok(())
@@ -349,17 +355,36 @@ impl Inventory {
 
     fn requirements(&mut self, text: &str) -> Result<()> {
         let mut found = false;
-        for line in text.lines() {
-            let spec = line
-                .trim_start()
-                .split(|c: char| c.is_whitespace() || c == ';' || c == '#')
-                .next()
-                .unwrap_or_default();
-            if spec.contains("==") {
+        let mut logical = String::new();
+        let mut lines = text.lines().peekable();
+        while let Some(raw) = lines.next() {
+            let line = raw.trim_end_matches('\r');
+            // A backslash inside a comment does not continue the entry.
+            let line = line.split_once('#').map_or(line, |(code, _)| code);
+            if let Some(prefix) = line.strip_suffix('\\') {
+                logical.push_str(prefix);
+                logical.push(' ');
+                if lines.peek().is_some() {
+                    continue;
+                }
+            } else {
+                logical.push_str(line);
+            }
+            let entry = logical.trim();
+            if !entry.is_empty() {
+                let before_marker = entry.split(';').next().unwrap_or_default();
+                let mut parts = before_marker.split_whitespace();
+                let spec = parts.next().unwrap_or_default();
                 let (name, version) = pinned(spec)?;
+                for extra in parts {
+                    if !extra.starts_with("--hash=") {
+                        return Err(format!("unexpected requirement token {extra}").into());
+                    }
+                }
                 self.pypi(name, public_version(version)?)?;
                 found = true;
             }
+            logical.clear();
         }
         if !found {
             return Err("no pinned versions".into());
@@ -409,6 +434,87 @@ impl Inventory {
         Ok(())
     }
 
+    fn run_pins(&mut self, script: &str) -> Result<()> {
+        self.command_pins(script, true)
+    }
+
+    fn command_pins(&mut self, script: &str, comments: bool) -> Result<()> {
+        for args in shell_commands(script, comments) {
+            // A word can hold a command or arguments, as in `bash -c '...'` and
+            // `UV_ARGS='...'`. A `#` inside it does not start a comment.
+            for arg in &args {
+                let inner = match arg.split_once('=') {
+                    Some((_, value)) if is_env_assignment(arg) => value,
+                    _ => arg,
+                };
+                if inner.len() < arg.len() || inner.contains(BLANKS) {
+                    self.command_pins(inner, false)?;
+                }
+            }
+            let mut uv = is_uv_command(&args);
+            let mut iter = args.iter();
+            while let Some(arg) = iter.next() {
+                if arg == "--" {
+                    // A wrapper such as `devbox run --` can hand the rest to uv.
+                    let is_uv = |arg: &String| is_uv_command(std::slice::from_ref(arg));
+                    if !iter.as_slice().iter().any(is_uv) {
+                        break;
+                    }
+                    uv = true;
+                    continue;
+                }
+                if let Some("--with-requirements" | "--with-editable") = arg.split('=').next() {
+                    return Err(format!("{arg}: pin each package with --with name==version").into());
+                }
+                let short = if uv { short_with(arg) } else { None };
+                let spec = if arg == "--with" || short == Some("") {
+                    iter.next()
+                        .map(String::as_str)
+                        .ok_or("missing package pin after --with")?
+                } else if let Some(value) = arg.strip_prefix("--with=") {
+                    value
+                } else if let Some(value) = short {
+                    value.strip_prefix('=').unwrap_or(value)
+                } else {
+                    continue;
+                };
+                for item in spec.split(',') {
+                    let (name, version) = pinned(item)?;
+                    self.pypi(&name.to_lowercase(), public_version(version)?)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Read pins from every string. Arguments can also reach uv through an
+    /// environment variable, a matrix value or an action input.
+    fn text_pins(&mut self, value: &Value) -> Result<()> {
+        match value {
+            Value::String(text) => self.run_pins(text),
+            Value::Array(items) => items.iter().try_for_each(|item| self.text_pins(item)),
+            Value::Object(fields) => fields.values().try_for_each(|field| self.text_pins(field)),
+            _ => Ok(()),
+        }
+    }
+
+    /// Count each `--with name==version` in the file's text. This also reaches
+    /// pins that reading the commands misses.
+    fn raw_pins(&mut self, text: &str) -> Result<()> {
+        for tail in text.split("--with ").skip(1) {
+            let spec = tail.trim_start().trim_start_matches(['\'', '"']);
+            let spec = spec
+                .split(|c: char| !(name_char(c) || matches!(c, '=' | '+')))
+                .next()
+                .unwrap_or_default();
+            if spec.contains("==") {
+                let (name, version) = pinned(spec)?;
+                self.pypi(&name.to_lowercase(), public_version(version)?)?;
+            }
+        }
+        Ok(())
+    }
+
     fn workflow(&mut self, text: &str) -> Result<()> {
         let doc = yaml(text)?;
         let on = &doc["on"];
@@ -447,17 +553,8 @@ impl Inventory {
                 }
             }
         }
-        for tail in text.split("--with ").skip(1) {
-            let spec = tail.trim_start().trim_start_matches(['\'', '"']);
-            let spec = spec
-                .split(|c: char| !(name_char(c) || matches!(c, '=' | '+')))
-                .next()
-                .unwrap_or_default();
-            if spec.contains("==") {
-                let (name, version) = pinned(spec)?;
-                self.pypi(&name.to_lowercase(), version)?;
-            }
-        }
+        self.text_pins(&doc)?;
+        self.raw_pins(text)?;
         Ok(())
     }
 
@@ -475,6 +572,144 @@ impl Inventory {
         }
         Ok(())
     }
+}
+
+// The characters that separate words. A non-breaking space is not one.
+const BLANKS: [char; 4] = [' ', '\t', '\r', '\n'];
+
+fn shell_commands(script: &str, comments: bool) -> Vec<Vec<String>> {
+    let mut commands = Vec::new();
+    let mut args = Vec::new();
+    let mut current = String::new();
+    let mut in_token = false;
+    let mut chars = script.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '`' => {
+                // The backquoted text is its own command. The outer command keeps
+                // one word in its place.
+                in_token = true;
+                let inner: String = chars.by_ref().take_while(|&c| c != '`').collect();
+                commands.extend(shell_commands(&inner, comments));
+                current.push('$');
+            }
+            '\'' => {
+                in_token = true;
+                for c in chars.by_ref() {
+                    if c == '\'' {
+                        break;
+                    }
+                    current.push(c);
+                }
+            }
+            '"' => {
+                in_token = true;
+                while let Some(c) = chars.next() {
+                    if c == '"' {
+                        break;
+                    }
+                    if c == '\\'
+                        && let Some(next) = chars.peek().copied()
+                        && matches!(next, '"' | '\\' | '$' | '`' | '\n')
+                    {
+                        chars.next();
+                        if next != '\n' {
+                            current.push(next);
+                        }
+                        continue;
+                    }
+                    current.push(c);
+                }
+            }
+            '\\' => {
+                if let Some(next) = chars.next()
+                    && next != '\n'
+                {
+                    in_token = true;
+                    current.push(next);
+                }
+            }
+            '#' if comments && !in_token => {
+                for c in chars.by_ref() {
+                    if c == '\n' {
+                        break;
+                    }
+                }
+                if !args.is_empty() {
+                    commands.push(std::mem::take(&mut args));
+                }
+            }
+            '\n' | ';' | '|' | '&' | '(' | ')' => {
+                if in_token {
+                    args.push(std::mem::take(&mut current));
+                    in_token = false;
+                }
+                if !args.is_empty() {
+                    commands.push(std::mem::take(&mut args));
+                }
+            }
+            ' ' | '\t' | '\r' => {
+                if in_token {
+                    args.push(std::mem::take(&mut current));
+                    in_token = false;
+                }
+            }
+            _ => {
+                in_token = true;
+                current.push(ch);
+            }
+        }
+    }
+    if in_token {
+        args.push(current);
+    }
+    if !args.is_empty() {
+        commands.push(args);
+    }
+    commands
+}
+
+fn is_env_assignment(token: &str) -> bool {
+    let Some((name, _)) = token.split_once('=') else {
+        return false;
+    };
+    let name = name.strip_suffix('+').unwrap_or(name);
+    let mut bytes = name.bytes();
+    bytes
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// Return what follows `-w`, alone or after uv's short switches, as in `-qwname==1.0`.
+fn short_with(arg: &str) -> Option<&str> {
+    arg.strip_prefix('-')?
+        .trim_start_matches(['U', 'm', 'n', 'q', 's', 'v'])
+        .strip_prefix('w')
+}
+
+fn is_uv_command(args: &[String]) -> bool {
+    let Some(program) = args.iter().find(|arg| {
+        !is_env_assignment(arg)
+            && !matches!(
+                arg.as_str(),
+                "if" | "then"
+                    | "else"
+                    | "elif"
+                    | "do"
+                    | "!"
+                    | "env"
+                    | "exec"
+                    | "time"
+                    | "command"
+            )
+    }) else {
+        return false;
+    };
+    // A variable such as `$UV` or `${UV}` names the program too.
+    let name = program.rsplit('/').next().unwrap_or_default();
+    let name = name.trim_matches(['$', '{', '}']).to_ascii_lowercase();
+    matches!(name.as_str(), "uv" | "uvx")
 }
 
 fn check_manifest(text: &str, locked: bool) -> Result<()> {
@@ -987,6 +1222,124 @@ mod tests {
         assert!(check_manifest(deps, false).is_err());
         check_manifest(deps, true).unwrap();
         check_manifest("[package]\nname = 'local'", false).unwrap();
+    }
+
+    // A dependency that the check cannot send to the advisory service must stop it.
+    #[test]
+    fn untracked_dependency_sources_are_refused() {
+        let sourced =
+            |source: &str| format!("[[package]]\nname = 'g'\nversion = '0.1.0'\n{source}");
+        for (file, source) in [
+            ("Cargo.lock", "source = 'git+https://example.com/r'"),
+            ("Cargo.lock", "source = 'sparse+https://example.com/index/'"),
+            ("uv.lock", "source = {git = 'https://example.com/r'}"),
+            ("uv.lock", "source = {url = 'https://example.com/g.whl'}"),
+            ("uv.lock", "source = {path = 'g-0.1.0-py3-none-any.whl'}"),
+            ("uv.lock", "source = {directory = '../g'}"),
+            ("uv.lock", "source = {editable = '../g'}"),
+            ("uv.lock", "source = {virtual = '../g'}"),
+            ("uv.lock", ""),
+        ] {
+            let result = Inventory::default().lock(Path::new(file), &sourced(source));
+            assert!(result.is_err(), "{file}: {source}");
+        }
+        // uv records the locked project itself this way. It is not a dependency.
+        for source in ["source = {editable = '.'}", "source = {virtual = '.'}"] {
+            let mut inv = Inventory::default();
+            inv.lock(Path::new("uv.lock"), &sourced(source)).unwrap();
+            assert!(inv.packages.is_empty());
+        }
+        // Each unpinned line sits beside a good pin, which alone would pass.
+        for line in [
+            "git+https://example.com/r",
+            "g @ https://example.com/g.whl",
+            "https://example.com/g.whl",
+            "./g",
+            "-e ../g",
+            "-r other.txt",
+            "pkg>=1.0",
+        ] {
+            let text = format!("good==1.0\n{line}\n");
+            assert!(Inventory::default().requirements(&text).is_err(), "{line}");
+        }
+        let run = |command: &str| {
+            let text = format!("jobs:\n  c:\n    steps:\n      - run: |\n          {command}\n");
+            let mut inv = Inventory::default();
+            inv.workflow(&text).map(|()| inv.packages)
+        };
+        assert_eq!(
+            run("uv run --with good==1.0 tool").unwrap(),
+            BTreeSet::from([("PyPI", "good".into(), "1.0".into())])
+        );
+        for command in [
+            "uv run --with git+https://example.com/r tool",
+            "uv run --with=https://example.com/g.whl tool",
+            "uv run --with ./g tool",
+            "uv run -w ../g tool",
+            "uv run --with-editable ../g tool",
+            "uv run --with-requirements requirements.txt tool",
+        ] {
+            assert!(run(command).is_err(), "{command}");
+        }
+        // uv commands inside a quoted string or behind a wrapper such as `devbox run --`.
+        for wrapped in [
+            r#"x="$(uv run --with PIN tool)""#,
+            "bash -c 'uv run --with PIN tool'",
+            r#"bash -c "uv run -w PIN tool""#,
+            r#"devbox run -- bash -c 'uv run --with PIN tool'"#,
+            "devbox run -- uv run --with PIN tool",
+            "devbox run -- uv run -w PIN tool",
+            "devbox run -- timeout 5 uv run --with PIN tool",
+            "x=`uv run -w PIN`",
+            "uv run --python `cat .python-version` -w PIN tool",
+            r#"args="--with PIN"; uv run $args tool"#,
+            r#"export UV_ARGS='--with PIN tool'"#,
+            r#"export UV_ARGS='--with=PIN'"#,
+            r#"args+=" --with PIN"; uv run $args tool"#,
+            r#"echo "UV_ARGS=--with PIN tool" >> "$GITHUB_ENV""#,
+            r###"echo "## Result $(uv run --with PIN tool)" >> "$GITHUB_STEP_SUMMARY""###,
+            r#"echo "issue #5: $(uv run --with PIN tool)""#,
+            r#"devbox run -- "$UV" run --with PIN tool"#,
+            r#"devbox run -- "${UV}" run -w PIN tool"#,
+        ] {
+            let inv = run(&wrapped.replace("PIN", "good==1.0")).unwrap();
+            assert!(inv.contains(&("PyPI", "good".into(), "1.0".into())), "{wrapped}");
+            for bad in ["g", "git+https://example.com/r"] {
+                assert!(run(&wrapped.replace("PIN", bad)).is_err(), "{wrapped}: {bad}");
+            }
+        }
+        // The raw scan still counts a pin that no reading of the command reaches.
+        let unread = run("devbox run -- $RUNNER --with good==1.0 tool").unwrap();
+        assert!(unread.contains(&("PyPI", "good".into(), "1.0".into())));
+        // After `--`, the arguments of a tool other than uv belong to that tool.
+        run("uv run --with good==1.0 tool -- -w ignored").unwrap();
+    }
+
+    // The shell does not split words at a non-breaking space.
+    #[test]
+    fn non_breaking_spaces_end_the_re_reading() {
+        let text = "jobs:\n  c:\n    steps:\n      - run: |\n          echo a\u{a0}b \"c\u{a0}d\"\n";
+        Inventory::default().workflow(text).unwrap();
+    }
+
+    // A backslash at the end of a comment must not take the next entry with it.
+    #[test]
+    fn a_comment_does_not_hide_the_next_requirement() {
+        for text in [
+            "foo==1.0 # note \\\nbar==2.0\n",
+            "foo==1.0 \\\n    # note \\\nbar==2.0\n",
+        ] {
+            let mut inv = Inventory::default();
+            inv.requirements(text).unwrap();
+            assert_eq!(
+                inv.packages,
+                BTreeSet::from([
+                    ("PyPI", "bar".into(), "2.0".into()),
+                    ("PyPI", "foo".into(), "1.0".into()),
+                ]),
+                "{text}"
+            );
+        }
     }
 
     #[test]
