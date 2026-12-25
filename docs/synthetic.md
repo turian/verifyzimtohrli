@@ -37,7 +37,8 @@ operands. Neither check qualifies the [release wheel](candidate.md).
 We can check or export the inputs without keeping a checkout. On a build
 worker with the [pinned Rust toolchain](../rust-toolchain.toml), we select
 only the fixture generator and install it into a fresh directory. This
-example uses the current development version. For an exact replay we add
+example names no tag or revision, so it builds the default branch, `main`, the
+current development version. For an exact replay we add
 `--rev` with the revision from the measurement record.
 
 ```sh
