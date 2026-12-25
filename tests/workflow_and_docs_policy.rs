@@ -107,15 +107,23 @@ fn verify_doc_consistency(
             return Err(format!("missing or duplicate weakening for {name}"));
         }
     }
+    let groups = check_statement_rs
+        .split_once("const GROUPS: &[&[&str]] = &[")
+        .and_then(|(_, tail)| tail.split_once("\n];"))
+        .ok_or("missing groups of weakenings")?.0
+        .matches("\n    &[")
+        .count();
     if release_md.contains("seven phases") || release_md.contains("three weaker")
         || !release_md.contains("`N + 4` phases") || !release_md.contains("one weakening per target")
     {
         return Err("release guide must describe the four fixed phases and each weakening".into());
     }
     if omnibus_md.contains("five separate copies") || omnibus_md.contains("Three weaken one statement")
-        || !omnibus_md.contains("`N + 2` mutated copies") || !omnibus_md.contains("one weakening per target")
+        || !omnibus_md.contains(&format!("checkout and {} mutated copies", groups + 2))
+        || !omnibus_md.contains(&format!("each of the {groups} groups of weakenings"))
+        || !omnibus_md.contains("one weakening per target")
     {
-        return Err("research guide must count two extra mutations beyond the weakenings".into());
+        return Err("research guide must count the groups of weakenings and two extra mutations".into());
     }
 
     if !run_controls_rs.contains("fn encode_frame") || !run_controls_rs.contains("fn decode_frame") {
@@ -244,17 +252,28 @@ fn docs_match_live_code_and_evidence_matrix_with_negative_controls() {
     )
     .is_err());
 
-    let stale_omnibus = omnibus_md.replacen("`N + 2` mutated copies", "`N + 1` mutated copies", 1);
-    assert!(verify_doc_consistency(
-        check_statement_rs,
-        run_controls_rs,
-        release_md,
-        &stale_omnibus,
-        controls_md,
-        profiles_md,
-        readme_md,
-    )
-    .is_err());
+    // A stale number in the guide, or a new group in the code, must fail for that reason.
+    let stale_copies = omnibus_md.replacen("checkout and 9 mutated copies", "checkout and 8 mutated copies", 1);
+    let stale_groups = omnibus_md.replacen("each of the 7 groups", "each of the 6 groups", 1);
+    let more_groups = check_statement_rs.replacen("= &[\n    &[", "= &[\n    &[],\n    &[", 1);
+    for (code, guide) in [
+        (check_statement_rs, stale_copies.as_str()),
+        (check_statement_rs, stale_groups.as_str()),
+        (more_groups.as_str(), omnibus_md),
+    ] {
+        assert!(code != check_statement_rs || guide != omnibus_md);
+        let error = verify_doc_consistency(
+            code,
+            run_controls_rs,
+            release_md,
+            guide,
+            controls_md,
+            profiles_md,
+            readme_md,
+        )
+        .unwrap_err();
+        assert!(error.contains("groups of weakenings"), "{error}");
+    }
 
     let stale_controls = controls_md.replacen("length-prefixed frames", "a literal NUL byte", 1);
     assert!(verify_doc_consistency(

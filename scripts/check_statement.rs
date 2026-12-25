@@ -499,7 +499,12 @@ fn weaker(source: &str, anchor: &str, hypothesis: &str) -> Result<String> {
 // Another proof that names a member would rest on its weakened form. The kernels would
 // still accept it, but we could no longer say each weakening stands on its own.
 // Identifiers inside comments also count, which errs towards refusing the group.
+// An attribute such as `@[simp]` lets a tactic use a member without naming it. Our models
+// have none, so we refuse one anywhere in the module.
 fn require_independent(module: &str, names: &[&str]) -> Result {
+    if module.contains("@[") {
+        return Err("an attribute in the group's module could expose a member to a tactic".into());
+    }
     let ident = |c: char| c.is_alphanumeric() || matches!(c, '_' | '\'' | '!' | '?');
     for &name in names {
         let own = [format!("theorem {name}"), format!("#print axioms {name}")];
@@ -747,7 +752,19 @@ impl Task {
     }
 }
 
+fn groups_cover_weakenings(groups: &[&[&str]]) -> bool {
+    let mut grouped = groups.concat();
+    let mut wanted: Vec<_> = WEAKENINGS.iter().map(|&(name, _, _)| name).collect();
+    grouped.sort();
+    wanted.sort();
+    grouped == wanted
+}
+
 fn check(work: &Path) -> Result {
+    // The phase count alone would accept one theorem twice in place of another.
+    if !groups_cover_weakenings(GROUPS) {
+        return Err("GROUPS must hold every weakened theorem exactly once".into());
+    }
     let bwrap = env::var_os("COMPARATOR_BWRAP")
         .filter(|s| !s.is_empty())
         .ok_or("COMPARATOR_BWRAP is unset or empty")?;
@@ -955,21 +972,19 @@ fn independent_mutations() {
     assert!(extra_axiom(&original.replace("  simp [choose,", "  simp only [choose,")).is_err());
 }
 
-#[cfg(test)]
-fn groups_cover_weakenings(groups: &[&[&str]]) -> bool {
-    let mut grouped = groups.concat();
-    let mut wanted: Vec<_> = WEAKENINGS.iter().map(|&(name, _, _)| name).collect();
-    grouped.sort();
-    wanted.sort();
-    grouped == wanted
-}
-
 #[test]
 fn every_weakening_runs_in_exactly_one_group() {
     assert!(groups_cover_weakenings(GROUPS));
     // Planted mistakes: a dropped group and a repeated theorem must fail.
     assert!(!groups_cover_weakenings(&GROUPS[1..]));
     assert!(!groups_cover_weakenings(&[GROUPS, &[&["transpose_law"]]].concat()));
+    // The same number of names, with one theorem replaced by a second copy of another.
+    let swapped: Vec<_> = GROUPS[0]
+        .iter()
+        .map(|&name| if name == "tie_mutation" { "fuel_required" } else { name })
+        .collect();
+    assert_ne!(swapped, GROUPS[0]);
+    assert!(!groups_cover_weakenings(&[&[swapped.as_slice()], &GROUPS[1..]].concat()));
 }
 
 // Comparator stops at its first mismatch, in the order of the configuration. If a second
@@ -1017,6 +1032,11 @@ fn no_proof_in_a_group_uses_another_member() {
         let module = control_module(source, names).unwrap();
         let tagged = format!("{module}\nattribute [simp] {}\n", names[0]);
         assert!(require_independent(&tagged, names).is_err());
+        let anchor = format!("\ntheorem {} ", names[0]);
+        for attribute in ["@[simp]", "@[simp, grind]", "@[simp]\n"] {
+            let tagged = replace_once(&module, &anchor, &format!("\n{attribute}{anchor}")).unwrap();
+            assert!(require_independent(&tagged, names).is_err(), "{attribute}");
+        }
         let longer = format!("{module}\n-- {}_other\n", names[0]);
         require_independent(&longer, names).unwrap();
     }
