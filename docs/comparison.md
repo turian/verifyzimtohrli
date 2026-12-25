@@ -125,6 +125,35 @@ new confirmation. The example uses powers of two to test representable
 neighbors of the boundary. We have recorded [native synthetic repeatability](repeatability.md),
 but it does not justify [release budgets](https://github.com/turian/verifyzimtohrli/issues/17).
 
+## Search for a difference and shorten it
+
+Fixed cases show agreement only where we thought to look. Before a release, and after a
+change of the reference pin, we therefore search generated inputs on a rented L4:
+
+```sh
+make differential-fuzz TORCH=../torchzimtohrli OUT="$(mktemp -d)/search"
+```
+
+The [observer](https://github.com/turian/torchzimtohrli/blob/main/tools/pyohrli_fuzz/shrink.py)
+scores each input with CPU PyTorch, the fused CUDA kernels and Google at `bca3c9cd`. When they
+differ, Hypothesis looks for a shorter input that still differs. We [read](../src/bin/differential-fuzz.rs)
+every saved comparison ourselves and fail if any alignment path differs or any score differs
+by more than `1e-6`. That threshold serves discovery and is not a release budget. On failure we
+print the first differing input and its shortened form. We name no input after a crash or a
+nonfinite score, because it may be security-relevant.
+
+We block unless the search reached at least 100 distinct inputs of each kind: clips shorter than
+one frame, lengths at and beside a frame boundary, unequal lengths, several channels, views that
+are not contiguous in memory, and spectrograms with exact and near ties.
+The public scorer refuses unequal lengths. We check that refusal and compare its internal stages
+with Google instead, so agreement there says nothing about a public call.
+
+We plant four mistakes in copies of the scorer and search each copy: one band too many in a
+mean, a tie taken the wrong way in the PyTorch walk, the same tie in the CUDA walk kernel, and a
+view read without its strides. The search must find each one on the inputs that expose it and
+shorten it. The strides mistake must appear only on views. The CUDA mistake must not appear on
+unequal lengths, because the kernel walks only grids of equal length.
+
 ## Reading a verdict
 
 We emit one JSON object on standard output and the diagnosis on standard

@@ -1,0 +1,685 @@
+//! Judge a shrinking search for inputs on which torchzimtohrli and pinned Google differ.
+//! <https://github.com/turian/verifyzimtohrli/issues/399>
+//!
+//! `mutate PACKAGE OUT` writes one changed copy of the scorer for each planted mistake.
+//! torchzimtohrli's `tools/pyohrli_fuzz/shrink.py` then searches the scorer and each copy.
+//! `check PACKAGE OBSERVATIONS cpu|cuda` recounts everything it saw. The observer reports
+//! scores and paths. The budget, the required inputs and the verdict are ours.
+//! Exit 0 is PASS, 1 is FAIL and 2 is BLOCKED.
+use serde::Deserialize;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::{env, fs};
+use verifyzimtohrli::json::parse_record;
+
+/// Discovery threshold, as in `scripts/reference_differential.rs`. Not a release budget.
+const BUDGET: f64 = 1e-6;
+/// Fewer distinct inputs on any surface leave the search incomplete.
+const LEAST_INPUTS: usize = 100;
+const PINS: &str = include_str!("../../adapters/reference/pins.json");
+const HOP: usize = 564;
+const SURFACES: [&str; 6] = ["short", "boundary", "unequal", "channels", "views", "spectra"];
+const LAYOUTS: [&str; 4] =
+    ["interleaved", "every_other_sample", "every_other_channel", "repeated_channel"];
+
+struct Mistake {
+    name: &'static str,
+    file: &'static str,
+    right: &'static str,
+    wrong: &'static str,
+    /// The search must find the mistake on each of these surfaces.
+    seen: &'static [&'static str],
+    /// It must not find it on these, so the finding names the mistake.
+    unseen: &'static [&'static str],
+}
+
+const MISTAKES: [Mistake; 4] = [
+    Mistake {
+        // One band too many in the mean. It changes the score of any two unlike clips.
+        name: "window",
+        file: "_nsim.py",
+        right: "min(channel_window, bins)",
+        wrong: "min(channel_window + 1, bins)",
+        seen: &SURFACES,
+        unseen: &[],
+    },
+    Mistake {
+        // Leave an exact tie with the diagonal step by a step on one side.
+        name: "tie",
+        file: "_alignment.py",
+        right: "down_only = (down < diagonal)",
+        wrong: "down_only = (down <= diagonal)",
+        seen: &["spectra"],
+        unseen: &[],
+    },
+    Mistake {
+        // The same mistake in the CUDA kernel, which walks only grids of equal length.
+        name: "kernel",
+        file: "_alignment.py",
+        right: "if (diag <= down && diag <= right)",
+        wrong: "if (diag < down && diag <= right)",
+        seen: &["boundary", "channels", "spectra"],
+        unseen: &["unequal"],
+    },
+    Mistake {
+        // Read the estimate's memory in order and ignore its strides.
+        name: "strides",
+        file: "functional.py",
+        right: "preds_view.reshape(batch, channels, samples)",
+        wrong: "preds_view.as_strided((batch, channels, samples), (channels * samples, samples, 1))",
+        seen: &["views"],
+        unseen: &["short", "boundary", "unequal", "channels", "spectra"],
+    },
+];
+
+enum Stop {
+    Failed(String),
+    Blocked(String),
+}
+type Result<T = ()> = std::result::Result<T, Stop>;
+
+fn failed(message: impl std::fmt::Display) -> Stop {
+    Stop::Failed(message.to_string())
+}
+
+fn blocked(message: impl std::fmt::Display) -> Stop {
+    Stop::Blocked(message.to_string())
+}
+
+/// The Python files of a package by relative path.
+type Package = BTreeMap<String, String>;
+
+fn read_package(root: &Path) -> Result<Package> {
+    let mut files = Package::new();
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder).map_err(|e| blocked(format!("{}: {e}", folder.display())))? {
+            let path = entry.map_err(blocked)?.path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.extension().is_some_and(|x| x == "py") {
+                let name = path.strip_prefix(root).map_err(blocked)?;
+                files.insert(name.to_string_lossy().into_owned(), fs::read_to_string(&path).map_err(blocked)?);
+            }
+        }
+    }
+    if files.is_empty() {
+        return Err(blocked(format!("no Python files in {}", root.display())));
+    }
+    Ok(files)
+}
+
+/// Must equal `package_sha256` in the observer.
+fn package_sha256(files: &Package) -> String {
+    let mut digest = Sha256::new();
+    for (name, text) in files {
+        for part in [name.as_bytes(), b"\0", text.as_bytes(), b"\0"] {
+            digest.update(part);
+        }
+    }
+    format!("{:x}", digest.finalize())
+}
+
+fn mutate(files: &Package, mistake: &Mistake) -> Result<Package> {
+    let mut files = files.clone();
+    let text = files.get_mut(mistake.file).ok_or_else(|| blocked(format!("no {}", mistake.file)))?;
+    if text.matches(mistake.right).count() != 1 {
+        return Err(blocked(format!("mistake {} no longer applies to {}", mistake.name, mistake.file)));
+    }
+    *text = text.replace(mistake.right, mistake.wrong);
+    Ok(files)
+}
+
+fn copy_folder(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            if entry.file_name() != "__pycache__" {
+                copy_folder(&entry.path(), &target)?;
+            }
+        } else {
+            fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+fn write_mistakes(package: &Path, out: &Path) -> Result {
+    let files = read_package(package)?;
+    for mistake in &MISTAKES {
+        let changed = mutate(&files, mistake)?;
+        let target = out.join(mistake.name).join("torchzimtohrli");
+        copy_folder(package, &target).map_err(blocked)?;
+        fs::write(target.join(mistake.file), &changed[mistake.file]).map_err(blocked)?;
+        println!("{} {}", mistake.name, package_sha256(&changed));
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct Header {
+    schema: u32,
+    scorer_commit: String,
+    scorer_sha256: String,
+    google_commit: String,
+    highway_commit: String,
+    google_compiler: String,
+    torch: String,
+    device: String,
+    backends: Vec<String>,
+    seed: u64,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct Footer {
+    complete: bool,
+    cases: usize,
+    worker_restarts: usize,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct Observed {
+    score: String,
+    path_length: usize,
+    path_sha256: String,
+    details_score: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct Case {
+    surface: String,
+    recipe: Value,
+    shapes: [[usize; 2]; 2],
+    samples_sha256: [String; 2],
+    error: Option<String>,
+    #[serde(default)]
+    google: Vec<Observed>,
+    #[serde(default)]
+    torch: BTreeMap<String, Vec<Observed>>,
+    contiguous: Option<bool>,
+    public_refusal: Option<BTreeMap<String, Option<String>>>,
+    exact_tie: Option<bool>,
+    /// Leaves out exact ties.
+    smallest_margin: Option<f64>,
+}
+
+#[derive(Debug, PartialEq)]
+enum Finding {
+    /// A finite difference, which we may describe.
+    Difference(String),
+    /// A crash or a nonfinite score. It may be security-relevant, so we name no input.
+    Withheld,
+}
+
+fn word(text: &str) -> Option<f32> {
+    (text.len() == 8).then(|| u32::from_str_radix(text, 16).ok().map(f32::from_bits)).flatten()
+}
+
+impl Case {
+    fn lanes(&self) -> usize {
+        if self.surface == "spectra" { 1 } else { self.shapes[0][0] }
+    }
+
+    fn size(&self) -> usize {
+        self.shapes.iter().map(|[a, b]| a * b).sum()
+    }
+
+    /// Return what is wrong with this comparison, or nothing.
+    fn judge(&self, backends: &[String]) -> Option<Finding> {
+        use Finding::{Difference, Withheld};
+        if self.error.is_some() {
+            return Some(Withheld);
+        }
+        if self.google.len() != self.lanes() || !self.torch.keys().eq(backends) {
+            return Some(Difference("scores are missing".into()));
+        }
+        let public = !matches!(self.surface.as_str(), "unequal" | "spectra");
+        for (backend, rows) in &self.torch {
+            if rows.len() != self.google.len() {
+                return Some(Difference(format!("{backend}: scores are missing")));
+            }
+            for (lane, (got, want)) in rows.iter().zip(&self.google).enumerate() {
+                let (Some(x), Some(y)) = (word(&got.score), word(&want.score)) else {
+                    return Some(Difference(format!("{backend}: a score is not a binary32 word")));
+                };
+                if !x.is_finite() || !y.is_finite() {
+                    return Some(Withheld);
+                }
+                if (got.path_length, &got.path_sha256) != (want.path_length, &want.path_sha256) {
+                    return Some(Difference(format!(
+                        "{backend} channel {lane}: another path, scores {x:e} and Google {y:e}"
+                    )));
+                }
+                if (f64::from(x) - f64::from(y)).abs() > BUDGET {
+                    return Some(Difference(format!("{backend} channel {lane}: {x:e}, Google {y:e}")));
+                }
+                if public && got.details_score.as_ref() != Some(&got.score) {
+                    return Some(Difference(format!("{backend} channel {lane}: the two public calls differ")));
+                }
+            }
+        }
+        if self.surface == "unequal" {
+            // Google scores unequal lengths. Our public call must refuse them.
+            let refused = self.public_refusal.as_ref().is_some_and(|by| {
+                by.keys().eq(backends) && by.values().all(Option::is_some)
+            });
+            if !refused {
+                return Some(Difference("the public call accepted unequal lengths".into()));
+            }
+        }
+        None
+    }
+}
+
+struct Search {
+    header: Header,
+    cases: Vec<Case>,
+}
+
+fn read_search(text: &str) -> Result<Search> {
+    let mut lines = text.lines();
+    let last = lines.next_back().ok_or_else(|| blocked("no observations"))?;
+    let footer: Footer =
+        parse_record(last.as_bytes()).map_err(|_| blocked("the search did not finish"))?;
+    let first = lines.next().ok_or_else(|| blocked("no observations"))?;
+    let header: Header = parse_record(first.as_bytes()).map_err(blocked)?;
+    let cases = lines
+        .map(|line| parse_record::<Case>(line.as_bytes()).map_err(blocked))
+        .collect::<Result<Vec<_>>>()?;
+    if !footer.complete || footer.cases != cases.len() {
+        return Err(blocked(format!("{} of {} cases were saved", cases.len(), footer.cases)));
+    }
+    let worker_errors = cases.iter().any(|c| c.error.is_some());
+    if footer.worker_restarts > 0 && !worker_errors {
+        return Err(failed("Google's program restarted without a recorded error. Investigate privately."));
+    }
+    Ok(Search { header, cases })
+}
+
+/// Both searches must have run the pinned reference on the expected backends and scorer.
+fn check_header(header: &Header, scorer: &str, cuda: bool) -> Result {
+    let pins: Value = serde_json::from_str(PINS).map_err(blocked)?;
+    let pinned = |name: &str, commit: &str| {
+        commit.len() == 40 && pins["downloads"][name]["url"].as_str().is_some_and(|url| url.ends_with(commit))
+    };
+    if header.schema != 1 || !pinned("google", &header.google_commit) || !pinned("highway", &header.highway_commit)
+    {
+        return Err(blocked("the search did not use the pinned Google and Highway sources"));
+    }
+    if !header.google_compiler.starts_with("gcc-14.2.0 ") {
+        return Err(blocked(format!("Google was built with {}", header.google_compiler)));
+    }
+    if header.scorer_sha256 != scorer {
+        return Err(blocked(format!("searched scorer {}, expected {scorer}", header.scorer_sha256)));
+    }
+    let wanted: &[&str] = if cuda { &["cpu/torch", "cuda/cuda_fused"] } else { &["cpu/torch"] };
+    if header.backends != wanted {
+        return Err(blocked(format!("searched {:?}, expected {wanted:?}", header.backends)));
+    }
+    Ok(())
+}
+
+/// Report each required kind of input that the search never reached.
+fn missing(cases: &[Case]) -> Vec<String> {
+    let mut gaps = Vec::new();
+    let of = |surface: &'static str| cases.iter().filter(move |c| c.surface == surface);
+    for surface in SURFACES {
+        let distinct: BTreeSet<_> = of(surface).map(|c| (&c.samples_sha256, c.shapes)).collect();
+        if distinct.len() < LEAST_INPUTS {
+            gaps.push(format!("{surface}: {} distinct inputs, need {LEAST_INPUTS}", distinct.len()));
+        }
+    }
+    let mut need = |what: &str, reached: bool| {
+        if !reached {
+            gaps.push(format!("never reached {what}"));
+        }
+    };
+    let samples = |c: &Case| c.shapes[0][1];
+    need("only clips shorter than one frame in `short`", of("short").all(|c| samples(c) < HOP));
+    for (rest, what) in [(HOP - 1, "one sample below"), (0, "exactly"), (1, "one sample above")] {
+        need(
+            &format!("a length {what} a frame boundary, beyond the first"),
+            of("boundary").any(|c| samples(c) % HOP == rest && samples(c) > 2 * HOP),
+        );
+    }
+    need("a longer reference", of("unequal").any(|c| c.shapes[0][1] > c.shapes[1][1]));
+    need("a longer estimate", of("unequal").any(|c| c.shapes[0][1] < c.shapes[1][1]));
+    need("only unequal lengths in `unequal`", of("unequal").all(|c| c.shapes[0][1] != c.shapes[1][1]));
+    need("more than two channels", of("channels").any(|c| c.shapes[0][0] > 2));
+    for layout in LAYOUTS {
+        need(&format!("the layout {layout}"), of("views").any(|c| c.recipe["layout"] == layout));
+    }
+    need("only views that are not contiguous", of("views").all(|c| c.contiguous == Some(false)));
+    need("an exact tie", of("spectra").any(|c| c.exact_tie == Some(true)));
+    need(
+        "a near tie between spectrograms of equal length",
+        of("spectra").any(|c| c.shapes[0] == c.shapes[1] && c.smallest_margin.is_some_and(|m| m > 0.0 && m < 1e-6)),
+    );
+    gaps
+}
+
+/// The first failing case of each surface, its shortened form and what is wrong with it.
+type Found<'a> = (&'a Case, &'a Case, Finding);
+
+fn differences(search: &Search) -> BTreeMap<&str, Found<'_>> {
+    let mut found: BTreeMap<&str, Found<'_>> = BTreeMap::new();
+    for case in &search.cases {
+        let Some(finding) = case.judge(&search.header.backends) else {
+            continue;
+        };
+        // Hypothesis ends by running the shortened input again, so the last one is it.
+        // One withheld input withholds its whole surface.
+        let (first, finding) = match found.remove(case.surface.as_str()) {
+            Some((first, _, Finding::Withheld)) => (first, Finding::Withheld),
+            Some((first, ..)) => (first, finding),
+            None => (case, finding),
+        };
+        found.insert(&case.surface, (first, case, finding));
+    }
+    found
+}
+
+fn describe(surface: &str, (first, last, why): &Found) -> String {
+    match why {
+        Finding::Withheld => format!("{surface}: withheld input. Investigate privately."),
+        Finding::Difference(why) => format!(
+            "{surface}: {why}\n  first differing input {}\n  shortened to {}\n  samples {}",
+            first.recipe,
+            last.recipe,
+            last.samples_sha256.join(" ")
+        ),
+    }
+}
+
+fn check_scorer(search: &Search) -> Result {
+    let found = differences(search);
+    if !found.is_empty() {
+        let lines: Vec<_> = found.iter().map(|(surface, entry)| describe(surface, entry)).collect();
+        return Err(failed(lines.join("\n")));
+    }
+    let gaps = missing(&search.cases);
+    if gaps.is_empty() { Ok(()) } else { Err(blocked(gaps.join("\n"))) }
+}
+
+fn check_mistake(search: &Search, mistake: &Mistake) -> Result {
+    let found = differences(search);
+    // A crash or a nonfinite score does not show that the search can see a wrong score.
+    if let Some((surface, entry)) = found.iter().find(|(_, entry)| matches!(entry.2, Finding::Withheld)) {
+        return Err(failed(format!("planted mistake {}: {}", mistake.name, describe(surface, entry))));
+    }
+    for surface in mistake.seen {
+        if !found.contains_key(surface) {
+            return Err(failed(format!("the search missed the planted mistake {} in {surface}", mistake.name)));
+        }
+    }
+    for surface in mistake.unseen {
+        if let Some(entry) = found.get(surface) {
+            return Err(failed(format!("planted mistake {}: {}", mistake.name, describe(surface, entry))));
+        }
+    }
+    let size = |pick: fn(&Found) -> usize| found.values().map(pick).sum::<usize>();
+    let (first, last) = (size(|f| f.0.size()), size(|f| f.1.size()));
+    if last >= first {
+        return Err(failed(format!("the search did not shorten the planted mistake {}", mistake.name)));
+    }
+    println!(
+        "planted mistake {}: found in {}, shortened from {first} to {last} values",
+        mistake.name,
+        found.keys().copied().collect::<Vec<_>>().join(", ")
+    );
+    Ok(())
+}
+
+fn check(package: &Path, observations: &Path, cuda: bool) -> Result {
+    let files = read_package(package)?;
+    let read = |name: &str| -> Result<Search> {
+        let path = observations.join(format!("{name}.jsonl"));
+        let text = fs::read_to_string(&path).map_err(|e| blocked(format!("{}: {e}", path.display())))?;
+        read_search(&text)
+    };
+    let search = read("scorer")?;
+    let header = &search.header;
+    check_header(header, &package_sha256(&files), cuda)?;
+    println!(
+        "torchzimtohrli {} on {} with torch {}, Google {} built with {}, seed {}",
+        header.scorer_commit, header.device, header.torch, header.google_commit, header.google_compiler, header.seed
+    );
+    let mut largest = 0.0f64;
+    let (mut scores, mut exact) = (0usize, 0usize);
+    for (got, want) in search.cases.iter().flat_map(|c| c.torch.values().flat_map(|rows| rows.iter().zip(&c.google))) {
+        if let (Some(x), Some(y)) = (word(&got.score), word(&want.score)) {
+            scores += 1;
+            exact += usize::from(got.score == want.score);
+            largest = largest.max((f64::from(x) - f64::from(y)).abs());
+        }
+    }
+    println!(
+        "{} inputs, {scores} scores, {exact} identical, largest difference {largest:e} (budget {BUDGET:e})",
+        search.cases.len()
+    );
+    check_scorer(&search)?;
+    for mistake in &MISTAKES {
+        let planted = read(mistake.name)?;
+        check_header(&planted.header, &package_sha256(&mutate(&files, mistake)?), cuda)?;
+        check_mistake(&planted, mistake)?;
+    }
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    let args: Vec<_> = env::args().skip(1).collect();
+    let words: Vec<_> = args.iter().map(String::as_str).collect();
+    let result = match words[..] {
+        ["mutate", package, out] => write_mistakes(Path::new(package), Path::new(out)),
+        ["check", package, observations, device @ ("cpu" | "cuda")] => {
+            check(&PathBuf::from(package), Path::new(observations), device == "cuda").map(|()| println!("PASS"))
+        }
+        _ => Err(blocked("usage: differential-fuzz mutate PACKAGE OUT | check PACKAGE OBSERVATIONS cpu|cuda")),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(Stop::Failed(message)) => {
+            eprintln!("FAIL {message}");
+            ExitCode::FAILURE
+        }
+        Err(Stop::Blocked(message)) => {
+            eprintln!("BLOCKED {message}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const BACKENDS: [&str; 2] = ["cpu/torch", "cuda/cuda_fused"];
+
+    fn row(score: f32) -> Value {
+        json!({"score": format!("{:08x}", score.to_bits()), "path_length": 3, "path_sha256": "aa",
+               "details_score": format!("{:08x}", score.to_bits())})
+    }
+
+    /// One agreeing case with the shape its surface needs.
+    fn case(surface: &str, index: usize) -> Value {
+        let (channels, samples) = match surface {
+            "short" => (1, 1 + index),
+            "boundary" => (1, HOP * (3 + index) + index % 3 - 1),
+            "channels" | "views" => (3, 600 + index),
+            _ => (1, 600 + index),
+        };
+        let estimate = match surface {
+            "unequal" if index.is_multiple_of(2) => samples + 5,
+            "unequal" => samples - 5,
+            _ => samples,
+        };
+        let shapes = if surface == "spectra" {
+            json!([[2 + index, 128], [2 + index, 128]])
+        } else {
+            json!([[channels, samples], [channels, estimate]])
+        };
+        let rows: Vec<_> = (0..channels).map(|_| row(0.25)).collect();
+        json!({
+            "surface": surface, "recipe": {"layout": LAYOUTS[index % 4], "seed": index},
+            "shapes": shapes, "samples_sha256": [format!("{surface}{index}"), "b"],
+            "google": rows, "torch": {BACKENDS[0]: rows, BACKENDS[1]: rows},
+            "contiguous": false, "exact_tie": true, "smallest_margin": 1e-9,
+            "public_refusal": {BACKENDS[0]: "RuntimeError", BACKENDS[1]: "RuntimeError"},
+        })
+    }
+
+    fn all() -> Vec<Value> {
+        SURFACES.iter().flat_map(|s| (0..LEAST_INPUTS).map(|i| case(s, i))).collect()
+    }
+
+    fn search(cases: &[Value]) -> Search {
+        let header = json!({
+            "schema": 1, "scorer_commit": "c", "scorer_sha256": "s", "torch": "t", "device": "d",
+            "google_commit": "bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94",
+            "highway_commit": "7fff3c667fb62475cdfb2b6c441452c8223c1a67",
+            "google_compiler": "gcc-14.2.0 glibc-2.36", "backends": BACKENDS, "seed": 1,
+        });
+        let footer = json!({"complete": true, "cases": cases.len(), "worker_restarts": 0});
+        let lines: Vec<_> = [&header].into_iter().chain(cases).chain([&footer]).map(Value::to_string).collect();
+        read_search(&lines.join("\n")).ok().unwrap()
+    }
+
+    fn message(result: Result) -> String {
+        match result {
+            Ok(()) => "PASS".into(),
+            Err(Stop::Failed(m)) => format!("FAIL {m}"),
+            Err(Stop::Blocked(m)) => format!("BLOCKED {m}"),
+        }
+    }
+
+    #[test]
+    fn agreement_on_every_surface_passes() {
+        assert_eq!(message(check_scorer(&search(&all()))), "PASS");
+    }
+
+    #[test]
+    fn each_kind_of_difference_fails_and_keeps_the_first_and_shortened_inputs() {
+        let changes: [(&str, &str, Value); 5] = [
+            ("short", "/torch/cpu~1torch/0/score", json!("3e800100")),
+            ("boundary", "/torch/cuda~1cuda_fused/0/path_sha256", json!("bb")),
+            ("channels", "/torch/cpu~1torch/2/details_score", json!("3e800001")),
+            ("views", "/torch/cuda~1cuda_fused/1/path_length", json!(4)),
+            ("unequal", "/public_refusal/cpu~1torch", Value::Null),
+        ];
+        for (surface, place, value) in changes {
+            let mut cases = all();
+            for index in [90, 7] {
+                let mut wrong = case(surface, index);
+                wrong["recipe"] = json!({"wrong": index});
+                *wrong.pointer_mut(place).unwrap() = value.clone();
+                cases.push(wrong);
+            }
+            let text = message(check_scorer(&search(&cases)));
+            assert!(text.starts_with(&format!("FAIL {surface}")), "{text}");
+            assert!(text.contains("first differing input {\"wrong\":90}"), "{text}");
+            assert!(text.contains("shortened to {\"wrong\":7}"), "{text}");
+        }
+    }
+
+    #[test]
+    fn one_step_beyond_the_budget_fails() {
+        for (difference, fails) in [(0.9e-6, false), (1.1e-6, true)] {
+            let mut cases = all();
+            cases[0]["torch"]["cpu/torch"][0] = row(0.25 + difference);
+            assert_eq!(check_scorer(&search(&cases)).is_err(), fails, "{difference}");
+        }
+    }
+
+    #[test]
+    fn a_crash_or_nonfinite_score_names_no_input() {
+        for (key, value) in [("error", json!("ProtocolError")), ("google", json!([row(f32::NAN)]))] {
+            let mut cases = all();
+            cases[0]["recipe"] = json!("SECRET");
+            cases[0][key] = value;
+            let text = message(check_scorer(&search(&cases)));
+            assert!(text.starts_with("FAIL short: withheld") && !text.contains("SECRET"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_search_that_missed_a_required_input_is_blocked() {
+        for surface in SURFACES {
+            let cases: Vec<_> = all().into_iter().filter(|c| c["surface"] != surface).collect();
+            assert!(message(check_scorer(&search(&cases))).starts_with("BLOCKED"), "{surface}");
+        }
+        for (place, value, gap) in [
+            ("contiguous", json!(true), "not contiguous"),
+            ("smallest_margin", json!(0.5), "a near tie"),
+            ("exact_tie", json!(false), "an exact tie"),
+        ] {
+            let mut cases = all();
+            for case in &mut cases {
+                case[place] = value.clone();
+            }
+            assert!(message(check_scorer(&search(&cases))).contains(gap), "{gap}");
+        }
+    }
+
+    #[test]
+    fn a_planted_mistake_must_be_found_where_expected_and_shortened() {
+        let strides = MISTAKES.iter().find(|m| m.name == "strides").unwrap();
+        let wrong = |surface: &str, index| {
+            let mut case = case(surface, index);
+            case["torch"]["cpu/torch"][0] = row(0.5);
+            case
+        };
+        let run = |extra: Vec<Value>| message(check_mistake(&search(&[all(), extra].concat()), strides));
+        assert_eq!(run(vec![wrong("views", 90), wrong("views", 7)]), "PASS");
+        assert!(run(vec![]).contains("missed the planted mistake"));
+        assert!(run(vec![wrong("views", 90)]).contains("did not shorten"));
+        assert!(run(vec![wrong("views", 90), wrong("views", 7), wrong("short", 9)]).contains("short"));
+        for (key, value) in [("error", json!("ProtocolError")), ("google", json!([row(f32::NAN), row(0.25), row(0.25)]))] {
+            let crash = |index| {
+                let mut case = case("views", index);
+                case["recipe"] = json!("SECRET");
+                case[key] = value.clone();
+                case
+            };
+            for extra in [vec![crash(90), crash(7)], vec![wrong("views", 90), crash(8), wrong("views", 7)]] {
+                let text = run(extra);
+                assert!(text.contains("views: withheld") && !text.contains("SECRET"), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn another_reference_scorer_or_device_is_blocked() {
+        let good = search(&all()).header;
+        assert!(check_header(&good, "s", true).is_ok());
+        assert!(check_header(&good, "other", true).is_err());
+        assert!(check_header(&good, "s", false).is_err());
+        let changes: [fn(&mut Header); 3] = [
+            |h| h.google_commit = "0".repeat(40),
+            |h| h.google_compiler = "clang-20.0.0 glibc-2.41".into(),
+            |h| h.backends = vec!["cpu/torch".into()],
+        ];
+        for change in changes {
+            let mut header = good.clone();
+            change(&mut header);
+            assert!(check_header(&header, "s", true).is_err());
+        }
+    }
+
+    #[test]
+    fn an_unfinished_search_is_blocked() {
+        let text = [json!({"schema": 1}).to_string(), case("short", 0).to_string()].join("\n");
+        assert!(matches!(read_search(&text), Err(Stop::Blocked(_))));
+    }
+
+    #[test]
+    fn a_mistake_that_no_longer_applies_is_blocked() {
+        let files = Package::from([("_nsim.py".into(), "nothing here".into())]);
+        assert!(matches!(mutate(&files, &MISTAKES[0]), Err(Stop::Blocked(_))));
+    }
+}
