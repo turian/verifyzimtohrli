@@ -105,15 +105,11 @@ jobs:
           RUSTFLAGS="-C overflow-checks=yes" cargo test --workspace --release --locked --offline
           cargo test --workspace --target i686-unknown-linux-gnu --locked --offline
 
-  # The replay is the longest work, so it runs beside the tests on its own runners.
+  # The replay is the longest work, so it runs beside the tests on its own runner.
   replay:
-    name: Lean replay (${{ matrix.shard }})
+    name: Lean replay
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [restore, statements]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -138,7 +134,7 @@ jobs:
           target/debug/toolchains lean
       - name: Replay the model and reject a weaker theorem in a clean sandbox
         if: steps.inputs.outputs.replay != 'false'
-        run: target/debug/check_statement --shard ${{ matrix.shard }}
+        run: target/debug/check_statement
 
   # The branch rules require this name, so it fails unless every job above passed.
   core:
@@ -148,7 +144,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Require the Rust tests and every replay shard
+      - name: Require the Rust tests and the replay
         run: |
           test "${{ needs.tests.result }}" = success
           test "${{ needs.overflow.result }}" = success

@@ -19,11 +19,10 @@ pub const CI: Jobs = &[
         "Rust tests in release and on i686",
         &["Run the Rust tests with release overflow checks and on i686"],
     ),
-    ("Lean replay (restore)", &[REPLAY]),
-    ("Lean replay (statements)", &[REPLAY]),
+    ("Lean replay", &[REPLAY]),
     (
         "Offline Rust tests and Lean model",
-        &["Require the Rust tests and every replay shard"],
+        &["Require the Rust tests and the replay"],
     ),
 ];
 
