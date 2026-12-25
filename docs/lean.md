@@ -291,17 +291,21 @@ We then recheck the unchanged reports.
 ### How we bound the cost of mutation checks
 
 We compare the **full** independent modules with all kernels at the
-start and after restoration. For each negative control we stage one
-fresh sandbox. To avoid rechecking unrelated proofs for each mutation,
-we select the original theorem family or the individual new theorem,
-its definitions and the core from `Move` through `pathCost`. We select
+start and after restoration. We stage one fresh sandbox per group of
+weakened theorems. No proof in a group's module uses another member of the
+group, so all of its weakenings fit in one solution. To avoid rechecking
+unrelated proofs, we select the original theorem family up to the last member,
+or the new theorems of the group with their definitions and the core from
+`Move` through `pathCost`. We select
 the Lean challenge and implementation from their respective files.
 We check the selected target inventory and the three-axiom policy,
-then add the same hypothesis independently to the challenge. All six
+then add the same hypotheses independently to the challenge. All six
 Comparator kernels must accept the selected proofs and their dependencies
-under this matching challenge. We restore the challenge, keep the altered
-solution unchanged and require rejection of the exact theorem by name.
-This avoids exporting the whole environment for each weakened theorem.
+under this matching challenge. For each member we then restore its statement
+alone in the challenge, keep the altered solution unchanged and require
+rejection of the exact theorem by name. The other members still match, so
+they cannot cause that rejection.
+This avoids running six kernels over the same dependencies for each weakened theorem.
 Declarations outside the selected proofs' dependencies receive no separate
 kernel check in those synthetic variants. We retain full `lake check` on
 the original, the fourth-axiom control, restoration and the changed selector.
