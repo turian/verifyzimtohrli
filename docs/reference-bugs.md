@@ -319,7 +319,16 @@ With PyTorch's vector code disabled (`ATEN_CPU_CAPABILITY=default`), all six whe
 
 We know of no waveform that triggers it. We searched 124,656 pairs built from quiet impulses or repeating patterns, chosen because they tend to tie. In 106 of them the path depended on the last bit of a cost. We then tried 96,256 loudness variations of 94 of those 106, and none took a different path (`MEASURED`). This does not show that no recording can.
 
-[A torchzimtohrli change](https://github.com/turian/torchzimtohrli/commit/d9184db464b30f500a96c30532cd0506dcb7fcde) adds in the order of Google's SSE2 build on CPU and takes Google's path on all 70 grids (`MEASURED`). No published release has it. CUDA still uses PyTorch's sum, which may add in another order. We have not measured whether CPU and CUDA agree on such ties (`UNMEASURED`).
+[A torchzimtohrli change](https://github.com/turian/torchzimtohrli/commit/d9184db464b30f500a96c30532cd0506dcb7fcde) adds in the order of Google's SSE2 build on CPU and takes Google's path on all 70 grids (`MEASURED`). No published release has it.
+
+**CUDA (low severity).** CUDA used PyTorch's sum, so on a constructed five-frame grid both CUDA walks left the path that Google takes (`MEASURED`, one L4). [torchzimtohrli#506](https://github.com/turian/torchzimtohrli/pull/506) adds in Google's order on CUDA, and both walks then take Google's path on that grid and on the 37 frames of `sum_order`. It is not merged. [`tests/tied_path.rs`](../tests/tied_path.rs) requires Google's path of both walks and rejects the paths recorded before the fix. The [observation](../fixtures/alignment/cuda-paths.json) names the observer, the commits and the Google build.
+
+**Still open: CUDA's power function.** On equal sums, CUDA's `pow` differed from the CPU's in the last bit on 46,450 of 200,000 (`MEASURED`, L4). Two witnesses take another path for this reason, also with the fix. The first is the five-frame grid with its eight bands repeated 16 times, where the fixed walks leave Google's path. The second is a waveform pair of 9,024 samples, which we found among 326,592 generated pairs; both CUDA walks take the same path before and after the fix, and it differs from Google's. Its score equals the CPU's. Its clips are zero except here:
+
+| Clip | Nonzero samples |
+| --- | --- |
+| Reference | 1128 = `0x1.dd1ff2p-20`; 2256 and 2820 = `0x1.3e154cp-21`; 4760 = 1.0; 5324, 5888, 6452, 7016, 7580, 8144 and 8708 = 0.125 |
+| Estimate | 1128 = `0x1.3e154cp-19`; 1692 and 3384 = `0x1.3e154cp-20`; 4760 = 1.0 |
 
 Google's builds do not all share one order. SSE2 to SSE4 and 128-bit NEON keep four running totals, AVX2 keeps eight and AVX-512 sixteen (`OBSERVED` in the source). We follow SSE2, our pinned reference.
 
