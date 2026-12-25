@@ -73,6 +73,7 @@ fn classification_claim(classify: Classify) {
         projection: 0.0,
         projected_changes: [0.0, 0.0],
         budget,
+        exact: true,
     };
     let fine = [step(s0, b0), step(s1, b1)];
     let original = observation(0.5, margins[0], Vec::new());

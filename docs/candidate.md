@@ -68,7 +68,11 @@ the build even when the versions coincide. A match leaves qualification
 unmeasured.
 
 We require `gpu-capabilities.json` in both 0.9.5 inventories and compare
-its source bytes with the [independent declaration](../scripts/gpu_sweep/manifest.json).
+its source bytes with an independent declaration. A loader with the grid kernel
+requires the [seven-kernel declaration](../scripts/gpu_sweep/manifest.json), one
+with only the gradient kernels the
+[six-kernel declaration](../scripts/gpu_sweep/manifest-six-kernels.json), and one
+without either the [four-kernel declaration](../scripts/gpu_sweep/manifest-four-kernels.json).
 After authenticating each archive, the candidate and release readers
 [inspect the embedded bytes](../scripts/archive_requirements.rs). We check
 `PKG-INFO` in the sdist and `METADATA` in the wheel for the pinned version,

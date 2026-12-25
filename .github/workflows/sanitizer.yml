@@ -16,6 +16,7 @@ on:
       - src/synthetic.rs
       - src/bin/synthetic.rs
       - src/schema.rs
+      - src/lib.rs
       - rust-toolchain.toml
       - Cargo.toml
       - Cargo.lock
@@ -29,6 +30,11 @@ concurrency:
 
 permissions:
   contents: read
+
+env:
+  # A runner builds each tree once: skip incremental state, keep line tables for backtraces.
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
   asan-ubsan:

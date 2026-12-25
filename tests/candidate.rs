@@ -942,6 +942,28 @@ fn candidate_requires_both_floors_and_both_embedded_gpu_declarations() {
             wrong["artifacts"][i]["sha256"] = json!(pin);
             run(&wrong, Some(reason));
         }
+        // A loader with the gradient kernels cannot keep the four-kernel
+        // declaration, and one with the grid kernel cannot keep the six-kernel one.
+        let gradient = "__global__ void bank_adjoint(";
+        let grid = "__global__ void bank_adjoint( names = [\"walk\", \"local_grid\"]";
+        let six = include_str!("../scripts/gpu_sweep/manifest-six-kernels.json");
+        let seven = include_str!("../scripts/gpu_sweep/manifest.json");
+        let refused = Some("incorrect embedded GPU declaration");
+        for (loader, declared, reason) in [
+            (gradient, None, refused),
+            (gradient, Some(six), None),
+            (grid, Some(six), refused),
+            (grid, Some(seven), None),
+        ] {
+            let mut changed = current.clone();
+            let pin = candidate_archives::write_with_loader(root, name, loader, |_, gpu| {
+                if let Some(text) = declared {
+                    *gpu = Some(text.to_owned());
+                }
+            });
+            changed["artifacts"][i]["sha256"] = json!(pin);
+            run(&changed, reason);
+        }
         // Correct members do not excuse bytes outside the archive itself.
         let padded = if i == 0 {
             [&bytes[i][..], &b"x"[..]].concat()
@@ -1010,7 +1032,7 @@ fn split_torch_requires_both_floors_and_the_matching_build() {
     check_gpu(Some("gpu-capabilities.json: SHA-256 mismatch"));
     fs::write(
         &manifest,
-        include_bytes!("../scripts/gpu_sweep/manifest.json"),
+        include_bytes!("../scripts/gpu_sweep/manifest-four-kernels.json"),
     )
     .unwrap();
     check_gpu(None);

@@ -18,7 +18,10 @@ cargo run --locked --bin release -- verify-gpu-wheel "$WHEEL" "$WHEEL_SHA256"
 We require the exact module list, empty typing marker, metadata filenames
 and the canonical `torchzimtohrli/gpu-capabilities.json` document.
 The [source scan](../scripts/gpu_sweep/capabilities.rs) checks
-the custom tier and the four expected CUDA definitions in their owning modules.
+the custom tier and the expected CUDA definitions in their owning modules.
+The manifest must declare exactly those kernels: seven with the grid kernel of
+the fused walk, six for a product without it, or four for the published 0.9.5
+wheel.
 We reject extra files and recognized kernel or loader markers in other
 modules. This lexical check can miss dynamically constructed code. It
 cannot establish what PyTorch loads at runtime or replace package integrity
@@ -103,6 +106,34 @@ we obtained 0.02804654836654663 against 0.028046607971191406, exactly
 ```sh
 cargo run --locked --bin release -- verify-gpu-sweep verification/quiet-bands-0.9.5 a2ceddb9619f30202102566a6ee511e1382cb6e8b89a3272ee69ae0f7101e9cf "$WHEEL" --observations-only
 ```
+
+## Did the gradient kernels run?
+
+Scores never run the two gradient kernels, so a wheel that ships them owes a second
+record per architecture, `$SKU.gradient.json`. Without it the sweep is **BLOCKED**, even
+with `--observations-only`. We exempt two 0.9.5 wheels, the rehearsal and the published one,
+by digest, and the historical example above, which always exits 2. We do not infer an
+exemption from the source, where a scan could miss a moved kernel.
+
+```sh
+cargo run --locked --bin front-end-gradient -- inputs > recipe.json
+python -I "$OBSERVERS/observe_gpu_gradient.py" "$WHEEL" < recipe.json > "$SKU.gradient.json"
+```
+
+We take the [observer](https://github.com/turian/torchzimtohrli/blob/b2e06373c584c0b0c0b0730ef2620440dd8ae2c5/tools/verification/observe_gpu_gradient.py)
+and the two files beside it from that commit, set `gradient_observer_commit` in the index
+to `b2e06373c584c0b0c0b0730ef2620440dd8ae2c5`, and pin each record in `files`.
+
+The [gradient reader](../scripts/gpu_sweep/gradient.rs) requires the same device as the
+loader record, one native binary for the forward kernels and one for the gradient kernels,
+and exactly one completed launch of each of the five kernels in each of the four cases. It
+compares every gradient with [our own](gradient.md#checking-the-hand-written-filter-gradient)
+within the same allowance. The name of the graph node is not enough, because its backward
+pass can fall back to recorded operations. The CUDA front end takes lanes in pairs, so the
+observer sends each case with its reversal in time, and we check both lanes against our own
+gradients. The cases have up to 1,500 samples.
+
+**No GPU has produced such a record yet (`UNMEASURED`).** Our tests use synthetic records.
 
 ## How to interpret a new result
 
