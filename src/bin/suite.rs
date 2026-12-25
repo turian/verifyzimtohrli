@@ -136,6 +136,22 @@ fn details(workflow: &str, id: &str) -> Option<String> {
     String::from_utf8(output.stdout).ok()
 }
 
+// Exactly one row with this prefix, and GitHub recorded it as skipped.
+fn skipped(view: &str, prefix: &str) -> bool {
+    view.lines()
+        .filter_map(|line| line.strip_prefix(prefix))
+        .eq(["completed\tskipped"])
+}
+
+// The replay jobs whose step a pull request run skipped.
+fn skipped_replays(view: &str) -> Vec<&'static str> {
+    ci_jobs::CI
+        .iter()
+        .filter(|(job, _)| skipped(view, &format!("step\t{job}\t{}\t", ci_jobs::REPLAY)))
+        .map(|&(job, _)| job)
+        .collect()
+}
+
 fn step_status(workflow: &str, id: &str, head: &str, view: &str, push_attempt: Option<&str>) -> u8 {
     let mut lines = view.lines();
     let fields: Vec<_> = lines.next().unwrap_or_default().split('\t').collect();
@@ -157,6 +173,7 @@ fn step_status(workflow: &str, id: &str, head: &str, view: &str, push_attempt: O
     if matches!(*conclusion, "failure" | "timed_out") {
         return FAIL;
     }
+    let pull_request = *event == "pull_request";
     // Preserve duplicates. One successful row cannot mask another occurrence.
     let exactly_one = |prefix: &str| {
         let mut states = lines.clone().filter_map(|line| line.strip_prefix(prefix));
@@ -177,8 +194,10 @@ fn step_status(workflow: &str, id: &str, head: &str, view: &str, push_attempt: O
     }
     for (job, steps) in required(workflow) {
         for step in *steps {
-            let result = exactly_one(&format!("step\t{job}\t{step}\t"));
-            if result != 0 {
+            let prefix = format!("step\t{job}\t{step}\t");
+            let result = exactly_one(&prefix);
+            let unaffected = pull_request && *step == ci_jobs::REPLAY && skipped(view, &prefix);
+            if result != 0 && !unaffected {
                 return result;
             }
         }
@@ -236,6 +255,11 @@ fn report(
         if snapshot().as_deref() != Some(&head) {
             eprintln!("BLOCKED cannot confirm the same clean checkout after waiting");
             break;
+        }
+        if checked == 0 && workflow == "ci" {
+            for job in view.as_deref().map(skipped_replays).unwrap_or_default() {
+                emit(&format!("replay: SKIPPED in {job}, no input changed, run={RUNS}{evidence} sha={head}"));
+            }
         }
         if attempt.is_some() || checked != status as u8 {
             let label = LABELS[checked as usize];
@@ -334,6 +358,36 @@ mod tests {
             },
         );
         assert!(!elapsed.is_zero());
+    }
+
+    #[test]
+    fn a_skipped_replay_is_reported_and_only_a_pull_request_may_skip() {
+        let row = |job: &str| format!("step\t{job}\t{}\tcompleted\tsuccess\n", ci_jobs::REPLAY);
+        let replay = "Lean replay";
+        let skip = |view: &str| view.replace(&row(replay), &row(replay).replace("success", "skipped"));
+        let push = finished("ci", "11").unwrap();
+        let pull = push.replace("push\tmain", "pull_request\tfeature");
+        let lake = "Check Lake package metadata and independent consumer import\tcompleted\tsuccess";
+        for (view, expected, reported) in [
+            (skip(&pull), 0, true),
+            (pull.clone(), 0, false),
+            (skip(&push), BLOCKED, false),
+            (pull.replace(lake, &lake.replace("success", "skipped")), BLOCKED, false),
+            (format!("{}{}", skip(&pull), row(replay)), BLOCKED, false),
+        ] {
+            let mut lines = vec![];
+            let code = report(
+                "test",
+                clean,
+                |_| Some((0, receipt("11"))),
+                |_, _| Some(view.clone()),
+                unexpected_push,
+                |line| lines.push(line.to_owned()),
+            );
+            assert_eq!(code, expected, "{view}");
+            let note = format!("replay: SKIPPED in {replay}, no input changed, run={RUNS}11 sha={HEAD}");
+            assert_eq!(lines.contains(&note), reported);
+        }
     }
 
     #[test]

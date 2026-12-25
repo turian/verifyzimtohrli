@@ -1,6 +1,7 @@
 //! Workflow configuration, ODAQ disclosure, and documentation consistency policy tests.
 use serde_json::Value;
-use std::path::Path;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 fn parse_yaml(yaml: &str) -> Result<Value, String> {
     let mut doc: serde_yaml_ng::Value =
@@ -291,6 +292,216 @@ fn docs_match_live_code_and_evidence_matrix_with_negative_controls() {
         &unlinked_readme,
     )
     .is_err());
+}
+
+/// Add `file` and every source it compiles in outside its test and Kani modules.
+fn compiled_sources(root: &Path, file: &Path, sources: &mut BTreeSet<PathBuf>) {
+    if !sources.insert(file.to_owned()) || file.extension().is_none_or(|e| e != "rs") {
+        return;
+    }
+    let text = std::fs::read_to_string(root.join(file)).unwrap();
+    let code = text.split("\n#[cfg(test)]\nmod ").next().unwrap();
+    let dir = file.parent().unwrap();
+    // `components` drops the `.` parts; `..` needs the parent removed by hand.
+    let join = |relative: &str| {
+        let mut path = PathBuf::new();
+        for part in dir.join(relative).components() {
+            match part {
+                std::path::Component::ParentDir => assert!(path.pop(), "{relative} leaves the tree"),
+                other => path.push(other),
+            }
+        }
+        path
+    };
+    // Library modules reached by name. Listing lib.rs does not pull in every module.
+    let library = file.starts_with("src") && !file.starts_with("src/bin");
+    let mut prefixes = vec!["verifyzimtohrli::"];
+    if library {
+        prefixes.push("crate::");
+    }
+    for prefix in prefixes {
+        for tail in code.split(prefix).skip(1) {
+            sources.insert(PathBuf::from("src/lib.rs"));
+            for name in first_segments(tail) {
+                let module = PathBuf::from(format!("src/{name}.rs"));
+                if root.join(&module).exists() {
+                    compiled_sources(root, &module, sources);
+                }
+            }
+        }
+    }
+    let mut path_attribute = None;
+    // Only Kani compiles a `#[cfg(kani)]` module, not the programs these filters are for.
+    let mut kani_only = false;
+    for line in code.lines().map(str::trim) {
+        if line == "#[cfg(kani)]" {
+            kani_only = true;
+            continue;
+        }
+        if let Some(path) = line.strip_prefix("#[path = \"").and_then(|l| l.strip_suffix("\"]")) {
+            path_attribute = Some(path.to_owned());
+            continue;
+        }
+        let module = line
+            .strip_prefix("mod ")
+            .or_else(|| line.strip_prefix("pub mod "))
+            .and_then(|l| l.strip_suffix(';'));
+        if let Some(name) = module.filter(|_| !kani_only) {
+            let child = match path_attribute.take() {
+                Some(path) => join(&path),
+                None => {
+                    let sibling = join(&format!("{name}.rs"));
+                    if root.join(&sibling).exists() {
+                        sibling
+                    } else {
+                        file.with_extension("").join(format!("{name}.rs"))
+                    }
+                }
+            };
+            compiled_sources(root, &child, sources);
+        }
+        path_attribute = None;
+        kani_only = false;
+        for mac in ["include_str!(\"", "include_bytes!(\""] {
+            for tail in line.split(mac).skip(1) {
+                compiled_sources(root, &join(tail.split('"').next().unwrap()), sources);
+            }
+        }
+    }
+}
+
+/// The names that follow `crate::`, either one path or a braced group.
+fn first_segments(tail: &str) -> Vec<&str> {
+    fn name(path: &str) -> &str {
+        let path = path.trim_start();
+        let end = path.find(|c: char| !c.is_alphanumeric() && c != '_');
+        &path[..end.unwrap_or(path.len())]
+    }
+    let Some(group) = tail.strip_prefix('{') else {
+        return vec![name(tail)];
+    };
+    let mut names = vec![name(group)];
+    let mut depth = 0;
+    for (at, c) in group.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' if depth == 0 => break,
+            '}' => depth -= 1,
+            ',' if depth == 0 => names.push(name(&group[at + 1..])),
+            _ => {}
+        }
+    }
+    names
+}
+
+/// The sources of every binary that a workflow names with `--bin` or `target/debug/`.
+fn named_programs(workflow: &str) -> Vec<String> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let manifest: toml::Value = toml::from_str(include_str!("../Cargo.toml")).unwrap();
+    let declared = manifest["bin"].as_array().unwrap();
+    let mut programs = BTreeSet::new();
+    for marker in ["--bin ", "--bin=", "target/debug/"] {
+        for tail in workflow.split(marker).skip(1) {
+            let end = tail.find(|c: char| !c.is_alphanumeric() && c != '_' && c != '-');
+            let name = &tail[..end.unwrap_or(tail.len())];
+            let program = declared
+                .iter()
+                .find(|bin| bin["name"].as_str() == Some(name))
+                .and_then(|bin| bin["path"].as_str())
+                .map_or_else(|| format!("src/bin/{name}.rs"), str::to_owned);
+            assert!(root.join(&program).is_file(), "no source for binary {name:?}");
+            programs.insert(program);
+        }
+    }
+    programs.into_iter().collect()
+}
+
+/// A pull request that changes only a file outside the filter skips the whole workflow.
+fn verify_path_filter(workflow: &str, programs: &[&str]) -> Result<(), String> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let workflow = parse_yaml(workflow)?;
+    let filters: Vec<&str> = workflow["on"]["pull_request"]["paths"]
+        .as_array()
+        .ok_or("missing pull request path filter")?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    let mut sources = BTreeSet::new();
+    for program in programs {
+        compiled_sources(root, Path::new(program), &mut sources);
+    }
+    for source in sources {
+        let covered = filters.iter().any(|filter| match filter.strip_suffix("/**") {
+            Some(directory) => source.starts_with(directory),
+            None => source == Path::new(filter),
+        });
+        if !covered {
+            return Err(format!("path filter misses {}", source.display()));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn path_filtered_workflows_run_when_their_programs_change() {
+    // The workflow, programs it runs without naming them, and one source to drop.
+    let cases: [(&str, &[&str], &str); 5] = [
+        (
+            include_str!("../.github/workflows/pinned-claims.yml"),
+            &[],
+            "verification/restore_report.rs",
+        ),
+        (
+            include_str!("../.github/workflows/candidate.yml"),
+            // stage_candidate starts the candidate program.
+            &["src/bin/candidate.rs"],
+            "src/json.rs",
+        ),
+        (
+            include_str!("../.github/workflows/sanitizer.yml"),
+            &["adapters/reference/sanitizer_run.rs"],
+            "src/lib.rs",
+        ),
+        (
+            include_str!("../.github/workflows/metric-subclass.yml"),
+            &[],
+            "src/json.rs",
+        ),
+        (
+            include_str!("../.github/workflows/extraction.yml"),
+            &[],
+            "src/json.rs",
+        ),
+    ];
+    let check = |workflow: &str, extra: &[&str], included: &str| {
+        let named = named_programs(workflow);
+        let mut programs: Vec<&str> = named.iter().map(String::as_str).collect();
+        programs.extend(extra);
+        verify_path_filter(workflow, &programs).unwrap();
+        // Planted mistake: drop one compiled file from the filter.
+        let dropped = workflow.replacen(&format!("      - {included}\n"), "", 1);
+        assert_ne!(dropped, workflow);
+        assert_eq!(
+            verify_path_filter(&dropped, &programs).unwrap_err(),
+            format!("path filter misses {included}")
+        );
+    };
+    for (workflow, extra, included) in cases {
+        check(workflow, extra, included);
+    }
+
+    // The weekly workflow also compiles the library, in its mutation audits and `make kani`.
+    // Its pull request filter need not cover those. We require only what the property,
+    // fuzz and `weekly/bounds.rs` checks compile by path.
+    let weekly = include_str!("../.github/workflows/weekly.yml");
+    let programs = ["weekly/src/lib.rs", "weekly/bounds.rs"];
+    verify_path_filter(weekly, &programs).unwrap();
+    let dropped = weekly.replacen("      - src/alignment_step.rs\n", "", 1);
+    assert_ne!(dropped, weekly);
+    assert_eq!(
+        verify_path_filter(&dropped, &programs).unwrap_err(),
+        "path filter misses src/alignment_step.rs"
+    );
 }
 
 // Comparator compares only the theorems it names. An unnamed challenge theorem is

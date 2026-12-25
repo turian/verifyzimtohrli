@@ -1,6 +1,7 @@
 //! `Zimtohrli` state written inside `torch.func.grad` and `jvp`.
 //! See "torchzimtohrli keeps torch.func wrappers in its metric state" in docs/reference-bugs.md.
 use super::*;
+use crate::json::record_from_value;
 use serde::{Deserialize, Serialize};
 
 const RECIPE: &str = "metric-transforms-recipe-v1";
@@ -148,7 +149,7 @@ pub(super) fn check(root: &Value, cli: &ProvenanceInput, pin_policy: PinPolicy) 
     if pin_policy == PinPolicy::CandidateFormat {
         return Err("the transforms check requires the pinned release wheel and observer".into());
     }
-    let obs: Observation = Observation::deserialize(root)
+    let obs: Observation = record_from_value(root.clone())
         .map_err(|e| format!("invalid transforms observation: {e}"))?;
     let sha = format!("{:x}", Sha256::digest(recipe()));
     if obs.schema != OBSERVATION || obs.recipe_sha256 != sha {

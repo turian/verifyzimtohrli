@@ -2,7 +2,8 @@
 
 pub type Jobs = &'static [(&'static str, &'static [&'static str])];
 
-const REPLAY: &str = "Replay the model and reject a weaker theorem in a clean sandbox";
+#[allow(dead_code)] // The release reader has no use for the name alone.
+pub const REPLAY: &str = "Replay the model and reject a weaker theorem in a clean sandbox";
 
 /// ci.yml splits its work over several runners. Its last job waits for the others.
 pub const CI: Jobs = &[
@@ -18,11 +19,10 @@ pub const CI: Jobs = &[
         "Rust tests in release and on i686",
         &["Run the Rust tests with release overflow checks and on i686"],
     ),
-    ("Lean replay (restore)", &[REPLAY]),
-    ("Lean replay (statements)", &[REPLAY]),
+    ("Lean replay", &[REPLAY]),
     (
         "Offline Rust tests and Lean model",
-        &["Require the Rust tests and every replay shard"],
+        &["Require the Rust tests and the replay"],
     ),
 ];
 

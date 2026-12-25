@@ -8,6 +8,12 @@ on:
       - scripts/check_permissions.rs
       - rust-toolchain.toml
       - src/bin/candidate.rs
+      - scripts/archive_requirements.rs
+      - scripts/gpu_sweep/manifest.json
+      - scripts/gpu_sweep/manifest-four-kernels.json
+      - scripts/gpu_sweep/manifest-six-kernels.json
+      - src/lib.rs
+      - src/json.rs
       - tests/candidate.rs
       - tests/support/mod.rs
       - Cargo.toml
@@ -22,6 +28,11 @@ concurrency:
 
 permissions:
   contents: read
+
+env:
+  # A runner builds each tree once: skip incremental state, keep line tables for backtraces.
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
   identity:

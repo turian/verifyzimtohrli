@@ -1,6 +1,7 @@
 //! Totals and means of `Zimtohrli` around a manual sync and an interrupted reset.
 //! See "torchzimtohrli returns a cached mean after a manual sync" in docs/reference-bugs.md.
 use super::*;
+use crate::json::record_from_value;
 use serde::{Deserialize, Serialize};
 
 pub(super) const VERSION: &str = "0.9.5";
@@ -177,7 +178,7 @@ pub(super) fn check(root: &Value, cli: &ProvenanceInput, pin_policy: PinPolicy) 
     if pin_policy == PinPolicy::CandidateFormat {
         return Err("the sync-reset check requires the pinned release wheel and observer".into());
     }
-    let obs: Observation = Observation::deserialize(root)
+    let obs: Observation = record_from_value(root.clone())
         .map_err(|e| format!("invalid sync-reset observation: {e}"))?;
     let sha = format!("{:x}", Sha256::digest(recipe()));
     if obs.schema != OBSERVATION || obs.recipe_sha256 != sha {

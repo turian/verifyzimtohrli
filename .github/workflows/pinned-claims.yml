@@ -12,11 +12,13 @@ on:
       - src/alignment.rs
       - src/gradient.rs
       - tests/triangle.rs
+      - verification/restore_report.rs
       - verification/score_law_inputs.rs
       - verification/tied_pairs.rs
       - verification/wheel_control.rs
       - verification/wheel_edit.rs
       - verification/wheel_replay.rs
+      - verification/compiled_jacobian.rs
       - verification/filter_tables.rs
       - .github/workflows/pinned-claims.yml
       - Cargo.toml
@@ -27,6 +29,7 @@ on:
       - src/json.rs
       - src/metric_state.rs
       - src/metric_state/sync_reset.rs
+      - src/metric_state/dist_sync.rs
       - src/metric_state/transforms.rs
       - verification/autograd_edges.rs
       - verification/jit_trace.rs
@@ -43,6 +46,11 @@ permissions:
 concurrency:
   group: "${{ github.workflow }}-${{ github.ref }}"
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+env:
+  # A runner builds each tree once: skip incremental state, keep line tables for backtraces.
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
 jobs:
   pinned-claims:
     name: Replay pinned autograd and metric-state claims
@@ -62,7 +70,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: turian/torchzimtohrli
-          ref: 083a99e8d6774a49afa0bac60cd985487a77fba0
+          ref: 232435c20ac2c2aab345fc89f094a8f8d990cef6
           path: law-observer
           sparse-checkout-cone-mode: false
           sparse-checkout: |
@@ -164,6 +172,16 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /tools/verification/observe_metric_sync_reset.py
+          persist-credentials: false
+      - name: Get the separately pinned two-rank observer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torchzimtohrli
+          ref: d94e5662710312d9d1a65904b930db5bf2b00be4
+          path: dist-observer
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tools/verification/observe_metric_dist_sync.py
           persist-credentials: false
       - name: Get the separately pinned path observer and installation helper
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -283,15 +301,6 @@ jobs:
           curl --proto '=https' -fsS --retry 2 -o "$wheel" https://files.pythonhosted.org/packages/ec/3a/0fe35685204c3163e1f65174d89fea6206896be5290f7772fadd7846c7a2/torchzimtohrli-0.9.4-py3-none-any.whl &&
           echo "$ZIMT_WHEEL_SHA256  $wheel" | sha256sum --strict --check &&
           uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel"
-      - name: Replay score laws, reject four installed faults and restore the 0.9.4 wheel
-        working-directory: ${{ runner.temp }}
-        env:
-          VIRTUAL_ENV: ${{ runner.temp }}/env
-          OMP_NUM_THREADS: "1"
-          MKL_NUM_THREADS: "1"
-        run: >-
-          "$GITHUB_WORKSPACE/verifier/target/debug/score-laws"
-          "$GITHUB_WORKSPACE/law-observer/tools/verification"
       - name: Replay metric-state v2 on the pinned 0.9.4 wheel
         working-directory: ${{ runner.temp }}
         env:
@@ -337,6 +346,15 @@ jobs:
           curl --proto '=https' -fsS --retry 2 -o "$wheel" https://files.pythonhosted.org/packages/a7/a6/e1c766d7ead5171a21b5ec64a68e75d40833f321a8317747125ac69893b0/torchzimtohrli-0.9.5-py3-none-any.whl &&
           echo "$WHEEL_SHA  $wheel" | sha256sum --strict --check &&
           uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel"
+      - name: Replay score laws, reject four installed faults and restore the 0.9.5 wheel
+        working-directory: ${{ runner.temp }}
+        env:
+          VIRTUAL_ENV: ${{ runner.temp }}/env
+          OMP_NUM_THREADS: "1"
+          MKL_NUM_THREADS: "1"
+        run: >-
+          "$GITHUB_WORKSPACE/verifier/target/debug/score-laws"
+          "$GITHUB_WORKSPACE/law-observer/tools/verification"
       - name: Replay a manual sync and an interrupted reset, known failures in 0.9.5
         working-directory: ${{ runner.temp }}
         env:
@@ -377,6 +395,20 @@ jobs:
           helper="$GITHUB_WORKSPACE/gradient-observer/tools/verification/verify_wheel.py" &&
           claims="$GITHUB_WORKSPACE/verifier/target/debug/jit-trace-claims" &&
           "$claims" inputs |
+          env/bin/python -IB "$helper" "$observer" |
+          "$claims" check --wheel "$wheel" --observer "$observer" --installation-helper "$helper"
+      - name: Replay a batch rejected on one of two ranks, a known failure in 0.9.5
+        working-directory: ${{ runner.temp }}
+        env:
+          VIRTUAL_ENV: ${{ runner.temp }}/env
+          ZIMT_WHEEL_SHA256: 1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645
+        run: >-
+          set -o pipefail &&
+          wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.5-py3-none-any.whl" &&
+          observer="$GITHUB_WORKSPACE/dist-observer/tools/verification/observe_metric_dist_sync.py" &&
+          helper="$GITHUB_WORKSPACE/gradient-observer/tools/verification/verify_wheel.py" &&
+          claims="$GITHUB_WORKSPACE/verifier/target/debug/metric-state-claims" &&
+          "$claims" inputs --contract dist-sync |
           env/bin/python -IB "$helper" "$observer" |
           "$claims" check --wheel "$wheel" --observer "$observer" --installation-helper "$helper"
       - name: Check gradients from the published 0.9.5 wheel and reject three faulty gradient paths
