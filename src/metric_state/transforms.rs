@@ -158,7 +158,7 @@ pub(super) fn check(root: &Value, cli: &ProvenanceInput, pin_policy: PinPolicy) 
     if obs.python.is_empty() || obs.torch.is_empty() || obs.torchmetrics.is_empty() {
         return Err("missing runtime metadata".into());
     }
-    verify_provenance(&PINS, &obs.torchzimtohrli_version, None, cli, pin_policy)?;
+    PINS.verify(&obs.torchzimtohrli_version, None, cli, pin_policy)?;
     let result = verdict(&obs.torchzimtohrli_version, &obs.observed)?;
     Ok(format!(
         "{result}\non wheel {}, observer {}, recipe {sha}, Python {}, torch {}, torchmetrics {}",

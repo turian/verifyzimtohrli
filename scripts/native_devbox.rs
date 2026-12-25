@@ -2,6 +2,8 @@
 //! remains a recipe pin. This run uses the box's own GCC and bubblewrap.
 #[path = "../adapters/reference/bubblewrap.rs"]
 mod bubblewrap;
+#[path = "../adapters/reference/native_build.rs"]
+mod native_build;
 
 use super::{StepFailure, capture_stdout, prepend_path, run_status, verify_file_digest};
 use serde_json::Value;
@@ -17,14 +19,7 @@ fn blocked(reason: impl ToString) -> StepFailure {
 
 fn unpack(archive: &Path, target: &Path) -> Check {
     fs::create_dir_all(target).map_err(blocked)?;
-    run_status(
-        Command::new("tar")
-            .arg("-xzf")
-            .arg(archive)
-            .arg("-C")
-            .arg(target)
-            .args(["--strip-components=1", "--no-same-owner"]),
-    )
+    run_status(&mut native_build::unpack(archive, target))
 }
 
 /// Validate and exercise the same pinned matrix without asking uv to install
@@ -107,12 +102,7 @@ pub fn build(archives: &Path, binary: &Path, stage: &Path) -> Check {
         verifyzimtohrli::json::parse_unique_str(include_str!("../.devbox/pinned-archives.json"))
             .map_err(blocked)?;
     fs::create_dir(stage).map_err(blocked)?;
-    // Unpack Google before populating its third_party/highway directory.
-    for (name, subdir) in [
-        ("python", "python"),
-        ("google", "source"),
-        ("highway", "source/third_party/highway"),
-    ] {
+    for (name, subdir) in native_build::ARCHIVES {
         let pin = &pins["downloads"][name];
         let path = staged_archive(archives, &manifest, pin)?;
         verify_file_digest(
@@ -143,27 +133,13 @@ pub fn build(archives: &Path, binary: &Path, stage: &Path) -> Check {
     let flags = pins["cxxflags"]
         .as_str()
         .ok_or_else(|| blocked("missing compiler flags"))?;
-    run_status(bubblewrap::sandbox(binary, stage, true).args([
-        "--ro-bind",
-        "target/debug/build_reference",
-        "/build_reference",
-        "--ro-bind",
-        "provenance/source.json",
-        "/source.json",
-        "--ro-bind",
-        "fixtures/alignment",
-        "/alignment",
-        "--ro-bind",
-        "fixtures/filter",
-        "/filter",
-        "--setenv",
-        "CXXFLAGS",
-        flags,
-        "--chdir",
-        "/stage",
-        "--",
-        "/build_reference",
-    ]))?;
+    let mut cmd = bubblewrap::sandbox(binary, stage, true);
+    cmd.args(["--ro-bind", "target/debug/build_reference", "/build_reference"]);
+    for (target, source) in native_build::inputs(Path::new("")) {
+        cmd.arg("--ro-bind").arg(source).arg(target);
+    }
+    cmd.args(["--setenv", "CXXFLAGS", flags, "--chdir", "/stage", "--", "/build_reference"]);
+    run_status(&mut cmd)?;
     observe(binary, stage, None)
 }
 

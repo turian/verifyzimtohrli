@@ -1,7 +1,10 @@
-//! Common file hashing and argument validation for paired claim replays.
+//! Common file hashing, argument validation and pin checks for paired claim replays.
 use sha2::{Digest, Sha256};
+use std::fmt;
 use std::fs;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PinPolicy {
@@ -205,4 +208,240 @@ pub fn resolve_cli_provenance(opts: &CheckCliOptions) -> Result<ProvenanceInput,
         observer_sha256,
         installation_helper_sha256,
     })
+}
+
+/// The published artifacts that a pinned replay must have used.
+pub struct ReleasePins {
+    pub version: &'static str,
+    pub wheel: &'static str,
+    pub observer: &'static str,
+    /// The digest of the installed metric module, for observations that record one.
+    pub module: Option<&'static str>,
+    pub helper: &'static str,
+}
+
+const VERSION_LABEL: &str = "torchzimtohrli_version";
+
+/// The first pin that a replay missed. `Display` gives the metric-state wording.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PinRefusal {
+    /// A digest that is not 64 lowercase hex digits, which every policy refuses.
+    Malformed { label: &'static str, digest: String },
+    Module { expected: Option<&'static str>, observed: Option<String> },
+    Pin { label: &'static str, expected: &'static str, observed: Option<String> },
+}
+
+impl PinRefusal {
+    pub fn is_version(&self) -> bool {
+        matches!(self, Self::Pin { label, .. } if *label == VERSION_LABEL)
+    }
+}
+
+impl fmt::Display for PinRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Malformed { label, digest } => {
+                write!(f, "invalid {label} (expected 64 lowercase hex): {digest:?}")
+            }
+            Self::Module { expected, observed } => write!(
+                f,
+                "metric_module_sha256 mismatch: expected pinned {expected:?}, observed {observed:?}"
+            ),
+            Self::Pin { label, expected, observed: Some(seen) } if *label == VERSION_LABEL => {
+                write!(f, "{label} mismatch: expected pinned {expected:?}, observed {seen:?}")
+            }
+            Self::Pin { label, expected, observed: Some(seen) } => {
+                write!(f, "{label} mismatch: expected pinned {expected}, observed {seen}")
+            }
+            Self::Pin { label, observed: None, .. } => {
+                let hint = match *label {
+                    "wheel_sha256" => "--wheel or --wheel-sha256, or --allow-candidate-pins",
+                    "observer_sha256" => {
+                        "--observer or --observer-sha256, or --allow-candidate-pins"
+                    }
+                    _ => {
+                        "--installation-helper, --installation-sha256, or sibling installation.py/verify_wheel.py"
+                    }
+                };
+                write!(f, "missing CLI {label} provenance (pass {hint})")
+            }
+        }
+    }
+}
+
+impl From<PinRefusal> for String {
+    fn from(refusal: PinRefusal) -> Self {
+        refusal.to_string()
+    }
+}
+
+impl ReleasePins {
+    /// Refuse a malformed digest under every policy. Under `PinnedRelease`, also require
+    /// this release's version, metric module, wheel, observer and installation helper.
+    pub fn verify(
+        &self,
+        version: &str,
+        module: Option<&str>,
+        cli: &ProvenanceInput,
+        policy: PinPolicy,
+    ) -> Result<(), PinRefusal> {
+        let digests = [
+            ("wheel_sha256", &cli.wheel_sha256, self.wheel),
+            ("observer_sha256", &cli.observer_sha256, self.observer),
+            ("installation helper sha256", &cli.installation_helper_sha256, self.helper),
+        ];
+        for (label, digest, _) in &digests {
+            if let Some(digest) = digest.as_ref().filter(|hex| !is_lower_hex_64(hex)) {
+                return Err(PinRefusal::Malformed { label, digest: digest.clone() });
+            }
+        }
+        if policy == PinPolicy::CandidateFormat {
+            return Ok(());
+        }
+        if version != self.version {
+            return Err(PinRefusal::Pin {
+                label: VERSION_LABEL,
+                expected: self.version,
+                observed: Some(version.into()),
+            });
+        }
+        if module != self.module {
+            return Err(PinRefusal::Module {
+                expected: self.module,
+                observed: module.map(str::to_owned),
+            });
+        }
+        for (label, seen, expected) in digests {
+            if seen.as_deref() != Some(expected) {
+                return Err(PinRefusal::Pin { label, expected, observed: seen.clone() });
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The command line of a claim that prints its inputs and judges one observation on stdin.
+pub struct ClaimCli {
+    pub program: &'static str,
+    pub usage: &'static str,
+    /// What a failure starts with on stderr.
+    pub failure: &'static str,
+    pub recipe: fn() -> Vec<u8>,
+    pub check: fn(&str, &ProvenanceInput, PinPolicy) -> Result<String, String>,
+    /// Plant the mistakes and report how many were rejected, for claims with `--controls`.
+    pub controls: Option<fn() -> Result<String, String>>,
+}
+
+/// An observation is a few numbers.
+const MAX_OBSERVATION: u64 = 1 << 20;
+
+impl ClaimCli {
+    pub fn main(&self) -> ExitCode {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let result = self.run(&args, io::stdin()).and_then(|out| {
+            io::stdout().write_all(&out).map_err(|e| e.to_string())
+        });
+        match result {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("{}{message}", self.failure);
+                ExitCode::FAILURE
+            }
+        }
+    }
+
+    fn run(&self, args: &[&str], stdin: impl Read) -> Result<Vec<u8>, String> {
+        let line = |message: String| (message + "\n").into_bytes();
+        match (args, self.controls) {
+            (["inputs"], _) => Ok((self.recipe)()),
+            (["--controls"], Some(controls)) => controls().map(line),
+            (["check", rest @ ..], _) => {
+                let opts = parse_check_args(self.program, rest)?;
+                let cli = resolve_cli_provenance(&opts)?;
+                let mut text = String::new();
+                stdin
+                    .take(MAX_OBSERVATION)
+                    .read_to_string(&mut text)
+                    .map_err(|e| e.to_string())?;
+                (self.check)(&text, &cli, opts.pin_policy).map(line)
+            }
+            _ => Err(self.usage.into()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const C: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+    const PINS: ReleasePins =
+        ReleasePins { version: "1.2.3", wheel: A, observer: B, module: None, helper: C };
+
+    fn pinned() -> ProvenanceInput {
+        ProvenanceInput {
+            wheel_sha256: Some(A.into()),
+            observer_sha256: Some(B.into()),
+            installation_helper_sha256: Some(C.into()),
+        }
+    }
+
+    #[test]
+    fn a_pinned_release_needs_every_pin() {
+        let refusal = |version: &str, module, cli: &ProvenanceInput| {
+            PINS.verify(version, module, cli, PinPolicy::PinnedRelease).unwrap_err().to_string()
+        };
+        assert_eq!(PINS.verify("1.2.3", None, &pinned(), PinPolicy::PinnedRelease), Ok(()));
+        assert!(refusal("1.2.4", None, &pinned()).starts_with("torchzimtohrli_version mismatch"));
+        assert!(refusal("1.2.3", Some(A), &pinned()).starts_with("metric_module_sha256 mismatch"));
+        let fields: [(&str, fn(&mut ProvenanceInput) -> &mut Option<String>); 3] = [
+            ("wheel_sha256", |p| &mut p.wheel_sha256),
+            ("observer_sha256", |p| &mut p.observer_sha256),
+            ("installation helper sha256", |p| &mut p.installation_helper_sha256),
+        ];
+        for (label, field) in fields {
+            for (value, text) in [
+                (Some("d".repeat(64)), format!("{label} mismatch: expected pinned ")),
+                (None, format!("missing CLI {label} provenance (pass --")),
+                (Some("D".repeat(64)), format!("invalid {label} (expected 64 lowercase hex)")),
+            ] {
+                let mut cli = pinned();
+                *field(&mut cli) = value.clone();
+                assert!(refusal("1.2.3", None, &cli).starts_with(&text), "{label} {value:?}");
+                // A candidate has no pins, but its digests must still be digests.
+                let candidate = PINS.verify("9", None, &cli, PinPolicy::CandidateFormat);
+                assert_eq!(candidate.is_err(), text.starts_with("invalid"), "{label} {value:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_command_line_reads_checks_and_refuses() {
+        let cli = ClaimCli {
+            program: "claims",
+            usage: "usage: claims",
+            failure: "",
+            recipe: || b"recipe\n".to_vec(),
+            check: |text, cli, policy| {
+                (text == "good" && cli.wheel_sha256.is_some())
+                    .then(|| format!("{policy:?}"))
+                    .ok_or("bad".into())
+            },
+            controls: Some(|| Ok("planted".into())),
+        };
+        let run = |args: &[&str], text: &str| cli.run(args, text.as_bytes());
+        assert_eq!(run(&["inputs"], ""), Ok(b"recipe\n".to_vec()));
+        assert_eq!(run(&["--controls"], ""), Ok(b"planted\n".to_vec()));
+        let wheel = ["check", "--wheel-sha256", A];
+        assert_eq!(run(&wheel, "good"), Ok(b"PinnedRelease\n".to_vec()));
+        assert_eq!(run(&wheel, "other"), Err("bad".into()));
+        assert_eq!(run(&["check"], "good"), Err("bad".into()));
+        assert!(run(&["check", "--other"], "good").unwrap_err().contains("usage: claims check"));
+        assert_eq!(run(&[], ""), Err("usage: claims".into()));
+        let plain = ClaimCli { controls: None, ..cli };
+        assert_eq!(plain.run(&["--controls"], io::empty()), Err("usage: claims".into()));
+    }
 }

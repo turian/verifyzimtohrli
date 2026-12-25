@@ -5,6 +5,7 @@ mod native_devbox;
 #[cfg(test)]
 #[allow(dead_code)]
 mod release_bootstrap;
+mod scratch_dir;
 mod staged_archives;
 
 use devbox_receipt::{
@@ -19,44 +20,18 @@ use std::env;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, ExitCode, ExitStatus, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use scratch_dir::ScratchDir;
 use verifyzimtohrli::json::parse_unique_value;
 
 const DEFAULT_OUT_DIR: &str = "target/release-verify";
 const USAGE: &str = "usage: release_verify [--out-dir DIR] [--run-id ID]";
 const BACKEND_MANIFEST_FILE: &str = "lake-manifest.json";
 const BACKEND_SHA256_FILE: &str = "backend.sha256";
-
-struct ScratchDir(PathBuf);
-
-impl ScratchDir {
-    fn new(prefix: &str) -> Result<Self, String> {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|e| format!("system clock error: {e}"))?
-            .as_nanos();
-        let path = env::temp_dir().join(format!("{prefix}-{}-{nonce}", process::id()));
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&path)
-            .map_err(|e| format!("create {}: {e}", path.display()))?;
-        Ok(Self(path))
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for ScratchDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 #[derive(Debug)]
 struct StepFailure {

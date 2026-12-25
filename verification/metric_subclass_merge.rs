@@ -7,10 +7,9 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::io::{self, Read};
 use std::process::ExitCode;
 use verifyzimtohrli::claim_provenance::{
-    PinPolicy, ProvenanceInput, parse_check_args, resolve_cli_provenance, sha256_hex,
+    ClaimCli, PinPolicy, ProvenanceInput, sha256_hex,
 };
 use verifyzimtohrli::json::parse_record;
 
@@ -21,7 +20,6 @@ const VERSION: &str = "0.9.5";
 const WHEEL: &str = "1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645";
 const OBSERVER: &str = "847f9b93d4e2952bb026f88d6f875584a180556544ad9b779f8bafeb5135c091";
 const HELPER: &str = "171b29634c3c18ff128652cb959dbd2f632f5c622e054040701f0859f8940d9e";
-const MAX_OBSERVATION: u64 = 1 << 20;
 
 /// The releases whose refusal we measured.
 /// Leave this list alone when the pin moves: every later release must be right.
@@ -128,7 +126,8 @@ fn verdict(version: &str, candidate: bool, seen: &Observed) -> Result<String, St
     })
 }
 
-fn check(buf: &str, files: &ProvenanceInput, candidate: bool) -> Result<String, String> {
+fn check(buf: &str, files: &ProvenanceInput, policy: PinPolicy) -> Result<String, String> {
+    let candidate = policy == PinPolicy::CandidateFormat;
     let obs: Observation = parse_record(buf.as_bytes())
         .map_err(|e| format!("invalid subclass observation: {e}"))?;
     let sha = sha256_hex(&recipe());
@@ -232,39 +231,17 @@ fn controls() -> Result<usize, String> {
     Ok(planted.len())
 }
 
-fn run(args: &[&str]) -> Result<String, String> {
-    match args {
-        ["inputs"] => String::from_utf8(recipe()).map_err(|e| e.to_string()),
-        ["--controls"] => controls()
-            .map(|count| format!("PASS {PROGRAM}, {count} planted mistakes rejected\n")),
-        ["check", rest @ ..] => {
-            let opts = parse_check_args(PROGRAM, rest)?;
-            let files = resolve_cli_provenance(&opts)?;
-            let mut buf = String::new();
-            io::stdin()
-                .take(MAX_OBSERVATION)
-                .read_to_string(&mut buf)
-                .map_err(|e| e.to_string())?;
-            check(&buf, &files, opts.pin_policy == PinPolicy::CandidateFormat)
-                .map(|message| message + "\n")
-        }
-        _ => Err(format!("Usage: {PROGRAM} <inputs|check|--controls>")),
-    }
-}
+const CLI: ClaimCli = ClaimCli {
+    program: PROGRAM,
+    usage: "Usage: metric-subclass-claims <inputs|check|--controls>",
+    failure: "FAIL ",
+    recipe,
+    check,
+    controls: Some(|| Ok(format!("PASS {PROGRAM}, {} planted mistakes rejected", controls()?))),
+};
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    match run(&args) {
-        Ok(output) => {
-            print!("{output}");
-            ExitCode::SUCCESS
-        }
-        Err(message) => {
-            eprintln!("FAIL {message}");
-            ExitCode::FAILURE
-        }
-    }
+    CLI.main()
 }
 
 #[cfg(test)]
@@ -296,17 +273,17 @@ mod tests {
             observed: wrong(),
         })
         .unwrap();
-        assert!(check(&text, &pinned(), false).unwrap().starts_with("KNOWN FAILURE"));
+        assert!(check(&text, &pinned(), PinPolicy::PinnedRelease).unwrap().starts_with("KNOWN FAILURE"));
         for files in [
             ProvenanceInput { wheel_sha256: Some(HELPER.into()), ..pinned() },
             ProvenanceInput { wheel_sha256: None, ..pinned() },
             ProvenanceInput { observer_sha256: Some(HELPER.into()), ..pinned() },
             ProvenanceInput { installation_helper_sha256: None, ..pinned() },
         ] {
-            assert!(check(&text, &files, false).is_err());
+            assert!(check(&text, &files, PinPolicy::PinnedRelease).is_err());
         }
-        assert!(check(&text, &pinned(), true).unwrap_err().contains("not a candidate"));
+        assert!(check(&text, &pinned(), PinPolicy::CandidateFormat).unwrap_err().contains("not a candidate"));
         let repeated = text.replacen("\"total\":", "\"total\":9,\"total\":", 1);
-        assert!(check(&repeated, &pinned(), false).unwrap_err().starts_with("invalid"));
+        assert!(check(&repeated, &pinned(), PinPolicy::PinnedRelease).unwrap_err().starts_with("invalid"));
     }
 }

@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use reference_stage::{
-    GOOGLE_OBSERVER, Result, Scratch, Stop, blocked, build_google, check_inputs, check_tools,
+    GOOGLE_OBSERVER, Result, ScratchDir, Stop, blocked, build_google, check_inputs, check_tools,
     cxxflags, failed, google_scores, hash_file, pinned_downloads, run_logged, sandbox, score_pairs,
     write_pairs,
 };
@@ -328,9 +328,9 @@ fn run() -> Result {
         }
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let scratch = Scratch::new("surface-matrix")?;
-    let stage = build_google(root, &directory, &inputs, &scratch.0)?;
-    let built = Built { stage: &stage, adapter: root.join("adapters/reference/cli"), logs: &scratch.0 };
+    let scratch = ScratchDir::new("surface-matrix").map_err(failed)?;
+    let stage = build_google(root, &directory, &inputs, scratch.path())?;
+    let built = Built { stage: &stage, adapter: root.join("adapters/reference/cli"), logs: scratch.path() };
     for argv in [&[GO, "version"][..], &["/usr/bin/ffmpeg", "-version"], &["/usr/bin/ldd", "--version"]] {
         println!("{}", built.output(argv)?.lines().next().unwrap_or_default());
     }

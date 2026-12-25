@@ -7,10 +7,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
 use std::process::ExitCode;
 use verifyzimtohrli::claim_provenance::{
-    PinPolicy, ProvenanceInput, parse_check_args, resolve_cli_provenance, sha256_hex,
+    ClaimCli, PinPolicy, PinRefusal, ProvenanceInput, ReleasePins, sha256_hex,
 };
 use verifyzimtohrli::json::{parse_unique_str, record_from_value};
 
@@ -18,6 +17,8 @@ const VERSION: &str = "0.9.5";
 const WHEEL: &str = "1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645";
 const OBSERVER: &str = "89e15ccfda29a619dd2ca9b3a9e2b337031aa3a5ffa6614a085a89e866754632";
 const HELPER: &str = "171b29634c3c18ff128652cb959dbd2f632f5c622e054040701f0859f8940d9e";
+const PINS: ReleasePins =
+    ReleasePins { version: VERSION, wheel: WHEEL, observer: OBSERVER, module: None, helper: HELPER };
 /// The releases whose traced programs score invalid audio.
 /// Leave this list alone when the pin moves: every later release must refuse.
 const PUBLISHED: [&str; 6] = ["0.9.0", "0.9.1", "0.9.2", "0.9.3", "0.9.4", "0.9.5"];
@@ -162,24 +163,16 @@ fn verdict(published: bool, observed: &BTreeMap<String, Entry>) -> Result<(), St
     Ok(())
 }
 
-fn check_pins(version: &str, cli: &ProvenanceInput) -> Result<(), String> {
-    require(version == VERSION, || {
-        format!("expected version {VERSION}, observed {version}")
-    })?;
-    for (label, seen, pin) in [
-        ("wheel_sha256", &cli.wheel_sha256, WHEEL),
-        ("observer_sha256", &cli.observer_sha256, OBSERVER),
-        (
-            "installation helper sha256",
-            &cli.installation_helper_sha256,
-            HELPER,
-        ),
-    ] {
-        require(seen.as_deref() == Some(pin), || {
-            format!("{label} mismatch: expected {pin}, observed {seen:?}")
-        })?;
-    }
-    Ok(())
+fn check_pins(version: &str, cli: &ProvenanceInput, policy: PinPolicy) -> Result<(), String> {
+    PINS.verify(version, None, cli, policy).map_err(|refusal| match &refusal {
+        PinRefusal::Pin { expected, .. } if refusal.is_version() => {
+            format!("expected version {expected}, observed {version}")
+        }
+        PinRefusal::Pin { label, expected, observed } => {
+            format!("{label} mismatch: expected {expected}, observed {observed:?}")
+        }
+        _ => refusal.to_string(),
+    })
 }
 
 fn check(text: &str, cli: &ProvenanceInput, policy: PinPolicy) -> Result<String, String> {
@@ -195,13 +188,9 @@ fn check(text: &str, cli: &ProvenanceInput, policy: PinPolicy) -> Result<String,
         "missing runtime".into()
     })?;
     let version = &obs.torchzimtohrli_version;
-    let published = match policy {
-        PinPolicy::PinnedRelease => {
-            check_pins(version, cli)?;
-            PUBLISHED.contains(&version.as_str())
-        }
-        PinPolicy::CandidateFormat => false,
-    };
+    check_pins(version, cli, policy)?;
+    let published =
+        policy == PinPolicy::PinnedRelease && PUBLISHED.contains(&version.as_str());
     verdict(published, &obs.observed)?;
     let result = if published {
         format!("KNOWN FAILURE in torchzimtohrli {version}: a traced program scores invalid audio")
@@ -318,42 +307,17 @@ fn controls() -> Result<usize, String> {
     Ok(planted.len())
 }
 
-fn run(args: &[&str]) -> Result<String, String> {
-    match args {
-        ["inputs"] => {
-            std::io::stdout()
-                .write_all(RECIPE.as_bytes())
-                .map_err(|e| e.to_string())?;
-            Ok(String::new())
-        }
-        ["--controls"] => Ok(format!("{} planted mistakes rejected\n", controls()?)),
-        ["check", rest @ ..] => {
-            let opts = parse_check_args("jit-trace-claims", rest)?;
-            let cli = resolve_cli_provenance(&opts)?;
-            let mut text = String::new();
-            std::io::stdin()
-                .take(1 << 20)
-                .read_to_string(&mut text)
-                .map_err(|e| e.to_string())?;
-            Ok(check(&text, &cli, opts.pin_policy)? + "\n")
-        }
-        _ => Err("usage: jit-trace-claims inputs|check [options]|--controls".into()),
-    }
-}
+const CLI: ClaimCli = ClaimCli {
+    program: "jit-trace-claims",
+    usage: "usage: jit-trace-claims inputs|check [options]|--controls",
+    failure: "",
+    recipe: || RECIPE.as_bytes().to_vec(),
+    check,
+    controls: Some(|| Ok(format!("{} planted mistakes rejected", controls()?))),
+};
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    match run(&args) {
-        Ok(out) => {
-            print!("{out}");
-            ExitCode::SUCCESS
-        }
-        Err(message) => {
-            eprintln!("{message}");
-            ExitCode::FAILURE
-        }
-    }
+    CLI.main()
 }
 
 #[cfg(test)]
