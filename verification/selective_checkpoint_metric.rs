@@ -26,7 +26,7 @@ const SCHEMA: &str = "selective-checkpoint-metric-observation-v1";
 /// The release whose wrong results we measured. Leave it alone when a pin moves.
 const VERSION: &str = "0.9.5";
 const WHEEL: &str = "1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645";
-const OBSERVER: &str = "47e03f1f759a66fea7f5fea3a5816fb0fe58cb2a4946d204e566af74303197f7";
+const OBSERVER: &str = "4142b20587792c4f4a93ef0533fbe78641966f5f9b11851ebda86b7409fdbf82";
 const HELPER: &str = "0011eb7a0c29f4412854b46dca8251e9a70db4630eb64307c509231c75f521a5";
 const MAX_OBSERVATION: u64 = 1 << 20;
 
@@ -42,7 +42,7 @@ enum Failure {
     /// Backward raises an error that holds these words.
     Raises(&'static str),
     /// Backward returns another input gradient, without an error. With `totals`, the
-    /// running totals are wrong too.
+    /// running totals also roll back to before the batch of two.
     WrongGradient { totals: bool },
 }
 
@@ -86,7 +86,7 @@ fn recipe() -> Vec<u8> {
         .map(|c| json!({"name": c.name, "region": c.region, "save": c.save, "synced": c.synced}))
         .collect();
     let recipe = json!({
-        "schema": "selective-checkpoint-metric-recipe-v1", "samples": 4096, "seed": 0,
+        "schema": "selective-checkpoint-metric-recipe-v1", "samples": 8192, "seed": 0,
         "cases": cases
     });
     let mut bytes = serde_json::to_vec(&recipe).unwrap();
@@ -154,9 +154,9 @@ fn plain_state<'a>(case: &Case, run: &'a Run) -> Result<&'a State> {
         ));
     }
     let mean = float(&state.compute)?;
-    // A clipped score of 0 or 100 has a zero gradient of its own.
-    if !(mean > 1.0 && mean < 90.0) {
-        return Err(format!("the mean score {mean} cannot tell right from wrong"));
+    // A distance lies between 0 and 1. Near 0 the inputs barely differ.
+    if !(mean > 0.01 && mean < 0.99) {
+        return Err(format!("the mean distance {mean} cannot tell right from wrong"));
     }
     Ok(state)
 }
@@ -180,7 +180,7 @@ fn case_verdict(case: &Case, known_wrong: bool, pair: &Pair) -> Result<()> {
         (Some(Failure::Raises(words)), Some(error), None) if error.contains(words) => Ok(()),
         (Some(Failure::WrongGradient { totals }), None, Some(state))
             if state.sha256 != plain.sha256
-                && (state.total, state.update_count) == case.counts
+                && (state.total, state.update_count) == (case.counts.0 - if totals { 2 } else { 0 }, case.counts.1)
                 && (state.sum != plain.sum) == totals
                 && (state.compute != plain.compute) == totals => Ok(()),
         (Some(failure), ..) => Err(format!("expected the known failure {failure:?}")),
@@ -334,7 +334,7 @@ mod tests {
                         sum: float_bits::hex(148.5),
                         total: case.counts.0,
                         update_count: case.counts.1,
-                        compute: float_bits::hex(49.5),
+                        compute: float_bits::hex(0.25),
                     }),
                 };
                 Pair { name: case.name.into(), plain: run(0), checkpointed: run(2) }
@@ -354,6 +354,7 @@ mod tests {
                     let state = state(&mut pair.checkpointed);
                     state.sha256 = "wrong".into();
                     if totals {
+                        state.total -= 2;
                         state.sum = float_bits::hex(1.0);
                         state.compute = float_bits::hex(2.0);
                     }

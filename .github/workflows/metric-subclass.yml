@@ -99,7 +99,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: turian/torchzimtohrli
-          ref: ed77a7c978ef44d7f79fe2e8557bcc75e8931366
+          ref: a0fadea136cc80e9d851bc71278f8d2ad6a0e9cb
           path: checkpoint-observer
           sparse-checkout-cone-mode: false
           sparse-checkout: |
@@ -143,7 +143,8 @@ jobs:
           rm "$wheel" &&
           uv build --no-sources --wheel --out-dir "$VIRTUAL_ENV" "$GITHUB_WORKSPACE/checkpoint-product" &&
           uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel" &&
-          export ZIMT_WHEEL_SHA256="$(sha256sum "$wheel" | cut -d ' ' -f 1)" &&
+          export ZIMT_WHEEL_SHA256=a8f48bd26a3769b19a4017c32a76b85d9d45a40c97968e1d4c4db8b623cf211b &&
+          echo "$ZIMT_WHEEL_SHA256  $wheel" | sha256sum --strict --check &&
           observer="$GITHUB_WORKSPACE/checkpoint-observer/tools/verification/observe_selective_checkpoint_metric.py" &&
           helper="$GITHUB_WORKSPACE/checkpoint-observer/tools/verification/verify_wheel.py" &&
           claims="$GITHUB_WORKSPACE/verifier/target/debug/selective-checkpoint-metric-claims" &&
