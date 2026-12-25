@@ -11,6 +11,8 @@ on:
       - src/claim_provenance.rs
       - src/json.rs
       - verification/metric_subclass_merge.rs
+      - verification/selective_checkpoint_metric.rs
+      - verification/float_bits.rs
   push:
     branches: [main]
     paths: *inputs
@@ -93,3 +95,59 @@ jobs:
           "$claims" inputs |
           env/bin/python -IB "$GITHUB_WORKSPACE/observers/tools/verification/verify_wheel.py" "$observer" |
           "$claims" check --wheel env/torchzimtohrli-0.9.5-py3-none-any.whl --observer "$observer"
+      - name: Get the separately pinned checkpointed metric observer and installation helper
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torchzimtohrli
+          ref: a0fadea136cc80e9d851bc71278f8d2ad6a0e9cb
+          path: checkpoint-observer
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tools/verification/observe_selective_checkpoint_metric.py
+            /tools/verification/verify_wheel.py
+          persist-credentials: false
+      - name: Build the checkpoint claim
+        working-directory: verifier
+        run: cargo build --locked --bin selective-checkpoint-metric-claims
+      - name: Replay the metric under a selective checkpoint, a known failure in 0.9.5
+        working-directory: ${{ runner.temp }}
+        env:
+          VIRTUAL_ENV: ${{ runner.temp }}/env
+          ZIMT_WHEEL_SHA256: 1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645
+          OMP_NUM_THREADS: "1"
+        run: >-
+          set -o pipefail &&
+          wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.5-py3-none-any.whl" &&
+          observer="$GITHUB_WORKSPACE/checkpoint-observer/tools/verification/observe_selective_checkpoint_metric.py" &&
+          helper="$GITHUB_WORKSPACE/checkpoint-observer/tools/verification/verify_wheel.py" &&
+          claims="$GITHUB_WORKSPACE/verifier/target/debug/selective-checkpoint-metric-claims" &&
+          "$claims" inputs |
+          env/bin/python -IB "$helper" "$observer" |
+          "$claims" check --wheel "$wheel" --observer "$observer" --installation-helper "$helper"
+      # When a release includes this fix, replace this development build with its wheel.
+      - name: Get the torchzimtohrli source that keeps the metric in step with selective checkpointing
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torchzimtohrli
+          ref: 84397ff3f6d8ce7af650f15074c98205a8d9b6f3
+          path: checkpoint-product
+          persist-credentials: false
+      - name: Require the metric under a selective checkpoint on the fixed development wheel
+        working-directory: ${{ runner.temp }}
+        env:
+          VIRTUAL_ENV: ${{ runner.temp }}/env
+          OMP_NUM_THREADS: "1"
+        run: >-
+          set -o pipefail &&
+          wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.5-py3-none-any.whl" &&
+          rm "$wheel" &&
+          uv build --no-sources --wheel --out-dir "$VIRTUAL_ENV" "$GITHUB_WORKSPACE/checkpoint-product" &&
+          uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel" &&
+          export ZIMT_WHEEL_SHA256=a8f48bd26a3769b19a4017c32a76b85d9d45a40c97968e1d4c4db8b623cf211b &&
+          echo "$ZIMT_WHEEL_SHA256  $wheel" | sha256sum --strict --check &&
+          observer="$GITHUB_WORKSPACE/checkpoint-observer/tools/verification/observe_selective_checkpoint_metric.py" &&
+          helper="$GITHUB_WORKSPACE/checkpoint-observer/tools/verification/verify_wheel.py" &&
+          claims="$GITHUB_WORKSPACE/verifier/target/debug/selective-checkpoint-metric-claims" &&
+          "$claims" inputs |
+          env/bin/python -IB "$helper" "$observer" |
+          "$claims" check --allow-candidate-pins --wheel "$wheel" --observer "$observer" --installation-helper "$helper"
