@@ -12,7 +12,7 @@ use std::process::ExitCode;
 use verifyzimtohrli::claim_provenance::{
     PinPolicy, ProvenanceInput, parse_check_args, resolve_cli_provenance, sha256_hex,
 };
-use verifyzimtohrli::json::parse_unique_str;
+use verifyzimtohrli::json::{parse_unique_str, record_from_value};
 
 const VERSION: &str = "0.9.5";
 const WHEEL: &str = "1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645";
@@ -185,7 +185,7 @@ fn check_pins(version: &str, cli: &ProvenanceInput) -> Result<(), String> {
 fn check(text: &str, cli: &ProvenanceInput, policy: PinPolicy) -> Result<String, String> {
     let root: Value = parse_unique_str(text).map_err(|e| format!("invalid JSON: {e}"))?;
     let obs: Observation =
-        Observation::deserialize(root).map_err(|e| format!("invalid observation: {e}"))?;
+        record_from_value(root).map_err(|e| format!("invalid observation: {e}"))?;
     let sha = sha256_hex(RECIPE.as_bytes());
     require(
         obs.schema == OBSERVATION && obs.recipe_sha256 == sha,
