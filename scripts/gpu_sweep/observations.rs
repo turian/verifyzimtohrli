@@ -1,5 +1,5 @@
 use super::super::{Status, gpu_loader};
-use super::{Blocked, Check, Coverage, Failed, Index, Path, Value, quiet};
+use super::{Blocked, Check, Coverage, Failed, Index, Path, Value, gradient, quiet};
 use verifyzimtohrli::json::parse_unique_value;
 
 pub(super) const PRODUCT: &str = "torchzimtohrli";
@@ -10,7 +10,14 @@ pub(super) fn unique(bytes: &[u8]) -> Option<Value> {
     parse_unique_value(bytes).ok()
 }
 
-pub(super) fn replay(dir: &Path, index: &Index, coverage: &mut Coverage) -> Check<()> {
+/// Replay every record in the index. `gradients` says whether the wheel ships gradient
+/// kernels, and then each architecture must show that they ran.
+pub(super) fn replay(
+    dir: &Path,
+    index: &Index,
+    gradients: bool,
+    coverage: &mut Coverage,
+) -> Check<()> {
     // Keep the original single-device example readable. It cannot cover the matrix.
     let historical = index.files.len() == 1
         && index.files.get("A100-40GB.json").map(String::as_str)
@@ -19,19 +26,29 @@ pub(super) fn replay(dir: &Path, index: &Index, coverage: &mut Coverage) -> Chec
     if !historical && index.observer_commit.as_deref() != Some(quiet::OBSERVER) {
         return Err(Blocked("missing or stale GPU loader observer".into()));
     }
-    if index.files.keys().any(|name| {
-        !coverage
-            .policy
-            .cells
+    // The historical example covers one architecture and can never pass.
+    let gradients = gradients && !historical;
+    if index.gradient_observer_commit.as_deref() != gradients.then_some(gradient::OBSERVER) {
+        return Err(Blocked("missing, stale or unexpected gradient observer".into()));
+    }
+    let suffixes: &[&str] = if gradients { &[".json", ".gradient.json"] } else { &[".json"] };
+    let (mut known, mut requests) = (0, Vec::new());
+    for cell in &coverage.policy.cells {
+        let submitted = suffixes
             .iter()
-            .any(|c| name == &format!("{}.json", c.sku))
-    }) {
+            .filter(|s| index.files.contains_key(&format!("{}{s}", cell.sku)))
+            .count();
+        known += submitted;
+        if submitted > 0 {
+            requests.push(cell.sku.clone());
+        }
+    }
+    if known != index.files.len() {
         return Err(Blocked("unexpected GPU evidence attachment".into()));
     }
     let mut binaries = std::collections::BTreeSet::new();
-    for sku in index.files.keys() {
-        let mut raw = index.attachment(dir, sku)?;
-        let requested = sku.trim_end_matches(".json");
+    for requested in &requests {
+        let mut raw = index.attachment(dir, &format!("{requested}.json"))?;
         if !historical {
             let scores = raw.as_object_mut().and_then(|map| map.remove("quiet_bands"))
                 .ok_or_else(|| Blocked(format!("missing {requested} quiet-band scores")))?;
@@ -54,12 +71,25 @@ pub(super) fn replay(dir: &Path, index: &Index, coverage: &mut Coverage) -> Chec
                 )));
             }
         }
+        // Judge the device first: a substituted device is a failure, not missing evidence.
         let cc = &raw["compute_capability"];
         coverage.record(
             requested,
             raw["gpu_name"].as_str().unwrap(),
             &format!("{}.{}", cc[0], cc[1]),
         )?;
+        if gradients {
+            let record = index.attachment(dir, &format!("{requested}.gradient.json"))?;
+            let [forward, adjoint] =
+                gradient::check(record, &raw, &index.wheel_sha256, requested)?;
+            // The same compiler gives this architecture the same forward binary twice.
+            let own = raw["modules"][0]["sha256"] == forward.as_str();
+            if !(own || binaries.insert(forward)) || !binaries.insert(adjoint) {
+                return Err(Blocked(format!(
+                    "{requested} repeats a gradient binary from another architecture"
+                )));
+            }
+        }
     }
     Ok(())
 }
@@ -80,7 +110,7 @@ mod tests {
         ).unwrap();
         let index: Index = serde_json::from_slice(&data).unwrap();
         let mut coverage = Coverage::new();
-        replay(&dir, &index, &mut coverage).unwrap();
+        replay(&dir, &index, false, &mut coverage).unwrap();
         coverage.complete().unwrap();
         assert_eq!(coverage.seen.len(), 7);
     }
@@ -94,7 +124,7 @@ mod tests {
         );
         bundle.use_documented_index();
         let mut coverage = Coverage::new();
-        replay(&bundle.dir, &bundle.index, &mut coverage).unwrap();
+        replay(&bundle.dir, &bundle.index, true, &mut coverage).unwrap();
         assert_eq!(coverage.warnings.len(), 1);
         assert!(matches!(coverage.complete(),Err(Blocked(reason)) if reason.contains("T4")));
     }
@@ -109,6 +139,7 @@ mod tests {
         std::fs::write(bundle.dir.join("wheel"), wheel).unwrap();
         bundle.index.wheel_sha256 = digest(wheel);
         bundle.index.observer_commit = Some(quiet::OBSERVER.into());
+        bundle.index.gradient_observer_commit = Some(gradient::OBSERVER.into());
         for cell in Coverage::new().policy.cells {
             let mut raw = gpu_loader::fixture(&bundle.index.wheel_sha256);
             raw["quiet_bands"] = quiet::fixture();
@@ -127,6 +158,10 @@ mod tests {
             {
                 module["sha256"] = json!(digest(format!("{}-{i}", cell.sku).as_bytes()));
             }
+            bundle.add(
+                &format!("{}.gradient.json", cell.sku),
+                &serde_json::to_vec(&gradient::fixture(&raw, &cell.sku)).unwrap(),
+            );
             bundle.add(
                 &format!("{}.json", cell.sku),
                 &serde_json::to_vec(&raw).unwrap(),
@@ -148,10 +183,12 @@ mod tests {
         args.push("--observations-only".into());
         run(&args).unwrap();
         bundle.index.files.remove("B300.json");
+        bundle.index.files.remove("B300.gradient.json");
         let mut args = bundle.args();
         args.push("--observations-only".into());
         run(&args).unwrap();
         bundle.index.files.remove("H200.json");
+        bundle.index.files.remove("H200.gradient.json");
         assert_eq!(
             run(&bundle.args()),
             Err(Blocked("missing GPU observations: H200".into()))
@@ -215,5 +252,132 @@ mod tests {
             bundle.add("B300.json", &serde_json::to_vec(&raw).unwrap());
             assert!(matches!(run(&bundle.args()), Err(Failed(_))), "{field}");
         }
+    }
+
+    fn only_observations(bundle: &Bundle) -> Check<()> {
+        let mut args = bundle.args();
+        args.push("--observations-only".into());
+        run(&args)
+    }
+
+    #[test]
+    fn a_wheel_with_gradient_kernels_owes_evidence_that_they_ran() {
+        let complete = synthetic();
+        only_observations(&complete).unwrap();
+        // The forward evidence alone was once enough for this wheel.
+        let mut bundle = synthetic();
+        bundle.index.files.retain(|name, _| !name.contains("gradient"));
+        assert_eq!(
+            only_observations(&bundle),
+            Err(Blocked("missing T4.gradient.json".into()))
+        );
+        bundle.index.gradient_observer_commit = None;
+        assert!(matches!(only_observations(&bundle), Err(Blocked(s)) if s.contains("gradient observer")));
+        // One architecture without it, and one with nothing else.
+        for name in ["B200.gradient.json", "B200.json"] {
+            let mut bundle = synthetic();
+            bundle.index.files.remove(name);
+            assert_eq!(only_observations(&bundle), Err(Blocked(format!("missing {name}"))));
+        }
+    }
+
+    #[test]
+    fn only_wheels_named_by_digest_owe_no_gradient_evidence() {
+        let forward = "__global__ void fir( __global__ void resonate( __global__ void bank( \
+                       nvrtcCompileProgram(";
+        // The loader looks like 0.9.5 and the gradient kernels sit in another module.
+        for module in ["_cuda_gradient.py", "_filterbank.py", "gradient/__init__.py"] {
+            let mut bundle = synthetic_with_wheel(&super::super::capabilities::fixture(|files| {
+                files.insert("torchzimtohrli/_cuda_fused.py".into(), forward.into());
+                files.insert(
+                    format!("torchzimtohrli/{module}"),
+                    "from cuda.bindings import nvrtc\n__global__ void resonate_adjoint( \
+                     __global__ void bank_adjoint("
+                        .into(),
+                );
+            }));
+            bundle.index.files.retain(|name, _| !name.contains("gradient"));
+            assert_eq!(
+                only_observations(&bundle),
+                Err(Blocked("missing T4.gradient.json".into())),
+                "{module}"
+            );
+            bundle.index.gradient_observer_commit = None;
+            assert!(matches!(only_observations(&bundle), Err(Blocked(s)) if s.contains("observer")));
+        }
+        // The archived rehearsal is exempt, and an exempt wheel takes no gradient evidence.
+        let rehearsal = include_str!("../../verification/quiet-bands-0.9.5/sweep.json");
+        let index: Index = serde_json::from_str(rehearsal).unwrap();
+        assert!(gradient::EXEMPT.contains(&index.wheel_sha256.as_str()));
+        let mut bundle = synthetic();
+        let replayed = |bundle: &Bundle| {
+            replay(&bundle.dir, &bundle.index, false, &mut Coverage::new())
+        };
+        assert!(matches!(replayed(&bundle), Err(Blocked(s)) if s.contains("unexpected")));
+        bundle.index.gradient_observer_commit = None;
+        assert!(matches!(replayed(&bundle), Err(Blocked(s)) if s.contains("attachment")));
+        bundle.index.files.retain(|name, _| !name.contains("gradient"));
+        replayed(&bundle).unwrap();
+    }
+
+    #[test]
+    fn planted_gradient_mistakes_are_rejected() {
+        let mut bundle = synthetic();
+        let name = "RTX-PRO-6000.gradient.json";
+        let original = bundle.index.attachment(&bundle.dir, name).unwrap();
+        let other = bundle.index.attachment(&bundle.dir, "B200.gradient.json").unwrap();
+        // The longest case, wrong by a uniform 0.05%.
+        let longest = "/report/cases/3/plain/gradient";
+        let scaled: Vec<f64> = original.pointer(longest).unwrap().as_array().unwrap()
+            .iter().map(|g| g.as_f64().unwrap() * 1.0005).collect();
+        // The second lane, wrong in the same way or a copy of the first.
+        let second = "/second_lane/3/plain/gradient";
+        let scaled_second: Vec<f64> = original.pointer(second).unwrap().as_array().unwrap()
+            .iter().map(|g| g.as_f64().unwrap() * 1.0005).collect();
+        for (field, value, blocked) in [
+            (second, json!(scaled_second), false),
+            (second, original.pointer(longest).unwrap().clone(), false),
+            ("/second_lane/0/checkpointed/gradient", json!([0.0]), false),
+            ("/second_lane/1/plain/nodes", json!(["_ResonateBackward"]), false),
+            ("/second_lane", json!([]), false),
+            ("/driver_version", json!([0, 0]), true),
+            ("/cuda", json!("unknown"), true),
+            ("/modules/0/sha256", json!("bad"), true),
+            // The hand-written node fell back to recorded operations.
+            ("/launches/2/bank_adjoint", json!(0), false),
+            ("/launches/0/resonate_adjoint", json!(0), false),
+            ("/launches/3/fir", json!(2), false),
+            ("/launches", json!([]), true),
+            ("/modules/0/artifact_format", json!("ptx"), false),
+            ("/modules/0/names", json!(["bank_adjoint"]), false),
+            ("/modules/0/sha256", other["modules"][0]["sha256"].clone(), true),
+            ("/modules/1/sha256", other["modules"][1]["sha256"].clone(), true),
+            ("/modules/1/sha256", original["modules"][0]["sha256"].clone(), true),
+            (longest, json!(scaled), false),
+            ("/report/cases/1/plain/nodes", json!(["_ResonateBackward"]), false),
+            ("/report/device", json!("cpu"), true),
+            ("/report/device", json!("NVIDIA B200"), true),
+            ("/report/input_sha256", json!("0".repeat(64)), true),
+            ("/compute_capability", json!([10, 0]), true),
+            ("/wheel_sha256", json!("0".repeat(64)), true),
+            ("/observers_sha256/gpu_loader.py", json!("0".repeat(64)), true),
+            ("/schema", json!("torchzimtohrli-gpu-gradient-v0"), true),
+        ] {
+            let mut raw = original.clone();
+            *raw.pointer_mut(field).unwrap() = value;
+            bundle.add(name, &serde_json::to_vec(&raw).unwrap());
+            let result = only_observations(&bundle);
+            let expected = match &result {
+                Err(Blocked(reason)) => blocked && reason.contains("gradient"),
+                Err(Failed(_)) => !blocked,
+                Ok(()) => false,
+            };
+            assert!(expected, "{field}: {result:?}");
+        }
+        bundle.index.gradient_observer_commit = Some("f".repeat(40));
+        assert!(matches!(only_observations(&bundle), Err(Blocked(s)) if s.contains("stale")));
+        bundle.index.gradient_observer_commit = Some(gradient::OBSERVER.into());
+        bundle.add(name, &serde_json::to_vec(&original).unwrap());
+        only_observations(&bundle).unwrap();
     }
 }
