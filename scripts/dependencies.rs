@@ -1228,6 +1228,25 @@ mod tests {
         ] {
             assert!(run(command).is_err(), "{command}");
         }
+        // uv commands inside a quoted string or behind a wrapper such as `devbox run --`.
+        for wrapped in [
+            r#"x="$(uv run --with PIN tool)""#,
+            "bash -c 'uv run --with PIN tool'",
+            r#"bash -c "uv run -w PIN tool""#,
+            r#"devbox run -- bash -c 'uv run --with PIN tool'"#,
+            "devbox run -- uv run --with PIN tool",
+            "devbox run -- uv run -w PIN tool",
+            "devbox run -- timeout 5 uv run --with PIN tool",
+            "x=`uv run -w PIN`",
+        ] {
+            let inv = run(&wrapped.replace("PIN", "good==1.0")).unwrap();
+            assert!(inv.contains(&("PyPI", "good".into(), "1.0".into())), "{wrapped}");
+            for bad in ["g", "git+https://example.com/r"] {
+                assert!(run(&wrapped.replace("PIN", bad)).is_err(), "{wrapped}: {bad}");
+            }
+        }
+        // After `--`, the arguments of a tool other than uv belong to that tool.
+        run("uv run --with good==1.0 tool -- -w ignored").unwrap();
     }
 
     #[test]
