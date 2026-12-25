@@ -20,17 +20,26 @@ const MODULES: &[&str] = &[
     "metric.py",
 ];
 pub(crate) const FILE: &str = "gpu-capabilities.json";
-/// A reviewed manifest and the kernels it declares for the CUDA loader module.
-/// `walk` belongs to the alignment module in both.
-type Profile = (&'static str, &'static [&'static str]);
-/// The current product, with the two gradient kernels.
+/// A reviewed manifest and the kernels it declares, for the alignment module and
+/// for the CUDA loader module.
+type Profile = (&'static str, &'static [&'static str], &'static [&'static str]);
+const WITH_GRADIENT: &[&str] = &["fir", "resonate", "bank", "resonate_adjoint", "bank_adjoint"];
+/// The current product, whose fused walk fills its cost grid in `local_grid`.
 const CURRENT: Profile = (
     include_str!("manifest.json"),
-    &["fir", "resonate", "bank", "resonate_adjoint", "bank_adjoint"],
+    &["walk", "local_grid"],
+    WITH_GRADIENT,
+);
+/// The product with the two gradient kernels and no grid kernel.
+const WITHOUT_GRID: Profile = (
+    include_str!("manifest-six-kernels.json"),
+    &["walk"],
+    WITH_GRADIENT,
 );
 /// The published 0.9.5 wheel, which predates the gradient kernels.
 const FORWARD_ONLY: Profile = (
     include_str!("manifest-four-kernels.json"),
+    &["walk"],
     &["fir", "resonate", "bank"],
 );
 
@@ -52,9 +61,14 @@ fn inventory() -> BTreeSet<String> {
     names
 }
 
-fn source(module: &str, code: &str, fused: &[&str]) -> Result<(), &'static str> {
+fn source(
+    module: &str,
+    code: &str,
+    alignment: &[&str],
+    fused: &[&str],
+) -> Result<(), &'static str> {
     let expected: &[&str] = match module {
-        "_alignment.py" => &["walk"],
+        "_alignment.py" => alignment,
         "_cuda_fused.py" => fused,
         _ => &[],
     };
@@ -91,13 +105,17 @@ fn source(module: &str, code: &str, fused: &[&str]) -> Result<(), &'static str> 
 /// The manifest must declare exactly the kernels that the source defines.
 pub(crate) fn check(bytes: &[u8]) -> Result<(), &'static str> {
     let current = inspect(bytes, CURRENT);
-    if current.is_err() && inspect(bytes, FORWARD_ONLY).is_ok() {
+    if current.is_err()
+        && [WITHOUT_GRID, FORWARD_ONLY]
+            .into_iter()
+            .any(|earlier| inspect(bytes, earlier).is_ok())
+    {
         return Ok(());
     }
     current
 }
 
-fn inspect(bytes: &[u8], (manifest, fused): Profile) -> Result<(), &'static str> {
+fn inspect(bytes: &[u8], (manifest, alignment, fused): Profile) -> Result<(), &'static str> {
     let invalid = "invalid GPU wheel";
     let mut wheel = ZipArchive::new(Cursor::new(bytes)).map_err(|_| invalid)?;
     if wheel.has_duplicate_names() || wheel.offset() != 0 || !wheel.comment().is_empty() {
@@ -139,7 +157,7 @@ fn inspect(bytes: &[u8], (manifest, fused): Profile) -> Result<(), &'static str>
             FILE if text != manifest => return Err("incorrect GPU capability manifest"),
             "py.typed" if !text.is_empty() => return Err("invalid PEP 561 marker"),
             FILE | "py.typed" => (),
-            module => source(module, &text, fused)?,
+            module => source(module, &text, alignment, fused)?,
         }
     }
     if !required.is_empty() {
@@ -159,7 +177,7 @@ pub(crate) fn fixture(
         let text = match name.rsplit('/').next().unwrap() {
             "py.typed" => "",
             FILE => CURRENT.0,
-            "_alignment.py" => "__global__ void walk(",
+            "_alignment.py" => "__global__ void walk( __global__ void local_grid(",
             "_cuda_fused.py" => {
                 "__global__ void fir( __global__ void resonate( __global__ void bank( \
                  __global__ void resonate_adjoint( __global__ void bank_adjoint( \
@@ -234,6 +252,32 @@ fn manifest_must_declare_the_gradient_kernels() {
     let released = fixture(|files| {
         files.insert(manifest, FORWARD_ONLY.0.into());
         files.insert(loader, forward.into());
+        files.insert(
+            format!("{PACKAGE}/_alignment.py"),
+            "__global__ void walk(".into(),
+        );
     });
     check(&released).unwrap();
+}
+
+#[test]
+fn manifest_must_declare_the_grid_kernel() {
+    let manifest = format!("{PACKAGE}/{FILE}");
+    let alignment = format!("{PACKAGE}/_alignment.py");
+    // The grid kernel shipped under the six-kernel declaration.
+    let understated = fixture(|files| {
+        files.insert(manifest.clone(), WITHOUT_GRID.0.into());
+    });
+    assert_eq!(check(&understated), Err("incorrect GPU capability manifest"));
+    // The grid kernel declared but not shipped.
+    let overstated = fixture(|files| {
+        files.insert(alignment.clone(), "__global__ void walk(".into());
+    });
+    assert_eq!(check(&overstated), Err("missing or changed CUDA kernel"));
+    // A product without it declares the six kernels it has.
+    let earlier = fixture(|files| {
+        files.insert(manifest, WITHOUT_GRID.0.into());
+        files.insert(alignment, "__global__ void walk(".into());
+    });
+    check(&earlier).unwrap();
 }

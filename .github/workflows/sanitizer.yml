@@ -16,6 +16,7 @@ on:
       - src/synthetic.rs
       - src/bin/synthetic.rs
       - src/schema.rs
+      - src/lib.rs
       - rust-toolchain.toml
       - Cargo.toml
       - Cargo.lock

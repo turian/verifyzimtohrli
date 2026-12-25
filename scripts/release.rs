@@ -1468,7 +1468,7 @@ mod tests {
         let [rows, view] = receipt(&CORE, 11, REF);
         let job = &view["jobs"][0];
         let steps = &job["steps"];
-        // Every replay shard and the gate must appear.
+        // Every job, the replay and the gate included, must appear.
         for absent in 0..CORE.jobs.len() {
             let mut changed = view.clone();
             changed["jobs"].as_array_mut().unwrap().remove(absent);
@@ -1486,7 +1486,7 @@ mod tests {
             ("/conclusion", json!("cancelled")),
             ("/status", json!("unknown")),
             ("/jobs", json!([])),
-            ("/jobs", json!([job, job, view["jobs"][1], view["jobs"][2], view["jobs"][3], view["jobs"][4]])),
+            ("/jobs", json!([job, job, view["jobs"][1], view["jobs"][2], view["jobs"][3]])),
             ("/jobs/0/conclusion", json!("cancelled")),
             ("/jobs/0/steps", json!([steps[0], steps[1], steps[2], steps[0]])),
             ("/jobs/0/steps", json!([steps[0], steps[1]])),
@@ -1496,8 +1496,7 @@ mod tests {
             ("/jobs/1/steps/0/conclusion", json!("skipped")),
             ("/jobs/2/steps/0/conclusion", json!("skipped")),
             ("/jobs/3/steps/0/conclusion", json!("skipped")),
-            ("/jobs/3/name", json!("Lean replay (other)")),
-            ("/jobs/4/steps/0/conclusion", json!("skipped")),
+            ("/jobs/2/name", json!("Lean replay (other)")),
         ] {
             let mut changed = view.clone();
             *changed.pointer_mut(path).unwrap() = value;
@@ -1515,8 +1514,8 @@ mod tests {
                 "/conclusion",
                 "/jobs/0/conclusion",
                 "/jobs/0/steps/0/conclusion",
-                "/jobs/3/steps/0/conclusion",
-                "/jobs/4/conclusion",
+                "/jobs/2/steps/0/conclusion",
+                "/jobs/3/conclusion",
             ] {
                 let mut changed = view.clone();
                 *changed.pointer_mut(path).unwrap() = json!(reason);
@@ -1609,18 +1608,11 @@ mod tests {
         }
     }
 
-    // The ci.yml gate must wait for every job, run when one fails, and name both shards.
+    // The ci.yml gate must wait for every job, run when one fails, and run the whole replay.
     fn gate_covers_every_job(workflow: &str) -> bool {
-        let shards: Vec<_> = CORE
-            .jobs
-            .iter()
-            .filter_map(|(job, _)| job.strip_prefix("Lean replay (")?.strip_suffix(')'))
-            .collect();
-        let matrix = format!("\n        shard: [{}]\n", shards.join(", "));
         [
-            matrix.as_str(),
-            "\n    name: Lean replay (${{ matrix.shard }})\n",
-            "\n        run: target/debug/check_statement --shard ${{ matrix.shard }}\n",
+            "\n    name: Lean replay\n",
+            "\n        run: target/debug/check_statement\n",
             "\n    name: Offline Rust tests and Lean model\n    needs: [tests, overflow, replay]\n    if: ${{ always() }}\n",
             "\n          test \"${{ needs.tests.result }}\" = success\n",
             "\n          test \"${{ needs.overflow.result }}\" = success\n",
@@ -1631,12 +1623,11 @@ mod tests {
     }
 
     #[test]
-    fn the_required_check_waits_for_every_shard() {
+    fn the_required_check_waits_for_every_job() {
         let workflow = fs::read_to_string(".github/workflows/ci.yml").unwrap();
         assert!(gate_covers_every_job(&workflow));
         for (old, new) in [
-            ("shard: [restore, statements]", "shard: [statements]"),
-            ("--shard ${{ matrix.shard }}", "--shard restore"),
+            ("run: target/debug/check_statement\n", "run: target/debug/check_statement || true\n"),
             ("needs: [tests, overflow, replay]", "needs: [tests, replay]"),
             ("test \"${{ needs.overflow.result }}\" = success", "true"),
             ("if: ${{ always() }}", "if: ${{ success() }}"),
@@ -1671,11 +1662,6 @@ mod tests {
             let lines: Vec<_> = workflow.lines().collect();
             assert!(lines.contains(&format!("name: {}", gate.name).as_str()));
             for &(job, steps) in gate.jobs {
-                let job = if job.starts_with("Lean replay (") {
-                    "Lean replay (${{ matrix.shard }})"
-                } else {
-                    job
-                };
                 assert!(lines.contains(&format!("    name: {job}").as_str()));
                 for step in steps {
                     assert!(lines.contains(&format!("      - name: {step}").as_str()));

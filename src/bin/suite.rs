@@ -363,8 +363,8 @@ mod tests {
     #[test]
     fn a_skipped_replay_is_reported_and_only_a_pull_request_may_skip() {
         let row = |job: &str| format!("step\t{job}\t{}\tcompleted\tsuccess\n", ci_jobs::REPLAY);
-        let shard = "Lean replay (restore)";
-        let skip = |view: &str| view.replace(&row(shard), &row(shard).replace("success", "skipped"));
+        let replay = "Lean replay";
+        let skip = |view: &str| view.replace(&row(replay), &row(replay).replace("success", "skipped"));
         let push = finished("ci", "11").unwrap();
         let pull = push.replace("push\tmain", "pull_request\tfeature");
         let lake = "Check Lake package metadata and independent consumer import\tcompleted\tsuccess";
@@ -373,7 +373,7 @@ mod tests {
             (pull.clone(), 0, false),
             (skip(&push), BLOCKED, false),
             (pull.replace(lake, &lake.replace("success", "skipped")), BLOCKED, false),
-            (format!("{}{}", skip(&pull), row(shard)), BLOCKED, false),
+            (format!("{}{}", skip(&pull), row(replay)), BLOCKED, false),
         ] {
             let mut lines = vec![];
             let code = report(
@@ -385,7 +385,7 @@ mod tests {
                 |line| lines.push(line.to_owned()),
             );
             assert_eq!(code, expected, "{view}");
-            let note = format!("replay: SKIPPED in {shard}, no input changed, run={RUNS}11 sha={HEAD}");
+            let note = format!("replay: SKIPPED in {replay}, no input changed, run={RUNS}11 sha={HEAD}");
             assert_eq!(lines.contains(&note), reported);
         }
     }
