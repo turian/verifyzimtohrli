@@ -32,6 +32,7 @@ on:
       - src/metric_state/sync_reset.rs
       - src/metric_state/dist_sync.rs
       - verification/autograd_edges.rs
+      - verification/audio_zero_gradient.rs
       - verification/jit_trace.rs
       - verification/jit-trace-0.9.5.json
       - verification/jit-trace-refused.json
