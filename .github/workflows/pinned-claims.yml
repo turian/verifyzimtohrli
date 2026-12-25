@@ -442,6 +442,8 @@ jobs:
         working-directory: ${{ runner.temp }}
         env:
           VIRTUAL_ENV: ${{ runner.temp }}/env
+          ATEN_CPU_CAPABILITY: avx2
+          OMP_WAIT_POLICY: passive
         run: >-
           wheel=torchzimtohrli-0.9.5-py3-none-any.whl &&
           tools="$GITHUB_WORKSPACE/cotangent-observer/tools/verification" &&

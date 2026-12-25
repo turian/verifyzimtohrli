@@ -6,7 +6,7 @@
 //! <https://github.com/turian/verifyzimtohrli/issues/188>. We compare exact bits of
 //! each lane on an installed wheel, then raise the whole batch at once again in that
 //! wheel and require the check to fail. The mistake shows where the two power routines
-//! round differently, which we require on x86-64. Reference probe: not applicable,
+//! round differently, which we require on x86-64. CI pins PyTorch's AVX2 kernels. Reference probe: not applicable,
 //! because Google's Zimtohrli scores one pair at a time.
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -115,12 +115,16 @@ fn recipe() -> Recipe {
     let mut reference_bits = Vec::new();
     let mut estimate_bits = Vec::new();
     for lane in 0..LANES {
-        // Unequal levels keep the intensity away from 1, where the two routines agree.
-        let gain = lane as f32 / (LANES - 1) as f32;
+        // Varied levels and correlations keep both powers away from 1 and from the
+        // structure floor, where the two routines agree.
+        let level = (lane % 23 + 1) as f32 / 24.0;
+        let mix = lane as f32 / (LANES - 1) as f32;
         for _ in 0..STEPS * BINS {
             let reference = 200.0 * uniform(&mut state);
             reference_bits.push(reference.to_bits());
-            estimate_bits.push((gain * reference + uniform(&mut state)).to_bits());
+            let other = 200.0 * uniform(&mut state);
+            let estimate = level * (mix * reference + (1.0 - mix) * other);
+            estimate_bits.push(estimate.to_bits());
         }
     }
     let mut waves = Waves {

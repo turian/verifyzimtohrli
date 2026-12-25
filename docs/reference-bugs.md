@@ -595,8 +595,8 @@ definition with the blocks. We found no waveform pair whose final distance chang
 The [installed-wheel check](../src/bin/lane-split.rs) compares the exact bits of each lane in a
 batch and alone at one to eleven threads, then restores the whole-batch power in the wheel and
 requires a difference in a batched lane. CI also requires the check to fail on the `main` commit
-with the second definition. It covers the x86-64 CPU that runs it. It does not
-cover CUDA. Reference probe: not applicable, because Google's Zimtohrli scores one pair at a
+with the second definition. CI runs PyTorch's AVX2 kernels on x86-64. We have not
+run it with AVX-512 kernels or on another architecture, and it does not cover CUDA. Reference probe: not applicable, because Google's Zimtohrli scores one pair at a
 time.
 
 [Research guide](omnibus.md) · [Scientific findings](scientific-findings.md) · [Source audit](source-audit.md) · [Profile ledger](profiles.md) · [Back to the project](../README.md)
