@@ -434,7 +434,7 @@ the pinned derivative cases.
 ## Second-order and singular-edge oracles and live pinned replay
 
 We run [the pinned CPU replay](../.github/workflows/pinned-claims.yml)
-against the published `torchzimtohrli==0.9.4` wheel. We pin its SHA-256
+against the published `torchzimtohrli==0.9.5` wheel. We pin its SHA-256
 separately from the [unpackaged observer](https://github.com/turian/torchzimtohrli/blob/cd87c3f6cce86aaaae960f4f4425b67f2b7d10f2/tools/autograd_edges.py)
 and its installation checker. The [Rust verifier](../verification/autograd_edges.rs)
 sends only the 28 recipe inputs, then checks the ordered observations
@@ -499,8 +499,8 @@ digests in [the workflow](../.github/workflows/pinned-claims.yml) and check
 that the release digest fails on the candidate. We use candidate mode for
 this v2 observation.
 
-We replay the same recipe on the [0.9.4 wheel](https://pypi.org/project/torchzimtohrli/0.9.4/#files).
-For this check the Rust verifier requires the 0.9.4 version, wheel and
+We replay the same recipe on the [0.9.5 wheel](https://pypi.org/project/torchzimtohrli/0.9.5/#files).
+For this check the Rust verifier requires the 0.9.5 version, wheel and
 metric module together with the separate v2 observer and installation
 helper. We substitute the 0.9.3 observer and require rejection, then
 reinstall 0.9.3 to replay the original contract.

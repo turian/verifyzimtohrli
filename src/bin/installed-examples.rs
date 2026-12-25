@@ -1,5 +1,6 @@
 //! Run the product's README blocks and CPU examples at its release tag on the installed
-//! published wheel, judge their output here, and reject three faulty wheels.
+//! published wheel and reject three faulty wheels. We judge the examples' output here.
+//! The README blocks only have to run, with their own assertions.
 //!
 //! The scripts are the subject, pinned by digest. We give them inputs only.
 //! <https://github.com/turian/verifyzimtohrli/issues/460>
@@ -76,7 +77,7 @@ const FAULTS: [(&str, (&str, &str, &str), Check); 3] = [
     ),
     // One rank never reduces, so only the two-rank run can show this.
     (
-        "a count averaged across ranks",
+        "a count taken as the maximum across ranks",
         (
             "torchzimtohrli/metric.py",
             r#""total", default=torch.tensor(0, dtype=torch.int64), dist_reduce_fx="sum""#,
@@ -249,6 +250,14 @@ fn wav(output: &str) -> Result<()> {
     require(
         mean.len() == 1 && close(mean[0], channels[1] / 2.0, 1e-7),
         "score_wav: the mean differs from the channels",
+    )
+}
+
+/// The example must refuse a 44.1 kHz file for its rate, not for any other reason.
+fn rate_refused(succeeded: bool, stderr: &str) -> Result<()> {
+    require(
+        !succeeded && stderr.contains("expected 48000 Hz"),
+        "score_wav: a 44.1 kHz file was not refused for its rate",
     )
 }
 
@@ -430,17 +439,16 @@ impl Runner {
             Check::Wav => {
                 let reference = self.work.join("reference.wav");
                 let estimate = self.work.join("estimate.wav");
-                let resampled = self.work.join("44100.wav");
+                let resampled = self.work.join("resampled.wav");
                 fs::write(&reference, pcm16_wav(48_000, 0.4))?;
                 fs::write(&estimate, pcm16_wav(48_000, 0.2))?;
                 fs::write(&resampled, pcm16_wav(44_100, 0.4))?;
                 let script = self.example("score_wav.py");
                 wav(&self.output(pin, &script, &[&reference, &estimate], &[])?)?;
                 let refused = self.script(pin, &script, &[&reference, &resampled], &[])?;
-                require(
-                    !refused.status.success()
-                        && String::from_utf8_lossy(&refused.stderr).contains("44100"),
-                    "score_wav: a 44.1 kHz file was not refused",
+                rate_refused(
+                    refused.status.success(),
+                    &String::from_utf8_lossy(&refused.stderr),
                 )
             }
         }
@@ -594,6 +602,13 @@ mod tests {
         wav(good).unwrap();
         assert!(wav(&good.replace("[0.0,", "[0.004,")).is_err());
         assert!(wav(&good.replace("mean 0.002", "mean 0.004")).is_err());
+    }
+
+    #[test]
+    fn only_a_refusal_for_the_rate_counts() {
+        rate_refused(false, "ValueError: resampled.wav: expected 48000 Hz").unwrap();
+        assert!(rate_refused(true, "expected 48000 Hz").is_err());
+        assert!(rate_refused(false, "ValueError: /tmp/44100.wav: empty WAV file").is_err());
     }
 
     #[test]
