@@ -86,6 +86,7 @@ group of three identical recordings contributes three comparisons.
 We count splits of Google ties, new Torch ties and reversals of strict
 order separately. We then count trial rows whose average rank
 changed. We report Torch minus Google for signed Spearman and for the
-magnitudes of the two correlations. If either scorer or the listener means have constant rank the delta
-is undefined and we write `null`. We give these diagnostics no numerical
-pass threshold. A stable ranking alone cannot establish path agreement.
+magnitudes of the two correlations. If either scorer or the listener
+means have constant rank the delta is undefined and we write `null`. We
+give these diagnostics no numerical pass threshold. A stable ranking
+alone cannot establish path agreement.

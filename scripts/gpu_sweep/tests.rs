@@ -25,6 +25,7 @@ impl Bundle {
                 product: observations::PRODUCT.into(),
                 wheel_sha256: digest(b"synthetic wheel"),
                 observer_commit: None,
+                gradient_observer_commit: None,
                 files: BTreeMap::new(),
             },
         }
@@ -51,6 +52,7 @@ impl Bundle {
             "schema":self.index.schema, "product": self.index.product,
             "wheel_sha256": self.index.wheel_sha256,
             "observer_commit":self.index.observer_commit,
+            "gradient_observer_commit":self.index.gradient_observer_commit,
             "files":self.index.files
         }))
         .unwrap();

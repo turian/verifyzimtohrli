@@ -9,6 +9,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 mod capabilities;
+mod gradient;
 mod observations;
 mod quiet;
 use Problem::*;
@@ -46,6 +47,7 @@ struct Index {
     product: String,
     wheel_sha256: String,
     observer_commit: Option<String>,
+    gradient_observer_commit: Option<String>,
     files: BTreeMap<String, String>,
 }
 
@@ -156,7 +158,12 @@ fn verify(dir: &Path, index_hash: &str, wheel: &Path, observations_only: bool) -
         return Err(Blocked("wrong matrix version or product".into()));
     }
     let wheel = pinned(wheel, &index.wheel_sha256, 32 << 20)?;
-    observations::replay(dir, &index, &mut coverage)?;
+    observations::replay(
+        dir,
+        &index,
+        !gradient::EXEMPT.contains(&index.wheel_sha256.as_str()),
+        &mut coverage,
+    )?;
     coverage.complete()?;
     if !observations_only {
         scan(&wheel)?;

@@ -14,4 +14,5 @@ pub mod odaq;
 pub mod reference_claims;
 pub mod releases;
 pub mod schema;
+pub mod surfaces;
 pub mod synthetic;
