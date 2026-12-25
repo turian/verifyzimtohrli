@@ -224,6 +224,23 @@ fn pinned_live_observation_passes_and_planted_mistakes_are_rejected() {
     );
 }
 
+#[test]
+fn a_verified_observation_names_the_package_and_module_that_ran() {
+    let message = metric_state::verify_observation_dispatch(
+        PINNED_LIVE_OBSERVATION_JSON,
+        &ProvenanceInput::default(),
+        PinPolicy::CandidateFormat,
+    )
+    .unwrap();
+    assert!(message.contains(r#"torchzimtohrli "0.9.1""#), "{message}");
+    assert!(
+        message.contains(
+            "metric_module_sha256 a23384e6336495d3581d14fbc4b6f6683498c17e35d19bdf8f59f3484fa534f8"
+        ),
+        "{message}"
+    );
+}
+
 /// Each row changes one observed value and names the check that must reject it.
 #[test]
 fn each_accumulation_verdict_check_rejects_its_own_mistake() {
