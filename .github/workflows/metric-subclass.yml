@@ -129,7 +129,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: turian/torchzimtohrli
-          ref: f984a5d383d34ff37b9c99ce14f80aff1f507a4c
+          ref: 84397ff3f6d8ce7af650f15074c98205a8d9b6f3
           path: checkpoint-product
           persist-credentials: false
       - name: Require the metric under a selective checkpoint on the fixed development wheel
