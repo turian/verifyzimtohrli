@@ -5,8 +5,8 @@ use std::io::{self, Read, Write};
 use std::process::ExitCode;
 use verifyzimtohrli::claim_provenance::{parse_check_args, resolve_cli_provenance};
 use verifyzimtohrli::metric_state::{
-    canonical_contract_v2_recipe_json, canonical_recipe_json, run_controls, sync_reset_recipe, dist_sync_recipe,
-    verify_observation_dispatch,
+    canonical_contract_v2_recipe_json, canonical_recipe_json, dist_sync_recipe, run_controls,
+    sync_reset_recipe, transforms_recipe, verify_observation_dispatch,
 };
 
 fn main() -> ExitCode {
@@ -38,6 +38,13 @@ fn main() -> ExitCode {
         }
         ["inputs", "--contract", "dist-sync"] => {
             if let Err(err) = io::stdout().write_all(&dist_sync_recipe()) {
+                eprintln!("write recipe failed: {err}");
+                return ExitCode::from(1);
+            }
+            ExitCode::SUCCESS
+        }
+        ["inputs", "--contract", "transforms"] => {
+            if let Err(err) = io::stdout().write_all(&transforms_recipe()) {
                 eprintln!("write recipe failed: {err}");
                 return ExitCode::from(1);
             }
@@ -88,7 +95,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "usage: metric-state-claims <inputs [--contract v1|v2|sync-reset|dist-sync] | --controls | check [--wheel <path>|--wheel-sha256 <hex>] [--observer <path>|--observer-sha256 <hex>] [--installation-helper <path>|--installation-sha256 <hex>] [--allow-candidate-pins]>"
+                "usage: metric-state-claims <inputs [--contract v1|v2|sync-reset|dist-sync|transforms] | --controls | check [--wheel <path>|--wheel-sha256 <hex>] [--observer <path>|--observer-sha256 <hex>] [--installation-helper <path>|--installation-sha256 <hex>] [--allow-candidate-pins]>"
             );
             ExitCode::from(2)
         }

@@ -32,6 +32,7 @@ use sha2::{Digest, Sha256};
 
 mod dist_sync;
 mod sync_reset;
+mod transforms;
 
 pub const RECIPE_SCHEMA: &str = "metric-state-recipe-v1";
 pub const OBSERVATION_SCHEMA: &str = "metric-state-observation-v1";
@@ -1770,6 +1771,8 @@ pub fn run_controls() -> Result<(usize, usize), String> {
     positive += 2;
     negative += dist_sync::controls()?;
     positive += 2;
+    negative += transforms::controls()?;
+    positive += 2;
 
     Ok((positive, negative))
 }
@@ -2669,10 +2672,12 @@ pub fn verify_observation_dispatch(
         }
         sync_reset::OBSERVATION => sync_reset::check(&root, cli, pin_policy),
         dist_sync::OBSERVATION => dist_sync::check(&root, cli, pin_policy),
+        transforms::OBSERVATION => transforms::check(&root, cli, pin_policy),
         other => Err(format!(
-            "observation.schema: expected {OBSERVATION_SCHEMA}, {CONTRACT_V2_OBSERVATION_SCHEMA}, {} or {}, observed {other}",
+            "observation.schema: expected {OBSERVATION_SCHEMA}, {CONTRACT_V2_OBSERVATION_SCHEMA}, {}, {} or {}, observed {other}",
             sync_reset::OBSERVATION,
-            dist_sync::OBSERVATION
+            dist_sync::OBSERVATION,
+            transforms::OBSERVATION
         )),
     }
 }
@@ -2685,6 +2690,11 @@ pub fn dist_sync_recipe() -> Vec<u8> {
 /// The inputs for the manual sync and the interrupted reset.
 pub fn sync_reset_recipe() -> Vec<u8> {
     sync_reset::recipe()
+}
+
+/// The inputs for the metric state written inside `torch.func` transforms.
+pub fn transforms_recipe() -> Vec<u8> {
+    transforms::recipe()
 }
 
 #[cfg(test)]
@@ -2729,8 +2739,8 @@ mod tests {
     #[test]
     fn metric_state_controls_pass_cleanly() {
         let (pos, neg) = run_controls().expect("metric-state controls must pass");
-        assert_eq!(pos, 11);
-        assert_eq!(neg, 74);
+        assert_eq!(pos, 13);
+        assert_eq!(neg, 91);
     }
 
     #[test]

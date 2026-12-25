@@ -444,6 +444,23 @@ On the published 0.9.1 to 0.9.5 wheels, `jacfwd(jacfwd(score))` on our test sign
 
 The check does not cover the whole score, which [torchzimtohrli's tests](https://github.com/turian/torchzimtohrli/blob/cd87c3f6cce86aaaae960f4f4425b67f2b7d10f2/tests/test_gradient_identities.py) do. CUDA is `UNMEASURED`.
 
+### torchzimtohrli keeps torch.func wrappers in its metric state
+
+Reference probe: not applicable, because the reference has no automatic differentiation and no running mean.
+
+`torch.func.grad` and `jvp` wrap every tensor created inside them, even one computed from unrelated inputs. A `Zimtohrli` metric used inside such a function therefore stores wrappers in its running sum, its count or its cached mean, and they outlive the transform. We use a metric that already holds one batch and run one operation on it inside `grad` or `jvp`. For `merge_state()`, we build the source metric outside the transform. The 0.9.5 PyPI wheel gives the following (`MEASURED`, CPU, PyTorch 2.14.1, TorchMetrics 1.9.0):
+
+| Operation inside the transform | 0.9.5 |
+| --- | --- |
+| `update()`, `forward()`, `reset()` or `merge_state()` | wrapped sum and count; `deepcopy` and pickling raise `NotImplementedError` |
+| `compute()` | a wrapped cached mean; `deepcopy` and pickling raise `NotImplementedError` |
+| construction | `NotImplementedError` |
+| a cast to `float32`, or an `unsync()` with nothing synced | correct |
+
+Only construction fails at the call. The other operations raise nothing, and the failure appears at the next copy or pickle. It is an explicit error and scores are unchanged, so we rate this medium. [torchzimtohrli#457](https://github.com/turian/torchzimtohrli/pull/457) unwraps the state when each call returns. That includes `unsync()`, whose restore after a refused call would otherwise put wrappers back.
+
+**Claim.** [`metric-state-claims`](../src/metric_state/transforms.rs) replays these operations on the pinned 0.9.5 wheel. The check requires the results above and reports them as a known failure. Any later release must run every operation, keep plain totals that can be copied and pickled, and return the backward gradient from `forward` inside `grad`. As planted mistakes, we give a later release each wrong result in turn, wrappers after a refused `unsync()`, a changed gradient and a missing case. The check rejects them all. The fix has not been replayed by this claim, because no release holds it. CUDA is `UNMEASURED`.
+
 ### torchzimtohrli returns a zero Hessian for a mapped bad lane of the similarity stage
 
 The internal `nsim` cannot raise for one bad lane of a mapped call, so it returns NaN for that lane. It built the NaN as a NaN constant times a sum of the operands. The gradient of that product is NaN, but its second derivative is zero. `torch.func.vmap(torch.func.hessian(...))` therefore returned all zeros, which a caller reads as a flat score. Reference probe: not applicable, because Google's code has no derivatives.
