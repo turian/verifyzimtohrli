@@ -60,6 +60,50 @@ struct Grid {
     estimate: Vec<usize>,
 }
 
+/// The paths that one CUDA L4 took on supplied frames, at torchzimtohrli's `main`
+/// before the fix and with the fix. The fixture records the observer and builds.
+#[derive(Deserialize)]
+struct Cuda {
+    cases: Vec<CudaCase>,
+    sum_order: CudaSumOrder,
+}
+
+#[derive(Deserialize)]
+struct CudaCase {
+    name: String,
+    #[serde(flatten)]
+    grid: Grid,
+    google_path: String,
+    main: Routes,
+    fix: Routes,
+}
+
+#[derive(Deserialize)]
+struct CudaSumOrder {
+    fix: Routes,
+}
+
+#[derive(Deserialize)]
+struct Routes {
+    fused: String,
+    rolling: String,
+}
+
+impl Routes {
+    fn check(&self, google: &str) -> Result<(), String> {
+        for (route, path) in [("fused", &self.fused), ("rolling", &self.rolling)] {
+            if path != google {
+                return Err(format!("{route}: expected {google}, got {path}"));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn cuda_fixture() -> Cuda {
+    serde_json::from_str(include_str!("../fixtures/alignment/cuda-paths.json")).unwrap()
+}
+
 fn fixture() -> Fixture {
     serde_json::from_str(include_str!("../fixtures/alignment/tied-paths.json")).unwrap()
 }
@@ -211,4 +255,29 @@ fn another_order_of_additions_is_rejected() {
     let left_to_right = case.grid.walk(&case.grid.costs(left_to_right_sum));
     check_path(&left_to_right, &case.torch_path).unwrap();
     assert!(check_path(&left_to_right, &case.google_path).is_err());
+}
+
+// CUDA added the squares with PyTorch's sum, so both of its routes left Google's path on the
+// five-frame grid. With Google's order of additions they take it, there and on the 37 frames.
+#[test]
+fn both_cuda_routes_must_take_googles_path() {
+    let cuda = cuda_fixture();
+    let [five, repeated] = cuda.cases.as_slice() else {
+        panic!("expected two five-frame grids");
+    };
+    assert_eq!([&five.name, &repeated.name], ["five_frames", "five_frames_repeated"]);
+    for case in [five, repeated] {
+        let google = case.grid.walk(&case.grid.costs(google_sum));
+        check_path(&google, &case.google_path).unwrap();
+    }
+    five.fix.check(&five.google_path).unwrap();
+    cuda.sum_order
+        .fix
+        .check(&fixture().sum_order.google_path)
+        .unwrap();
+    // The planted mistake is the shipped one: the recorded paths before the fix.
+    assert!(five.main.check(&five.google_path).is_err());
+    // Still open: CUDA's `pow` differs in the last bit, so on this grid even the
+    // fixed routes leave Google's path.
+    assert!(repeated.fix.check(&repeated.google_path).is_err());
 }

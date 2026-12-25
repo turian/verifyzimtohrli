@@ -160,6 +160,12 @@ Linux devbox or approved Linux worker, `make release-verify` takes these steps.
    (schema `devbox-release-verify-v1`) plus `release-verify.sha256` into `OUT_DIR`,
    `DEVBOX_OUT_DIR`, `DEVBOX_DATA_OUT` or `target/release-verify` (in that order).
 
+`make release-verify` exits 2 for both FAIL and BLOCKED, because GNU make
+reports any failed recipe as 2. Read the result from `release-verify.json` with
+the reader above, which exits 1 for a failed step and 2 for missing or
+inconsistent evidence. A blocked setup writes no receipt and prints `BLOCKED`
+with the reason.
+
 During `native_smoke`, `make release-verify` invokes
 `native_repeat --allow-non-hosted-baseline` so exact fresh-process
 repeatability runs on a genuine Linux `x86_64` devbox without spoofing
@@ -220,14 +226,11 @@ We run `make verify` to follow the hosted checks. While we wait, stderr
 shows the active workflow, completed count and elapsed time every 30 seconds.
 The final `suite: PASS 0` covers hosted checks only.
 
-The hosted Lean replay runs as two jobs, each with its own log. Between them
-they count `N + 4` phases for the `N` theorem names in
-[`comparator.json`](../comparator.json): 3 in `restore` and `N + 1` in
-`statements`. We use [the statement checker](../scripts/check_statement.rs).
-In `restore` it rejects an extra axiom, rechecks the restored original and
-rejects a changed selector. In `statements` it checks the original and rejects
-one weakening per target. Each log estimates the time left from its first
-completed phase onward.
+In the hosted Lean log we count `N + 4` phases for the `N` theorem names in
+[`comparator.json`](../comparator.json). We use [the statement checker](../scripts/check_statement.rs)
+to check the original, reject one weakening per target, a changed selector
+and an extra axiom, then recheck the original. We estimate the time left from the first completed
+phase onward.
 For [standalone Torch scoring](https://github.com/turian/torchzimtohrli/blob/main/docs/odaq.md#diagnose-a-private-run)
 we use `--progress` when redirecting stderr. The private replay stays silent.
 

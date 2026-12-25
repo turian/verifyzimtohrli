@@ -18,8 +18,10 @@ on:
       - verification/wheel_control.rs
       - verification/wheel_edit.rs
       - verification/wheel_replay.rs
+      - verification/compiled_jacobian.rs
       - verification/filter_tables.rs
       - .github/workflows/pinned-claims.yml
+      - .github/wheel-claims.mk
       - Cargo.toml
       - Cargo.lock
       - rust-toolchain.toml
@@ -28,6 +30,7 @@ on:
       - src/json.rs
       - src/metric_state.rs
       - src/metric_state/sync_reset.rs
+      - src/metric_state/dist_sync.rs
       - verification/autograd_edges.rs
       - verification/jit_trace.rs
       - verification/jit-trace-0.9.5.json
@@ -169,6 +172,16 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /tools/verification/observe_metric_sync_reset.py
+          persist-credentials: false
+      - name: Get the separately pinned two-rank observer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torchzimtohrli
+          ref: d94e5662710312d9d1a65904b930db5bf2b00be4
+          path: dist-observer
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tools/verification/observe_metric_dist_sync.py
           persist-credentials: false
       - name: Get the separately pinned path observer and installation helper
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -323,15 +336,6 @@ jobs:
           curl --proto '=https' -fsS --retry 2 -o "$wheel" https://files.pythonhosted.org/packages/a7/a6/e1c766d7ead5171a21b5ec64a68e75d40833f321a8317747125ac69893b0/torchzimtohrli-0.9.5-py3-none-any.whl &&
           echo "$WHEEL_SHA  $wheel" | sha256sum --strict --check &&
           uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel"
-      - name: Replay score laws, reject four installed faults and restore the 0.9.5 wheel
-        working-directory: ${{ runner.temp }}
-        env:
-          VIRTUAL_ENV: ${{ runner.temp }}/env
-          OMP_NUM_THREADS: "1"
-          MKL_NUM_THREADS: "1"
-        run: >-
-          "$GITHUB_WORKSPACE/verifier/target/debug/score-laws"
-          "$GITHUB_WORKSPACE/law-observer/tools/verification"
       - name: Replay a manual sync and an interrupted reset, known failures in 0.9.5
         working-directory: ${{ runner.temp }}
         env:
@@ -360,41 +364,26 @@ jobs:
           "$claims" inputs |
           env/bin/python -IB "$helper" "$observer" |
           "$claims" check --wheel "$wheel" --observer "$observer" --installation-helper "$helper"
-      - name: Check gradients from the published 0.9.5 wheel and reject three faulty gradient paths
+      - name: Replay a batch rejected on one of two ranks, a known failure in 0.9.5
         working-directory: ${{ runner.temp }}
         env:
           VIRTUAL_ENV: ${{ runner.temp }}/env
-          OMP_NUM_THREADS: "1"
-          MKL_NUM_THREADS: "1"
+          ZIMT_WHEEL_SHA256: 1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645
         run: >-
+          set -o pipefail &&
           wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.5-py3-none-any.whl" &&
-          "$GITHUB_WORKSPACE/verifier/target/debug/installed-gradient" "$GITHUB_WORKSPACE/gradient-observer/tools"
-      - name: Compare installed paths with the proved walk on 0.9.5 and on main, and reject four wrong walks
+          observer="$GITHUB_WORKSPACE/dist-observer/tools/verification/observe_metric_dist_sync.py" &&
+          helper="$GITHUB_WORKSPACE/gradient-observer/tools/verification/verify_wheel.py" &&
+          claims="$GITHUB_WORKSPACE/verifier/target/debug/metric-state-claims" &&
+          "$claims" inputs --contract dist-sync |
+          env/bin/python -IB "$helper" "$observer" |
+          "$claims" check --wheel "$wheel" --observer "$observer" --installation-helper "$helper"
+      - name: Replay the score laws, gradients and paths of installed wheels, and reject every planted fault
         working-directory: ${{ runner.temp }}
         env:
-          VIRTUAL_ENV: ${{ runner.temp }}/env
           OMP_NUM_THREADS: "1"
           MKL_NUM_THREADS: "1"
-        run: >-
-          wheel=torchzimtohrli-0.9.5-py3-none-any.whl &&
-          paths="$GITHUB_WORKSPACE/verifier/target/debug/walk-paths" &&
-          tools="$GITHUB_WORKSPACE/path-observer/tools/verification" &&
-          "$paths" "$tools" "$wheel" &&
-          rm "env/$wheel" &&
-          uv build --no-sources --wheel --out-dir "$VIRTUAL_ENV" "$GITHUB_WORKSPACE/path-product" &&
-          echo "a3f5c73f041c789de64dfbe634adcee7c5a64e222a36a26a588d680cdbd1da0f  env/$wheel" | sha256sum --strict --check &&
-          uv pip install --python env/bin/python --no-deps --no-index --reinstall "env/$wheel" &&
-          "$paths" "$tools" "$wheel"
-      - name: Compare the hand-written front-end gradient on main with our own, and reject five wrong gradients
-        working-directory: ${{ runner.temp }}
-        env:
-          VIRTUAL_ENV: ${{ runner.temp }}/env
-          OMP_NUM_THREADS: "1"
-          MKL_NUM_THREADS: "1"
-        run: >-
-          wheel=torchzimtohrli-0.9.5-py3-none-any.whl &&
-          "$GITHUB_WORKSPACE/verifier/target/debug/front-end-gradient" "$GITHUB_WORKSPACE/front-end-observer/tools/verification" "$wheel" &&
-          rm "env/$wheel"
+        run: make -f "$GITHUB_WORKSPACE/verifier/.github/wheel-claims.mk" -k -j3 --output-sync=target
       - name: Require equal one-cell alignment costs on PyTorch 2.16.0 and reject the old code
         working-directory: ${{ runner.temp }}
         env:

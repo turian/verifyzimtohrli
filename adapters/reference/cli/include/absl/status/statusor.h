@@ -17,6 +17,7 @@ class StatusOr {
   StatusOr(Status status) : status_(std::move(status)) {}
   bool ok() const { return value_.has_value(); }
   const Status& status() const { return status_; }
+  const T& value() const { return *value_; }
   T& operator*() & { return *value_; }
   T&& operator*() && { return std::move(*value_); }
   T* operator->() { return &*value_; }

@@ -36,7 +36,8 @@ this count and every ordinary rank must be smaller. On a singleton
 axis only the origin is ordinary. A $1 \times 1$ grid has no border cells.
 
 We compare the path fields exactly and report the first differing field,
-starting at zero for the length. Empty, truncated, duplicate or extra rows fail.
+starting at zero for the length. Empty, truncated, duplicate, reordered or
+extra rows fail. For a row out of place we name the expected and received grid.
 
 ## Can the wrong grid produce the right path?
 
@@ -64,8 +65,8 @@ vectors pass the rank-count and border checks.
 
 ## Distinguishing controls
 
-We alter one row at a time in a private temporary copy of the Rust
-export. We read that file through the same Lean consumer and require
+We alter one row, or swap two, at a time in a private temporary copy of the
+Rust export. We read that file through the same Lean consumer and require
 the specific rejection below. After each change we restore the original
 bytes, reopen the copy, check all 689 grids and compare the reloaded
 rows with the original rows.
@@ -76,6 +77,8 @@ rows with the original rows.
 - We relabel the 4×4 mask 0 row as mask 1. Both take only diagonal
   moves, but the first strictly positive interior cost moves the
   rank at index 5 from zero to one.
+- We swap the intact 3×3 mask 8 and mask 9 rows. The rejection must name
+  `[3, 3, 8]` as expected and `[3, 3, 9]` as received.
 - We relabel the 3×3 mask 8 row as mask 9. The first differing rank is
   at row-major index 4, where we expect one and receive zero.
 - On mask 9 we run the [Lean `changedTie` selector](../VerifyZimtohrli.lean)

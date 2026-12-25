@@ -37,9 +37,12 @@ private def checkRow (a b bits : Nat) (line : String) : IO (Option Mutation) := 
   let key := [rows, cols, bits]
   let some fields := (line.splitOn " ").mapM String.toNat?
     | throw <| IO.userError s!"invalid decimal fields at {key}"
+  let received := fields.take 3
+  unless received == key do
+    throw <| IO.userError s!"expected grid {key}, got {received}"
   let ranks := (fields.drop 3).take (rows * cols)
-  unless fields.take 3 == key && ranks.length == rows * cols do
-    throw <| IO.userError s!"missing or out-of-order grid {key}"
+  unless ranks.length == rows * cols do
+    throw <| IO.userError s!"truncated ranks at {key}"
   for r in ranks do
     unless (ranks.filter (fun x => decide (x < r))).length == r do
       throw <| IO.userError s!"inconsistent ranks at {key}"
@@ -109,13 +112,14 @@ def main (args : List String) : IO Unit := do
   let original ← IO.FS.readBinFile file
   let completed ← IO.FS.withTempDir fun dir => do
     let copy := dir / "walks.txt"
-    let replay (index : Nat) (row reason : String) : IO Unit := do
-      let altered := lines.set! index row
+    let replayAll (altered : Array String) (reason : String) : IO Unit := do
       IO.FS.writeFile copy (String.intercalate "\n" altered.toList ++ "\n")
       requireRejection (readExport copy) reason
       IO.FS.writeBinFile copy original
       let (restored, _) ← readExport copy
       unless restored == lines do throw <| IO.userError "changed rows after restoration"
+    let replay (index : Nat) (row reason : String) : IO Unit :=
+      replayAll (lines.set! index row) reason
     -- The second row is the 1 × 2 grid. Ranks [0,0] satisfy the rank-count
     -- rule, so only the independent sentinel guard catches this change.
     let fields := (lines[1]!.splitOn " ").toArray
@@ -135,6 +139,9 @@ def main (args : List String) : IO Unit := do
         interior := interior + 1
       if lines[index]!.startsWith "3 3 9 " then
         let key := [3, 3, 9]
+        -- Both rows are intact, so only their order is wrong.
+        let swapped := (lines.set! (index - 1) lines[index]!).set! index lines[index - 1]!
+        replayAll swapped s!"expected grid {[3, 3, 8]}, got {key}"
         let previous := (lines[index - 1]!.splitOn " ").toArray
         let mislabeled := String.intercalate " " (previous.set! 2 "9").toList
         replay index mislabeled s!"grid {key}, rank 4: expected 1, got 0"
