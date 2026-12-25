@@ -487,8 +487,9 @@ first unfinished stage.
 
 A failed or timed-out required step or job gives FAIL 1. Missing, duplicate,
 skipped or cancelled evidence gives BLOCKED 2. There is one exception. A pull
-request into main that changes none of the replay's inputs records the replay
-step as skipped. `make verify` accepts that for a pull request run only and
+request into main records the replay step as skipped when every file it changes
+is on the list of unrelated files in [ci.yml](../.github/workflows/ci.yml). Any
+other file, a new one included, replays. `make verify` accepts that for a pull request run only and
 prints `replay: SKIPPED`, so a PASS there does not say the replay ran. The
 release command reads main pushes, which replay, and does not accept a skip. In the release command a
 queued or running job gives PENDING 3, as does an absent, unpinned run at the
