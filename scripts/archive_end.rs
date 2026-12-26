@@ -3,7 +3,7 @@
 //! do, and accept only the header fields that common build tools write.
 
 use flate2::bufread::{DeflateDecoder, GzDecoder};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Cursor, Read};
 use zip::{HasZipMetadata, ZipArchive};
 
@@ -351,6 +351,7 @@ pub fn wheel_members<'a>(raw: &'a [u8], rules: &WheelRules) -> Result<Wheel<'a>>
     let mut next = dir_start;
     let mut spans = Vec::with_capacity(archive.len());
     let mut members = Vec::with_capacity(archive.len());
+    let mut seen = HashSet::new();
     let mut declared_expanded = 0u64;
     for index in 0..archive.len() {
         let cd_start = next;
@@ -398,6 +399,13 @@ pub fn wheel_members<'a>(raw: &'a [u8], rules: &WheelRules) -> Result<Wheel<'a>>
         {
             return Err("invalid ZIP member");
         }
+        if !plain_name(name, directory) {
+            return Err("invalid member path");
+        }
+        // The library compares whole names, so it does not match a file with a directory.
+        if !seen.insert(name.trim_end_matches('/')) {
+            return Err("duplicate member");
+        }
         // Read the stored local header directly so local/central metadata,
         // extra fields and byte spans cannot diverge from the archive bytes.
         let local_pos = usize::try_from(cd_offset).map_err(|_| UNREADABLE)?;
@@ -442,6 +450,8 @@ pub fn wheel_members<'a>(raw: &'a [u8], rules: &WheelRules) -> Result<Wheel<'a>>
         if local_flags != cd_flags
             || local_method != cd_method
             || !matches!(cd_method, 0 | 8)
+            // A stored member has one length.
+            || (cd_method == 0 && cd_comp != cd_uncomp)
             // With a descriptor, the local header may leave these at zero.
             || !(local_crc == cd_crc || (descriptor && local_crc == 0))
             || !(local_comp == cd_comp || (descriptor && local_comp == 0))
@@ -466,6 +476,7 @@ pub fn wheel_members<'a>(raw: &'a [u8], rules: &WheelRules) -> Result<Wheel<'a>>
             || cd_external != file.get_metadata().external_attributes
             || cd_name != file.name_raw()
             || name != file_name.as_ref()
+            || directory != file.is_dir()
             || !file.comment().is_empty()
             || cd_crc != file.crc32()
             || cd_comp != file.compressed_size()
@@ -529,6 +540,23 @@ pub fn wheel_members<'a>(raw: &'a [u8], rules: &WheelRules) -> Result<Wheel<'a>>
 
 const INVALID_TAR: &str = "invalid tar member";
 
+/// Whether every tool gives this name to the same file. Only a directory's name may end in
+/// a slash.
+fn plain_name(name: &str, directory: bool) -> bool {
+    let name = if directory { name.strip_suffix('/').unwrap_or(name) } else { name };
+    !name.contains(|c: char| c == '\\' || c.is_control())
+        && !name.split('/').any(|part| matches!(part, "" | "." | ".."))
+}
+
+/// An entry as one reader sees it. Its contents start at `start`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TarEntry {
+    pub name: String,
+    pub directory: bool,
+    pub size: u64,
+    pub start: u64,
+}
+
 /// Read the extended header that describes the next entry. We accept only the fields that
 /// common build tools write.
 fn pax_fields(mut body: &[u8]) -> Option<HashMap<String, String>> {
@@ -536,11 +564,13 @@ fn pax_fields(mut body: &[u8]) -> Option<HashMap<String, String>> {
     let mut fields = HashMap::new();
     while !body.is_empty() {
         let space = body.iter().position(|&b| b == b' ')?;
-        let length: usize = std::str::from_utf8(&body[..space]).ok()?.parse().ok()?;
+        let length = std::str::from_utf8(&body[..space]).ok().filter(|length| digits(length))?;
+        let length: usize = length.parse().ok()?;
         let record = body.get(space + 1..length)?.strip_suffix(b"\n")?;
         let (key, value) = std::str::from_utf8(record).ok()?.split_once('=')?;
         let known = match key {
-            "path" => !value.contains('\0'),
+            // We check every entry's name in `check_tar`.
+            "path" => true,
             "size" | "uid" | "gid" => digits(value),
             // Python writes these when a name is not ASCII.
             "uname" | "gname" => value.len() <= 64 && !value.contains(char::is_control),
@@ -594,8 +624,11 @@ fn tar_header(header: &[u8]) -> bool {
         && zero(&header[500..])
 }
 
-/// Check every header, and require only zeros after each file and after the end.
-fn check_tar(raw: &[u8]) -> Result<()> {
+/// Check every header, require only zeros after each file and after the end, and return the
+/// entries.
+pub fn check_tar(raw: &[u8]) -> Result<Vec<TarEntry>> {
+    let mut entries = Vec::new();
+    let mut seen = HashSet::new();
     // What an extended header says about the next entry.
     let mut fields = HashMap::new();
     let mut pos = 0usize;
@@ -622,20 +655,33 @@ fn check_tar(raw: &[u8]) -> Result<()> {
             // disagree about which of two counts.
             b'x' | b'L' if !fields.is_empty() => return Err(INVALID_TAR),
             b'x' => fields = pax_fields(body).ok_or(INVALID_TAR)?,
-            // The GNU form of a long name.
+            // The GNU form of a long name, which ends in one NUL.
             b'L' => {
-                let name = text(body).and_then(|name| std::str::from_utf8(name).ok());
+                let name = body.strip_suffix(b"\0").filter(|name| !name.contains(&0));
+                let name = name.and_then(|name| std::str::from_utf8(name).ok());
                 fields.insert("path".into(), name.ok_or(INVALID_TAR)?.into());
             }
-            // Only a regular file has contents, and its name does not end in a slash.
+            // Only a regular file has contents.
             kind @ (0 | b'0' | b'5') if zero(&header[157..257]) => {
-                let short = text(&header[..100]).unwrap_or_default();
-                let name = fields.get("path").map_or(short, String::as_bytes);
-                let empty = kind == b'5' || matches!(name.last(), None | Some(b'/'));
+                let directory = kind == b'5';
                 let agrees = |field: &String| field.parse() == Ok(size);
-                if (empty && size != 0) || !fields.get("size").is_none_or(agrees) {
+                if (directory && size != 0) || !fields.get("size").is_none_or(agrees) {
                     return Err(INVALID_TAR);
                 }
+                let short = |at| text(&header[at]).and_then(|part| std::str::from_utf8(part).ok());
+                let name = short(0..100).ok_or(UNREADABLE)?;
+                let name = match (fields.remove("path"), short(345..500).ok_or(UNREADABLE)?) {
+                    (Some(path), _) => path,
+                    (None, "") => name.to_owned(),
+                    (None, prefix) => format!("{prefix}/{name}"),
+                };
+                if !plain_name(&name, directory) {
+                    return Err("invalid member path");
+                }
+                if !seen.insert(name.trim_end_matches('/').to_owned()) {
+                    return Err("duplicate member");
+                }
+                entries.push(TarEntry { name, directory, size: size as u64, start: start as u64 });
                 fields.clear();
             }
             _ => return Err(INVALID_TAR),
@@ -647,11 +693,32 @@ fn check_tar(raw: &[u8]) -> Result<()> {
     if !zero(&raw[pos..]) {
         return Err("trailing tar data");
     }
+    Ok(entries)
+}
+
+/// Read the entries with the `tar` crate, and require that it sees what we saw.
+pub fn read_entries(raw: &[u8], entries: Vec<TarEntry>, member: &mut Member) -> Result<()> {
+    let mut entries = entries.into_iter();
+    for entry in tar::Archive::new(raw).entries().map_err(|_| UNREADABLE)? {
+        let mut entry = entry.map_err(|_| UNREADABLE)?;
+        let ours = entries.next().ok_or(INVALID_TAR)?;
+        let kind = entry.header().entry_type();
+        if entry.path_bytes() != ours.name.as_bytes()
+            || (kind.is_dir(), kind.is_file()) != (ours.directory, !ours.directory)
+            || (entry.size(), entry.raw_file_position()) != (ours.size, ours.start)
+        {
+            return Err(INVALID_TAR);
+        }
+        member(&ours.name, ours.directory, ours.size, &mut entry)?;
+    }
+    if entries.next().is_some() {
+        return Err(INVALID_TAR);
+    }
     Ok(())
 }
 
 /// Read one gzip member that holds one tar archive. A file name in the gzip header is
-/// allowed here, so a caller that forbids it checks for it. The caller checks member names.
+/// allowed here, so a caller that forbids it checks for it.
 pub fn read_sdist(raw: &[u8], max_expanded_bytes: u64, member: &mut Member) -> Result<()> {
     let mut decoder = GzDecoder::new(Cursor::new(raw));
     let tar_bytes = read_bounded(
@@ -671,18 +738,5 @@ pub fn read_sdist(raw: &[u8], max_expanded_bytes: u64, member: &mut Member) -> R
     if decoder.into_inner().position() != raw.len() as u64 {
         return Err("trailing tar data");
     }
-    check_tar(&tar_bytes)?;
-    let mut archive = tar::Archive::new(tar_bytes.as_slice());
-    for entry in archive.entries().map_err(|_| UNREADABLE)? {
-        let mut entry = entry.map_err(|_| UNREADABLE)?;
-        let kind = entry.header().entry_type();
-        if !kind.is_dir() && !kind.is_file() {
-            return Err(INVALID_TAR);
-        }
-        let size = entry.size();
-        let path = entry.path_bytes().into_owned();
-        let name = std::str::from_utf8(&path).map_err(|_| UNREADABLE)?;
-        member(name, kind.is_dir(), size, &mut entry)?;
-    }
-    Ok(())
+    read_entries(&tar_bytes, check_tar(&tar_bytes)?, member)
 }

@@ -623,7 +623,7 @@ fn private_archives_require_unique_regular_members_and_reviewed_notice_bytes() {
             reject("orphan-pax", "invalid tar member");
             reject("hard-link", "invalid tar member");
             reject("pax-global", "invalid tar member");
-            reject("pax-nul", "invalid tar member");
+            reject("pax-nul", "invalid member path");
         }
     }
 }

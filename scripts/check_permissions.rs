@@ -106,11 +106,6 @@ impl Stage<'_> {
         if !self.seen.insert(name.to_owned()) {
             return Err("duplicate member");
         }
-        if name.contains(['\\', '\0'])
-            || name.split('/').any(|part| matches!(part, "" | "." | ".."))
-        {
-            return Err("invalid member path");
-        }
         if directory {
             let parent = format!("{name}/");
             if size != 0 || !self.allowed.iter().any(|file| file.starts_with(&parent)) {
@@ -331,8 +326,8 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::archive_end::{
-        central_header_values, check_directory_count, check_end_records, check_extra_fields,
-        local_header_sizes, u16_le, u32_le,
+        TarEntry, central_header_values, check_directory_count, check_end_records,
+        check_extra_fields, check_tar, local_header_sizes, read_entries, u16_le, u32_le,
     };
     use super::*;
     use flate2::bufread::GzDecoder;
@@ -810,7 +805,11 @@ mod tests {
         let mut hidden = file();
         hidden[512 + 2] = b'x';
         let long = || tar_entry("L", b'L', b"p/long\0", &gnu);
+        let named_long = |body: &[u8]| tar_entry("L", b'L', body, &gnu);
         let extended = |body: &[u8]| tar_entry("x", b'x', body, &same);
+        let long_time = format!("43 mtime=1.{}\n", "7".repeat(31)).into_bytes();
+        let long_user = format!("75 uname={}\n", "u".repeat(65)).into_bytes();
+        assert_eq!((long_time.len(), long_user.len()), (43, 75));
         for (label, tar, reason) in [
             ("bytes after a file", hidden, "trailing tar data"),
             ("two forms of a long name", [extended(b"12 path=p/b\n"), long(), file()].concat(), member),
@@ -821,7 +820,17 @@ mod tests {
             ("a cut field", [extended(b"9 size=2"), file()].concat(), member),
             ("a header for no entry", [file(), extended(b"9 size=2\n")].concat(), member),
             ("bytes after a long name", [tar_entry("L", b'L', b"p\0b", &gnu), file()].concat(), member),
-            ("a file named as a directory", tar_entry("p/a/", b'0', b"ab", &same), member),
+            ("a user number with a sign", [extended(b"10 uid=+5\n"), file()].concat(), member),
+            ("a time in words", [extended(b"13 mtime=now\n"), file()].concat(), member),
+            ("a long time", [extended(&long_time), file()].concat(), member),
+            ("a long user name", [extended(&long_user), file()].concat(), member),
+            ("a signed length", [extended(b"+13 path=p/b\n"), file()].concat(), member),
+            ("two NULs after a long name", [named_long(b"p/b\0\0"), file()].concat(), member),
+            ("no NUL after a long name", [named_long(b"p/b"), file()].concat(), member),
+            ("a prefix in the GNU form", tar_entry("p/a", b'0', b"", &|h| { gnu(h); h[345] = b'p' }), member),
+            ("a prefix in the oldest form", tar_entry("p/a", b'0', b"", &|h| { old(h); h[345] = b'p' }), member),
+            ("a device number", tar_entry("p/a", b'0', b"", &|h| h[335] = b'1'), member),
+            ("a huge binary number", tar_entry("p/a", b'0', b"", &|h| h[108..116].copy_from_slice(&[0x80, 0, 1, 0, 0, 0, 0, 0])), member),
             ("a directory with contents", tar_entry("p", b'5', b"ab", &same), member),
             ("bytes after the name", tar_entry("p/a", b'0', b"", &|h| h[99] = b'x'), member),
             ("bytes after the user", tar_entry("p/a", b'0', b"", &|h| h[296] = b'x'), member),
@@ -834,6 +843,48 @@ mod tests {
             ("an unknown form", tar_entry("p/a", b'0', b"", &|h| h[257] = b'x'), member),
         ] {
             assert_eq!(read(&tar), Err(reason), "{label}");
+            // Our own reader refuses it before the crate sees it.
+            assert_eq!(check_tar(&tar).err(), Some(reason), "{label}");
+        }
+        // Every way to name an entry follows the same rule.
+        for name in ["", "/p", "p//b", "./p", "p/.", "p/../b", "p\\b", "p\nb", "p\tb", "p\u{85}b", "p/"] {
+            let length = (name.len() + 7..).find(|n| *n == name.len() + 7 + n.to_string().len());
+            let path = format!("{} path={name}\n", length.unwrap());
+            for tar in [
+                tar_entry(name, b'0', b"", &gnu),
+                [extended(path.as_bytes()), file()].concat(),
+                [named_long(format!("{name}\0").as_bytes()), file()].concat(),
+            ] {
+                assert_eq!(read(&tar), Err("invalid member path"), "{name:?}");
+            }
+        }
+        let prefixed = |prefix: u8| tar_entry("a", b'0', b"", &move |h| h[345] = prefix);
+        assert_eq!(read(&prefixed(b'p')), named(&["p/a"]));
+        assert_eq!(read(&prefixed(b'.')), Err("invalid member path"));
+
+        // Tools disagree about which entry of one name counts.
+        for (name, kind) in [("p/a", b'0'), ("p/a", b'5'), ("p/a/", b'5')] {
+            let twice = [file(), tar_entry(name, kind, b"", &same)].concat();
+            assert_eq!(read(&twice), Err("duplicate member"));
+        }
+
+        // The crate must see exactly the entries that we saw.
+        let tar = [file(), tar_entry("p/b", b'0', b"cd", &same)].concat();
+        let seen = check_tar(&tar).unwrap();
+        let compare = |seen: Vec<TarEntry>| read_entries(&tar, seen, &mut |_, _, _, _| Ok(()));
+        assert_eq!(compare(seen.clone()), Ok(()));
+        let changes: [fn(&mut Vec<TarEntry>); 6] = [
+            |seen| seen[1].name.push('b'),
+            |seen| seen[1].size -= 1,
+            |seen| seen[1].start -= 512,
+            |seen| seen[1].directory = true,
+            |seen| drop(seen.pop()),
+            |seen| seen.push(seen[1].clone()),
+        ];
+        for change in changes {
+            let mut changed = seen.clone();
+            change(&mut changed);
+            assert_eq!(compare(changed), Err(member));
         }
         for (header, accepted) in [
             (flate2::GzBuilder::new().filename("p.tar"), true),
@@ -903,6 +954,25 @@ mod tests {
         let at = renamed.windows(5).position(|w| w == b"a.txt").unwrap();
         renamed[at] = b'c';
         assert_eq!(check(&renamed, true), Err("invalid ZIP member"));
+        for name in ["/a", "p//b", "./a", "p/..", "a\\b", "a\tb"] {
+            let wheel = build_test_wheel(&[(name, b"12345")]);
+            assert_eq!(check(&wheel, true), Err("invalid member path"), "{name:?}");
+        }
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        zip.start_file("a", options).unwrap();
+        zip.add_directory("a/", options).unwrap();
+        let twice = zip.finish().unwrap().into_inner();
+        assert_eq!(check(&twice, true), Err("duplicate member"));
+        // A stored member that declares another length.
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let stored = options.compression_method(zip::CompressionMethod::Stored);
+        zip.start_file("a.txt", stored).unwrap();
+        zip.write_all(b"12345").unwrap();
+        let mut wrong = zip.finish().unwrap().into_inner();
+        check(&wrong, true).unwrap();
+        let central = wrong.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
+        (wrong[22], wrong[central + 24]) = (6, 6);
+        assert_eq!(check(&wrong, true), Err("invalid ZIP member"));
         // Bytes between the last member and the directory, whose offset we correct.
         let end = plain.len() - 22;
         let start = u32_le(&plain, end + 16).unwrap() as usize;
