@@ -317,6 +317,32 @@ fn only_the_candidate_and_declared_releases_pass_the_scan() {
     }
 }
 
+/// Raising the crate version drops the outgoing release from `VERSIONS` unless we add it.
+/// `ACCEPTED_VERSIONS` is pinned by its own test, which fails at each new version until we
+/// extend the list. So we require its releases here, not a list that we could forget.
+#[test]
+fn every_published_release_with_a_gpu_declaration_is_accepted() {
+    let (_, list) = include_str!("../check_permissions.rs")
+        .split_once("const ACCEPTED_VERSIONS: [&str; ")
+        .unwrap();
+    let (size, list) = list.split_once("] = [").unwrap();
+    let (list, _) = list.split_once("];").unwrap();
+    let accepted: Vec<_> = list
+        .split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| match entry {
+            "env!(\"CARGO_PKG_VERSION\")" => env!("CARGO_PKG_VERSION"),
+            literal => literal.trim_matches('"'),
+        })
+        .collect();
+    assert_eq!(size.parse(), Ok(accepted.len()), "{accepted:?}");
+    let first = accepted.iter().position(|version| *version == "0.9.5").unwrap();
+    for version in &accepted[first..] {
+        assert!(VERSIONS.contains(version), "the GPU gate refuses {version}");
+    }
+}
+
 #[test]
 fn manifest_must_declare_the_grid_kernel() {
     let manifest = format!("{PACKAGE}/{FILE}");

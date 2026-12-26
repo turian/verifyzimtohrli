@@ -3,6 +3,10 @@
 //! full inventory and extraction rules. Never extract files here.
 use std::io::{Cursor, Read};
 
+#[path = "archive_end.rs"]
+#[allow(dead_code)]
+mod archive_end;
+
 const CAPABILITIES: &[u8] = include_bytes!("gpu_sweep/manifest.json");
 const EIGHT_KERNELS: &[u8] = include_bytes!("gpu_sweep/manifest-eight-kernels.json");
 const SEVEN_KERNELS: &[u8] = include_bytes!("gpu_sweep/manifest-seven-kernels.json");
@@ -32,6 +36,7 @@ pub(crate) fn declaration(loader: &[u8]) -> &'static [u8] {
 }
 const INVALID: &str = "invalid candidate archive";
 const LIMIT: u64 = 8 << 20;
+const MEMBERS: usize = 4096;
 
 const REQUIREMENTS: [&str; 3] = [
     "torch>=2.15 ; python_full_version >= '3.15'",
@@ -125,6 +130,7 @@ pub(crate) fn check(raw: &[u8], wheel: bool, version: &str) -> Result<(), &'stat
         Ok(())
     };
     if wheel {
+        archive_end::check_directory_count(raw, MEMBERS).map_err(|_| INVALID)?;
         let mut zip = zip::ZipArchive::new(Cursor::new(raw)).map_err(|_| INVALID)?;
         if zip.has_duplicate_names() || zip.offset() != 0 {
             return Err(INVALID);
@@ -141,30 +147,14 @@ pub(crate) fn check(raw: &[u8], wheel: bool, version: &str) -> Result<(), &'stat
             inspect(&name, &mut file)?;
         }
     } else {
-        let mut decoder = flate2::bufread::GzDecoder::new(raw);
-        let mut bytes = Vec::new();
-        if decoder
-            .by_ref()
-            .take(LIMIT + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| INVALID)?
-            > LIMIT as usize
-            || !decoder.into_inner().is_empty()
-        {
-            return Err(INVALID);
-        }
-        let mut tar = tar::Archive::new(bytes.as_slice());
-        for file in tar.entries().map_err(|_| INVALID)? {
-            let mut file = file.map_err(|_| INVALID)?;
-            if file.header().entry_type().is_dir() {
-                continue;
+        let mut wrong = INVALID;
+        let read = archive_end::read_sdist(raw, LIMIT, &mut |name, directory, _, file| {
+            if directory {
+                return Ok(());
             }
-            if !file.header().entry_type().is_file() {
-                return Err(INVALID);
-            }
-            let path = file.path_bytes().into_owned();
-            inspect(std::str::from_utf8(&path).map_err(|_| INVALID)?, &mut file)?;
-        }
+            inspect(name, file).inspect_err(|&reason| wrong = reason)
+        });
+        read.map_err(|_| wrong)?;
     }
     let (true, Some(declared), Some(required)) = (saw_info, declared, required) else {
         return Err("missing embedded release evidence");
