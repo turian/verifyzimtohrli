@@ -54,8 +54,11 @@ const FORWARD_ONLY: Profile = (
     &[],
 );
 
-fn inventory() -> BTreeSet<String> {
-    let info = format!("{PACKAGE}-{}.dist-info", env!("CARGO_PKG_VERSION"));
+/// The candidate and the published release that ships a GPU declaration.
+const VERSIONS: [&str; 2] = [env!("CARGO_PKG_VERSION"), "0.9.5"];
+
+fn inventory(version: &str) -> BTreeSet<String> {
+    let info = format!("{PACKAGE}-{version}.dist-info");
     let mut names = BTreeSet::new();
     for name in MODULES.iter().copied().chain(["py.typed", FILE]) {
         names.insert(format!("{PACKAGE}/{name}"));
@@ -115,26 +118,28 @@ fn source(
 
 /// The manifest must declare exactly the kernels that the source defines.
 pub(crate) fn check(bytes: &[u8]) -> Result<(), &'static str> {
-    let current = inspect(bytes, CURRENT);
+    let current = inspect(bytes, CURRENT, VERSIONS[0]);
     if current.is_err()
-        && [WITHOUT_SUM, WITHOUT_GRID, FORWARD_ONLY]
-            .into_iter()
-            .any(|earlier| inspect(bytes, earlier).is_ok())
+        && VERSIONS.into_iter().any(|version| {
+            [CURRENT, WITHOUT_SUM, WITHOUT_GRID, FORWARD_ONLY]
+                .into_iter()
+                .any(|profile| inspect(bytes, profile, version).is_ok())
+        })
     {
         return Ok(());
     }
     current
 }
 
-fn inspect(bytes: &[u8], profile: Profile) -> Result<(), &'static str> {
+fn inspect(bytes: &[u8], profile: Profile, version: &str) -> Result<(), &'static str> {
     let invalid = "invalid GPU wheel";
     let mut wheel = ZipArchive::new(Cursor::new(bytes)).map_err(|_| invalid)?;
     if wheel.has_duplicate_names() || wheel.offset() != 0 || !wheel.comment().is_empty() {
         return Err(invalid);
     }
-    let mut required = inventory();
+    let mut required = inventory(version);
     let prefix = format!("{PACKAGE}/");
-    let info = format!("{PACKAGE}-{}.dist-info/", env!("CARGO_PKG_VERSION"));
+    let info = format!("{PACKAGE}-{version}.dist-info/");
     for i in 0..wheel.len() {
         let mut file = wheel.by_index(i).map_err(|_| invalid)?;
         let path = file.name().map_err(|_| invalid)?.into_owned();
@@ -184,7 +189,7 @@ pub(crate) fn fixture(
     use std::io::Write;
     use zip::{ZipWriter, write::SimpleFileOptions};
     let mut files = std::collections::BTreeMap::new();
-    for name in inventory() {
+    for name in inventory(VERSIONS[0]) {
         let text = match name.rsplit('/').next().unwrap() {
             "py.typed" => "",
             FILE => CURRENT.0,
@@ -271,6 +276,30 @@ fn manifest_must_declare_the_gradient_kernels() {
         );
     });
     check(&released).unwrap();
+}
+
+#[test]
+fn only_the_candidate_and_the_published_0_9_5_pass_the_scan() {
+    let current = VERSIONS[0];
+    let relabel = |version: &str, only: &str| {
+        fixture(|files| {
+            *files = std::mem::take(files)
+                .into_iter()
+                .map(|(name, text)| {
+                    if name.ends_with(only) {
+                        (name.replace(current, version), text)
+                    } else {
+                        (name, text)
+                    }
+                })
+                .collect();
+        })
+    };
+    check(&relabel("0.9.5", "")).unwrap();
+    // An older release and a wheel with files from two releases must fail.
+    for wrong in [relabel("0.9.4", ""), relabel("0.9.5", "/RECORD")] {
+        assert_eq!(check(&wrong), Err("unexpected GPU wheel member"));
+    }
 }
 
 #[test]

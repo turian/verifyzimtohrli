@@ -97,7 +97,7 @@ pub(super) fn check(
         let name = format!("torchzimtohrli-{version}{suffix}");
         let name = name.as_str();
         let bytes = file(name)?;
-        super::archive_requirements::check(&bytes, i == 1).map_err(missing)?;
+        super::archive_requirements::check(&bytes, i == 1, version).map_err(missing)?;
         if archives[i]["filename"] != name
             || archives[i]["sha256"] != hash(name)?
             || (i == 1 && hash(name)? != wheel)

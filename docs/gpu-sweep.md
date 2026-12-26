@@ -66,7 +66,7 @@ pin the resulting file for each requested SKU in `files`.
 
 ```sh
 cargo run --locked --bin release -- quiet-band-inputs > quiet.f32
-python -I "$OBSERVERS/observe_gpu_sweep.py" "$WHEEL" < quiet.f32 > "$SKU.json"
+python -IB "$OBSERVERS/observe_gpu_sweep.py" "$WHEEL" < quiet.f32 > "$SKU.json"
 ```
 
 We check both orders and both identities through the public details call
@@ -125,7 +125,7 @@ exemption from the source, where a scan could miss a moved kernel.
 
 ```sh
 cargo run --locked --bin front-end-gradient -- inputs > recipe.json
-python -I "$OBSERVERS/observe_gpu_gradient.py" "$WHEEL" < recipe.json > "$SKU.gradient.json"
+python -IB "$OBSERVERS/observe_gpu_gradient.py" "$WHEEL" < recipe.json > "$SKU.gradient.json"
 ```
 
 We take the [observer](https://github.com/turian/torchzimtohrli/blob/b2e06373c584c0b0c0b0730ef2620440dd8ae2c5/tools/verification/observe_gpu_gradient.py)
@@ -141,7 +141,13 @@ pass can fall back to recorded operations. The CUDA front end takes lanes in pai
 observer sends each case with its reversal in time, and we check both lanes against our own
 gradients. The cases have up to 1,500 samples.
 
-**No GPU has produced such a record yet (`UNMEASURED`).** Our tests use synthetic records.
+**One GPU has produced such a record, on a development wheel (`MEASURED`).** A Tesla T4 with
+PyTorch 2.15.0+cu132 ran a wheel built from torchzimtohrli
+[8733a22](https://github.com/turian/torchzimtohrli/commit/8733a22f7bf983a7bea2b3cf821b56f952680ddb).
+Its two records passed our reader. The scoring record shows the window-sum kernel as the third
+binary, and the largest gradient error was 0.25 of what we allow. The sweep was **BLOCKED**, as it
+should be, because the other six architectures were missing. No release wheel has such records
+yet. Our tests use synthetic ones.
 
 ## How to interpret a new result
 

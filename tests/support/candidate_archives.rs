@@ -20,9 +20,15 @@ pub fn write_with_loader(
     loader: &str,
     edit: impl FnOnce(&mut String, &mut Option<String>),
 ) -> String {
-    let mut metadata = "Metadata-Version: 2.4
+    let version = if name.starts_with("torchzimtohrli-0.9.5") {
+        "0.9.5"
+    } else {
+        "0.9.6"
+    };
+    let mut metadata = format!(
+        "Metadata-Version: 2.4
 Name: torchzimtohrli
-Version: 0.9.5
+Version: {version}
 Requires-Dist: torch>=2.4.0 ; python_full_version < '3.15'
 Requires-Dist: torch>=2.15 ; python_full_version >= '3.15'
 Requires-Dist: torchmetrics>=1.9 ; extra == 'metrics'
@@ -31,13 +37,13 @@ Provides-Extra: metrics
 
 # torchzimtohrli
 "
-    .to_owned();
+    );
     let mut gpu = Some(include_str!("../../scripts/gpu_sweep/manifest-four-kernels.json").to_owned());
     edit(&mut metadata, &mut gpu);
     let bytes = if name.ends_with(".whl") {
         let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
         let options = zip::write::SimpleFileOptions::default();
-        zip.start_file("torchzimtohrli-0.9.5.dist-info/METADATA", options)
+        zip.start_file(format!("torchzimtohrli-{version}.dist-info/METADATA"), options)
             .unwrap();
         zip.write_all(metadata.as_bytes()).unwrap();
         zip.start_file("torchzimtohrli/_cuda_fused.py", options)
@@ -63,7 +69,7 @@ Provides-Extra: metrics
                 header.set_mode(0o644);
                 tar.append_data(
                     &mut header,
-                    format!("torchzimtohrli-0.9.5/{file}"),
+                    format!("torchzimtohrli-{version}/{file}"),
                     text.as_bytes(),
                 )
                 .unwrap();

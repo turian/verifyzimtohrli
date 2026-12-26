@@ -31,12 +31,13 @@ const ARCHIVE_LIMITS: ArchiveLimits = ArchiveLimits {
 const MAX_INVENTORY_BYTES: u64 = 4 * 1024 * 1024;
 // torchzimtohrli releases whose archive names we accept. The last follows this
 // crate's version; a test pins the whole set so a version bump cannot drop one.
-const ACCEPTED_VERSIONS: [&str; 6] = [
+const ACCEPTED_VERSIONS: [&str; 7] = [
     "0.9.0",
     "0.9.1",
     "0.9.2",
     "0.9.3",
     "0.9.4",
+    "0.9.5",
     env!("CARGO_PKG_VERSION"),
 ];
 
@@ -837,7 +838,7 @@ mod tests {
     fn accepted_versions_and_archive_names_are_pinned() {
         assert_eq!(
             ACCEPTED_VERSIONS,
-            ["0.9.0", "0.9.1", "0.9.2", "0.9.3", "0.9.4", "0.9.5"]
+            ["0.9.0", "0.9.1", "0.9.2", "0.9.3", "0.9.4", "0.9.5", "0.9.6"]
         );
         assert_eq!(
             distribution(Some("torchzimtohrli-0.9.1-py3-none-any.whl")),

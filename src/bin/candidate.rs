@@ -21,7 +21,7 @@ struct Release {
     requires_python: [&'static str; 2],
 }
 
-const RELEASES: [Release; 6] = [
+const RELEASES: [Release; 7] = [
     Release {
         version: "0.9.0",
         uv_build: "0.13.8",
@@ -73,8 +73,18 @@ const RELEASES: [Release; 6] = [
         requires_python: ["<3.16,>=3.11", ">=3.11,<3.16"],
     },
     Release {
-        version: env!("CARGO_PKG_VERSION"),
+        version: "0.9.5",
         uv_build: "0.13.10",
+        sdist: "torchzimtohrli-0.9.5.tar.gz",
+        wheel: "torchzimtohrli-0.9.5-py3-none-any.whl",
+        dist_info: "torchzimtohrli-0.9.5.dist-info",
+        require_optional_metrics: true,
+        torch_requirement: "torch>=2.4.0",
+        requires_python: ["<3.16,>=3.11", ">=3.11,<3.16"],
+    },
+    Release {
+        version: env!("CARGO_PKG_VERSION"),
+        uv_build: "0.13.13",
         sdist: concat!("torchzimtohrli-", env!("CARGO_PKG_VERSION"), ".tar.gz"),
         wheel: concat!(
             "torchzimtohrli-",
@@ -171,7 +181,7 @@ fn is_metrics_extra_requirement(req: &str) -> bool {
 // The producer writes sorted strings from packaging.Requirement, so 2.15
 // precedes 2.4.0 in the manifest even though it applies to newer interpreters.
 fn split_torch(release: Release, metadata: &Metadata) -> bool {
-    matches!(release.version, "0.9.4" | env!("CARGO_PKG_VERSION"))
+    matches!(release.version, "0.9.4" | "0.9.5" | env!("CARGO_PKG_VERSION"))
         && metadata.requires_dist
             == [
                 r#"torch>=2.15; python_full_version >= "3.15""#,
@@ -435,8 +445,9 @@ fn run() -> Result<Value, String> {
     }
     // Only 0.9.4 has rehearsals with and without the capability file.
     // A missing declaration in the new candidate cannot select an older profile.
-    let current = release.version == env!("CARGO_PKG_VERSION");
-    let capabilities = current
+    // We open the archives of every release that must declare its kernels.
+    let embedded = matches!(release.version, "0.9.5" | env!("CARGO_PKG_VERSION"));
+    let capabilities = embedded
         || (release.version == "0.9.4"
             && wheel
                 .files
@@ -458,8 +469,8 @@ fn run() -> Result<Value, String> {
         (release.wheel, wheel_pin, true),
     ] {
         let bytes = pinned(root, name, pin)?;
-        if current {
-            archive_requirements::check(&bytes, wheel)
+        if embedded {
+            archive_requirements::check(&bytes, wheel, release.version)
                 .map_err(|error| format!("{name}: {error}"))?;
         }
     }
@@ -502,7 +513,7 @@ mod tests {
     fn accepted_versions_are_pinned() {
         assert_eq!(
             super::RELEASES.map(|release| release.version),
-            ["0.9.0", "0.9.1", "0.9.2", "0.9.3", "0.9.4", "0.9.5"]
+            ["0.9.0", "0.9.1", "0.9.2", "0.9.3", "0.9.4", "0.9.5", "0.9.6"]
         );
     }
 }

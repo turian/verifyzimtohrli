@@ -196,17 +196,19 @@ jobs:
             /tools/verification/observe_walk_paths.py
             /tools/verification/verify_wheel.py
           persist-credentials: false
-      - name: Get the separately pinned front-end gradient observer and installation helper
+      - name: Get the separately pinned front-end gradient observer
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: turian/torchzimtohrli
-          ref: 990c08ce2e66ada8fc689a17127ace66eb4e3570
+          ref: 64862297903a83f60115ff61b1423ea731390449
           path: front-end-observer
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /tools/verification/observe_front_end_gradient.py
-            /tools/verification/verify_wheel.py
           persist-credentials: false
+      # The observer's own commit has a later helper than the one our programs pin.
+      - name: Put the pinned installation helper beside the front-end gradient observer
+        run: cp path-observer/tools/verification/verify_wheel.py front-end-observer/tools/verification/
       - name: Get the separately pinned negated-cotangent observer and installation helper
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
