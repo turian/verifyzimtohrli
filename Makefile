@@ -22,11 +22,20 @@ check: verify
 verify-extraction:
 	@bakery ci-wait -workflow "Rust alignment step extraction"
 
+# Remove an earlier receipt before anything can stop the run. We find its directory as
+# scripts/receipt_dir.rs does. make exports OUT_DIR, so the shell never parses its value.
 release-verify:
+	@for dir in "$$OUT_DIR" "$$DEVBOX_OUT_DIR" "$$DEVBOX_DATA_OUT" target/release-verify; do \
+	    dir=$${dir#"$${dir%%[![:space:]]*}"}; dir=$${dir%"$${dir##*[![:space:]]}"}; \
+	    test -z "$$dir" || break; \
+	done; \
+	rm -f -- "$$dir/release-verify.json" "$$dir/release-verify.sha256" || \
+	    { echo "BLOCKED make release-verify: cannot remove the earlier receipt" >&2; exit 2; }
 	@test "$$(uname -s)" = "Linux" || { echo "BLOCKED make release-verify runs on a Linux devbox or CI worker, not $$(uname -s); run it through devbox run or use make verify" >&2; exit 2; }
 	@mkdir -p target
-	@$(RUSTC) --edition=2024 scripts/release_bootstrap.rs -o target/release_bootstrap
-	@OUT_DIR="$(OUT_DIR)" target/release_bootstrap
+	@$(RUSTC) --edition=2024 scripts/release_bootstrap.rs -o target/release_bootstrap || \
+	    { echo "BLOCKED make release-verify: $(RUSTC) cannot build the bootstrap" >&2; exit 2; }
+	@target/release_bootstrap
 
 # Fetch the locked crates from crates.io. Everything after this runs offline.
 define fetch_crates
