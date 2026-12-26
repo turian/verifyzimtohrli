@@ -23,7 +23,7 @@ use wheel_replay::{Replay, version};
 
 pub(crate) type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const OBSERVER_PIN: &str = "7ea84ebf89bbff6e18f8cd50c74b95bd1cb36bbd81160d1e3dd03edd6616522f";
+const OBSERVER_PIN: &str = "613b281d3f560313853c81e483cdd10896c2c7dbe9b5fc4952cfed49c206c2d2";
 const BLOCK: usize = 564;
 const BANDS: usize = 128;
 /// The resonator's two feedback factors, rounded to binary32 as Google stores them.
@@ -361,7 +361,24 @@ fn cases() -> Vec<Case> {
 struct Route {
     gradient: Vec<f64>,
     nodes: Vec<String>,
+    /// Only the CPU observer reports this. The GPU sweep's record has none.
+    #[serde(default)]
+    derivative_of_backward: Option<Derivative>,
 }
+
+/// `torch.func.jvp` of the gradient in a factor on its weights, or the error's name.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Derivative {
+    #[serde(default)]
+    gradient: Option<Vec<f64>>,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+/// Releases whose hand-written backward pass raises under `torch.func.jvp` when it
+/// also records its own graph (`create_graph=True`).
+const RAISES_UNDER_JVP: [&str; 2] = ["0.9.6", "0.9.7"];
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -443,8 +460,45 @@ fn worst_error(expected: &[Vec<f64>], report: &Report) -> Result<[f64; 2]> {
     Ok(worst)
 }
 
+/// Differentiate the backward pass itself. It is linear in its weights, so the derivative
+/// in a common factor must equal the gradient, which we derive ourselves.
+fn check_derivative(expected: &[Vec<f64>], report: &Report, version: &str) -> Result<()> {
+    let known_failure = RAISES_UNDER_JVP.contains(&version);
+    for (want, seen) in expected.iter().zip(&report.cases) {
+        for (name, route) in [("plain", &seen.plain), ("checkpointed", &seen.checkpointed)] {
+            // The checkpoint of these releases uses PyTorch's recorded graph, which is right.
+            let must_raise = known_failure && name == "plain";
+            let seen = route
+                .derivative_of_backward
+                .as_ref()
+                .map(|d| (d.gradient.as_deref(), d.error.as_deref()));
+            let right = match seen {
+                Some((None, Some(e))) => must_raise && e == "RuntimeError",
+                Some((Some(g), None)) => !must_raise && error(want, g)? <= allowed(want.len()),
+                _ => false,
+            };
+            if !right {
+                let rule = if must_raise { "a RuntimeError" } else { "the gradient" };
+                return Err(format!(
+                    "expected {rule} from the derivative of the {name} backward pass of {version}"
+                )
+                .into());
+            }
+        }
+    }
+    println!(
+        "Derivative of the backward pass: {}",
+        if known_failure {
+            "raises without a checkpoint, a known failure of this release"
+        } else {
+            "right with and without a checkpoint"
+        }
+    );
+    Ok(())
+}
+
 /// Whether a checkpoint used a hand-written pass for both stages in every case.
-/// torchzimtohrli `main` records the graph there. Its checkpoint-adjoint branch does not.
+/// torchzimtohrli records the graph there up to 0.9.7.
 fn hand_written_checkpoint(report: &Report) -> bool {
     report.cases.iter().all(|case| {
         ["Resonate", "FrameEnergy"].iter().all(|stage| {
@@ -607,7 +661,9 @@ fn main() -> Result<()> {
     let original = replay.wheel()?;
     let pin = sha256(&original);
     println!("wheel={name} wheel_sha256={pin} observer_sha256={OBSERVER_PIN}");
-    accept(&expected, &observe(&replay, &raw, &pin)?)?;
+    let report = observe(&replay, &raw, &pin)?;
+    accept(&expected, &report)?;
+    check_derivative(&expected, &report, version)?;
     let controls = (|| -> Result<()> {
         for (fault, edit) in FAULTS {
             let wheel = wheel_edit::rewrite(&original, &pin, version, edit)?;
@@ -686,6 +742,7 @@ mod tests {
         let route = |gradient: [f64; 2]| Route {
             gradient: gradient.into(),
             nodes: CPU_NODES.map(String::from).into(),
+            derivative_of_backward: None,
         };
         let report = Report {
             input_sha256: String::new(),
@@ -703,10 +760,48 @@ mod tests {
     }
 
     #[test]
+    fn the_derivative_of_the_backward_pass_must_equal_the_gradient() {
+        let want = [vec![2.0, -4.0]];
+        let judge = |version: &str, plain: &str, checkpointed: &str| {
+            let route = |derivative: &str| {
+                format!(r#"{{"gradient":[2.0,-4.0],"nodes":[]{derivative}}}"#)
+            };
+            let report: Report = serde_json::from_str(&format!(
+                r#"{{"input_sha256":"","torch":"","device":"cpu","cases":[{{"plain":{},"checkpointed":{}}}]}}"#,
+                route(plain),
+                route(checkpointed)
+            ))
+            .unwrap();
+            check_derivative(&want, &report, version).is_ok()
+        };
+        let right = r#","derivative_of_backward":{"gradient":[2.0,-4.0]}"#;
+        let raises = r#","derivative_of_backward":{"error":"RuntimeError"}"#;
+        assert!(judge("0.9.8", right, right));
+        assert!(judge("0.9.7", raises, right));
+        // The old error is not accepted from a later release, nor a repair from an old one.
+        assert!(!judge("0.9.8", raises, right));
+        assert!(!judge("0.9.8", right, raises));
+        assert!(!judge("0.9.7", right, right));
+        assert!(!judge("0.9.7", raises, raises));
+        for wrong in [
+            "",
+            r#","derivative_of_backward":{"gradient":[0.0,0.0]}"#,
+            r#","derivative_of_backward":{"gradient":[4.0,-8.0]}"#,
+            r#","derivative_of_backward":{"gradient":[2.0]}"#,
+            r#","derivative_of_backward":{"error":"ValueError"}"#,
+        ] {
+            assert!(!judge("0.9.8", wrong, right));
+            assert!(!judge("0.9.8", right, wrong));
+            assert!(!judge("0.9.7", wrong, right));
+        }
+    }
+
+    #[test]
     fn the_plain_route_must_use_both_hand_written_nodes() {
         let route = |nodes: &[&str]| Route {
             gradient: vec![1.0],
             nodes: nodes.iter().map(|n| n.to_string()).collect(),
+            derivative_of_backward: None,
         };
         let report = |device: &str, nodes: &[&str]| Report {
             input_sha256: String::new(),

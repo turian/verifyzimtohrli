@@ -364,6 +364,11 @@ reverse mode, where we require the hand-written graph nodes, and once under a
 non-reentrant checkpoint that stands alone. In 0.9.7 that checkpoint uses PyTorch's recorded
 graph. The output names the one that ran.
 
+We also differentiate the backward pass itself, with `create_graph=True` and `torch.func.jvp` in a
+common factor of the weights. It is linear in that factor, so the derivative must equal the same
+gradient. 0.9.6 and 0.9.7 [raise an error there](reference-bugs.md#torchzimtohrli-raises-when-forward-mode-runs-over-a-recorded-backward-pass)
+without a checkpoint, and we require that known failure from them.
+
 **The allowed error comes from the arithmetic.** For $n$ samples we allow
 $\sqrt{128}\,\sqrt{10n+150}\;2^{-24}$ of the largest gradient entry, which is $8\times10^{-5}$ at
 1,500 samples. The path from an output weight to an input sample passes over the samples
