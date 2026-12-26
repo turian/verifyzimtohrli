@@ -583,10 +583,14 @@ fn every_development_wheel_is_checked_against_a_recorded_hash() {
     let workflow = include_str!("../.github/workflows/pinned-claims.yml");
     // The replay lanes install only published wheels, but a build added there must be checked too.
     let lanes = include_str!("../.github/wheel-claims.mk");
+    let subclass = include_str!("../.github/workflows/metric-subclass.yml");
     assert!(workflow.contains("uv build"));
-    for source in [workflow, lanes] {
+    for source in [workflow, lanes, subclass] {
         assert_eq!(unchecked_builds(source), 0);
     }
+    // Planted mistake: build a wheel in the subclass workflow and install it unchecked.
+    let planted = subclass.replacen("uv pip install", "uv build --wheel && uv pip install", 1);
+    assert_eq!(unchecked_builds(&planted), 1);
     let printed_only = "uv build --wheel && sha256sum \"$wheel\" && uv pip install \"$wheel\"";
     assert_eq!(unchecked_builds(printed_only), 1);
     let checked_after = "uv build && uv pip install w && sha256sum --strict --check";

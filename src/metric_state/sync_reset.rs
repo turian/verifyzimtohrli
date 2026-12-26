@@ -189,8 +189,9 @@ pub(super) fn check(root: &Value, cli: &ProvenanceInput, pin_policy: PinPolicy) 
     }
     verify_provenance(&PINS, &obs.torchzimtohrli_version, None, cli, pin_policy)?;
     let result = verdict(&obs.torchzimtohrli_version, &obs.observed)?;
+    let (_, wheel) = accepted_release(&obs.torchzimtohrli_version, PINS.version, PINS.wheel);
     Ok(format!(
-        "{result}\non wheel {WHEEL}, observer {OBSERVER}, recipe {sha}, Python {}, torch {}, torchmetrics {}",
+        "{result}\non wheel {wheel}, observer {OBSERVER}, recipe {sha}, Python {}, torch {}, torchmetrics {}",
         obs.python, obs.torch, obs.torchmetrics
     ))
 }
@@ -302,5 +303,39 @@ mod tests {
             assert_eq!(check(own), Ok(()));
             assert!(check(other).unwrap_err().starts_with("installation helper sha256 mismatch"));
         }
+    }
+
+    #[test]
+    fn the_published_fix_must_be_right_and_name_its_own_wheel() {
+        use crate::claim_provenance::{FIXED_VERSION, FIXED_WHEEL};
+        let judge = |version: &str, wheel: &str, observed: Observed| {
+            let obs = serde_json::to_value(Observation {
+                schema: OBSERVATION.into(),
+                recipe_sha256: format!("{:x}", Sha256::digest(recipe())),
+                python: "3".into(),
+                torch: "2".into(),
+                torchmetrics: "1".into(),
+                torchzimtohrli_version: version.into(),
+                observed,
+            })
+            .unwrap();
+            let cli = ProvenanceInput {
+                wheel_sha256: Some(wheel.into()),
+                observer_sha256: Some(OBSERVER.into()),
+                installation_helper_sha256: Some(HELPER.into()),
+            };
+            super::check(&obs, &cli, PinPolicy::PinnedRelease)
+        };
+        assert!(judge(VERSION, WHEEL, wrong()).unwrap().starts_with("KNOWN FAILURE"));
+        let passed = judge(FIXED_VERSION, FIXED_WHEEL, right()).unwrap();
+        assert!(passed.starts_with("PASS") && passed.contains(FIXED_WHEEL));
+        let known = judge(FIXED_VERSION, FIXED_WHEEL, wrong()).unwrap_err();
+        assert!(known.starts_with("compute, then sync:"), "{known}");
+        for (version, wheel) in [(FIXED_VERSION, WHEEL), (VERSION, FIXED_WHEEL)] {
+            let error = judge(version, wheel, right()).unwrap_err();
+            assert!(error.starts_with("wheel_sha256 mismatch"), "{error}");
+        }
+        let error = judge("0.9.6", FIXED_WHEEL, right()).unwrap_err();
+        assert!(error.starts_with("torchzimtohrli_version mismatch"), "{error}");
     }
 }
