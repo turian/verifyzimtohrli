@@ -6,8 +6,8 @@
 //! that runs the kernels on unwrapped tensors then returns the right score with a zero
 //! gradient, so we check that gradient as well.
 //!
-//! `torch.func.functionalize` wraps only tensors made from numbers. There the published 0.9.7
-//! hands a kernel a null pointer, which ends all CUDA work in the process.
+//! `torch.func.functionalize` wraps its function's arguments and every tensor made from numbers.
+//! There the published 0.9.7 hands a kernel a null pointer, which ends all CUDA work in the process.
 use super::gradient::{LOADER, Origin};
 use super::{Blocked, Check, Failed, Value, repeat};
 use serde::Deserialize;

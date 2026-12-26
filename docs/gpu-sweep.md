@@ -231,8 +231,9 @@ The [reader](../scripts/gpu_sweep/transform.rs) requires four things:
   without an inner transform.
 - **A clear refusal.** An explicit `backend="cuda_fused"` request inside `grad` must name
   `torch.func` in its error, or return the right score.
-- **The value inside `functionalize`.** This transform wraps only tensors made from numbers, such
-  as filter taps. The published 0.9.7 wheel
+- **The value inside `functionalize`.** This transform wraps the arguments of the function and
+  every tensor made from numbers, such as our filter taps, but not the plain waveforms that the
+  function uses directly. The published 0.9.7 wheel
   [hands a kernel a null pointer](reference-bugs.md#torchzimtohrli-hands-a-cuda-kernel-a-null-pointer-inside-functionalize)
   there, which ends all CUDA work in the process, so the observer runs this case last. It must
   return the bits of the ordinary call.
