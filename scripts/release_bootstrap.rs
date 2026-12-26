@@ -9,6 +9,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[path = "receipt_dir.rs"]
+#[allow(dead_code)]
+mod receipt_dir;
+
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const RUST: &str = "1.100.1";
@@ -129,6 +133,7 @@ fn prepare(data: &Path, scratch: &Scratch) -> Result<Command> {
 }
 
 fn run() -> Result<ExitCode> {
+    receipt_dir::remove_old_receipt(&receipt_dir::out_dir_from_env(None))?;
     let scratch;
     let mut cargo = match env::var_os("DEVBOX_DATA_DIR") {
         None => Command::new("cargo"),

@@ -7,6 +7,7 @@ mod native_devbox;
 mod release_bootstrap;
 mod staged_archives;
 
+use devbox_receipt::receipt_dir::{non_empty, out_dir_from_env, remove_old_receipt};
 use devbox_receipt::{
     CFF_SCHEMA_SHA256, CFF_SCHEMA_URL, JSONSCHEMA_CLI_SHA256, JSONSCHEMA_CLI_URL, REQUIRED_STEPS,
     ReceiptInput, RepoPins, SANDBOX_MODE, SandboxInfo, StepRecord, Toolchains, format_sidecar,
@@ -26,7 +27,6 @@ use std::process::{self, Command, ExitCode, ExitStatus, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use verifyzimtohrli::json::parse_unique_value;
 
-const DEFAULT_OUT_DIR: &str = "target/release-verify";
 const USAGE: &str = "usage: release_verify [--out-dir DIR] [--run-id ID]";
 const BACKEND_MANIFEST_FILE: &str = "lake-manifest.json";
 const BACKEND_SHA256_FILE: &str = "backend.sha256";
@@ -111,24 +111,6 @@ fn check_platform(os: &str) -> Result<(), String> {
         ));
     }
     Ok(())
-}
-
-fn non_empty(value: Option<&str>) -> Option<&str> {
-    value.map(str::trim).filter(|s| !s.is_empty())
-}
-
-fn resolve_out_dir(
-    cli: Option<&str>,
-    out_dir: Option<&str>,
-    devbox_out_dir: Option<&str>,
-    devbox_data_out: Option<&str>,
-) -> PathBuf {
-    for candidate in [cli, out_dir, devbox_out_dir, devbox_data_out] {
-        if let Some(dir) = non_empty(candidate) {
-            return PathBuf::from(dir);
-        }
-    }
-    PathBuf::from(DEFAULT_OUT_DIR)
 }
 
 fn resolve_run_id(
@@ -1300,6 +1282,12 @@ fn run(cli: CliArgs<'_>) -> ExitCode {
         return ExitCode::from(2);
     }
 
+    let out_dir = out_dir_from_env(cli.out_dir);
+    if let Err(err) = remove_old_receipt(&out_dir) {
+        eprintln!("BLOCKED {err}");
+        return ExitCode::from(2);
+    }
+
     let repo_dir = Path::new(".");
     if let Err(err) = git_clean_head(repo_dir) {
         eprintln!("BLOCKED {err}");
@@ -1344,16 +1332,6 @@ fn run(cli: CliArgs<'_>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-
-    let out_dir_env = env::var("OUT_DIR").ok();
-    let devbox_out_env = env::var("DEVBOX_OUT_DIR").ok();
-    let devbox_data_out_env = env::var("DEVBOX_DATA_OUT").ok();
-    let out_dir = resolve_out_dir(
-        cli.out_dir,
-        out_dir_env.as_deref(),
-        devbox_out_env.as_deref(),
-        devbox_data_out_env.as_deref(),
-    );
 
     eprintln!("release-verify: starting setup phase");
     let setup_start = Instant::now();
@@ -1425,6 +1403,7 @@ mod support;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use devbox_receipt::receipt_dir::{DEFAULT_OUT_DIR, resolve_out_dir};
     use devbox_receipt::{
         RECEIPT_FILE, StructureVerdict, Verdict, check_receipt_structure, parse_utc_timestamp,
         verify_receipt,

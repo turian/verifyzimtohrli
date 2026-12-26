@@ -7,10 +7,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use verifyzimtohrli::json::parse_unique_value;
 
+#[path = "receipt_dir.rs"]
+pub mod receipt_dir;
+pub use receipt_dir::{RECEIPT_FILE, SIDECAR_FILE};
+
 pub const SCHEMA: &str = "devbox-release-verify-v1";
 pub const REPOSITORY: &str = "turian/verifyzimtohrli";
-pub const RECEIPT_FILE: &str = "release-verify.json";
-pub const SIDECAR_FILE: &str = "release-verify.sha256";
 pub const SANDBOX_MODE: &str = "bubblewrap-userns-net";
 pub const CFF_SCHEMA_URL: &str =
     "https://raw.githubusercontent.com/citation-file-format/citation-file-format/396f738fb025b1d8acdb02a56ffc923f95dc8999/schema.json";

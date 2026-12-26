@@ -317,6 +317,21 @@ fn only_the_candidate_and_declared_releases_pass_the_scan() {
     }
 }
 
+/// Raising the crate version drops the outgoing release from `VERSIONS` unless we add it.
+#[test]
+fn every_published_release_with_a_gpu_declaration_is_accepted() {
+    let published: Vec<_> = include_str!("../check_permissions.rs")
+        .lines()
+        .filter_map(|line| line.split_once("  torchzimtohrli-"))
+        .filter_map(|(_, name)| name.strip_suffix("-py3-none-any.whl"))
+        .skip_while(|version| *version != "0.9.5")
+        .collect();
+    assert!(published.len() >= 3, "{published:?}");
+    for version in published {
+        assert!(VERSIONS.contains(&version), "the GPU gate refuses {version}");
+    }
+}
+
 #[test]
 fn manifest_must_declare_the_grid_kernel() {
     let manifest = format!("{PACKAGE}/{FILE}");

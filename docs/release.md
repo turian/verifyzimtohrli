@@ -167,7 +167,8 @@ Linux devbox or approved Linux worker, `make release-verify` takes these steps.
 reports any failed recipe as 2. Read the result from `release-verify.json` with
 the reader above, which exits 1 for a failed step and 2 for missing or
 inconsistent evidence. A blocked setup writes no receipt and prints `BLOCKED`
-with the reason.
+with the reason. Each run first removes the receipt and sidecar that an earlier run left
+in the same directory, so a blocked run cannot leave an old PASS there.
 
 During `native_smoke`, `make release-verify` invokes
 `native_repeat --allow-non-hosted-baseline` so exact fresh-process
