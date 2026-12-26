@@ -1,5 +1,5 @@
 use super::super::{Status, gpu_loader};
-use super::{Blocked, Check, Coverage, Failed, Index, Path, Value, gradient, quiet};
+use super::{Blocked, Check, Coverage, Failed, Index, Path, Value, gradient, quiet, repeat};
 use verifyzimtohrli::json::parse_unique_value;
 
 pub(super) const PRODUCT: &str = "torchzimtohrli";
@@ -11,7 +11,7 @@ pub(super) fn unique(bytes: &[u8]) -> Option<Value> {
 }
 
 /// Replay every record in the index. `gradients` says whether the wheel ships gradient
-/// kernels, and then each architecture must show that they ran.
+/// kernels, and then each architecture must show that they ran and that gradients repeat.
 pub(super) fn replay(
     dir: &Path,
     index: &Index,
@@ -31,7 +31,11 @@ pub(super) fn replay(
     if index.gradient_observer_commit.as_deref() != gradients.then_some(gradient::OBSERVER) {
         return Err(Blocked("missing, stale or unexpected gradient observer".into()));
     }
-    let suffixes: &[&str] = if gradients { &[".json", ".gradient.json"] } else { &[".json"] };
+    let suffixes: &[&str] = if gradients {
+        &[".json", ".gradient.json", ".repeated-gradient.json"]
+    } else {
+        &[".json"]
+    };
     let (mut known, mut requests) = (0, Vec::new());
     for cell in &coverage.policy.cells {
         let submitted = suffixes
@@ -89,6 +93,8 @@ pub(super) fn replay(
                     "{requested} repeats a gradient binary from another architecture"
                 )));
             }
+            let record = index.attachment(dir, &format!("{requested}.repeated-gradient.json"))?;
+            repeat::check(record, &raw, &index.wheel_sha256, requested)?;
         }
     }
     Ok(())
@@ -163,6 +169,10 @@ mod tests {
                 &serde_json::to_vec(&gradient::fixture(&raw, &cell.sku)).unwrap(),
             );
             bundle.add(
+                &format!("{}.repeated-gradient.json", cell.sku),
+                &serde_json::to_vec(&repeat::fixture(&raw)).unwrap(),
+            );
+            bundle.add(
                 &format!("{}.json", cell.sku),
                 &serde_json::to_vec(&raw).unwrap(),
             );
@@ -182,13 +192,11 @@ mod tests {
         );
         args.push("--observations-only".into());
         run(&args).unwrap();
-        bundle.index.files.remove("B300.json");
-        bundle.index.files.remove("B300.gradient.json");
+        bundle.index.files.retain(|name, _| !name.starts_with("B300."));
         let mut args = bundle.args();
         args.push("--observations-only".into());
         run(&args).unwrap();
-        bundle.index.files.remove("H200.json");
-        bundle.index.files.remove("H200.gradient.json");
+        bundle.index.files.retain(|name, _| !name.starts_with("H200."));
         assert_eq!(
             run(&bundle.args()),
             Err(Blocked("missing GPU observations: H200".into()))
@@ -274,11 +282,18 @@ mod tests {
         bundle.index.gradient_observer_commit = None;
         assert!(matches!(only_observations(&bundle), Err(Blocked(s)) if s.contains("gradient observer")));
         // One architecture without it, and one with nothing else.
-        for name in ["B200.gradient.json", "B200.json"] {
+        for name in ["B200.gradient.json", "B200.repeated-gradient.json", "B200.json"] {
             let mut bundle = synthetic();
             bundle.index.files.remove(name);
             assert_eq!(only_observations(&bundle), Err(Blocked(format!("missing {name}"))));
         }
+        // The sweep reads the record that repeats the gradient, not only its name.
+        let mut bundle = synthetic();
+        let name = "A10.repeated-gradient.json";
+        let mut raw = bundle.index.attachment(&bundle.dir, name).unwrap();
+        raw["calls"][9]["gradients_sha256"][0] = json!("0".repeat(64));
+        bundle.add(name, &serde_json::to_vec(&raw).unwrap());
+        assert!(matches!(only_observations(&bundle), Err(Failed(s)) if s.contains("A10")));
     }
 
     #[test]

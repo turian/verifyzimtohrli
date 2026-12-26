@@ -68,9 +68,11 @@ the build even when the versions coincide. A match leaves qualification
 unmeasured.
 
 We require `gpu-capabilities.json` in both inventories from 0.9.5 on and compare
-its source bytes with an independent declaration. A loader with the window-sum
-kernel requires the [eight-kernel declaration](../scripts/gpu_sweep/manifest.json), one
-with the grid kernel but no window-sum kernel the
+its source bytes with an independent declaration. A loader with the repeated-frame
+kernel requires the [nine-kernel declaration](../scripts/gpu_sweep/manifest.json), one
+with the window-sum kernel but no repeated-frame kernel the
+[eight-kernel declaration](../scripts/gpu_sweep/manifest-eight-kernels.json), one
+with the grid kernel but neither of those two the
 [seven-kernel declaration](../scripts/gpu_sweep/manifest-seven-kernels.json), one
 with only the gradient kernels the
 [six-kernel declaration](../scripts/gpu_sweep/manifest-six-kernels.json), and one

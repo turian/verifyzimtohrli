@@ -395,8 +395,10 @@ the rounding and the package's code exactly as open as before.
 PyTorch 2.15.0+cu132, on a wheel built from torchzimtohrli
 [8733a22](https://github.com/turian/torchzimtohrli/commit/8733a22f7bf983a7bea2b3cf821b56f952680ddb).
 The largest error was 0.25 of what we allow, or 0.24 under a checkpoint. The sweep's separate
-record on the same GPU and wheel counted the launches of the CUDA gradient kernels. No other GPU and no published wheel has run it. The CUDA front end takes lanes in
-pairs, so the observer sends each case with its time reversal and reports the first lane.
+record on the same GPU and wheel counted the launches of the CUDA gradient kernels. No other
+GPU and no published wheel has run this check. The sweep's record [has passed on two
+more](gpu-sweep.md#did-the-gradient-kernels-run). The CUDA front end takes lanes in pairs, so
+the observer sends each case with its time reversal and reports the first lane.
 
 `$OBSERVER` is the observer pinned in the workflow and `$HELPER` is the pinned
 `verify_wheel.py`. The helper accepts only a wheel that lies in `$VIRTUAL_ENV` and was installed

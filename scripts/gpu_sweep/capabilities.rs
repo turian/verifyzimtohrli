@@ -25,9 +25,16 @@ type Kernels = &'static [&'static str];
 /// CUDA loader module and the similarity module.
 type Profile = (&'static str, Kernels, Kernels, Kernels);
 const WITH_GRADIENT: &[&str] = &["fir", "resonate", "bank", "resonate_adjoint", "bank_adjoint"];
-/// The current product, which takes its window sums in `trailing_sum`.
+/// The current product, which adds the gradients of repeated frames in `repeat_sum`.
 const CURRENT: Profile = (
     include_str!("manifest.json"),
+    &["walk", "local_grid"],
+    WITH_GRADIENT,
+    &["trailing_sum", "repeat_sum"],
+);
+/// The published 0.9.6 wheel, which takes its window sums in `trailing_sum` only.
+const WITHOUT_REPEAT: Profile = (
+    include_str!("manifest-eight-kernels.json"),
     &["walk", "local_grid"],
     WITH_GRADIENT,
     &["trailing_sum"],
@@ -54,8 +61,8 @@ const FORWARD_ONLY: Profile = (
     &[],
 );
 
-/// The candidate and the published release that ships a GPU declaration.
-const VERSIONS: [&str; 2] = [env!("CARGO_PKG_VERSION"), "0.9.5"];
+/// The candidate and the published releases that ship a GPU declaration.
+const VERSIONS: [&str; 3] = [env!("CARGO_PKG_VERSION"), "0.9.6", "0.9.5"];
 
 fn inventory(version: &str) -> BTreeSet<String> {
     let info = format!("{PACKAGE}-{version}.dist-info");
@@ -121,9 +128,15 @@ pub(crate) fn check(bytes: &[u8]) -> Result<(), &'static str> {
     let current = inspect(bytes, CURRENT, VERSIONS[0]);
     if current.is_err()
         && VERSIONS.into_iter().any(|version| {
-            [CURRENT, WITHOUT_SUM, WITHOUT_GRID, FORWARD_ONLY]
-                .into_iter()
-                .any(|profile| inspect(bytes, profile, version).is_ok())
+            [
+                CURRENT,
+                WITHOUT_REPEAT,
+                WITHOUT_SUM,
+                WITHOUT_GRID,
+                FORWARD_ONLY,
+            ]
+            .into_iter()
+            .any(|profile| inspect(bytes, profile, version).is_ok())
         })
     {
         return Ok(());
@@ -199,7 +212,7 @@ pub(crate) fn fixture(
                  __global__ void resonate_adjoint( __global__ void bank_adjoint( \
                  nvrtcCompileProgram("
             }
-            "_nsim.py" => "__global__ void trailing_sum(",
+            "_nsim.py" => "__global__ void trailing_sum( __global__ void repeat_sum(",
             _ => "# fixture",
         };
         files.insert(name, text.to_string());
@@ -279,7 +292,7 @@ fn manifest_must_declare_the_gradient_kernels() {
 }
 
 #[test]
-fn only_the_candidate_and_the_published_0_9_5_pass_the_scan() {
+fn only_the_candidate_and_declared_releases_pass_the_scan() {
     let current = VERSIONS[0];
     let relabel = |version: &str, only: &str| {
         fixture(|files| {
@@ -295,7 +308,9 @@ fn only_the_candidate_and_the_published_0_9_5_pass_the_scan() {
                 .collect();
         })
     };
-    check(&relabel("0.9.5", "")).unwrap();
+    for version in ["0.9.5", "0.9.6"] {
+        check(&relabel(version, "")).unwrap();
+    }
     // An older release and a wheel with files from two releases must fail.
     for wrong in [relabel("0.9.4", ""), relabel("0.9.5", "/RECORD")] {
         assert_eq!(check(&wrong), Err("unexpected GPU wheel member"));
@@ -355,4 +370,27 @@ fn manifest_must_declare_the_sum_kernel() {
         files.insert(similarity, "# fixture".into());
     });
     check(&earlier).unwrap();
+}
+
+#[test]
+fn manifest_must_declare_the_repeat_kernel() {
+    let manifest = format!("{PACKAGE}/{FILE}");
+    let similarity = format!("{PACKAGE}/_nsim.py");
+    let sum = "__global__ void trailing_sum(";
+    // The repeat kernel shipped under the eight-kernel declaration.
+    let understated = fixture(|files| {
+        files.insert(manifest.clone(), WITHOUT_REPEAT.0.into());
+    });
+    assert_eq!(check(&understated), Err("incorrect GPU capability manifest"));
+    // The repeat kernel declared but not shipped.
+    let overstated = fixture(|files| {
+        files.insert(similarity.clone(), sum.into());
+    });
+    assert_eq!(check(&overstated), Err("missing or changed CUDA kernel"));
+    // The published 0.9.6 wheel declares the eight kernels it has.
+    let released = fixture(|files| {
+        files.insert(manifest, WITHOUT_REPEAT.0.into());
+        files.insert(similarity, sum.into());
+    });
+    check(&released).unwrap();
 }

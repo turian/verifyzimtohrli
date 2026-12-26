@@ -150,8 +150,9 @@ pub(super) fn verify(raw: Value, wheel: &str) -> Result<Status> {
     if obs.fused_executed.frontend == 0 || obs.fused_executed.walk == 0 {
         return Ok(Fail);
     }
-    // A wheel with the window-sum kernel loads it in a third module. The observer
-    // does not report its launches, so its presence shows only that it loaded.
+    // A wheel with the window-sum kernel loads it in a third module, later with the
+    // repeat kernel. The observer does not report their launches, so their presence
+    // shows only that they loaded.
     let [frontend, walk, sum @ ..] = obs.modules.as_slice() else {
         return Err(Read("GPU loader modules"));
     };
@@ -159,7 +160,9 @@ pub(super) fn verify(raw: Value, wheel: &str) -> Result<Status> {
     if frontend.names != ["fir", "resonate", "bank"]
         || !(walk.names == ["walk"] || walk.names == ["walk", "local_grid"])
         || sum.len() > 1
-        || sum.iter().any(|m| m.names != ["trailing_sum"])
+        || sum
+            .iter()
+            .any(|m| !(m.names == ["trailing_sum"] || m.names == ["trailing_sum", "repeat_sum"]))
         || digests.iter().any(|d| !super::devbox_receipt::is_sha256(d))
         || digests.len() != obs.modules.len()
     {
@@ -284,7 +287,7 @@ mod tests {
     }
 
     #[test]
-    fn accept_only_the_window_sum_kernel_as_a_third_module() {
+    fn accept_only_the_similarity_kernels_as_a_third_module() {
         let mut v = fixture(WHEEL);
         v["modules"][1]["names"] = json!(["walk", "local_grid"]);
         let mut third = v["modules"][1].clone();
@@ -292,8 +295,12 @@ mod tests {
         third["sha256"] = json!("a".repeat(64));
         v["modules"].as_array_mut().unwrap().push(third.clone());
         assert_eq!(verify(v.clone(), WHEEL).unwrap(), Pass);
+        v["modules"][2]["names"] = json!(["trailing_sum", "repeat_sum"]);
+        assert_eq!(verify(v.clone(), WHEEL).unwrap(), Pass);
         for (path, replacement) in [
             ("/modules/2/names", json!(["walk"])),
+            ("/modules/2/names", json!(["repeat_sum"])),
+            ("/modules/2/names", json!(["repeat_sum", "trailing_sum"])),
             ("/modules/2/names", json!(["trailing_sum", "extra"])),
             ("/modules/2/sha256", json!("bad")),
             ("/modules/2/sha256", v["modules"][0]["sha256"].clone()),
