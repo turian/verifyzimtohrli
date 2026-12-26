@@ -107,7 +107,7 @@ fn probe_versioned(
     failure: Option<&str>,
 ) -> Vec<u8> {
     let expected_pin = |name: &str| {
-        if name.starts_with("torchzimtohrli-0.9.5") {
+        if name.starts_with("torchzimtohrli-0.9.6") {
             hash(&fs::read(dir.join(name)).unwrap())
         } else {
             hash(name.as_bytes())
@@ -852,7 +852,11 @@ fn control_version(
         "schema": "torchzimtohrli-distributions-v1", "commit": COMMIT, "uv_lock_sha256": hash(b"lock"),
         "build": {"python": "3.13.18", "system": "Linux", "machine": "x86_64",
             "packages": {"torch": "2.14.1+cpu", "torchmetrics": "1.9.0",
-                "uv-build": if matches!(version, "0.9.4" | "0.9.5") { "0.13.10" } else { "0.13.8" }}},
+                "uv-build": match version {
+                    "0.9.6" => "0.13.13",
+                    "0.9.4" | "0.9.5" => "0.13.10",
+                    _ => "0.13.8",
+                }}},
         "artifacts": rows
     })
 }
@@ -862,14 +866,14 @@ fn candidate_requires_both_floors_and_both_embedded_gpu_declarations() {
     let dir = Scratch::new();
     let root = &dir.0;
     let names = [
-        "torchzimtohrli-0.9.5.tar.gz",
-        "torchzimtohrli-0.9.5-py3-none-any.whl",
+        "torchzimtohrli-0.9.6.tar.gz",
+        "torchzimtohrli-0.9.6-py3-none-any.whl",
     ];
     let run = |doc: &Value, failure| {
         probe_versioned(root, &save(root, doc), None, names[0], names[1], failure)
     };
     let metrics = r#"torchmetrics>=1.9; extra == "metrics""#;
-    let mut current = control_version(root, "0.9.5", ">=3.11,<3.16", "torch>=2.4.0", metrics);
+    let mut current = control_version(root, "0.9.6", ">=3.11,<3.16", "torch>=2.4.0", metrics);
     let mut bytes = Vec::new();
     for (i, name) in names.iter().enumerate() {
         let row = &mut current["artifacts"][i];
@@ -921,7 +925,7 @@ fn candidate_requires_both_floors_and_both_embedded_gpu_declarations() {
             ("2.4.0 ;", "2.3.0 ;"),
             ("< '3.15'", "<= '3.15'"),
             ("3.11,", "3.12,"),
-            ("Version: 0.9.5", "Version: 0.9.4"),
+            ("Version: 0.9.6", "Version: 0.9.5"),
             (
                 "Provides-Extra: metrics",
                 "Provides-Extra: metrics\nRequires-Dist: torch",
@@ -983,6 +987,44 @@ fn candidate_requires_both_floors_and_both_embedded_gpu_declarations() {
         fs::write(root.join(name), &bytes[i]).unwrap();
         assert_eq!(run(&current, None), accepted);
     }
+}
+
+#[test]
+fn the_published_0_9_5_keeps_its_backend_split_torch_and_gpu_declaration() {
+    let dir = Scratch::new();
+    let root = &dir.0;
+    let names = [
+        "torchzimtohrli-0.9.5.tar.gz",
+        "torchzimtohrli-0.9.5-py3-none-any.whl",
+    ];
+    let run = |doc: &Value, failure| {
+        probe_versioned(root, &save(root, doc), None, names[0], names[1], failure)
+    };
+    let metrics = r#"torchmetrics>=1.9; extra == "metrics""#;
+    let plain = control_version(root, "0.9.5", ">=3.11,<3.16", "torch>=2.4.0", metrics);
+    let mut undeclared = plain.clone();
+    for row in undeclared["artifacts"].as_array_mut().unwrap() {
+        row["metadata"]["requires_dist"] = json!([
+            r#"torch>=2.15; python_full_version >= "3.15""#,
+            r#"torch>=2.4.0; python_full_version < "3.15""#,
+            metrics,
+        ]);
+    }
+    let mut published = undeclared.clone();
+    for (i, prefix) in ["src/", ""].into_iter().enumerate() {
+        let files = published["artifacts"][i]["files"].as_array_mut().unwrap();
+        files.push(json!(format!("{prefix}torchzimtohrli/gpu-capabilities.json")));
+        files.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+    }
+    run(&published, None);
+    run(&plain, Some("unexpected release metadata"));
+    run(&undeclared, Some("inventory mismatch"));
+    let mut later_backend = published.clone();
+    later_backend["build"]["packages"]["uv-build"] = json!("0.13.13");
+    run(
+        &later_backend,
+        Some("expected the reviewed Linux CPU build matrix"),
+    );
 }
 
 #[test]
@@ -1414,7 +1456,7 @@ fn accept_0_9_1_through_0_9_4_optional_metrics_and_reject_legacy_or_mixed_versio
 
     // Unlisted, prerelease, and sentinel versions must block.
     for bad_version in [
-        "0.9.6", "0.9.5rc1", "0.9.4rc1", "0.9.3rc1", "0.9.2rc1", "0.0.0",
+        "0.9.7", "0.9.6rc1", "0.9.5rc1", "0.9.4rc1", "0.9.3rc1", "0.9.2rc1", "0.0.0",
     ] {
         let unlisted = control_version(
             root,

@@ -22,7 +22,7 @@ pub fn write_with_loader(
 ) -> String {
     let mut metadata = "Metadata-Version: 2.4
 Name: torchzimtohrli
-Version: 0.9.5
+Version: 0.9.6
 Requires-Dist: torch>=2.4.0 ; python_full_version < '3.15'
 Requires-Dist: torch>=2.15 ; python_full_version >= '3.15'
 Requires-Dist: torchmetrics>=1.9 ; extra == 'metrics'
@@ -37,7 +37,7 @@ Provides-Extra: metrics
     let bytes = if name.ends_with(".whl") {
         let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
         let options = zip::write::SimpleFileOptions::default();
-        zip.start_file("torchzimtohrli-0.9.5.dist-info/METADATA", options)
+        zip.start_file("torchzimtohrli-0.9.6.dist-info/METADATA", options)
             .unwrap();
         zip.write_all(metadata.as_bytes()).unwrap();
         zip.start_file("torchzimtohrli/_cuda_fused.py", options)
@@ -63,7 +63,7 @@ Provides-Extra: metrics
                 header.set_mode(0o644);
                 tar.append_data(
                     &mut header,
-                    format!("torchzimtohrli-0.9.5/{file}"),
+                    format!("torchzimtohrli-0.9.6/{file}"),
                     text.as_bytes(),
                 )
                 .unwrap();

@@ -8,7 +8,7 @@ SHA-256 digests for `uv.lock`, the sdist and the wheel. We use lowercase
 hexadecimal. A checksum supplied with a replacement archive cannot authorize
 a change to any of these values.
 
-We stage `manifest.json` alongside the matching `0.9.0`, `0.9.1`, `0.9.2`, `0.9.3`, `0.9.4` or `0.9.5` archives
+We stage `manifest.json` alongside the matching `0.9.0`, `0.9.1`, `0.9.2`, `0.9.3`, `0.9.4`, `0.9.5` or `0.9.6` archives
 (`torchzimtohrli-<version>.tar.gz` and
 `torchzimtohrli-<version>-py3-none-any.whl`) as regular files in a private,
 immutable directory outside both checkouts. We take `SOURCE_COMMIT` from
@@ -56,7 +56,7 @@ metadata and inventory profiles.
   the public floors to `>=3.11,<3.16` and `torch>=2.4.0` while keeping the same
   optional `metrics` extra and `py.typed` inventory.
 
-For [0.9.5](https://github.com/turian/verifyzimtohrli/issues/481), we require
+From [0.9.5](https://github.com/turian/verifyzimtohrli/issues/481) on, we require
 [split Torch requirements](https://github.com/turian/torchzimtohrli/pull/389)
 in both archive declarations. We require `torch>=2.4.0` below Python 3.15 and `torch>=2.15`
 from Python 3.15 onward, using `python_full_version` for both markers.
@@ -67,7 +67,7 @@ matrix for the published archives. The manifest and archive pins identify
 the build even when the versions coincide. A match leaves qualification
 unmeasured.
 
-We require `gpu-capabilities.json` in both 0.9.5 inventories and compare
+We require `gpu-capabilities.json` in both inventories from 0.9.5 on and compare
 its source bytes with an independent declaration. A loader with the window-sum
 kernel requires the [eight-kernel declaration](../scripts/gpu_sweep/manifest.json), one
 with the grid kernel but no window-sum kernel the
@@ -83,10 +83,10 @@ We compare each embedded GPU declaration byte for byte. Neither archive can
 supply evidence for the other. The [GPU wheel scan](gpu-sweep.md) separately
 checks the custom kernels. We retain the 0.9.4 rehearsals with split Torch
 requirements, including the one without the GPU declaration. Neither
-rehearsal qualifies 0.9.5.
+rehearsal qualifies a later release.
 
-We require `uv-build==0.13.8` for 0.9.0 through 0.9.3 and
-`uv-build==0.13.10` for 0.9.4 and 0.9.5. We check the Linux CPU
+We require `uv-build==0.13.8` for 0.9.0 through 0.9.3,
+`uv-build==0.13.10` for 0.9.4 and 0.9.5, and `uv-build==0.13.13` for 0.9.6. We check the Linux CPU
 build matrix, the exact file inventories including `_cuda_fused.py` and
 positive API, metric and WAV test counts for both formats. We require
 identical release metadata, module hashes and license hashes across formats.
@@ -101,7 +101,7 @@ historical six-argument mode omits this field and can accept two matching
 declarations of the same wrong digest.
 
 The [controls](../tests/candidate.rs) use opaque bytes for historical versions.
-For 0.9.5 we change one archive at a time, recalculate the archive and
+For 0.9.6 we change one archive at a time, recalculate the archive and
 manifest digests and require rejection of altered headers and missing or
 changed GPU declarations. We then restore the original bytes.
 
@@ -126,9 +126,9 @@ CPU workflow uses Python 3.13.18, `torch==2.14.1+cpu`, `torchmetrics==1.9.0`
 and `uv-build==0.13.8`. We check the Python patch release in the manifest.
 Both archives must declare their release's exact public minimums (`torch>=2.14.1`
 and `>=3.12,<3.16` for 0.9.0 through 0.9.2; `torch>=2.4.0` and `>=3.11,<3.16`
-for 0.9.3 and 0.9.4) and `torchmetrics>=1.9` (unconditionally for the pinned 0.9.0
+for 0.9.3 on) and `torchmetrics>=1.9` (unconditionally for the pinned 0.9.0
 producer, or gated under `extra == "metrics"` or `extra == 'metrics'` alongside
-`provides_extra: ["metrics"]` for 0.9.1 through 0.9.4). We reject the previous
+`provides_extra: ["metrics"]` from 0.9.1 on). We reject the previous
 ceilings, cross-release floor mismatches, unknown extras, malformed markers and
 mismatched `py.typed` inventories even if both records agree.
 

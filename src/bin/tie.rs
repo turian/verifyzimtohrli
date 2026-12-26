@@ -10,12 +10,13 @@ use verifyzimtohrli::{
     json::parse_record,
 };
 
-const ACCEPTED_VERSIONS: [&str; 6] = [
+const ACCEPTED_VERSIONS: [&str; 7] = [
     "0.9.0",
     "0.9.1",
     "0.9.2",
     "0.9.3",
     "0.9.4",
+    "0.9.5",
     env!("CARGO_PKG_VERSION"),
 ];
 
@@ -233,7 +234,7 @@ mod tests {
     fn accepted_versions_are_pinned() {
         assert_eq!(
             super::ACCEPTED_VERSIONS,
-            ["0.9.0", "0.9.1", "0.9.2", "0.9.3", "0.9.4", "0.9.5"]
+            ["0.9.0", "0.9.1", "0.9.2", "0.9.3", "0.9.4", "0.9.5", "0.9.6"]
         );
     }
 }
