@@ -12,6 +12,7 @@ on:
       - scripts/gpu_sweep/manifest.json
       - scripts/gpu_sweep/manifest-four-kernels.json
       - scripts/gpu_sweep/manifest-six-kernels.json
+      - scripts/gpu_sweep/manifest-seven-kernels.json
       - src/lib.rs
       - src/json.rs
       - tests/candidate.rs

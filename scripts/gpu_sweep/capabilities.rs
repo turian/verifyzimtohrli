@@ -20,27 +20,38 @@ const MODULES: &[&str] = &[
     "metric.py",
 ];
 pub(crate) const FILE: &str = "gpu-capabilities.json";
-/// A reviewed manifest and the kernels it declares, for the alignment module and
-/// for the CUDA loader module.
-type Profile = (&'static str, &'static [&'static str], &'static [&'static str]);
+/// A reviewed manifest and the kernels it declares, for the alignment module, the
+/// CUDA loader module and the similarity module.
+type Kernels = &'static [&'static str];
+type Profile = (&'static str, Kernels, Kernels, Kernels);
 const WITH_GRADIENT: &[&str] = &["fir", "resonate", "bank", "resonate_adjoint", "bank_adjoint"];
-/// The current product, whose fused walk fills its cost grid in `local_grid`.
+/// The current product, which takes its window sums in `trailing_sum`.
 const CURRENT: Profile = (
     include_str!("manifest.json"),
     &["walk", "local_grid"],
     WITH_GRADIENT,
+    &["trailing_sum"],
+);
+/// The product whose fused walk fills its cost grid in `local_grid`, with no sum kernel.
+const WITHOUT_SUM: Profile = (
+    include_str!("manifest-seven-kernels.json"),
+    &["walk", "local_grid"],
+    WITH_GRADIENT,
+    &[],
 );
 /// The product with the two gradient kernels and no grid kernel.
 const WITHOUT_GRID: Profile = (
     include_str!("manifest-six-kernels.json"),
     &["walk"],
     WITH_GRADIENT,
+    &[],
 );
 /// The published 0.9.5 wheel, which predates the gradient kernels.
 const FORWARD_ONLY: Profile = (
     include_str!("manifest-four-kernels.json"),
     &["walk"],
     &["fir", "resonate", "bank"],
+    &[],
 );
 
 fn inventory() -> BTreeSet<String> {
@@ -64,12 +75,12 @@ fn inventory() -> BTreeSet<String> {
 fn source(
     module: &str,
     code: &str,
-    alignment: &[&str],
-    fused: &[&str],
+    (_, alignment, fused, similarity): Profile,
 ) -> Result<(), &'static str> {
     let expected: &[&str] = match module {
         "_alignment.py" => alignment,
         "_cuda_fused.py" => fused,
+        "_nsim.py" => similarity,
         _ => &[],
     };
     // Count every marker, including a second definition on the same line.
@@ -106,7 +117,7 @@ fn source(
 pub(crate) fn check(bytes: &[u8]) -> Result<(), &'static str> {
     let current = inspect(bytes, CURRENT);
     if current.is_err()
-        && [WITHOUT_GRID, FORWARD_ONLY]
+        && [WITHOUT_SUM, WITHOUT_GRID, FORWARD_ONLY]
             .into_iter()
             .any(|earlier| inspect(bytes, earlier).is_ok())
     {
@@ -115,7 +126,7 @@ pub(crate) fn check(bytes: &[u8]) -> Result<(), &'static str> {
     current
 }
 
-fn inspect(bytes: &[u8], (manifest, alignment, fused): Profile) -> Result<(), &'static str> {
+fn inspect(bytes: &[u8], profile: Profile) -> Result<(), &'static str> {
     let invalid = "invalid GPU wheel";
     let mut wheel = ZipArchive::new(Cursor::new(bytes)).map_err(|_| invalid)?;
     if wheel.has_duplicate_names() || wheel.offset() != 0 || !wheel.comment().is_empty() {
@@ -154,10 +165,10 @@ fn inspect(bytes: &[u8], (manifest, alignment, fused): Profile) -> Result<(), &'
             return Err(invalid);
         }
         match name {
-            FILE if text != manifest => return Err("incorrect GPU capability manifest"),
+            FILE if text != profile.0 => return Err("incorrect GPU capability manifest"),
             "py.typed" if !text.is_empty() => return Err("invalid PEP 561 marker"),
             FILE | "py.typed" => (),
-            module => source(module, &text, alignment, fused)?,
+            module => source(module, &text, profile)?,
         }
     }
     if !required.is_empty() {
@@ -183,6 +194,7 @@ pub(crate) fn fixture(
                  __global__ void resonate_adjoint( __global__ void bank_adjoint( \
                  nvrtcCompileProgram("
             }
+            "_nsim.py" => "__global__ void trailing_sum(",
             _ => "# fixture",
         };
         files.insert(name, text.to_string());
@@ -252,6 +264,7 @@ fn manifest_must_declare_the_gradient_kernels() {
     let released = fixture(|files| {
         files.insert(manifest, FORWARD_ONLY.0.into());
         files.insert(loader, forward.into());
+        files.insert(format!("{PACKAGE}/_nsim.py"), "# fixture".into());
         files.insert(
             format!("{PACKAGE}/_alignment.py"),
             "__global__ void walk(".into(),
@@ -278,6 +291,39 @@ fn manifest_must_declare_the_grid_kernel() {
     let earlier = fixture(|files| {
         files.insert(manifest, WITHOUT_GRID.0.into());
         files.insert(alignment, "__global__ void walk(".into());
+        files.insert(format!("{PACKAGE}/_nsim.py"), "# fixture".into());
+    });
+    check(&earlier).unwrap();
+}
+
+#[test]
+fn manifest_must_declare_the_sum_kernel() {
+    let manifest = format!("{PACKAGE}/{FILE}");
+    let similarity = format!("{PACKAGE}/_nsim.py");
+    // The sum kernel shipped under the seven-kernel declaration.
+    let understated = fixture(|files| {
+        files.insert(manifest.clone(), WITHOUT_SUM.0.into());
+    });
+    assert_eq!(check(&understated), Err("incorrect GPU capability manifest"));
+    // The sum kernel declared but not shipped, or shipped in another module.
+    for elsewhere in ["_api.py", "_perceptual.py"] {
+        let moved = fixture(|files| {
+            files.insert(similarity.clone(), "# fixture".into());
+            files.insert(
+                format!("{PACKAGE}/{elsewhere}"),
+                "__global__ void trailing_sum(".into(),
+            );
+        });
+        assert!(check(&moved).is_err(), "{elsewhere}");
+    }
+    let overstated = fixture(|files| {
+        files.insert(similarity.clone(), "# fixture".into());
+    });
+    assert_eq!(check(&overstated), Err("missing or changed CUDA kernel"));
+    // A product without it declares the seven kernels it has.
+    let earlier = fixture(|files| {
+        files.insert(manifest, WITHOUT_SUM.0.into());
+        files.insert(similarity, "# fixture".into());
     });
     check(&earlier).unwrap();
 }

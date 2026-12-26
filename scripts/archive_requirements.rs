@@ -5,17 +5,22 @@ use std::io::{Cursor, Read};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const CAPABILITIES: &[u8] = include_bytes!("gpu_sweep/manifest.json");
+const SEVEN_KERNELS: &[u8] = include_bytes!("gpu_sweep/manifest-seven-kernels.json");
 const SIX_KERNELS: &[u8] = include_bytes!("gpu_sweep/manifest-six-kernels.json");
 const FOUR_KERNELS: &[u8] = include_bytes!("gpu_sweep/manifest-four-kernels.json");
 const GRADIENT_KERNEL: &[u8] = b"__global__ void bank_adjoint(";
 // The loader names the grid kernel that it takes from the alignment module.
 const GRID_KERNEL: &[u8] = b"\"local_grid\"";
+// It names the sum kernel that it takes from the similarity module.
+const SUM_KERNEL: &[u8] = b"\"trailing_sum\"";
 
 /// The reviewed declaration that this CUDA loader source requires.
 pub(crate) fn declaration(loader: &[u8]) -> &'static [u8] {
     let has = |marker: &[u8]| loader.windows(marker.len()).any(|window| window == marker);
-    if has(GRID_KERNEL) {
+    if has(SUM_KERNEL) {
         CAPABILITIES
+    } else if has(GRID_KERNEL) {
+        SEVEN_KERNELS
     } else if has(GRADIENT_KERNEL) {
         SIX_KERNELS
     } else {
