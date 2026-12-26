@@ -182,7 +182,7 @@ digests, so it says nothing about whether the gradient is right. The gradient re
 checks the front end's part of that.
 
 **We ran it on two GPUs (`MEASURED`),** an L40S and an A10G, with PyTorch 2.14.1+cu130. In every
-call one estimate frame was visited four times. The published 0.9.6 wheel gave 16 different results in
+call the most visited estimate frame had four visits, and no reference frame had more than two. The published 0.9.6 wheel gave 16 different results in
 16 calls on each GPU. A wheel built from torchzimtohrli
 [4fb7d4f](https://github.com/turian/torchzimtohrli/commit/4fb7d4fbb20bb2a364464191cdcb711b3dbdf35f)
 gave one. We archive the [four records](../verification/repeated-gradient).

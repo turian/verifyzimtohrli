@@ -615,7 +615,7 @@ PyTorch can mark a tensor as negated without changing its memory. A compiled ker
 
 The alignment path can visit one frame several times, and the gradient adds those visits. PyTorch's backward of `gather` adds them with atomic operations, in any order. Two visits add to the same bits in either order, but from three the rounding can differ. Identical default calls then return different gradient bits. Reference probe: not applicable, because Google's Zimtohrli computes no gradient.
 
-**Cause and size (`MEASURED`, outside this claim).** We replayed each backward operation 32 times on fixed inputs, and only `gather` varied. On a decaying-noise pair of 16,384 samples, 10% to 20% of the values changed, by at most 5e-7 of the largest gradient ([torchzimtohrli's account](https://github.com/turian/torchzimtohrli/blob/4fb7d4fbb20bb2a364464191cdcb711b3dbdf35f/docs/filterbank.md)). `torch.use_deterministic_algorithms(True)` avoids it.
+**Cause and size (`MEASURED`, outside this claim).** We replayed each backward operation 32 times on fixed inputs, and only `gather` varied. On torchzimtohrli's own decaying-noise pair of 16,384 samples, which is not the pair of this claim, 10% to 20% of the values changed, by at most 5e-7 of the largest gradient ([torchzimtohrli's account](https://github.com/turian/torchzimtohrli/blob/4fb7d4fbb20bb2a364464191cdcb711b3dbdf35f/docs/filterbank.md)). `torch.use_deterministic_algorithms(True)` avoids it.
 
 **Fix.** [`9132a20`](https://github.com/turian/torchzimtohrli/commit/9132a20a813c1cfa972fe0ae002de932ac8fbce0) adds the visits in path order in a small kernel, `repeat_sum`. Higher-order gradients, `torch.func` transforms, checkpoints, `save_on_cpu` and `backend="torch"` still use `gather` and can still vary.
 
