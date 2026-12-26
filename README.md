@@ -520,7 +520,7 @@ from the clean checkout used in the study.
   author = {Turian, Joseph},
   title = {{verifyzimtohrli}},
   version = {0.9.7},
-  note = {Development snapshot},
+  year = {2026},
   url = {https://github.com/turian/verifyzimtohrli}
 }
 ```
