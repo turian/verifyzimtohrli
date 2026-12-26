@@ -12,6 +12,7 @@ on:
       - src/json.rs
       - verification/metric_subclass_merge.rs
       - verification/selective_checkpoint_metric.rs
+      - verification/shared_bugs.rs
       - verification/float_bits.rs
   push:
     branches: [main]
@@ -124,6 +125,34 @@ jobs:
           "$claims" inputs |
           env/bin/python -IB "$helper" "$observer" |
           "$claims" check --wheel "$wheel" --observer "$observer" --installation-helper "$helper"
+      - name: Get the separately pinned observer of mistakes that torch2fmodel made
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torchzimtohrli
+          ref: 9ecff7a740196b33875c295aa162162063e1ecd5
+          path: shared-observer
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tools/verification/observe_shared_bugs.py
+            /tools/verification/verify_wheel.py
+          persist-credentials: false
+      - name: Build the claim about those mistakes
+        working-directory: verifier
+        run: cargo build --locked --bin shared-bugs-claims
+      - name: Replay the known wrong derivatives of 0.9.5
+        working-directory: ${{ runner.temp }}
+        env:
+          VIRTUAL_ENV: ${{ runner.temp }}/env
+          ZIMT_WHEEL_SHA256: 1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645
+          OMP_NUM_THREADS: "1"
+        run: >-
+          set -o pipefail &&
+          observer="$GITHUB_WORKSPACE/shared-observer/tools/verification/observe_shared_bugs.py" &&
+          helper="$GITHUB_WORKSPACE/shared-observer/tools/verification/verify_wheel.py" &&
+          claims="$GITHUB_WORKSPACE/verifier/target/debug/shared-bugs-claims" &&
+          "$claims" inputs 0.9.5 |
+          env/bin/python -IB "$helper" "$observer" |
+          "$claims" check --wheel env/torchzimtohrli-0.9.5-py3-none-any.whl --observer "$observer" --installation-helper "$helper"
       - name: Require the metric under a selective checkpoint on the published 0.9.7 wheel
         working-directory: ${{ runner.temp }}
         env:
@@ -155,3 +184,17 @@ jobs:
           "$claims" inputs |
           env/bin/python -IB "$GITHUB_WORKSPACE/observers/tools/verification/verify_wheel.py" "$observer" |
           "$claims" check --wheel env/torchzimtohrli-0.9.7-py3-none-any.whl --observer "$observer"
+      - name: Look for torch2fmodel's mistakes in the published 0.9.7 wheel
+        working-directory: ${{ runner.temp }}
+        env:
+          VIRTUAL_ENV: ${{ runner.temp }}/env
+          ZIMT_WHEEL_SHA256: cbe9ffe0d3a02781f2e226022a6a08eaa4aa5f28831eb0162704c963d03f337d
+          OMP_NUM_THREADS: "1"
+        run: >-
+          set -o pipefail &&
+          observer="$GITHUB_WORKSPACE/shared-observer/tools/verification/observe_shared_bugs.py" &&
+          helper="$GITHUB_WORKSPACE/shared-observer/tools/verification/verify_wheel.py" &&
+          claims="$GITHUB_WORKSPACE/verifier/target/debug/shared-bugs-claims" &&
+          "$claims" inputs |
+          env/bin/python -IB "$helper" "$observer" |
+          "$claims" check --wheel env/torchzimtohrli-0.9.7-py3-none-any.whl --observer "$observer" --installation-helper "$helper"
