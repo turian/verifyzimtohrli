@@ -5,7 +5,7 @@ use super::compiled_jacobian::{HELPER, VERSION, WHEEL};
 use super::{F64Obs, named};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use verifyzimtohrli::claim_provenance::{PinPolicy, ProvenanceInput, sha256_hex};
+use verifyzimtohrli::claim_provenance::{PinPolicy, ProvenanceInput, accepted_release, sha256_hex};
 use verifyzimtohrli::json::{parse_unique_str, record_from_value};
 
 /// Observer commit 3e5c452d76ca8f7dca67d3e4aabe30eba90e8fa2 in torchzimtohrli.
@@ -176,9 +176,10 @@ fn verify_provenance(
     let mut pins = vec![("observer sha256", cli.observer_sha256.as_deref(), OBSERVER)];
     // A source tree has no wheel to pin.
     if policy == PinPolicy::PinnedRelease {
+        let (release, wheel) = accepted_release(version, VERSION, WHEEL);
         pins.extend([
-            ("torchzimtohrli version", Some(version), VERSION),
-            ("wheel sha256", cli.wheel_sha256.as_deref(), WHEEL),
+            ("torchzimtohrli version", Some(version), release),
+            ("wheel sha256", cli.wheel_sha256.as_deref(), wheel),
             (
                 "installation helper sha256",
                 cli.installation_helper_sha256.as_deref(),
@@ -195,7 +196,7 @@ fn verify_provenance(
 }
 
 /// With `--allow-candidate-pins` we judge a source tree, which must be right. Without it
-/// we replay the pinned release and require its known failure.
+/// we replay a published release: 0.9.5 must show its known failure and 0.9.7 must be right.
 pub(super) fn check(buf: &str, cli: &ProvenanceInput, policy: PinPolicy) -> Result<String, String> {
     let parsed = parse_unique_str(buf).map_err(|e| format!("invalid gradient observation: {e}"))?;
     let obs: Observation = record_from_value(parsed.clone())

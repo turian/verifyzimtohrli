@@ -25,7 +25,9 @@
 //! Reference probe: not applicable, because pinned Google zimtohrli has no
 //! stateful TorchMetrics wrapper.
 
-use crate::claim_provenance::{PinPolicy, ProvenanceInput, is_lower_hex_64, sha256_hex};
+use crate::claim_provenance::{
+    PinPolicy, ProvenanceInput, accepted_release, is_lower_hex_64, sha256_hex,
+};
 use crate::json::parse_unique_str;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -333,10 +335,10 @@ fn verify_provenance(
     }
 
     if pin_policy == PinPolicy::PinnedRelease {
-        if obs_version != pins.version {
+        let (version, pinned_wheel) = accepted_release(obs_version, pins.version, pins.wheel);
+        if obs_version != version {
             return Err(format!(
-                "torchzimtohrli_version mismatch: expected pinned {:?}, observed {obs_version:?}",
-                pins.version
+                "torchzimtohrli_version mismatch: expected pinned {version:?}, observed {obs_version:?}"
             ));
         }
         if obs_metric_module_sha256 != pins.module {
@@ -351,10 +353,9 @@ fn verify_provenance(
                     .into(),
             );
         };
-        if wheel != pins.wheel {
+        if wheel != pinned_wheel {
             return Err(format!(
-                "wheel_sha256 mismatch: expected pinned {}, observed {wheel}",
-                pins.wheel
+                "wheel_sha256 mismatch: expected pinned {pinned_wheel}, observed {wheel}"
             ));
         }
         let Some(observer) = cli.observer_sha256.as_deref() else {

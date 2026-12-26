@@ -1,16 +1,17 @@
 //! Compiled Jacobians over the score, which PyTorch before 2.12 can return as zeros.
 //! torchzimtohrli 0.9.5 passes the zeros on. A later release must raise an error there instead.
+//! We replay the published 0.9.5 and 0.9.7 wheels.
 //! See "PyTorch returns zero for a compiled Jacobian over torchzimtohrli" in docs/reference-bugs.md.
 use super::{F64Obs, named};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use verifyzimtohrli::claim_provenance::{PinPolicy, ProvenanceInput, sha256_hex};
+use verifyzimtohrli::claim_provenance::{PinPolicy, ProvenanceInput, accepted_release, sha256_hex};
 use verifyzimtohrli::json::{parse_unique_str, record_from_value};
 
 pub(super) const VERSION: &str = "0.9.5";
 pub(super) const WHEEL: &str = "1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645";
 pub(super) const OBSERVER: &str =
-    "a2f16b32a82f7316a59bb9922878e97c1484e4d090e185c40977651a0b125ae0";
+    "a76ae1d8fcf5c689679cf6fa3e879a94415c0f277fbb162e2ea64a15b2a7ae66";
 /// verify_wheel.py, which checks the installation before it runs the observer.
 pub(super) const HELPER: &str = "0011eb7a0c29f4412854b46dca8251e9a70db4630eb64307c509231c75f521a5";
 const RECIPE: &str = "compiled-jacobian-recipe-v1";
@@ -210,9 +211,10 @@ fn verdict(obs: &Observation) -> Result<String, String> {
 }
 
 fn verify_provenance(version: &str, cli: &ProvenanceInput) -> Result<(), String> {
+    let (release, wheel) = accepted_release(version, VERSION, WHEEL);
     for (label, got, want) in [
-        ("torchzimtohrli version", Some(version), VERSION),
-        ("wheel sha256", cli.wheel_sha256.as_deref(), WHEEL),
+        ("torchzimtohrli version", Some(version), release),
+        ("wheel sha256", cli.wheel_sha256.as_deref(), wheel),
         ("observer sha256", cli.observer_sha256.as_deref(), OBSERVER),
         (
             "installation helper sha256",
@@ -252,8 +254,9 @@ pub(super) fn check(buf: &str, cli: &ProvenanceInput, policy: PinPolicy) -> Resu
     }
     verify_provenance(&obs.torchzimtohrli_version, cli)?;
     let result = verdict(&obs)?;
+    let (_, wheel) = accepted_release(&obs.torchzimtohrli_version, VERSION, WHEEL);
     Ok(format!(
-        "{result}\non wheel {WHEEL}, observer {OBSERVER}, recipe {sha}, Python {}",
+        "{result}\non wheel {wheel}, observer {OBSERVER}, recipe {sha}, Python {}",
         obs.python
     ))
 }

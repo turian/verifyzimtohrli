@@ -10,7 +10,7 @@ use serde_json::json;
 use std::io::{self, Read};
 use std::process::ExitCode;
 use verifyzimtohrli::claim_provenance::{
-    PinPolicy, ProvenanceInput, parse_check_args, resolve_cli_provenance, sha256_hex,
+    FIXED_VERSION, FIXED_WHEEL, PinPolicy, ProvenanceInput, accepted_release, parse_check_args, resolve_cli_provenance, sha256_hex,
 };
 use verifyzimtohrli::json::parse_record;
 
@@ -146,12 +146,13 @@ fn check(buf: &str, files: &ProvenanceInput, candidate: bool) -> Result<String, 
     let Some(wheel) = files.wheel_sha256.as_deref() else {
         return Err("name the installed wheel with --wheel".into());
     };
-    if !candidate && (wheel != WHEEL || obs.torchzimtohrli_version != VERSION) {
+    let seen = obs.torchzimtohrli_version.as_str();
+    if !candidate && (seen, wheel) != accepted_release(seen, VERSION, WHEEL) {
         return Err(format!(
-            "expected the published torchzimtohrli {VERSION} wheel {WHEEL}; use --allow-candidate-pins for another"
+            "expected the published torchzimtohrli {VERSION} wheel {WHEEL} or {FIXED_VERSION} wheel {FIXED_WHEEL}; use --allow-candidate-pins for another"
         ));
     }
-    if candidate && wheel == WHEEL {
+    if candidate && [WHEEL, FIXED_WHEEL].contains(&wheel) {
         return Err("the published wheel is not a candidate".into());
     }
     let result = verdict(&obs.torchzimtohrli_version, candidate, &obs.observed)?;
@@ -286,16 +287,19 @@ mod tests {
 
     #[test]
     fn provenance_and_record_shape_are_checked() {
-        let text = serde_json::to_string(&Observation {
-            schema: OBSERVATION.into(),
-            recipe_sha256: sha256_hex(&recipe()),
-            python: "3".into(),
-            torch: "2".into(),
-            torchmetrics: "1".into(),
-            torchzimtohrli_version: VERSION.into(),
-            observed: wrong(),
-        })
-        .unwrap();
+        let record = |version: &str, observed: Observed| {
+            serde_json::to_string(&Observation {
+                schema: OBSERVATION.into(),
+                recipe_sha256: sha256_hex(&recipe()),
+                python: "3".into(),
+                torch: "2".into(),
+                torchmetrics: "1".into(),
+                torchzimtohrli_version: version.into(),
+                observed,
+            })
+            .unwrap()
+        };
+        let text = record(VERSION, wrong());
         assert!(check(&text, &pinned(), false).unwrap().starts_with("KNOWN FAILURE"));
         for files in [
             ProvenanceInput { wheel_sha256: Some(HELPER.into()), ..pinned() },
@@ -306,6 +310,15 @@ mod tests {
             assert!(check(&text, &files, false).is_err());
         }
         assert!(check(&text, &pinned(), true).unwrap_err().contains("not a candidate"));
+        // The published fix must be right, and neither release may stand in for the other.
+        let published = ProvenanceInput { wheel_sha256: Some(FIXED_WHEEL.into()), ..pinned() };
+        let fixed = record(FIXED_VERSION, right());
+        assert!(check(&fixed, &published, false).unwrap().starts_with("PASS torchzimtohrli"));
+        let still_wrong = record(FIXED_VERSION, wrong());
+        assert!(check(&still_wrong, &published, false).unwrap_err().starts_with("subclass merge:"));
+        for (text, files) in [(&fixed, pinned()), (&text, published)] {
+            assert!(check(text, &files, false).unwrap_err().starts_with("expected the published"));
+        }
         let repeated = text.replacen("\"total\":", "\"total\":9,\"total\":", 1);
         assert!(check(&repeated, &pinned(), false).unwrap_err().starts_with("invalid"));
     }

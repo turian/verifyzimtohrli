@@ -9,6 +9,21 @@ pub enum PinPolicy {
     CandidateFormat,
 }
 
+/// The release whose known failures the claims pin, and the published release with every fix.
+const KNOWN_VERSION: &str = "0.9.5";
+pub const FIXED_VERSION: &str = "0.9.7";
+pub const FIXED_WHEEL: &str = "cbe9ffe0d3a02781f2e226022a6a08eaa4aa5f28831eb0162704c963d03f337d";
+
+/// The version and wheel to require of an observation that names version `seen`. A claim
+/// that pins a known failure also accepts the published fix, and nothing else.
+pub fn accepted_release<'a>(seen: &str, version: &'a str, wheel: &'a str) -> (&'a str, &'a str) {
+    if version == KNOWN_VERSION && seen == FIXED_VERSION {
+        (FIXED_VERSION, FIXED_WHEEL)
+    } else {
+        (version, wheel)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProvenanceInput {
     pub wheel_sha256: Option<String>,

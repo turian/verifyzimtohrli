@@ -142,3 +142,16 @@ jobs:
           "$claims" inputs |
           env/bin/python -IB "$helper" "$observer" |
           "$claims" check --allow-candidate-pins --wheel "$wheel" --observer "$observer" --installation-helper "$helper"
+      - name: Require the subclass merge on the published 0.9.7 wheel
+        working-directory: ${{ runner.temp }}
+        env:
+          VIRTUAL_ENV: ${{ runner.temp }}/env
+          ZIMT_WHEEL_SHA256: cbe9ffe0d3a02781f2e226022a6a08eaa4aa5f28831eb0162704c963d03f337d
+          OMP_NUM_THREADS: "1"
+        run: >-
+          set -o pipefail &&
+          observer="$GITHUB_WORKSPACE/observers/tools/observe_metric_subclass.py" &&
+          claims="$GITHUB_WORKSPACE/verifier/target/debug/metric-subclass-claims" &&
+          "$claims" inputs |
+          env/bin/python -IB "$GITHUB_WORKSPACE/observers/tools/verification/verify_wheel.py" "$observer" |
+          "$claims" check --wheel env/torchzimtohrli-0.9.7-py3-none-any.whl --observer "$observer"

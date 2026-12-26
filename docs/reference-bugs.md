@@ -375,7 +375,7 @@ We give one rank a sum and count whose mean is 10, and another rank's totals tha
 
 The results are silently wrong, so we rate this critical, although the sequences are rare: they need a manual sync, or an interrupt during `reset()` or `unsync()` in a program that then carries on. TorchMetrics' own `MeanMetric` reuses its cached mean in the same way. [torchzimtohrli's fix](https://github.com/turian/torchzimtohrli/commit/81a0a7aa958091918d629d2794096d0b0134f302) ignores the cache while the metric is synced, keeps it synced until the caller unsyncs, refuses `update()`, `merge_state()` and `load_state_dict()` there, and restores the totals after an interrupted `reset()` or `unsync()`.
 
-**Claim.** [`metric-state-claims`](../src/metric_state/sync_reset.rs) replays these sequences on the pinned 0.9.5 wheel. The check requires the results above from the affected releases and reports them as a known failure. Any later release must be right. As planted mistakes, we give a later release each wrong result in turn, and also a local mean on the second `compute()` of a synced metric. The check rejects them all.
+**Claim.** [`metric-state-claims`](../src/metric_state/sync_reset.rs) replays these sequences on the published 0.9.5 and 0.9.7 wheels. The check requires the results above from the affected releases and reports them as a known failure. Any later release must be right, and 0.9.7 is (`MEASURED`, CPU). As planted mistakes, we give a later release each wrong result in turn, and also a local mean on the second `compute()` of a synced metric. The check rejects them all.
 
 [The observer](https://github.com/turian/torchzimtohrli/blob/81a0a7aa958091918d629d2794096d0b0134f302/tools/verification/observe_metric_sync_reset.py) uses one process and supplies the other rank's totals, so it does not exercise a process group. [torchzimtohrli's two-rank test](https://github.com/turian/torchzimtohrli/blob/81a0a7aa958091918d629d2794096d0b0134f302/tests/test_metric_distributed.py) does. CUDA is `UNMEASURED`.
 
@@ -391,7 +391,7 @@ On a fresh metric both ranks take one step. Rank 0 then offers its second batch,
 
 **Claim.** [`metric-state-claims`](../src/metric_state/dist_sync.rs) requires the published wheel to give these means and reports them as a known failure. A later release must instead refuse every synchronization after the rejected batch, on both ranks, with a `RuntimeError` that says the ranks are out of step. Matching calls must still return the global mean. As planted mistakes, we give a later release the silent step means, a refusal on one rank alone, a refusal that is later lifted, a timeout in place of the refusal, a refusal of matching calls, and the mean that a check counting `forward()` calls alone would let through to `compute()`. The check rejects them all.
 
-[The observer](https://github.com/turian/torchzimtohrli/blob/d94e5662710312d9d1a65904b930db5bf2b00be4/tools/verification/observe_metric_dist_sync.py) runs the two ranks. 0.9.6 is the first release with the refusal. The workflow still replays only the known failure of 0.9.5. A batch that a caller skips before calling `forward()` cannot be seen by counting calls, and this claim does not cover it. CUDA, more than two ranks and a custom `dist_sync_fn` are `UNMEASURED`.
+[The observer](https://github.com/turian/torchzimtohrli/blob/d94e5662710312d9d1a65904b930db5bf2b00be4/tools/verification/observe_metric_dist_sync.py) runs the two ranks. 0.9.6 is the first release with the refusal. The workflow replays the known failure of 0.9.5 and requires the refusal from the published 0.9.7 wheel, which gives it (`MEASURED`, CPU). A batch that a caller skips before calling `forward()` cannot be seen by counting calls, and this claim does not cover it. CUDA, more than two ranks and a custom `dist_sync_fn` are `UNMEASURED`.
 
 ### torchzimtohrli merges differently configured metrics in one collection
 
@@ -399,40 +399,42 @@ Reference probe: not applicable, because the reference has no metric collections
 
 After the first batch, TorchMetrics lets metrics with equal totals share one state and updates only the first of them. A one-channel batch gives a mono metric and a stereo metric equal totals, so a later stereo batch is scored with the first metric's settings for both. On our inputs the stereo metric then counts six waveforms instead of four and returns the mono distance (`MEASURED`, 0.9.4 wheel, CPU). Nothing warns the user. `compute_groups=False` avoids it, as torchzimtohrli's documentation said. [The fix](https://github.com/turian/torchzimtohrli/commit/81a0a7aa958091918d629d2794096d0b0134f302) keeps separate states for metrics whose scoring or syncing settings differ. Metrics that differ only in `compute_with_cache` or `dist_sync_fn` still share one, and each returns the right result.
 
-**Claim.** [`metric-state-claims`](../src/metric_state.rs) runs the same batches through separate metrics and through a collection with grouping on. It requires the merged result from 0.9.0 to 0.9.5 and reports it as a known failure. Any later release must keep two groups and match the separate metrics exactly. As planted mistakes, we give a later release one shared group, and then the mono result for its stereo metric. The check rejects both. We replay only the 0.9.4 wheel.
+**Claim.** [`metric-state-claims`](../src/metric_state.rs) runs the same batches through separate metrics and through a collection with grouping on. It requires the merged result from 0.9.0 to 0.9.5 and reports it as a known failure. Any later release must keep two groups and match the separate metrics exactly. As planted mistakes, we give a later release one shared group, and then the mono result for its stereo metric. The check rejects both. The workflow replays the known failure on the published 0.9.4 wheel and requires separate groups from the published 0.9.7 wheel, which keeps them (`MEASURED`, CPU).
 
 ### PyTorch returns zero for a compiled Jacobian over torchzimtohrli
 
 - **Reference probe:** not applicable, because Google's code has no derivatives or compiler.
 - **Cause:** the fault is in PyTorch. A graph break inside a compiled `torch.func.jacrev` triggers it without our package. Our scorer stays outside the compiled graph, so it causes such a break. [torchzimtohrli's API page](https://github.com/turian/torchzimtohrli/blob/31eb4fb0cd6ce6464a1f187ffa4ef112ba8125fb/docs/api.md) documents the limit, and its tests cover more versions and calls.
-- **Effect (`MEASURED` on the published `0.9.5` wheel, CPU, `aot_eager`):** on PyTorch `2.8.0`, the compiled Jacobian of `1 - zimtohrli(x, reference)` is all zeros, and so is a Jacobian of `a**2` that we compiled earlier and had seen right. `torch._dynamo.reset()` restores it. PyTorch `2.13.0` is right.
-- **Check:** [`autograd-edges-claims compiled-check`](../verification/compiled_jacobian.rs) accepts only all zeros before PyTorch 2.12, and reports them as a known failure. Later PyTorch releases must give the eager Jacobian. That covers torchzimtohrli up to `0.9.5`. A later release must raise an error there instead, and the check rejects its zeros. 0.9.6 is the first release that raises it. We have not replayed it with this check. It also requires the eager Jacobian to agree with a difference quotient of two scores, so a zero cannot be the right answer. CI runs the planted mistakes, not the installed replay. We run the replay by hand, with [our observer](https://github.com/turian/torchzimtohrli/blob/31eb4fb0cd6ce6464a1f187ffa4ef112ba8125fb/tools/verification/observe_compiled_jacobian.py) and its installation check:
+- **Effect (`MEASURED` on the published `0.9.5` wheel, CPU, `aot_eager`):** on PyTorch `2.8.0`, the compiled Jacobian of `1 - zimtohrli(x, reference)` is all zeros, and so is a Jacobian of `a**2` that we compiled earlier and had seen right. `torch._dynamo.reset()` restores it. PyTorch `2.13.0` is right. The published `0.9.7` wheel raises our error on `2.8.0` and is right on `2.13.0`.
+- **Check:** [`autograd-edges-claims compiled-check`](../verification/compiled_jacobian.rs) accepts only all zeros before PyTorch 2.12, and reports them as a known failure. Later PyTorch releases must give the eager Jacobian. That covers torchzimtohrli up to `0.9.5`. A later release must raise an error there instead, and the check rejects its zeros. 0.9.6 is the first release that raises it. We replayed the published `0.9.5` and `0.9.7` wheels with this check, each on PyTorch `2.8.0` and `2.13.0`. It also requires the eager Jacobian to agree with a difference quotient of two scores, so a zero cannot be the right answer. CI runs the planted mistakes, not the installed replay. We run the replay by hand, with [our observer](https://github.com/turian/torchzimtohrli/blob/667a07859f4ed412321a9bdb1133a22e74fd95df/tools/verification/observe_compiled_jacobian.py) and its installation check. This version of the observer records the scorer's error, which the earlier one could not. For `0.9.7` we run:
 
   ```sh
   autograd-edges-claims compiled-inputs |
-    VIRTUAL_ENV="$env" ZIMT_WHEEL_SHA256=1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645 \
+    VIRTUAL_ENV="$env" ZIMT_WHEEL_SHA256=cbe9ffe0d3a02781f2e226022a6a08eaa4aa5f28831eb0162704c963d03f337d \
     "$env/bin/python" -IB verify_wheel.py observe_compiled_jacobian.py |
-    autograd-edges-claims compiled-check --wheel "$env/torchzimtohrli-0.9.5-py3-none-any.whl" \
+    autograd-edges-claims compiled-check --wheel "$env/torchzimtohrli-0.9.7-py3-none-any.whl" \
       --observer observe_compiled_jacobian.py
   ```
+
+  For the known failure of `0.9.5` we name that wheel and its SHA-256, `1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645`.
 - **Not measured:** CUDA, other compiler backends and `torch.func.vjp`.
 
 ### A small degradation gets an all-zero gradient
 
 - **Reference probe:** not applicable, because Google's C++ scorer computes no gradient. It has no counterpart to replay.
 - **Cause:** the similarity ends in `clamp(0, 1)`. Exact NSIM never exceeds 1, but binary32 rounds a similarity close to 1 up to 1. PyTorch 2.14 and later give the clamp a zero slope at its bound, so the whole gradient vanishes without an error. The fix keeps the clamped value and differentiates the unclamped similarity ([torchzimtohrli#212](https://github.com/turian/torchzimtohrli/issues/212)).
-- **Effect (`MEASURED`, CPU, PyTorch `2.14.1`):** white noise that is 0.1 dB quieter than its reference scores exactly 0. On `main` before the fix, both one-cell slopes at a similarity of 1 are 0, and the check fails there. With [torchzimtohrli#531](https://github.com/turian/torchzimtohrli/pull/531) it passes. On the published `0.9.5` wheel both slopes and all 4,800 waveform derivatives are 0, which the check reports as the known failure.
-- **Check:** [`autograd-edges-claims zero-gradient-check`](../verification/audio_zero_gradient.rs) takes the expected slope of two one-cell spectrogram pairs from the NSIM formula in binary64, with an interior pair as the control. For the public score it requires a gradient that is not all zeros and along which the score falls toward the reference. It does not check the size of that waveform gradient. For the released wheel it requires the zeros and reports a known failure. CI runs the planted mistakes, not the installed replay. We run the replay by hand, with [our observer](https://github.com/turian/torchzimtohrli/blob/3e5c452d76ca8f7dca67d3e4aabe30eba90e8fa2/tools/verification/observe_audio_zero_gradient.py) and its installation check:
+- **Effect (`MEASURED`, CPU, PyTorch `2.14.1`):** white noise that is 0.1 dB quieter than its reference scores exactly 0. On `main` before the fix, both one-cell slopes at a similarity of 1 are 0, and the check fails there. With [torchzimtohrli#531](https://github.com/turian/torchzimtohrli/pull/531) it passes. On the published `0.9.5` wheel both slopes and all 4,800 waveform derivatives are 0, which the check reports as the known failure. The published `0.9.7` wheel passes.
+- **Check:** [`autograd-edges-claims zero-gradient-check`](../verification/audio_zero_gradient.rs) takes the expected slope of two one-cell spectrogram pairs from the NSIM formula in binary64, with an interior pair as the control. For the public score it requires a gradient that is not all zeros and along which the score falls toward the reference. It does not check the size of that waveform gradient. It requires the zeros from the published `0.9.5` wheel and reports a known failure. The published `0.9.7` wheel must be right. CI runs the planted mistakes, not the installed replay. We run the replay by hand, with [our observer](https://github.com/turian/torchzimtohrli/blob/3e5c452d76ca8f7dca67d3e4aabe30eba90e8fa2/tools/verification/observe_audio_zero_gradient.py) and its installation check. For `0.9.7` we run:
 
   ```sh
   autograd-edges-claims zero-gradient-inputs |
-    VIRTUAL_ENV="$env" ZIMT_WHEEL_SHA256=1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645 \
+    VIRTUAL_ENV="$env" ZIMT_WHEEL_SHA256=cbe9ffe0d3a02781f2e226022a6a08eaa4aa5f28831eb0162704c963d03f337d \
     "$env/bin/python" -IB verify_wheel.py observe_audio_zero_gradient.py |
-    autograd-edges-claims zero-gradient-check --wheel "$env/torchzimtohrli-0.9.5-py3-none-any.whl" \
+    autograd-edges-claims zero-gradient-check --wheel "$env/torchzimtohrli-0.9.7-py3-none-any.whl" \
       --observer observe_audio_zero_gradient.py
   ```
 
-  A source tree runs the observer on its own package, and we pass `--allow-candidate-pins --observer observe_audio_zero_gradient.py`, which requires right gradients.
+  For the known failure we name the `0.9.5` wheel and its SHA-256, as above. A source tree runs the observer on its own package, and we pass `--allow-candidate-pins --observer observe_audio_zero_gradient.py`, which requires right gradients.
 - **Not measured:** CUDA, other PyTorch versions and second derivatives.
 
 ### torchzimtohrli loses second derivatives of forward mode
@@ -441,7 +443,7 @@ PyTorch turns forward mode off while it runs the forward-mode rule of a custom `
 
 On the published 0.9.1 to 0.9.5 wheels, `jacfwd(jacfwd(score))` on our test signals was off by about 110% from reverse mode (`MEASURED`, CPU). 0.9.0 is right.
 
-**Claim.** [`autograd-edges-claims`](../verification/autograd_edges.rs) takes `L(x) = g · J(x²)`, where `J` is the trailing sum, and a direction `v`. The exact second derivative along `v` is `2 Σ (Jᵀg) v²`, which is 6.5390625 on our input. The installed 0.9.4 and 0.9.5 wheels return exactly 0 for `jvp` of `jvp`, and the right value for `jvp` of `grad` (`MEASURED` on PyTorch 2.8.0, 2.13.0 and 2.14.1). We require that zero on these two releases, and report it as a known failure for the pinned 0.9.4 wheel. Any later release must return the exact value. As the planted mistake, we give a later release the zero, and the check rejects it. Our observer needs a public function that 0.9.1 to 0.9.3 lack, so we do not replay those here.
+**Claim.** [`autograd-edges-claims`](../verification/autograd_edges.rs) takes `L(x) = g · J(x²)`, where `J` is the trailing sum, and a direction `v`. The exact second derivative along `v` is `2 Σ (Jᵀg) v²`, which is 6.5390625 on our input. The installed 0.9.4 and 0.9.5 wheels return exactly 0 for `jvp` of `jvp`, and the right value for `jvp` of `grad` (`MEASURED` on PyTorch 2.8.0, 2.13.0 and 2.14.1). We require that zero on these two releases, and report it as a known failure for the pinned 0.9.4 wheel. Any later release must return the exact value. The workflow requires it from the published 0.9.7 wheel, which returns it (`MEASURED`, CPU). As the planted mistake, we give a later release the zero, and the check rejects it. Our observer needs a public function that 0.9.1 to 0.9.3 lack, so we do not replay those here.
 
 The check does not cover the whole score, which [torchzimtohrli's tests](https://github.com/turian/torchzimtohrli/blob/cd87c3f6cce86aaaae960f4f4425b67f2b7d10f2/tests/test_gradient_identities.py) do. CUDA is `UNMEASURED`.
 
@@ -460,7 +462,7 @@ Reference probe: not applicable, because the reference has no automatic differen
 
 Only construction fails at the call. The other operations raise nothing, and the failure appears at the next copy or pickle. It is an explicit error and scores are unchanged, so we rate this medium. [torchzimtohrli#457](https://github.com/turian/torchzimtohrli/pull/457) unwraps the state when each call returns. That includes `unsync()`, whose restore after a refused call would otherwise put wrappers back.
 
-**Claim.** [`metric-state-claims`](../src/metric_state/transforms.rs) replays these operations on the pinned 0.9.5 wheel. The check requires the results above and reports them as a known failure. Any later release must run every operation, keep plain totals that can be copied and pickled, and return the backward gradient from `forward` inside `grad`. As planted mistakes, we give a later release each wrong result in turn, wrappers after a refused `unsync()`, a changed gradient and a missing case. The check rejects them all. 0.9.6 is the first release with the fix. The workflow still replays only the known failure of 0.9.5. CUDA is `UNMEASURED`.
+**Claim.** [`metric-state-claims`](../src/metric_state/transforms.rs) replays these operations on the published 0.9.5 and 0.9.7 wheels. The check requires the results above from 0.9.5 and reports them as a known failure. Any later release must run every operation, keep plain totals that can be copied and pickled, and return the backward gradient from `forward` inside `grad`. As planted mistakes, we give a later release each wrong result in turn, wrappers after a refused `unsync()`, a changed gradient and a missing case. The check rejects them all. 0.9.6 is the first release with the fix. The workflow replays the known failure of 0.9.5 and requires right results from the published 0.9.7 wheel, which gives them (`MEASURED`, CPU). CUDA is `UNMEASURED`.
 
 ### torchzimtohrli returns a zero Hessian for a mapped bad lane of the similarity stage
 
@@ -506,7 +508,7 @@ We trace on 600 valid samples and call the program with changed estimates. All o
 | One NaN or Inf sample | `ValueError` | NaN |
 | 20 times the valid signal | `ValueError` | a finite score between 0 and 1 |
 
-**Claim.** [`jit-trace-claims`](../verification/jit_trace.rs) replays this on the pinned 0.9.5 wheel and reports it as a known failure. A candidate wheel, and any later release, must raise the refusal when traced. As planted mistakes, we give a later release the silent program, an unrelated trace error and an eager scorer that accepts out-of-range audio, and we give a published release three wrong observations. The check rejects all six.
+**Claim.** [`jit-trace-claims`](../verification/jit_trace.rs) replays this on the published 0.9.5 wheel and reports it as a known failure. A candidate wheel, and any later release, must raise the refusal when traced. The workflow requires it from the published 0.9.7 wheel, which refuses (`MEASURED`, CPU). As planted mistakes, we give a later release the silent program, an unrelated trace error and an eager scorer that accepts out-of-range audio, and we give a published release three wrong observations. The check rejects all six.
 
 ### Reference SSE2 sqrtps vs PyTorch CPU MKL-VML float32 sqrt divergence
 
