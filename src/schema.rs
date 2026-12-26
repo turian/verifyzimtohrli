@@ -79,7 +79,8 @@ pub struct Array {
     pub sha256: String,
 }
 
-fn lower_hex(s: &str, width: usize) -> bool {
+/// Rust's `from_str_radix` also takes capitals and a leading plus sign, so check a word first.
+pub fn lower_hex(s: &str, width: usize) -> bool {
     s.len() == width && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
