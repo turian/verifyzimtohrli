@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::{env, fs};
 use verifyzimtohrli::json::parse_record;
+use verifyzimtohrli::schema::lower_hex;
 
 /// Discovery threshold, as in `scripts/reference_differential.rs`. Not a release budget.
 const BUDGET: f64 = 1e-6;
@@ -217,7 +218,7 @@ enum Finding {
 }
 
 fn word(text: &str) -> Option<f32> {
-    (text.len() == 8).then(|| u32::from_str_radix(text, 16).ok().map(f32::from_bits)).flatten()
+    lower_hex(text, 8).then(|| u32::from_str_radix(text, 16).ok().map(f32::from_bits)).flatten()
 }
 
 impl Case {
@@ -500,6 +501,15 @@ mod tests {
     use serde_json::json;
 
     const BACKENDS: [&str; 2] = ["cpu/torch", "cuda/cuda_fused"];
+
+    #[test]
+    fn a_score_has_one_spelling() {
+        assert_eq!(word("3f4ccccd"), Some(0.8));
+        // Rust parses each of these planted words as a score.
+        for planted in ["3F4CCCCD", "+3000000"] {
+            assert!(u32::from_str_radix(planted, 16).is_ok() && word(planted).is_none(), "{planted}");
+        }
+    }
 
     fn row(score: f32) -> Value {
         json!({"score": format!("{:08x}", score.to_bits()), "path_length": 3, "path_sha256": "aa",
