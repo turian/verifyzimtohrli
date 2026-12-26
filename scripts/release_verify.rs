@@ -1589,13 +1589,11 @@ mod tests {
         assert_eq!(structural.verdict, StructureVerdict::Valid, "{}", structural.detail);
     }
 
-    const LOST_RUN: &str = "VERIFYZIMTOHRLI_TEST_LOST_RUN";
-
     /// The child of `a_finished_run_keeps_its_receipt_when_its_output_is_lost`.
     #[test]
     #[ignore = "the next test starts this in a child process"]
     fn finish_a_run_after_the_reader_left() {
-        let Some(dir) = env::var_os(LOST_RUN).map(PathBuf::from) else { return };
+        let Some(dir) = env::var_os(output::TEST_LOST_RUN).map(PathBuf::from) else { return };
         fs::write(dir.join("ready"), "").unwrap();
         while !dir.join("go").exists() {
             std::thread::sleep(Duration::from_millis(5));
@@ -1632,7 +1630,7 @@ mod tests {
             let mut child = Command::new(env::current_exe().unwrap())
                 .args(["--exact", "tests::finish_a_run_after_the_reader_left"])
                 .args(["--ignored", "--nocapture"])
-                .env(LOST_RUN, &work.0)
+                .env(output::TEST_LOST_RUN, &work.0)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .spawn()
