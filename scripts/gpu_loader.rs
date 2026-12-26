@@ -150,19 +150,23 @@ pub(super) fn verify(raw: Value, wheel: &str) -> Result<Status> {
     if obs.fused_executed.frontend == 0 || obs.fused_executed.walk == 0 {
         return Ok(Fail);
     }
-    let [frontend, walk] = obs.modules.as_slice() else {
+    // A wheel with the window-sum kernel loads it in a third module. The observer
+    // does not report its launches, so its presence shows only that it loaded.
+    let [frontend, walk, sum @ ..] = obs.modules.as_slice() else {
         return Err(Read("GPU loader modules"));
     };
+    let digests: std::collections::BTreeSet<_> = obs.modules.iter().map(|m| &m.sha256).collect();
     if frontend.names != ["fir", "resonate", "bank"]
         || !(walk.names == ["walk"] || walk.names == ["walk", "local_grid"])
-        || [frontend, walk]
-            .iter()
-            .any(|m| !super::devbox_receipt::is_sha256(&m.sha256))
-        || frontend.sha256 == walk.sha256
+        || sum.len() > 1
+        || sum.iter().any(|m| m.names != ["trailing_sum"])
+        || digests.iter().any(|d| !super::devbox_receipt::is_sha256(d))
+        || digests.len() != obs.modules.len()
     {
         return Err(Read("GPU loader module identity"));
     }
-    if [frontend, walk]
+    if obs
+        .modules
         .iter()
         .any(|m| !matches!(m.artifact_format.as_str(), "cubin" | "ptx") || m.device != obs.device)
     {
@@ -277,6 +281,38 @@ mod tests {
         let mut v = fixture(WHEEL);
         v["modules"][1]["names"] = json!(["walk", "local_grid"]);
         assert_eq!(verify(v, WHEEL).unwrap(), Pass);
+    }
+
+    #[test]
+    fn accept_only_the_window_sum_kernel_as_a_third_module() {
+        let mut v = fixture(WHEEL);
+        v["modules"][1]["names"] = json!(["walk", "local_grid"]);
+        let mut third = v["modules"][1].clone();
+        third["names"] = json!(["trailing_sum"]);
+        third["sha256"] = json!("a".repeat(64));
+        v["modules"].as_array_mut().unwrap().push(third.clone());
+        assert_eq!(verify(v.clone(), WHEEL).unwrap(), Pass);
+        for (path, replacement) in [
+            ("/modules/2/names", json!(["walk"])),
+            ("/modules/2/names", json!(["trailing_sum", "extra"])),
+            ("/modules/2/sha256", json!("bad")),
+            ("/modules/2/sha256", v["modules"][0]["sha256"].clone()),
+        ] {
+            let mut wrong = v.clone();
+            *wrong.pointer_mut(path).unwrap() = replacement;
+            assert!(verify(wrong, WHEEL).is_err(), "{path}");
+        }
+        for (path, replacement) in [
+            ("/modules/2/device", json!(0)),
+            ("/modules/2/artifact_format", json!("unknown")),
+        ] {
+            let mut wrong = v.clone();
+            *wrong.pointer_mut(path).unwrap() = replacement;
+            assert_eq!(verify(wrong, WHEEL).unwrap(), Fail, "{path}");
+        }
+        third["sha256"] = json!("b".repeat(64));
+        v["modules"].as_array_mut().unwrap().push(third);
+        assert!(verify(v, WHEEL).is_err());
     }
 
     #[test]
