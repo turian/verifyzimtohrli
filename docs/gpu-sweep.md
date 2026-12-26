@@ -148,7 +148,7 @@ PyTorch 2.15.0+cu132 ran a wheel built from torchzimtohrli
 [8733a22](https://github.com/turian/torchzimtohrli/commit/8733a22f7bf983a7bea2b3cf821b56f952680ddb),
 with an earlier commit of the observer. An L40S and an A10G with PyTorch 2.14.1+cu130 ran a wheel
 built from [4fb7d4f](https://github.com/turian/torchzimtohrli/commit/4fb7d4fbb20bb2a364464191cdcb711b3dbdf35f)
-with the commit above. All passed our reader, and the largest gradient error was 0.25 of what we
+with observer files identical to those at the commit above. All passed our reader, and the largest gradient error was 0.25 of what we
 allow. Each sweep was **BLOCKED**, as it should be, because it lacked architectures.
 
 **The published 0.9.6 wheel passed this part on all seven required architectures (`MEASURED`),**
