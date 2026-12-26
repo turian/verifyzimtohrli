@@ -66,7 +66,7 @@ pin the resulting file for each requested SKU in `files`.
 
 ```sh
 cargo run --locked --bin release -- quiet-band-inputs > quiet.f32
-python -I "$OBSERVERS/observe_gpu_sweep.py" "$WHEEL" < quiet.f32 > "$SKU.json"
+python -IB "$OBSERVERS/observe_gpu_sweep.py" "$WHEEL" < quiet.f32 > "$SKU.json"
 ```
 
 We check both orders and both identities through the public details call
@@ -125,7 +125,7 @@ exemption from the source, where a scan could miss a moved kernel.
 
 ```sh
 cargo run --locked --bin front-end-gradient -- inputs > recipe.json
-python -I "$OBSERVERS/observe_gpu_gradient.py" "$WHEEL" < recipe.json > "$SKU.gradient.json"
+python -IB "$OBSERVERS/observe_gpu_gradient.py" "$WHEEL" < recipe.json > "$SKU.gradient.json"
 ```
 
 We take the [observer](https://github.com/turian/torchzimtohrli/blob/b2e06373c584c0b0c0b0730ef2620440dd8ae2c5/tools/verification/observe_gpu_gradient.py)

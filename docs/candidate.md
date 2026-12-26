@@ -101,7 +101,7 @@ historical six-argument mode omits this field and can accept two matching
 declarations of the same wrong digest.
 
 The [controls](../tests/candidate.rs) use opaque bytes for historical versions.
-For 0.9.6 we change one archive at a time, recalculate the archive and
+For 0.9.5 and 0.9.6 we change one archive at a time, recalculate the archive and
 manifest digests and require rejection of altered headers and missing or
 changed GPU declarations. We then restore the original bytes.
 

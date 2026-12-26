@@ -3,7 +3,6 @@
 //! full inventory and extraction rules. Never extract files here.
 use std::io::{Cursor, Read};
 
-const VERSION: &str = env!("CARGO_PKG_VERSION");
 const CAPABILITIES: &[u8] = include_bytes!("gpu_sweep/manifest.json");
 const SEVEN_KERNELS: &[u8] = include_bytes!("gpu_sweep/manifest-seven-kernels.json");
 const SIX_KERNELS: &[u8] = include_bytes!("gpu_sweep/manifest-six-kernels.json");
@@ -38,7 +37,7 @@ const REQUIREMENTS: [&str; 3] = [
 
 // Accept the pinned uv-build spellings. An extra requirement, a duplicate
 // field or a declaration in the Markdown body cannot supply missing evidence.
-fn metadata(bytes: &[u8]) -> bool {
+fn metadata(bytes: &[u8], version: &str) -> bool {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return false;
     };
@@ -71,13 +70,13 @@ fn metadata(bytes: &[u8]) -> bool {
             ("Name", "torchzimtohrli"),
             ("Provides-Extra", "metrics"),
             ("Requires-Python", ">=3.11, <3.16"),
-            ("Version", VERSION),
+            ("Version", version),
         ]
         && requirements == REQUIREMENTS
 }
 
-pub(crate) fn check(raw: &[u8], wheel: bool) -> Result<(), &'static str> {
-    let package = format!("torchzimtohrli-{VERSION}");
+pub(crate) fn check(raw: &[u8], wheel: bool, version: &str) -> Result<(), &'static str> {
+    let package = format!("torchzimtohrli-{version}");
     let (info, modules) = if wheel {
         (
             format!("{package}.dist-info/METADATA"),
@@ -108,7 +107,7 @@ pub(crate) fn check(raw: &[u8], wheel: bool) -> Result<(), &'static str> {
             return Err(INVALID);
         }
         if name == info {
-            if saw_info || !metadata(&bytes) {
+            if saw_info || !metadata(&bytes, version) {
                 return Err("incorrect embedded package requirements");
             }
             saw_info = true;

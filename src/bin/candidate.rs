@@ -445,9 +445,9 @@ fn run() -> Result<Value, String> {
     }
     // Only 0.9.4 has rehearsals with and without the capability file.
     // A missing declaration in the new candidate cannot select an older profile.
-    let current = release.version == env!("CARGO_PKG_VERSION");
-    let capabilities = current
-        || release.version == "0.9.5"
+    // We open the archives of every release that must declare its kernels.
+    let embedded = matches!(release.version, "0.9.5" | env!("CARGO_PKG_VERSION"));
+    let capabilities = embedded
         || (release.version == "0.9.4"
             && wheel
                 .files
@@ -469,8 +469,8 @@ fn run() -> Result<Value, String> {
         (release.wheel, wheel_pin, true),
     ] {
         let bytes = pinned(root, name, pin)?;
-        if current {
-            archive_requirements::check(&bytes, wheel)
+        if embedded {
+            archive_requirements::check(&bytes, wheel, release.version)
                 .map_err(|error| format!("{name}: {error}"))?;
         }
     }

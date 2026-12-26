@@ -107,7 +107,10 @@ fn probe_versioned(
     failure: Option<&str>,
 ) -> Vec<u8> {
     let expected_pin = |name: &str| {
-        if name.starts_with("torchzimtohrli-0.9.6") {
+        if ["0.9.5", "0.9.6"]
+            .iter()
+            .any(|version| name.starts_with(&format!("torchzimtohrli-{version}")))
+        {
             hash(&fs::read(dir.join(name)).unwrap())
         } else {
             hash(name.as_bytes())
@@ -1001,7 +1004,10 @@ fn the_published_0_9_5_keeps_its_backend_split_torch_and_gpu_declaration() {
         probe_versioned(root, &save(root, doc), None, names[0], names[1], failure)
     };
     let metrics = r#"torchmetrics>=1.9; extra == "metrics""#;
-    let plain = control_version(root, "0.9.5", ">=3.11,<3.16", "torch>=2.4.0", metrics);
+    let mut plain = control_version(root, "0.9.5", ">=3.11,<3.16", "torch>=2.4.0", metrics);
+    for (i, name) in names.iter().enumerate() {
+        plain["artifacts"][i]["sha256"] = json!(candidate_archives::write(root, name, |_, _| {}));
+    }
     let mut undeclared = plain.clone();
     for row in undeclared["artifacts"].as_array_mut().unwrap() {
         row["metadata"]["requires_dist"] = json!([
@@ -1025,6 +1031,24 @@ fn the_published_0_9_5_keeps_its_backend_split_torch_and_gpu_declaration() {
         &later_backend,
         Some("expected the reviewed Linux CPU build matrix"),
     );
+    // We open these archives too, so correct declarations outside them are not enough.
+    for (i, name) in names.iter().enumerate() {
+        let original = fs::read(root.join(name)).unwrap();
+        for (from, to) in [("2.4.0 ;", "2.3.0 ;"), ("Version: 0.9.5", "Version: 0.9.6")] {
+            let mut wrong = published.clone();
+            wrong["artifacts"][i]["sha256"] =
+                json!(candidate_archives::write(root, name, |info, _| {
+                    *info = info.replace(from, to);
+                }));
+            run(&wrong, Some("incorrect embedded package requirements"));
+        }
+        let mut wrong = published.clone();
+        wrong["artifacts"][i]["sha256"] =
+            json!(candidate_archives::write(root, name, |_, gpu| *gpu = None));
+        run(&wrong, Some("missing embedded release evidence"));
+        fs::write(root.join(name), &original).unwrap();
+        run(&published, None);
+    }
 }
 
 #[test]
