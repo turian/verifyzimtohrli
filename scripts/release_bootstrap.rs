@@ -9,6 +9,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[path = "output.rs"]
+#[allow(dead_code)]
+mod output;
 #[path = "receipt_dir.rs"]
 #[allow(dead_code)]
 mod receipt_dir;
@@ -107,7 +110,7 @@ fn prepare(data: &Path, scratch: &Scratch) -> Result<Command> {
     fs::copy(source, &installer)?;
     check(&installer, &pin("rustup-init")?)?;
     fs::set_permissions(&installer, fs::Permissions::from_mode(0o700))?;
-    eprintln!("Installing Rust {RUST} for release verification");
+    output::note(format_args!("Installing Rust {RUST} for release verification"));
     let status = scratch
         .command(&installer)?
         .args([
@@ -151,7 +154,7 @@ fn run() -> Result<ExitCode> {
 
 fn main() -> ExitCode {
     run().unwrap_or_else(|error| {
-        eprintln!("BLOCKED Rust bootstrap failed: {error}");
+        output::note(format_args!("BLOCKED Rust bootstrap failed: {error}"));
         ExitCode::from(2)
     })
 }

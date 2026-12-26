@@ -43,21 +43,21 @@ pub fn tools(archives: &Path, scratch: &Path, deps: &mut Command, adapters: &mut
         if version.trim() != "14.2.0" {
             return Err(blocked(format!("expected {tool} 14.2.0, got {version}")));
         }
-        eprintln!(
+        super::output::note(format_args!(
             "Native devbox compiler: {}",
             capture_stdout(Command::new(tool).arg("--version"))?
                 .lines()
                 .next()
                 .unwrap_or("")
-        );
+        ));
     }
-    eprintln!(
+    super::output::note(format_args!(
         "Native isolation: bubblewrap on Debian, hosted image and historical baseline inapplicable"
-    );
+    ));
     if !super::is_executable(Path::new("/usr/bin/ffmpeg")) {
-        eprintln!(
+        super::output::note(format_args!(
             "System FFmpeg absent. Python will report a skip if the two-pass decoder is unavailable on PATH."
-        );
+        ));
     }
     Ok(())
 }

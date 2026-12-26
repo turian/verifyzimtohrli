@@ -2,8 +2,9 @@
 #[allow(dead_code)]
 mod devbox_receipt;
 mod native_devbox;
+mod output;
 #[cfg(test)]
-#[allow(dead_code)]
+#[allow(dead_code, clippy::duplicate_mod)]
 mod release_bootstrap;
 mod staged_archives;
 
@@ -739,17 +740,17 @@ fn extraction_only(scratch: &Path) -> ExitCode {
         Ok(ready) => ready,
         Err(reason) => {
             let reason = reason.strip_prefix("BLOCKED ").unwrap_or(&reason);
-            eprintln!("BLOCKED make extraction: {}", reason.replace('\n', " "));
+            output::note(format_args!("BLOCKED make extraction: {}", reason.replace('\n', " ")));
             return ExitCode::from(2);
         }
     };
     match run_extraction(&staged, &pins) {
         Ok(()) => {
-            println!("make extraction passed");
-            ExitCode::SUCCESS
+            output::say(format_args!("make extraction passed"));
+            ExitCode::from(output::exit_code(0))
         }
         Err(err) => {
-            eprintln!("make extraction FAILED ({}): {}", err.summary(), err.message);
+            output::note(format_args!("make extraction FAILED ({}): {}", err.summary(), err.message));
             ExitCode::FAILURE
         }
     }
@@ -1153,15 +1154,15 @@ where
     let head = match git_clean_head(repo_dir) {
         Ok(head) => head,
         Err(err) => {
-            eprintln!("BLOCKED {err}");
+            output::note(format_args!("BLOCKED {err}"));
             return ExitCode::from(2);
         }
     };
     if config.build_commit != head {
-        eprintln!(
+        output::note(format_args!(
             "BLOCKED binary was built from {}, but the checkout is at {head}; rebuild from a clean checkout",
             config.build_commit
-        );
+        ));
         return ExitCode::from(2);
     }
 
@@ -1180,13 +1181,13 @@ where
             });
             continue;
         }
-        eprintln!("release-verify: starting phase {name}");
+        output::note(format_args!("release-verify: starting phase {name}"));
         let phase_start = Instant::now();
         let outcome = execute_phase(name, &head);
         let elapsed_s = duration_seconds(phase_start.elapsed());
         match outcome {
             Ok(()) => {
-                eprintln!("release-verify: phase {name} PASSED ({elapsed_s:.3}s)");
+                output::note(format_args!("release-verify: phase {name} PASSED ({elapsed_s:.3}s)"));
                 steps.push(StepRecord {
                     name,
                     status: "passed",
@@ -1196,11 +1197,11 @@ where
                 });
             }
             Err(err) => {
-                eprintln!(
+                output::note(format_args!(
                     "release-verify: phase {name} FAILED ({elapsed_s:.3}s, {}): {}",
                     err.summary(),
                     err.message
-                );
+                ));
                 failed = true;
                 steps.push(StepRecord {
                     name,
@@ -1221,11 +1222,11 @@ where
         match git_clean_head(repo_dir) {
             Ok(after) if after == head => ("PASS", 0u8),
             Ok(after) => {
-                eprintln!("BLOCKED HEAD moved during verification ({head} -> {after})");
+                output::note(format_args!("BLOCKED HEAD moved during verification ({head} -> {after})"));
                 ("BLOCKED", 2u8)
             }
             Err(err) => {
-                eprintln!("BLOCKED checkout became dirty during verification: {err}");
+                output::note(format_args!("BLOCKED checkout became dirty during verification: {err}"));
                 ("BLOCKED", 2u8)
             }
         }
@@ -1234,7 +1235,7 @@ where
     let finished_utc = match now_utc() {
         Ok(ts) => ts,
         Err(err) => {
-            eprintln!("BLOCKED {err}");
+            output::note(format_args!("BLOCKED {err}"));
             return ExitCode::from(2);
         }
     };
@@ -1260,17 +1261,17 @@ where
 
     match write_receipt(out_dir, &receipt) {
         Ok((json_path, sha_path, digest)) => {
-            println!(
+            output::say(format_args!(
                 "release-verify: {verdict} {code} ref={head} run_id={} sha256={digest} receipt={} sidecar={} setup_s={:.3} run_s={run_duration_s:.3} total_s={total_duration_s:.3}",
                 config.run_id,
                 json_path.display(),
                 sha_path.display(),
                 config.setup_duration_s,
-            );
-            ExitCode::from(code)
+            ));
+            ExitCode::from(output::exit_code(code))
         }
         Err(err) => {
-            eprintln!("BLOCKED failed to write receipt: {err}");
+            output::note(format_args!("BLOCKED failed to write receipt: {err}"));
             ExitCode::from(2)
         }
     }
@@ -1278,26 +1279,26 @@ where
 
 fn run(cli: CliArgs<'_>) -> ExitCode {
     if let Err(msg) = check_platform(env::consts::OS) {
-        eprintln!("{msg}");
+        output::note(format_args!("{msg}"));
         return ExitCode::from(2);
     }
 
     let out_dir = out_dir_from_env(cli.out_dir);
     if let Err(err) = remove_old_receipt(&out_dir) {
-        eprintln!("BLOCKED {err}");
+        output::note(format_args!("BLOCKED {err}"));
         return ExitCode::from(2);
     }
 
     let repo_dir = Path::new(".");
     if let Err(err) = git_clean_head(repo_dir) {
-        eprintln!("BLOCKED {err}");
+        output::note(format_args!("BLOCKED {err}"));
         return ExitCode::from(2);
     }
 
     let pins = match RepoPins::load_from_dir(repo_dir) {
         Ok(pins) => pins,
         Err(err) => {
-            eprintln!("BLOCKED failed to load repository pins: {err}");
+            output::note(format_args!("BLOCKED failed to load repository pins: {err}"));
             return ExitCode::from(2);
         }
     };
@@ -1305,7 +1306,7 @@ fn run(cli: CliArgs<'_>) -> ExitCode {
     let started_utc = match now_utc() {
         Ok(ts) => ts,
         Err(err) => {
-            eprintln!("BLOCKED {err}");
+            output::note(format_args!("BLOCKED {err}"));
             return ExitCode::from(2);
         }
     };
@@ -1320,7 +1321,7 @@ fn run(cli: CliArgs<'_>) -> ExitCode {
     ) {
         Ok(id) => id,
         Err(err) => {
-            eprintln!("BLOCKED {err}");
+            output::note(format_args!("BLOCKED {err}"));
             return ExitCode::from(2);
         }
     };
@@ -1328,25 +1329,25 @@ fn run(cli: CliArgs<'_>) -> ExitCode {
     let scratch = match ScratchDir::new("verifyzimtohrli-release-verify") {
         Ok(dir) => dir,
         Err(err) => {
-            eprintln!("BLOCKED {err}");
+            output::note(format_args!("BLOCKED {err}"));
             return ExitCode::from(2);
         }
     };
 
-    eprintln!("release-verify: starting setup phase");
+    output::note(format_args!("release-verify: starting setup phase"));
     let setup_start = Instant::now();
     let staged = match run_setup(scratch.path(), &pins) {
         Ok(staged) => staged,
         Err(err) => {
-            eprintln!("BLOCKED setup failed: {err}");
+            output::note(format_args!("BLOCKED setup failed: {err}"));
             return ExitCode::from(2);
         }
     };
     let setup_duration_s = duration_seconds(setup_start.elapsed());
-    eprintln!(
+    output::note(format_args!(
         "release-verify: setup PASSED ({setup_duration_s:.3}s, bwrap={})",
         staged.sandbox.binary
-    );
+    ));
 
     let config = RunConfig {
         build_commit: env!("VERIFYZIMTOHRLI_BUILD_COMMIT").to_owned(),
@@ -1377,7 +1378,7 @@ fn main() -> ExitCode {
         return match ScratchDir::new("verifyzimtohrli-extraction") {
             Ok(scratch) => extraction_only(scratch.path()),
             Err(err) => {
-                eprintln!("BLOCKED make extraction: {err}");
+                output::note(format_args!("BLOCKED make extraction: {err}"));
                 ExitCode::from(2)
             }
         };
@@ -1385,12 +1386,12 @@ fn main() -> ExitCode {
     let argv: Vec<&str> = raw.iter().map(String::as_str).collect();
     match parse_cli(&argv) {
         Ok(None) => {
-            println!("{USAGE}");
+            output::say(format_args!("{USAGE}"));
             ExitCode::SUCCESS
         }
         Ok(Some(args)) => run(args),
         Err(err) => {
-            eprintln!("{USAGE}\nrelease_verify: error: {err}");
+            output::note(format_args!("{USAGE}\nrelease_verify: error: {err}"));
             ExitCode::from(2)
         }
     }
@@ -1586,6 +1587,77 @@ mod tests {
         assert_eq!(mismatched.verdict, Verdict::Blocked);
         let structural = check_receipt_structure(&tmp.0, REF, &pins, None, None);
         assert_eq!(structural.verdict, StructureVerdict::Valid, "{}", structural.detail);
+    }
+
+    const LOST_RUN: &str = "VERIFYZIMTOHRLI_TEST_LOST_RUN";
+
+    /// The child of `a_finished_run_keeps_its_receipt_when_its_output_is_lost`.
+    #[test]
+    #[ignore = "the next test starts this in a child process"]
+    fn finish_a_run_after_the_reader_left() {
+        let Some(dir) = env::var_os(LOST_RUN).map(PathBuf::from) else { return };
+        fs::write(dir.join("ready"), "").unwrap();
+        while !dir.join("go").exists() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let head = git_clean_head(&dir.join("repo")).unwrap();
+        let config = fixture_config(&fixture_pins(), &head);
+        let failing = dir.join("fail").exists();
+        let code = verify_with_runner(&dir.join("repo"), &dir.join("out"), config, |_, _| {
+            if failing { Err(StepFailure::from_exit(1, "planted")) } else { Ok(()) }
+        });
+        // `ExitCode` hides its number, and the test harness would replace it.
+        let codes = [0, 1, output::OUTPUT_LOST];
+        let code = codes.into_iter().find(|&n| code == ExitCode::from(n)).unwrap_or(99);
+        process::exit(code.into());
+    }
+
+    #[test]
+    fn a_finished_run_keeps_its_receipt_when_its_output_is_lost() {
+        // Which stream closes, whether a phase fails, and the exit code.
+        for (closed, failing, expected) in [
+            ("neither", false, 0),
+            ("stdout", false, output::OUTPUT_LOST),
+            ("stderr", false, output::OUTPUT_LOST),
+            ("stderr", true, 1),
+        ] {
+            let work = support::Scratch::new();
+            for name in ["repo", "out"] {
+                fs::create_dir(work.0.join(name)).unwrap();
+            }
+            let head = init_temp_git_repo(&work.0.join("repo"));
+            if failing {
+                fs::write(work.0.join("fail"), "").unwrap();
+            }
+            let mut child = Command::new(env::current_exe().unwrap())
+                .args(["--exact", "tests::finish_a_run_after_the_reader_left"])
+                .args(["--ignored", "--nocapture"])
+                .env(LOST_RUN, &work.0)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            while !work.0.join("ready").exists() {
+                assert!(child.try_wait().unwrap().is_none(), "the child stopped early");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            match closed {
+                "stdout" => drop(child.stdout.take()),
+                "stderr" => drop(child.stderr.take()),
+                _ => {}
+            }
+            fs::write(work.0.join("go"), "").unwrap();
+            let run = child.wait_with_output().unwrap();
+            let case = format!("{closed} closed, failing {failing}: {run:?}");
+            assert_eq!(run.status.code(), Some(expected.into()), "{case}");
+            let out = work.0.join("out");
+            let digest = file_sha256(&out.join(RECEIPT_FILE)).expect(&case);
+            let pins = fixture_pins();
+            let run_id = fixture_config(&pins, &head).run_id;
+            let seen = verify_receipt(&out, &head, &pins, &digest, Some(&run_id));
+            let wanted = if failing { Verdict::Fail } else { Verdict::Pass };
+            assert_eq!(seen.verdict, wanted, "{case} {}", seen.detail);
+        }
     }
 
     #[test]
