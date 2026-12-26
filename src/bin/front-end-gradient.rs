@@ -23,7 +23,7 @@ use wheel_replay::{Replay, version};
 
 pub(crate) type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const OBSERVER_PIN: &str = "5d084267798ff16d4c45848deafff9a5790ecc2420b42fe3645a9794744cba02";
+const OBSERVER_PIN: &str = "7ea84ebf89bbff6e18f8cd50c74b95bd1cb36bbd81160d1e3dd03edd6616522f";
 const BLOCK: usize = 564;
 const BANDS: usize = 128;
 /// The resonator's two feedback factors, rounded to binary32 as Google stores them.
