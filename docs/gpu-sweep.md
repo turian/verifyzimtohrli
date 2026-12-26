@@ -130,9 +130,9 @@ cargo run --locked --bin front-end-gradient -- inputs > recipe.json
 python -IB "$OBSERVERS/observe_gpu_gradient.py" "$WHEEL" < recipe.json > "$SKU.gradient.json"
 ```
 
-We take the [observer](https://github.com/turian/torchzimtohrli/blob/761a536d8c47dd3b33d4c5db9afda7b0a3bad689/tools/verification/observe_gpu_gradient.py)
+We take the [observer](https://github.com/turian/torchzimtohrli/blob/d525daa569314bd18164d5aba6ca68ac88eca607/tools/verification/observe_gpu_gradient.py)
 and the two files beside it from that commit, set `gradient_observer_commit` in the index
-to `761a536d8c47dd3b33d4c5db9afda7b0a3bad689`, and pin each record in `files`.
+to `d525daa569314bd18164d5aba6ca68ac88eca607`, and pin each record in `files`.
 
 The [gradient reader](../scripts/gpu_sweep/gradient.rs) requires the same device as the
 loader record, one native binary for the forward kernels and one for the gradient kernels,
@@ -181,7 +181,7 @@ cargo run --locked --bin release -- repeated-gradient-inputs > decay.f32
 python -IB "$OBSERVERS/observe_repeated_gradient.py" "$WHEEL" < decay.f32 > "$SKU.repeated-gradient.json"
 ```
 
-We take this [observer](https://github.com/turian/torchzimtohrli/blob/761a536d8c47dd3b33d4c5db9afda7b0a3bad689/tools/verification/observe_repeated_gradient.py)
+We take this [observer](https://github.com/turian/torchzimtohrli/blob/d525daa569314bd18164d5aba6ca68ac88eca607/tools/verification/observe_repeated_gradient.py)
 from the same commit, so `gradient_observer_commit` covers it. The input is white noise of
 16,384 samples that decays at two rates. We generate it with multiplications only, because
 library exponentials can round differently, and pin its digest.
@@ -217,11 +217,11 @@ record per architecture, `$SKU.transformed-gradient.json`.
 python -IB "$OBSERVERS/observe_transformed_gradient.py" "$WHEEL" < decay.f32 > "$SKU.transformed-gradient.json"
 ```
 
-The [observer](https://github.com/turian/torchzimtohrli/blob/761a536d8c47dd3b33d4c5db9afda7b0a3bad689/tools/verification/observe_transformed_gradient.py)
+The [observer](https://github.com/turian/torchzimtohrli/blob/d525daa569314bd18164d5aba6ca68ac88eca607/tools/verification/observe_transformed_gradient.py)
 comes from the same commit and reads the same pair as the repeated gradient. It scores the first 4,096
 samples of each signal, the shortest clip whose ordinary score uses the kernels.
 
-The [reader](../scripts/gpu_sweep/transform.rs) requires three things:
+The [reader](../scripts/gpu_sweep/transform.rs) requires four things:
 
 - **The value.** The derivative of $y$ times the score is the score. Six transforms must return
   the bits of the ordinary call, which must itself have run the kernels.
@@ -231,10 +231,16 @@ The [reader](../scripts/gpu_sweep/transform.rs) requires three things:
   without an inner transform.
 - **A clear refusal.** An explicit `backend="cuda_fused"` request inside `grad` must name
   `torch.func` in its error, or return the right score.
+- **The value inside `functionalize`.** This transform wraps only tensors made from numbers, such
+  as filter taps. The published 0.9.7 wheel
+  [hands a kernel a null pointer](reference-bugs.md#torchzimtohrli-hands-a-cuda-kernel-a-null-pointer-inside-functionalize)
+  there, which ends all CUDA work in the process, so the observer runs this case last. It must
+  return the bits of the ordinary call.
 
 **We ran it on two GPUs (`MEASURED`),** a T4 and an A100, with PyTorch 2.14.1+cu130. The published
-0.9.7 wheel raised in every transformed case on both. A wheel built from the commit above gave the
-ordinary score in all six transforms, with no error in either outer gradient. Our tests replay these
+0.9.7 wheel raised in every transformed case on both, and lost its CUDA context inside
+`functionalize`. A wheel built from the commit above gave the ordinary score in all seven
+transforms, with no error in either outer gradient. Our tests replay these
 [four records](../verification/transformed-gradient) and reject planted mistakes, including a lost
 outer gradient. The other five required architectures are `UNMEASURED`. We do not exempt the
 published 0.9.7 wheel, so its sweep now fails.
