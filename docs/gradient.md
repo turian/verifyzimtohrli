@@ -514,6 +514,14 @@ metric module together with the separate v2 observer and installation
 helper. We substitute the 0.9.3 observer and require rejection, then
 reinstall 0.9.3 to replay the original contract.
 
+No distance exceeds 1, so a metric cannot reach a sum above one per example. The first
+contract loads `float16` sums that are possible: 65500 over 65500 pairs, which rounds up to
+65504, and 2048 over 3000. Its first version loaded the same sums over 655 and 1000 pairs.
+We still read those archived records, but only from releases up to 0.9.7. No possible sum
+can overflow `float64`. For that merge we require an overflow error from releases up to
+0.9.7. From any later release we require a refusal of the impossible sum. In both cases the
+receiver must stay unchanged.
+
 We test the cache after 62 self-merges and before attempting the 63rd.
 We also start each empty-state operation with a fresh instance and record
 the state before calling `compute()`, which can cache NaN. We compare

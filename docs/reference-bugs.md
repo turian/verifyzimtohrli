@@ -363,13 +363,13 @@ Reference probe: not applicable, because the reference scores one pair at a time
 
 `Zimtohrli` keeps a sum and a count, and caches the mean it last returned. With `sync_on_compute=False`, a caller can combine the ranks with `sync()` and separate them again with `unsync()`. The published releases ignore that change when they reuse the cached mean. Default distributed use is right, because it syncs inside `compute()`.
 
-We give one rank a sum and count whose mean is 10, and another rank's totals that make the global mean 30. Real distances are smaller, but these totals keep every mean exact. 0.9.0 to 0.9.5 return the following from their PyPI wheels (`MEASURED`, CPU, PyTorch 2.14.1, TorchMetrics 1.9.0):
+We give one rank a sum of 0.25 over 2 pairs, whose mean is 0.125, and another rank's sum of 0.875 over 1, which makes the global mean 0.375. These values are exact in binary. We first measured this with a mean of 10 and a global mean of 30, and still read those records from releases up to 0.9.7. No distance exceeds 1, so a later release must refuse such sums. 0.9.0 to 0.9.5 return the following from their PyPI wheels (`MEASURED`, CPU, PyTorch 2.14.1, TorchMetrics 1.9.0):
 
 | Sequence | Right | Published releases |
 | --- | --- | --- |
-| `compute()` with the default settings | 30 | 30 |
-| `compute()`, `sync()`, `compute()` | 10, then 30 | 10, then 10 |
-| `sync()`, `compute()`, `compute()`, `unsync()`, `compute()` | 30, 30, then 10 | 30, 30, an error at `unsync()`, then 30 |
+| `compute()` with the default settings | 0.375 | 0.375 |
+| `compute()`, `sync()`, `compute()` | 0.125, then 0.375 | 0.125, then 0.125 |
+| `sync()`, `compute()`, `compute()`, `unsync()`, `compute()` | 0.375, 0.375, then 0.125 | 0.375, 0.375, an error at `unsync()`, then 0.375 |
 | Ctrl-C between the two halves of `reset()` | old sum and old count | sum 0 beside the old count, so later means are too low |
 | Ctrl-C between the two halves of `unsync()` | still synced | old sum beside the global count |
 | `update()`, `merge_state()` or `load_state_dict()` between `sync()` and `unsync()` | an error | the change disappears without an error |
