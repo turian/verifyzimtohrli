@@ -19,8 +19,8 @@ mod restore_report;
 mod wheel_edit;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const VERSION: &str = "0.9.5";
-const WHEEL_PIN: &str = "1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645";
+const VERSION: &str = "0.9.7";
+const WHEEL_PIN: &str = "cbe9ffe0d3a02781f2e226022a6a08eaa4aa5f28831eb0162704c963d03f337d";
 const OBSERVER_PIN: &str = "65ac8a814b09299653c005468f95df3b766aa6e33fb6120e70dc69a0d97a2047";
 const PROBE_PIN: &str = "e2cad592cf9c3b93ad4c03995dccd2337eaa2c88f0344f46c622dd454ece184d";
 const HELPER_PIN: &str = "171b29634c3c18ff128652cb959dbd2f632f5c622e054040701f0859f8940d9e";
@@ -380,12 +380,13 @@ const FAULTS: [Fault; 3] = [
         caught_by: &["gain"],
         leaks: false,
     },
+    // The filters' backward pass is written by hand, so we cut the state there, between frames.
     Fault {
         name: "detached carried state",
         edit: (
             "torchzimtohrli/_filterbank.py",
-            "        completed, state = _process(chunk, state, coeff)\n",
-            "        completed, state = _process(chunk, state, coeff)\n        state = _State(*(v.detach() if isinstance(v, Tensor) else v for v in state))\n",
+            "        end, frame = min(base + _BLOCK, samples), base // _BLOCK\n",
+            "        end, frame = min(base + _BLOCK, samples), base // _BLOCK\n        first = second = third = torch.zeros_like(first)\n        if end < samples:\n            following[:, frame] = 0\n",
         ),
         caught_by: &["gain", "carried", "signs"],
         leaks: false,

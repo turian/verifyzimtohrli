@@ -22,11 +22,14 @@ use wheel_control::Fault;
 mod restore_report;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const VERSION: &str = "0.9.5";
+const VERSION: &str = "0.9.7";
 /// CPU releases that round equal alignment costs differently by position.
 /// See "Equal alignment costs" in docs/reference-bugs.md. Never add a later release.
 const WRONG_TIES: [&str; 6] = ["0.9.0", "0.9.1", "0.9.2", "0.9.3", "0.9.4", "0.9.5"];
-const WHEEL_PIN: &str = "1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645";
+const WHEEL_PIN: &str = "cbe9ffe0d3a02781f2e226022a6a08eaa4aa5f28831eb0162704c963d03f337d";
+/// The last release with those wrong paths. It must still show them.
+const KNOWN_FAILURE: (&str, &str) =
+    ("0.9.5", "1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645");
 const OBSERVER_PIN: &str = "2368083bd41f5423b9fcc18c4b20f65b4f2ca8efe862819fb70013beb0b668da";
 const HELPER_PIN: &str = "171b29634c3c18ff128652cb959dbd2f632f5c622e054040701f0859f8940d9e";
 
@@ -205,6 +208,8 @@ fn check_ties(version: &str, scores: &mut Value) -> Result<()> {
 }
 
 struct Replay {
+    version: &'static str,
+    pin: &'static str,
     wheel: PathBuf,
     python: PathBuf,
     observer: PathBuf,
@@ -257,34 +262,42 @@ impl Replay {
 
     fn positive(&self) -> Result<Value> {
         let raw = recipe(true);
-        let mut result = self.observe(&raw, WHEEL_PIN)?;
+        let mut result = self.observe(&raw, self.pin)?;
         let slot = result
             .get_mut("scores")
             .ok_or("missing score observations")?;
         let scores = std::mem::replace(slot, json!({}));
         operations(&raw, &result)?;
         let mut laws = scores.clone();
-        check_ties(VERSION, &mut laws)?;
+        check_ties(self.version, &mut laws)?;
         check_scores(laws)?;
         Ok(scores)
     }
 }
 
 fn main() -> Result<()> {
-    let dir = PathBuf::from(env::args_os().nth(1).ok_or("expected observer directory")?);
+    let args: Vec<_> = env::args().skip(1).collect();
+    let (dir, known_failure) = match args.as_slice() {
+        [dir] => (PathBuf::from(dir), false),
+        [dir, mode] if mode == "known-failure" => (PathBuf::from(dir), true),
+        _ => return Err("usage: score-laws OBSERVER_DIR [known-failure]".into()),
+    };
+    let (version, pin) = if known_failure { KNOWN_FAILURE } else { (VERSION, WHEEL_PIN) };
     let venv = PathBuf::from(env::var_os("VIRTUAL_ENV").ok_or("missing VIRTUAL_ENV")?);
     let temp = PathBuf::from(env::var_os("RUNNER_TEMP").ok_or("missing RUNNER_TEMP")?);
     if !temp.is_absolute() || venv != temp.join("env") || venv.is_symlink() {
         return Err("requires the disposable runner venv".into());
     }
     let replay = Replay {
-        wheel: venv.join(format!("torchzimtohrli-{VERSION}-py3-none-any.whl")),
+        version,
+        pin,
+        wheel: venv.join(format!("torchzimtohrli-{version}-py3-none-any.whl")),
         python: venv.join("bin/python"),
         observer: dir.join("observe_score_laws.py"),
         helper: dir.join("verify_wheel.py"),
     };
     let original = fs::read(&replay.wheel)?;
-    if sha256(&original) != WHEEL_PIN
+    if sha256(&original) != pin
         || sha256(&fs::read(&replay.observer)?) != OBSERVER_PIN
         || sha256(&fs::read(&replay.helper)?) != HELPER_PIN
     {
@@ -292,6 +305,9 @@ fn main() -> Result<()> {
     }
     println!("observer_sha256={OBSERVER_PIN} helper_sha256={HELPER_PIN}");
     let pristine = replay.positive()?;
+    if known_failure {
+        return Ok(());
+    }
     let raw = recipe(false);
     operations(&raw, &replay.observe(&raw, WHEEL_PIN)?)?;
     let controls = (|| -> Result<()> {
@@ -337,15 +353,15 @@ mod tests {
         let root = env::temp_dir().join(format!("wheel-lanes-{}", std::process::id()));
         for broken in [None, Some(programs[0]), Some(programs[1]), Some(programs[2]), Some(programs[3])] {
             let bin = root.join("verifier/target/debug");
-            for dir in [&bin, &root.join("verifier/.github"), &root.join("observers"), &root.join("temp/env")] {
+            let published = root.join("temp/published");
+            for dir in [&bin, &root.join("verifier/.github"), &root.join("observers"), &root.join("temp/env"), &published] {
                 fs::create_dir_all(dir).unwrap();
             }
             fs::write(root.join("verifier/.github/wheel-claims.mk"), include_str!("../../.github/wheel-claims.mk")).unwrap();
-            fs::write(root.join(format!("temp/env/torchzimtohrli-{VERSION}-py3-none-any.whl")), "").unwrap();
-            // The planted wheel is empty, so its recorded hash cannot match here.
-            for program in ["uv", "sha256sum"] {
-                symlink("/bin/true", bin.join(program)).unwrap();
+            for version in [VERSION, KNOWN_FAILURE.0] {
+                fs::write(published.join(format!("torchzimtohrli-{version}-py3-none-any.whl")), "").unwrap();
             }
+            symlink("/bin/true", bin.join("uv")).unwrap();
             for (program, _) in programs {
                 let fails = broken.is_some_and(|(name, _)| name == program);
                 symlink(if fails { "/bin/false" } else { "/bin/true" }, bin.join(program)).unwrap();
