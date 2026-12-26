@@ -19,10 +19,11 @@ We require the exact module list, empty typing marker, metadata filenames
 and the canonical `torchzimtohrli/gpu-capabilities.json` document.
 The [source scan](../scripts/gpu_sweep/capabilities.rs) checks
 the custom tier and the expected CUDA definitions in their owning modules.
-The manifest must declare exactly those kernels: eight with the window-sum
-kernel of the similarity, seven with the grid kernel of the fused walk but no
-window-sum kernel, six for a product with neither of those two, or four for the
-published 0.9.5 wheel.
+The manifest must declare exactly those kernels: nine with the kernel that adds
+the gradients of repeated frames, eight for the published 0.9.6 wheel, which has
+the window-sum kernel of the similarity but not that one, seven with the grid
+kernel of the fused walk but no window-sum kernel, six for a product with
+neither of those two, or four for the published 0.9.5 wheel.
 We reject extra files and recognized kernel or loader markers in other
 modules. This lexical check can miss dynamically constructed code. It
 cannot establish what PyTorch loads at runtime or replace package integrity
@@ -109,11 +110,12 @@ cargo run --locked --bin release -- verify-gpu-sweep verification/quiet-bands-0.
 ```
 
 A wheel with the window-sum kernel loads it as a third binary, once per device,
-on the first fused call. The published 0.9.5 wheel has no such kernel. The
+on the first fused call. A wheel with the repeated-frame kernel compiles both into
+that binary. The published 0.9.5 wheel has neither. The
 [loader reader](../scripts/gpu_loader.rs) checks that binary's identity, format
 and device when the record has it, but does not require it. The pinned observer
-does not report that kernel's launches, so the record shows that it loaded and
-not that it ran.
+does not report the launches of those kernels, so the record shows that they
+loaded and not that they ran.
 
 ## Did the gradient kernels run?
 
@@ -128,9 +130,9 @@ cargo run --locked --bin front-end-gradient -- inputs > recipe.json
 python -IB "$OBSERVERS/observe_gpu_gradient.py" "$WHEEL" < recipe.json > "$SKU.gradient.json"
 ```
 
-We take the [observer](https://github.com/turian/torchzimtohrli/blob/b2e06373c584c0b0c0b0730ef2620440dd8ae2c5/tools/verification/observe_gpu_gradient.py)
+We take the [observer](https://github.com/turian/torchzimtohrli/blob/7a1c31d22049f40bbfbeb8ffab13ccd74d97f435/tools/verification/observe_gpu_gradient.py)
 and the two files beside it from that commit, set `gradient_observer_commit` in the index
-to `b2e06373c584c0b0c0b0730ef2620440dd8ae2c5`, and pin each record in `files`.
+to `7a1c31d22049f40bbfbeb8ffab13ccd74d97f435`, and pin each record in `files`.
 
 The [gradient reader](../scripts/gpu_sweep/gradient.rs) requires the same device as the
 loader record, one native binary for the forward kernels and one for the gradient kernels,
@@ -141,13 +143,54 @@ pass can fall back to recorded operations. The CUDA front end takes lanes in pai
 observer sends each case with its reversal in time, and we check both lanes against our own
 gradients. The cases have up to 1,500 samples.
 
-**One GPU has produced such a record, on a development wheel (`MEASURED`).** A Tesla T4 with
+**Three GPUs have produced such records on development wheels (`MEASURED`).** A Tesla T4 with
 PyTorch 2.15.0+cu132 ran a wheel built from torchzimtohrli
-[8733a22](https://github.com/turian/torchzimtohrli/commit/8733a22f7bf983a7bea2b3cf821b56f952680ddb).
-Its two records passed our reader. The scoring record shows the window-sum kernel as the third
-binary, and the largest gradient error was 0.25 of what we allow. The sweep was **BLOCKED**, as it
-should be, because the other six architectures were missing. No release wheel has such records
-yet. Our tests use synthetic ones.
+[8733a22](https://github.com/turian/torchzimtohrli/commit/8733a22f7bf983a7bea2b3cf821b56f952680ddb),
+with an earlier commit of the observer. An L40S and an A10G with PyTorch 2.14.1+cu130 ran a wheel
+built from [4fb7d4f](https://github.com/turian/torchzimtohrli/commit/4fb7d4fbb20bb2a364464191cdcb711b3dbdf35f)
+with the commit above. All passed our reader, and the largest gradient error was 0.25 of what we
+allow. The published 0.9.6 wheel also passed this part on the L40S. Each sweep was **BLOCKED** or
+failed, as it should, because it lacked architectures or failed the next check. We did not archive
+these records. Our tests use synthetic ones.
+
+## Do identical gradient calls return identical bits?
+
+The alignment path can visit one frame several times, and the gradient adds those visits.
+PyTorch's `gather` adds them with atomic operations, in any order. Two visits add to the same
+bits either way, but from three the rounding can differ, so
+[identical calls gave different gradients](reference-bugs.md#torchzimtohrli-gives-identical-cuda-gradient-calls-different-bits)
+in the published 0.9.6 wheel. A new kernel, `repeat_sum`, adds the visits in path order.
+
+A wheel that owes the gradient record therefore owes a third one per architecture,
+`$SKU.repeated-gradient.json`.
+
+```sh
+cargo run --locked --bin release -- repeated-gradient-inputs > decay.f32
+python -IB "$OBSERVERS/observe_repeated_gradient.py" "$WHEEL" < decay.f32 > "$SKU.repeated-gradient.json"
+```
+
+We take this [observer](https://github.com/turian/torchzimtohrli/blob/7a1c31d22049f40bbfbeb8ffab13ccd74d97f435/tools/verification/observe_repeated_gradient.py)
+from the same commit, so `gradient_observer_commit` covers it. The input is white noise of
+16,384 samples that decays at two rates. We generate it with multiplications only, because
+library exponentials can round differently, and pin its digest.
+
+The [reader](../scripts/gpu_sweep/repeat.rs) requires the wheel and device of the loader
+record, PyTorch's default settings and 16 calls. In every call the path that the call itself
+used must visit some frame at least three times. All calls must then return the same bits for
+both gradients, and `repeat_sum` must finish twice in each, once per input. The record holds
+digests, so it says nothing about whether the gradient is right. The gradient record above
+checks the front end's part of that.
+
+**We ran it on two GPUs (`MEASURED`),** an L40S and an A10G, with PyTorch 2.14.1+cu130. In every
+call one estimate frame was visited four times. The published 0.9.6 wheel gave 16 different results in
+16 calls on each GPU. A wheel built from torchzimtohrli
+[4fb7d4f](https://github.com/turian/torchzimtohrli/commit/4fb7d4fbb20bb2a364464191cdcb711b3dbdf35f)
+gave one. We archive the [four records](../verification/repeated-gradient).
+
+We do not exempt the published 0.9.6 wheel, so its sweep fails. Our tests replay its two
+records and require that failure. We keep the known failure there, and not as a special case in
+the reader, so that every pull request shows that the reader rejects real defective runs. On the
+other five required architectures the record is `UNMEASURED`.
 
 ## How to interpret a new result
 

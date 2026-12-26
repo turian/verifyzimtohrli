@@ -1,16 +1,15 @@
 //! Frozen Google bca3c9cd, static SSE2, GCC 14.2, contraction disabled.
 //! https://github.com/turian/torchzimtohrli/issues/404
-use super::{Blocked, Check, Failed, Value, digest};
+use super::{Blocked, Check, Failed, Value};
 use serde::Deserialize;
-use std::io::Write;
 
 pub(super) const OBSERVER: &str = "64b39be4e0af24901d1b30958e19329c2e04783b";
 const SOURCE: &str = "8f79e14ef4c159f766e136368240fc2cbb11bb10fbc129248fd44c8b8cb6bf08";
-const INPUT: &str = "cf2a3c21dd4761305d9ba3b532a318a62046dd083a266b1308fc54b749e289b2";
+pub(super) const INPUT: &str = "cf2a3c21dd4761305d9ba3b532a318a62046dd083a266b1308fc54b749e289b2";
 const GOOGLE: [f64; 3] = [0.013409435749053955, 0.028046607971191406, 0.01617377996444702];
 const LIMIT: f64 = 1.0 / 16_777_216.0;
 
-fn waves() -> Vec<u8> {
+pub(super) fn waves() -> Vec<u8> {
     let mut bytes = Vec::with_capacity(3 * 2 * 48_000 * 4);
     for hz in [1000., 15000., 23000.] {
         let omega = std::f64::consts::TAU * hz;
@@ -24,17 +23,6 @@ fn waves() -> Vec<u8> {
         }
     }
     bytes
-}
-
-pub(super) fn emit() -> Check<()> {
-    let bytes = waves();
-    if digest(&bytes) != INPUT {
-        return Err(Blocked("quiet-band waveform generation drifted".into()));
-    }
-    std::io::stdout()
-        .lock()
-        .write_all(&bytes)
-        .map_err(|e| Blocked(format!("writing quiet-band inputs: {e}")))
 }
 
 #[derive(Deserialize)]
@@ -100,6 +88,7 @@ pub(super) fn fixture() -> Value {
 
 #[cfg(test)]
 mod tests {
+    use super::super::digest;
     use super::*;
     use serde_json::json;
 

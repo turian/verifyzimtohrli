@@ -9,19 +9,21 @@ use std::sync::OnceLock;
 #[path = "../../src/bin/front-end-gradient.rs"]
 mod front_end;
 
-pub(super) const OBSERVER: &str = "b2e06373c584c0b0c0b0730ef2620440dd8ae2c5";
+/// The commit that holds this module's observers and the one in `repeat`.
+pub(super) const OBSERVER: &str = "7a1c31d22049f40bbfbeb8ffab13ccd74d97f435";
+pub(super) const LOADER: (&str, &str) = (
+    "gpu_loader.py",
+    "40329ca0611ecaa4671d2902b2b7b5740147b60e7b99be6ffcbfddd8891ce764",
+);
 const SOURCES: [(&str, &str); 3] = [
-    (
-        "gpu_loader.py",
-        "8b28655dd5ee8973a712a254078c275322c7a50570e534bf6c0af496b9c71675",
-    ),
+    LOADER,
     (
         "observe_front_end_gradient.py",
-        "2376c778e99761a48fa350c983d15d372e63564e4d691a219b334bcfa1238be7",
+        "7ea84ebf89bbff6e18f8cd50c74b95bd1cb36bbd81160d1e3dd03edd6616522f",
     ),
     (
         "observe_gpu_gradient.py",
-        "61ddd7f36af849833164b25262b31435c90c8ea91119e9bcbef4ac2ec78ff427",
+        "221463d332a272c54376b1ba64ed569e46714cfcbbd42d78869239e1974fd5d3",
     ),
 ];
 /// Wheels known to predate the gradient kernels: the 0.9.5 rehearsal and the published
@@ -60,6 +62,52 @@ struct Module {
     artifact_format: String,
 }
 
+/// What a gradient record says about where it came from.
+pub(super) struct Origin<'a> {
+    pub(super) observers: &'a BTreeMap<String, String>,
+    pub(super) wheel: &'a str,
+    /// Python, CUDA, its bindings and PyTorch.
+    pub(super) versions: [&'a str; 4],
+    pub(super) driver: [u16; 2],
+    pub(super) nvrtc: [u16; 2],
+    pub(super) device: &'a str,
+    pub(super) compute_capability: [u16; 2],
+}
+
+impl Origin<'_> {
+    /// Require the pinned observers, this wheel, named versions and the device of the
+    /// checked `loader` record, which the coverage rules judge.
+    pub(super) fn check(
+        &self,
+        sources: &[(&str, &str)],
+        loader: &Value,
+        wheel: &str,
+        record: &str,
+    ) -> Check<()> {
+        let blocked = |reason| Err(Blocked(format!("{record} {reason}")));
+        let seen = self
+            .observers
+            .iter()
+            .map(|(name, pin)| (name.as_str(), pin.as_str()));
+        if !seen.eq(BTreeMap::from_iter(sources.iter().copied())) {
+            return blocked("observer changed");
+        }
+        if self.wheel != wheel {
+            return blocked("record names another wheel");
+        }
+        let named = |v: &&str| v.starts_with(|c: char| c.is_ascii_digit());
+        if !self.versions.iter().all(named) || self.driver[0] == 0 || self.nvrtc[0] == 0 {
+            return blocked("runtime is not identified");
+        }
+        if loader["gpu_name"] != self.device
+            || loader["compute_capability"] != serde_json::json!(self.compute_capability)
+        {
+            return blocked("record names another device");
+        }
+        Ok(())
+    }
+}
+
 fn ours() -> Check<&'static front_end::Ours> {
     static OURS: OnceLock<Result<front_end::Ours, String>> = OnceLock::new();
     OURS.get_or_init(|| front_end::Ours::new().map_err(|e| e.to_string()))
@@ -72,33 +120,19 @@ fn ours() -> Check<&'static front_end::Ours> {
 pub(super) fn check(raw: Value, loader: &Value, wheel: &str, sku: &str) -> Check<[String; 2]> {
     let r: Record = verifyzimtohrli::json::record_from_value(raw)
         .map_err(|e| Blocked(format!("{sku} gradient record: {e}")))?;
-    let sources = SOURCES.map(|(name, pin)| (name.to_owned(), pin.to_owned()));
-    if r.schema != "torchzimtohrli-gpu-gradient-v1" || r.observers_sha256 != BTreeMap::from(sources)
-    {
+    if r.schema != "torchzimtohrli-gpu-gradient-v1" {
         return Err(Blocked(format!("{sku} gradient observer changed")));
     }
-    if r.wheel_sha256 != wheel {
-        return Err(Blocked(format!(
-            "{sku} gradient record names another wheel"
-        )));
+    Origin {
+        observers: &r.observers_sha256,
+        wheel: &r.wheel_sha256,
+        versions: [&r.python, &r.cuda, &r.cuda_bindings, &r.report.torch],
+        driver: r.driver_version,
+        nvrtc: r.nvrtc_version,
+        device: &r.report.device,
+        compute_capability: r.compute_capability,
     }
-    let versions = [&r.python, &r.cuda, &r.cuda_bindings, &r.report.torch];
-    if versions
-        .iter()
-        .any(|v| !v.starts_with(|c: char| c.is_ascii_digit()))
-        || r.driver_version[0] == 0
-        || r.nvrtc_version[0] == 0
-    {
-        return Err(Blocked(format!("{sku} gradient runtime is not identified")));
-    }
-    // The coverage rules judge the loader record's device, so this one must match it.
-    if loader["gpu_name"] != r.report.device.as_str()
-        || loader["compute_capability"] != serde_json::json!(r.compute_capability)
-    {
-        return Err(Blocked(format!(
-            "{sku} gradient record names another device"
-        )));
-    }
+    .check(&SOURCES, loader, wheel, &format!("{sku} gradient"))?;
     let ours = ours()?;
     if !ours.read_by(&r.report) {
         return Err(Blocked(format!("{sku} gradient inputs changed")));

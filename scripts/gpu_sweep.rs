@@ -4,7 +4,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -12,6 +12,7 @@ mod capabilities;
 mod gradient;
 mod observations;
 mod quiet;
+mod repeat;
 use Problem::*;
 
 #[derive(Debug, PartialEq)]
@@ -140,6 +141,17 @@ impl Coverage {
     }
 }
 
+/// Write generated waveforms, unless this machine generated other bytes than we pinned.
+fn emit(bytes: &[u8], pin: &str) -> Check<()> {
+    if digest(bytes) != pin {
+        return Err(Blocked("waveform generation drifted".into()));
+    }
+    std::io::stdout()
+        .lock()
+        .write_all(bytes)
+        .map_err(|e| Blocked(format!("writing inputs: {e}")))
+}
+
 fn scan(wheel: &[u8]) -> Check<()> {
     capabilities::check(wheel).map_err(|msg| Blocked(msg.into()))?;
     println!(
@@ -216,7 +228,8 @@ fn run(args: &[String]) -> Check<()> {
 
 pub(super) fn cli(args: &[String]) -> Option<ExitCode> {
     let result = match args.first()?.as_str() {
-        "quiet-band-inputs" if args.len() == 1 => quiet::emit(),
+        "quiet-band-inputs" if args.len() == 1 => emit(&quiet::waves(), quiet::INPUT),
+        "repeated-gradient-inputs" if args.len() == 1 => emit(&repeat::pair(), repeat::INPUT),
         "verify-gpu-sweep" => run(&args[1..]),
         "verify-gpu-wheel" => match &args[1..] {
             [wheel, hash] => pinned(Path::new(wheel), hash, 32 << 20).and_then(|data| scan(&data)),
