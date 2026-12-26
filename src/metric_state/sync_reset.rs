@@ -24,12 +24,27 @@ pub(super) const OBSERVATION: &str = "metric-sync-reset-observation-v1";
 /// Leave this list alone when the pin moves: every later release must be right.
 const PUBLISHED: [&str; 6] = ["0.9.0", "0.9.1", "0.9.2", "0.9.3", "0.9.4", "0.9.5"];
 
-/// This process holds 20.0 over 2 pairs and the other holds 70.0 over 1.
-/// The local mean is 10.0 and the global mean is 30.0, both exact in binary.
-const LOCAL_SUM: f64 = 20.0;
-const OTHER_SUM: f64 = 70.0;
-const LOCAL_MEAN: f64 = 10.0;
-const GLOBAL_MEAN: f64 = 30.0;
+/// The sum over 2 pairs in this process, and over 1 pair in the other.
+#[derive(Clone, Copy, Debug)]
+struct Sums {
+    local: f64,
+    other: f64,
+}
+/// The local mean is 0.125, the global mean 0.375 and the total 1.125. These and both sums
+/// differ and are exact in binary, so no mistake can pass for another value.
+const POSSIBLE: Sums = Sums { local: 0.25, other: 0.875 };
+/// Our first sums, which archived observations name. No distance exceeds 1.
+const ARCHIVED: Sums = Sums { local: 20.0, other: 70.0 };
+
+impl Sums {
+    fn local_mean(self) -> f64 {
+        self.local / 2.0
+    }
+
+    fn global_mean(self) -> f64 {
+        (self.local + self.other) / 3.0
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -95,10 +110,14 @@ struct Observation {
 }
 
 pub(super) fn recipe() -> Vec<u8> {
+    recipe_of(&POSSIBLE)
+}
+
+fn recipe_of(sums: &Sums) -> Vec<u8> {
     let recipe = json!({
         "schema": RECIPE,
-        "local": {"sum": LOCAL_SUM, "total": 2},
-        "other": {"sum": OTHER_SUM, "total": 1},
+        "local": {"sum": sums.local, "total": 2},
+        "other": {"sum": sums.other, "total": 1},
         "samples": 4800
     });
     let mut bytes = serde_json::to_vec(&recipe).unwrap();
@@ -107,42 +126,40 @@ pub(super) fn recipe() -> Vec<u8> {
 }
 
 /// Three attempted changes that all leave the local totals alone.
-fn while_synced(error: Option<&str>) -> WhileSynced {
-    let change = Change { error: error.map(String::from), sum: LOCAL_SUM, total: 2 };
+fn while_synced(sums: Sums, error: Option<&str>) -> WhileSynced {
+    let change = Change { error: error.map(String::from), sum: sums.local, total: 2 };
     WhileSynced { update: change.clone(), merge_state: change.clone(), load_state_dict: change }
 }
 
-fn right() -> Observed {
+fn right(sums: Sums) -> Observed {
+    let (local, global) = (sums.local_mean(), sums.global_mean());
     Observed {
-        automatic: vec![GLOBAL_MEAN; 2],
-        local_first: Means { local: LOCAL_MEAN, synced: GLOBAL_MEAN },
-        synced_first: SyncedFirst {
-            synced: vec![GLOBAL_MEAN; 2],
-            unsync_error: None,
-            local: LOCAL_MEAN,
-        },
-        interrupted_reset: Reset { interrupted: true, sum: LOCAL_SUM, total: 2 },
-        interrupted_unsync: Reset { interrupted: true, sum: LOCAL_SUM + OTHER_SUM, total: 3 },
-        while_synced: while_synced(Some("TorchMetricsUserError")),
+        automatic: vec![global; 2],
+        local_first: Means { local, synced: global },
+        synced_first: SyncedFirst { synced: vec![global; 2], unsync_error: None, local },
+        interrupted_reset: Reset { interrupted: true, sum: sums.local, total: 2 },
+        interrupted_unsync: Reset { interrupted: true, sum: sums.local + sums.other, total: 3 },
+        while_synced: while_synced(sums, Some("TorchMetricsUserError")),
     }
 }
 
 /// Each mean is the one cached before, `compute()` ends the sync by itself, an
 /// interrupt leaves mixed totals, and changes while synced disappear without an
 /// error. The automatic sync is right.
-fn wrong() -> Observed {
+fn wrong(sums: Sums) -> Observed {
+    let (local, global) = (sums.local_mean(), sums.global_mean());
     Observed {
-        local_first: Means { local: LOCAL_MEAN, synced: LOCAL_MEAN },
+        local_first: Means { local, synced: local },
         synced_first: SyncedFirst {
-            synced: vec![GLOBAL_MEAN; 2],
+            synced: vec![global; 2],
             unsync_error: Some("TorchMetricsUserError".into()),
-            local: GLOBAL_MEAN,
+            local: global,
         },
         interrupted_reset: Reset { interrupted: true, sum: 0.0, total: 2 },
         // The local sum beside the global count.
-        interrupted_unsync: Reset { interrupted: true, sum: LOCAL_SUM, total: 3 },
-        while_synced: while_synced(None),
-        ..right()
+        interrupted_unsync: Reset { interrupted: true, sum: sums.local, total: 3 },
+        while_synced: while_synced(sums, None),
+        ..right(sums)
     }
 }
 
@@ -153,9 +170,9 @@ fn same<T: PartialEq + std::fmt::Debug>(label: &str, seen: &T, want: &T) -> Resu
     Err(format!("{label}: expected {want:?}, observed {seen:?}"))
 }
 
-fn verdict(version: &str, seen: &Observed) -> Result<String, String> {
+fn verdict(version: &str, sums: Sums, seen: &Observed) -> Result<String, String> {
     let known = PUBLISHED.contains(&version);
-    let want = if known { wrong() } else { right() };
+    let want = if known { wrong(sums) } else { right(sums) };
     // Without a right automatic sync, a broken probe could look like the known failure.
     same("automatic sync", &seen.automatic, &want.automatic)?;
     same("compute, then sync", &seen.local_first, &want.local_first)?;
@@ -180,15 +197,17 @@ pub(super) fn check(root: &Value, cli: &ProvenanceInput, pin_policy: PinPolicy) 
     }
     let obs: Observation = record_from_value(root.clone())
         .map_err(|e| format!("invalid sync-reset observation: {e}"))?;
-    let sha = format!("{:x}", Sha256::digest(recipe()));
-    if obs.schema != OBSERVATION || obs.recipe_sha256 != sha {
-        return Err(format!("expected {OBSERVATION} and sync-reset recipe {sha}"));
-    }
+    let sha = &obs.recipe_sha256;
+    let sums = named_recipe(sha, &obs.torchzimtohrli_version, recipe_of, POSSIBLE, ARCHIVED);
+    let (OBSERVATION, Some(sums)) = (obs.schema.as_str(), sums) else {
+        let current = sha256_hex(&recipe());
+        return Err(format!("expected {OBSERVATION} and sync-reset recipe {current}"));
+    };
     if obs.python.is_empty() || obs.torch.is_empty() || obs.torchmetrics.is_empty() {
         return Err("missing runtime metadata".into());
     }
     verify_provenance(&PINS, &obs.torchzimtohrli_version, None, cli, pin_policy)?;
-    let result = verdict(&obs.torchzimtohrli_version, &obs.observed)?;
+    let result = verdict(&obs.torchzimtohrli_version, sums, &obs.observed)?;
     let (_, wheel) = accepted_release(&obs.torchzimtohrli_version, PINS.version, PINS.wheel);
     Ok(format!(
         "{result}\non wheel {wheel}, observer {OBSERVER}, recipe {sha}, Python {}, torch {}, torchmetrics {}",
@@ -199,6 +218,12 @@ pub(super) fn check(root: &Value, cli: &ProvenanceInput, pin_policy: PinPolicy) 
 /// Plant each known wrong result on a later release, and right results on 0.9.5.
 /// Require each rejection and return how many we planted.
 pub(super) fn controls() -> Result<usize, String> {
+    Ok(controls_of(POSSIBLE)? + controls_of(ARCHIVED)?)
+}
+
+fn controls_of(sums: Sums) -> Result<usize, String> {
+    let (right, wrong) = (|| right(sums), || wrong(sums));
+    let verdict = |version: &str, seen: &Observed| verdict(version, sums, seen);
     const LATER: &str = "0.9.6";
     if !verdict(LATER, &right())?.starts_with("PASS") {
         return Err("the right results did not pass".into());
@@ -209,7 +234,7 @@ pub(super) fn controls() -> Result<usize, String> {
     let bad = wrong();
     // Dropping the cache without keeping the sync gives this rank's mean on the second call.
     let mut unsynced = right();
-    unsynced.synced_first.synced[1] = LOCAL_MEAN;
+    unsynced.synced_first.synced[1] = sums.local_mean();
     let with = |change: fn(&mut WhileSynced, Change)| {
         let mut seen = right();
         change(&mut seen.while_synced, wrong().while_synced.update);
@@ -262,7 +287,7 @@ pub(super) fn controls() -> Result<usize, String> {
         (
             "a wrong automatic sync",
             LATER,
-            Observed { automatic: vec![LOCAL_MEAN; 2], ..right() },
+            Observed { automatic: vec![sums.local_mean(); 2], ..right() },
             "automatic sync:",
         ),
         ("right results from a published release", VERSION, right(), "compute, then sync:"),
@@ -282,8 +307,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_values_differ_and_the_archived_recipe_keeps_its_digest() {
+        let Sums { local, other } = POSSIBLE;
+        let mut values = vec![
+            0.0, local, other, local + other, POSSIBLE.local_mean(), POSSIBLE.global_mean(),
+            // The mean of the two ranks' means, which ignores the counts.
+            (POSSIBLE.local_mean() + other) / 2.0,
+        ];
+        assert_eq!(values[4..6], [0.125, 0.375]);
+        values.sort_by(f64::total_cmp);
+        values.dedup();
+        assert_eq!(values.len(), 7);
+        assert_eq!(sha256_hex(&recipe_of(&ARCHIVED)), "e9a69706ef7fe520feaf5b6669ca17297b11916af5405996166796332222b423");
+    }
+
+    #[test]
     fn planted_mistakes_are_rejected() {
-        assert_eq!(controls().unwrap(), 10);
+        assert_eq!(controls().unwrap(), 20);
     }
 
     #[test]
@@ -308,10 +348,11 @@ mod tests {
     #[test]
     fn the_published_fix_must_be_right_and_name_its_own_wheel() {
         use crate::claim_provenance::{FIXED_VERSION, FIXED_WHEEL};
-        let judge = |version: &str, wheel: &str, observed: Observed| {
+        let (right, wrong) = (|| right(POSSIBLE), || wrong(POSSIBLE));
+        let judge_sums = |sums: Sums, version: &str, wheel: &str, observed: Observed| {
             let obs = serde_json::to_value(Observation {
                 schema: OBSERVATION.into(),
-                recipe_sha256: format!("{:x}", Sha256::digest(recipe())),
+                recipe_sha256: sha256_hex(&recipe_of(&sums)),
                 python: "3".into(),
                 torch: "2".into(),
                 torchmetrics: "1".into(),
@@ -326,6 +367,15 @@ mod tests {
             };
             super::check(&obs, &cli, PinPolicy::PinnedRelease)
         };
+        let judge = |version: &str, wheel: &str, observed| judge_sums(POSSIBLE, version, wheel, observed);
+        // Archived observations stay readable, and each recipe requires its own values.
+        let known = judge_sums(ARCHIVED, VERSION, WHEEL, super::wrong(ARCHIVED)).unwrap();
+        assert!(known.starts_with("KNOWN FAILURE"));
+        assert!(judge_sums(ARCHIVED, FIXED_VERSION, FIXED_WHEEL, super::right(ARCHIVED)).is_ok());
+        assert!(judge_sums(ARCHIVED, VERSION, WHEEL, wrong()).is_err());
+        assert!(judge_sums(POSSIBLE, VERSION, WHEEL, super::wrong(ARCHIVED)).is_err());
+        let error = judge_sums(ARCHIVED, "0.9.8", FIXED_WHEEL, super::right(ARCHIVED)).unwrap_err();
+        assert!(error.contains("sync-reset recipe"), "{error}");
         assert!(judge(VERSION, WHEEL, wrong()).unwrap().starts_with("KNOWN FAILURE"));
         let passed = judge(FIXED_VERSION, FIXED_WHEEL, right()).unwrap();
         assert!(passed.starts_with("PASS") && passed.contains(FIXED_WHEEL));
