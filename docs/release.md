@@ -541,7 +541,7 @@ URL=https://github.com/turian/verifyzimtohrli.git
 WORK=$(mktemp -d)
 cp lean-toolchain rust-toolchain.toml "$WORK/"
 cd "$WORK"
-cargo install --locked --git "$URL" "$flag" "$PIN" --bin synthetic --root "$WORK/install"
+cargo install --locked --git "$URL" "$flag" "$PIN" --bin synthetic --root "$WORK/install" verifyzimtohrli
 ./install/bin/synthetic check
 printf '%s\n' 'name = "consumer"' '[[require]]' 'name = "verifyzimtohrli"' "git = \"$URL\"" "rev = \"$PIN\"" '[[lean_lib]]' 'name = "Consumer"' > lakefile.toml
 printf '%s\n' 'import VerifyZimtohrli' '#check VerifyZimtohrli.choose' > Consumer.lean

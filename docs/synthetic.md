@@ -43,13 +43,13 @@ current development version. For an exact replay we add
 
 ```sh
 prefix=$(mktemp -d)
-cargo install --git https://github.com/turian/verifyzimtohrli.git --locked --bin synthetic --root "$prefix"
+cargo install --git https://github.com/turian/verifyzimtohrli.git --locked --bin synthetic --root "$prefix" verifyzimtohrli
 "$prefix/bin/synthetic" check
 ```
 
 The binary embeds the inventory. A passing check covers the generated
-inputs only. In CI we install from the revision under test with
-`--path .` and run the check from the temporary installation directory.
+inputs only. In CI we install the revision under test with
+the same `--git` form and run the check from the temporary installation directory.
 
 On a build worker with the locked dependencies staged, we run
 
