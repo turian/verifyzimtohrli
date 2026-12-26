@@ -153,7 +153,7 @@ allow. Each sweep was **BLOCKED**, as it should be, because it lacked architectu
 
 **The published 0.9.6 wheel passed this part on all seven required architectures (`MEASURED`),**
 [with PyTorch 2.16.0+cu132](https://github.com/turian/torchzimtohrli/issues/229#issuecomment-8083076537)
-and the reader of [that release](https://github.com/turian/verifyzimtohrli/commit/a72a6c6ee365ab431c2bb6b525c54851aca3db7b).
+and the [reader we used](https://github.com/turian/verifyzimtohrli/commit/a72a6c6ee365ab431c2bb6b525c54851aca3db7b).
 The largest error was again 0.25 of what we allow. That reader did not yet ask for the record
 of the next section, which this wheel fails. We did not archive any of these records here.
 Our tests use synthetic ones.
