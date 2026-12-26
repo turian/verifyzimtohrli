@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 mod front_end;
 
 /// The commit that holds this module's observers and those in `repeat` and `transform`.
-pub(super) const OBSERVER: &str = "761a536d8c47dd3b33d4c5db9afda7b0a3bad689";
+pub(super) const OBSERVER: &str = "d525daa569314bd18164d5aba6ca68ac88eca607";
 pub(super) const LOADER: (&str, &str) = (
     "gpu_loader.py",
     "40329ca0611ecaa4671d2902b2b7b5740147b60e7b99be6ffcbfddd8891ce764",

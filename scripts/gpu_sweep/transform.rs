@@ -5,6 +5,9 @@
 //! wrapper can also hide that the score depends on a variable outside the transform. A repair
 //! that runs the kernels on unwrapped tensors then returns the right score with a zero
 //! gradient, so we check that gradient as well.
+//!
+//! `torch.func.functionalize` wraps its function's arguments and every tensor made from numbers.
+//! There the published 0.9.7 hands a kernel a null pointer, which ends all CUDA work in the process.
 use super::gradient::{LOADER, Origin};
 use super::{Blocked, Check, Failed, Value, repeat};
 use serde::Deserialize;
@@ -14,7 +17,7 @@ const SOURCES: [(&str, &str); 2] = [
     LOADER,
     (
         "observe_transformed_gradient.py",
-        "c39ec428c15fb53f46beb5f87594dbaa6adbf9069ed5c7d97e7899ecf8deaff8",
+        "c21cb3759c798801843b2a61a818b2f49d9ab02ffc5dda74039e6368456ee397",
     ),
 ];
 const TRANSFORMS: [&str; 6] = ["grad", "hessian", "jacfwd", "jacrev", "jvp", "vjp"];
@@ -45,6 +48,8 @@ struct Record {
     /// The derivative of y times the score, which is the score.
     transforms: BTreeMap<String, Outcome>,
     explicit_kernels: Outcome,
+    /// y times the score inside `functionalize`, with y = 1. The observer runs it last.
+    functionalize: Outcome,
     recorded_gradient_norm: f64,
     outer_gradient_errors: BTreeMap<String, Outcome>,
 }
@@ -74,7 +79,7 @@ pub(super) fn check(raw: Value, loader: &Value, wheel: &str, sku: &str) -> Check
         Ok(record) => record,
         Err(e) => return blocked(&format!("record: {e}")),
     };
-    if r.schema != "torchzimtohrli-transformed-gradient-v1" {
+    if r.schema != "torchzimtohrli-transformed-gradient-v2" {
         return blocked("observer changed");
     }
     Origin {
@@ -110,13 +115,18 @@ pub(super) fn check(raw: Value, loader: &Value, wheel: &str, sku: &str) -> Check
         .values()
         .chain(r.outer_gradient_errors.values());
     if outcomes
-        .chain([&r.explicit_kernels])
+        .chain([&r.explicit_kernels, &r.functionalize])
         .any(|o| o.read().is_none())
     {
         return blocked("outcome is neither a value nor an error");
     }
     // The kernels and PyTorch's operations give the same score bits.
-    for (name, seen) in &r.transforms {
+    let functionalize = "functionalize".to_owned();
+    for (name, seen) in r
+        .transforms
+        .iter()
+        .chain([(&functionalize, &r.functionalize)])
+    {
         if seen.read() != Some(Ok(r.score)) {
             return Err(Failed(format!("{sku} score inside {name}: {seen:?}")));
         }
@@ -161,8 +171,8 @@ mod tests {
     use serde_json::json;
 
     const PUBLISHED: &str = "cbe9ffe0d3a02781f2e226022a6a08eaa4aa5f28831eb0162704c963d03f337d";
-    /// Built from torchzimtohrli 761a536d8c47dd3b33d4c5db9afda7b0a3bad689.
-    const FIXED: &str = "4a737c9823f7f81776ada2724536afe45e2eab1e7156f506bb0c2488f9962f17";
+    /// Built from torchzimtohrli d525daa569314bd18164d5aba6ca68ac88eca607.
+    const FIXED: &str = "29b8052f926bd751456985a851a8a53439daf264588a3e45fb8af85afd7f6020";
     pub(super) const FIXED_T4: &[u8] =
         include_bytes!("../../verification/transformed-gradient/fixed-t4.json");
 
@@ -183,13 +193,13 @@ mod tests {
             (
                 include_bytes!("../../verification/transformed-gradient/published-0.9.7-t4.json")
                     .as_slice(),
-                "711008ae2449460cea3387bd435aa51b467f71f7712ffb4ad8d1e8e9f2c5e24f",
+                "64876b6c84dac419a9c6e25689ee3cb9e5ef58b5a0c9b79707a91f99d59298f2",
                 t4(),
             ),
             (
                 include_bytes!("../../verification/transformed-gradient/published-0.9.7-a100.json")
                     .as_slice(),
-                "73fe7220fd8fc9f74aa283e87b2f6416c8fc16168b97345a6b71399da1b011b1",
+                "48ff06dc57c7a4424f473085da9150dd315ca60dd9601ae4b21a86183cc9228a",
                 a100.clone(),
             ),
         ] {
@@ -200,17 +210,26 @@ mod tests {
                     && s.contains("doesn't have storage")),
                 "{result:?}"
             );
+            // A wheel that repairs only the other transforms must still fail.
+            let mut partial = record(FIXED_T4);
+            partial["functionalize"] = record(bytes)["functionalize"].clone();
+            let result = check(partial, &t4(), FIXED, "test");
+            assert!(
+                matches!(&result, Err(Failed(s)) if s.starts_with("test score inside functionalize")
+                    && s.contains("illegal memory access")),
+                "{result:?}"
+            );
         }
         for (bytes, pin, loader) in [
             (
                 FIXED_T4,
-                "f53fa674e3d91eefb7518f0dfb597f513d09670d253beefc2ccd2a40c1e1bcbf",
+                "3cbe7c34aecc430ee75d48f26fe7dbffb5bcaffbb8c081281d35c4bb4b00f941",
                 t4(),
             ),
             (
                 include_bytes!("../../verification/transformed-gradient/fixed-a100.json")
                     .as_slice(),
-                "b75ba250fe386e13e01c496fe9323f5d76b02b25cc4a2d571063811178516e55",
+                "ea9775cbff7c70473ce8ae10b9b7d3992735157543c1ea53e441580a09c45040",
                 a100,
             ),
         ] {
@@ -248,6 +267,14 @@ mod tests {
                 json!({"value": null, "error": storage}),
                 false,
             ),
+            ("/functionalize/value", json!(0.0), false),
+            ("/functionalize/value", json!(score * (1.0 + 1e-6)), false),
+            (
+                "/functionalize",
+                json!({"value": null, "error": storage}),
+                false,
+            ),
+            ("/functionalize/value", Value::Null, true),
             ("/explicit_kernels/error", json!(storage), false),
             (
                 "/explicit_kernels",
