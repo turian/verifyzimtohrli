@@ -5,6 +5,7 @@
 //! printed digits and the exchange of permuted channels. Then we list, for every two
 //! interfaces, the fixtures whose results tell them apart.
 
+use crate::schema::lower_hex;
 use crate::synthetic::{self, Pair};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -149,7 +150,7 @@ pub fn word(x: f32) -> String {
 fn value(word: &str) -> Result<f32, String> {
     let bits = u32::from_str_radix(word, 16).map_err(|e| format!("{word:?}: {e}"))?;
     let x = f32::from_bits(bits);
-    let valid = word.len() == 8 && x.is_finite() && (0.0..=1.0).contains(&x);
+    let valid = lower_hex(word, 8) && x.is_finite() && (0.0..=1.0).contains(&x);
     if valid { Ok(x) } else { Err(format!("{word:?} is not a distance")) }
 }
 
@@ -320,4 +321,18 @@ pub fn separations(record: &Record) -> Result<BTreeMap<(Surface, Surface), Vec<S
         }
     }
     Ok(table)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_distance_has_one_spelling() {
+        assert_eq!(value(&word(0.8)), Ok(0.8));
+        // Rust parses each of these planted words as a distance.
+        for planted in ["3F4CCCCD", "+3000000"] {
+            assert!(u32::from_str_radix(planted, 16).is_ok() && value(planted).is_err(), "{planted}");
+        }
+    }
 }
