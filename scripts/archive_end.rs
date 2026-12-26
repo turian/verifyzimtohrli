@@ -311,8 +311,8 @@ pub struct WheelRules {
     pub streamed: bool,
 }
 
-/// A member's index, its name and whether it is a directory.
-pub type WheelMember = (usize, String, bool);
+/// The open wheel, and each member's index, name and whether it is a directory.
+pub type Wheel<'a> = (ZipArchive<Cursor<&'a [u8]>>, Vec<(usize, String, bool)>);
 
 /// The length of the descriptor that starts `rest` and repeats the directory's values.
 fn descriptor_len(rest: &[u8], crc: u32, comp: u64, uncomp: u64) -> Option<u64> {
@@ -331,10 +331,7 @@ fn descriptor_len(rest: &[u8], crc: u32, comp: u64, uncomp: u64) -> Option<u64> 
 
 /// Require a wheel whose members fill the file up to its directory, with the same names,
 /// sizes and checksums before each member as in the directory.
-pub fn wheel_members<'a>(
-    raw: &'a [u8],
-    rules: &WheelRules,
-) -> Result<(ZipArchive<Cursor<&'a [u8]>>, Vec<WheelMember>)> {
+pub fn wheel_members<'a>(raw: &'a [u8], rules: &WheelRules) -> Result<Wheel<'a>> {
     check_directory_count(raw, rules.max_members)?;
     let mut archive = ZipArchive::new(Cursor::new(raw)).map_err(|_| UNREADABLE)?;
     if archive.len() > rules.max_members {
@@ -436,7 +433,10 @@ pub fn wheel_members<'a>(
                 "invalid ZIP member"
             });
         }
-        let local_zip64 = check_extra_fields(local_extra, false)?;
+        // Older Python versions repeat small sizes in the 64-bit field.
+        let repeated = [local_uncomp32, local_comp32].map(|size| u64::from(size).to_le_bytes());
+        let local_zip64 = check_extra_fields(local_extra, false)?
+            .filter(|sizes| !rules.streamed || *sizes != repeated.concat());
         let (local_uncomp, local_comp) =
             local_header_sizes(local_uncomp32, local_comp32, local_zip64)?;
         if local_flags != cd_flags
@@ -580,13 +580,13 @@ fn tar_number(field: &[u8]) -> bool {
 fn tar_header(header: &[u8]) -> bool {
     // Name, link, user, group and prefix.
     let texts = [0..100, 157..257, 265..297, 297..329, 345..500];
-    // Mode, user, group, time and checksum. Only devices have device numbers.
-    let numbers = [100..108, 108..116, 116..124, 136..148, 148..156];
+    // Mode, user, group, length, time and checksum. Only devices have device numbers.
+    let numbers = [100..108, 108..116, 116..124, 124..136, 136..148, 148..156];
     // The POSIX form, the GNU form, which has no prefix, or the oldest form.
     let form = match &header[257..265] {
         b"ustar\x0000" => true,
         b"ustar  \0" => zero(&header[345..500]),
-        _ => zero(&header[257..500]),
+        _ => zero(&header[257..329]) && zero(&header[345..500]),
     };
     form && texts.into_iter().all(|at| text(&header[at]).is_some())
         && numbers.into_iter().all(|at| tar_number(&header[at]))
@@ -604,10 +604,12 @@ fn check_tar(raw: &[u8]) -> Result<()> {
         if zero(header) {
             break;
         }
-        let octal = text(&header[124..136]).and_then(|field| std::str::from_utf8(field).ok());
-        let octal = octal.map(|field| field.trim_matches(' ')).filter(|_| tar_header(header));
-        let octal = octal.filter(|field| !field.starts_with('+')).ok_or(INVALID_TAR)?;
-        let size = usize::from_str_radix(octal, 8).map_err(|_| INVALID_TAR)?;
+        if !tar_header(header) {
+            return Err(INVALID_TAR);
+        }
+        let octal = std::str::from_utf8(&header[124..136]).map_err(|_| INVALID_TAR)?;
+        let size = usize::from_str_radix(octal.trim_matches(['\0', ' ']), 8)
+            .map_err(|_| INVALID_TAR)?;
         let start = pos + 512;
         let end = start.checked_add(size).ok_or(UNREADABLE)?;
         pos = end.checked_next_multiple_of(512).ok_or(UNREADABLE)?;

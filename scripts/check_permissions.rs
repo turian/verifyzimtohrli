@@ -789,7 +789,10 @@ mod tests {
         let read = |tar: &[u8]| sdist_names(tar, flate2::GzBuilder::new());
         let file = || tar_entry("p/a", b'0', b"ab", &same);
         let gnu: Edit = |h| h[257..265].copy_from_slice(b"ustar  \0");
-        let old: Edit = |h| h[257..500].fill(0);
+        let old: Edit = |h| {
+            h[257..500].fill(0);
+            h[329..345].copy_from_slice(b"0000000\x000000000\0");
+        };
         let end = vec![0; 1024];
         let pax = b"9 size=2\n12 path=p/b\n14 mtime=-1.5\n15 uid=2500000\n14 uname=zo\xc3\xab\n";
         let named = |names: &[&str]| Ok(names.iter().map(|name| (*name).to_owned()).collect());
@@ -826,6 +829,8 @@ mod tests {
             ("a header tail", tar_entry("p/a", b'0', b"", &|h| h[511] = b'x'), member),
             ("a tail before a field", tar_entry("x", b'x', b"9 size=2\n", &|h| h[511] = 1), member),
             ("text in a number", tar_entry("p/a", b'0', b"", &|h| h[104] = b'x'), member),
+            ("a sign in a length", tar_entry("p/a", b'0', b"", &|h| h[124] = b'+'), member),
+            ("a length after a NUL", tar_entry("p/a", b'0', b"", &|h| h[124] = 0), member),
             ("an unknown form", tar_entry("p/a", b'0', b"", &|h| h[257] = b'x'), member),
         ] {
             assert_eq!(read(&tar), Err(reason), "{label}");
@@ -874,7 +879,17 @@ mod tests {
         let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
         zip.start_file("a.txt", options.large_file(true)).unwrap();
         zip.write_all(b"12345").unwrap();
-        check(&zip.finish().unwrap().into_inner(), true).unwrap();
+        let marked = zip.finish().unwrap().into_inner();
+        check(&marked, true).unwrap();
+        // Older Python versions repeat small sizes in the 64-bit field.
+        let mut repeated = marked.clone();
+        let sizes = 30 + 5 + 4;
+        let (uncomp, comp) = (sizes..sizes + 4, sizes + 8..sizes + 12);
+        repeated.copy_within(comp, 18);
+        repeated.copy_within(uncomp, 22);
+        check(&repeated, true).unwrap();
+        repeated[sizes] ^= 1;
+        assert_eq!(check(&repeated, true), Err("invalid ZIP member"));
 
         // A descriptor that contradicts the directory leaves bytes that we cannot explain.
         let mut wrong = write(false);
