@@ -124,27 +124,18 @@ jobs:
           "$claims" inputs |
           env/bin/python -IB "$helper" "$observer" |
           "$claims" check --wheel "$wheel" --observer "$observer" --installation-helper "$helper"
-      # When a release includes this fix, replace this development build with its wheel.
-      - name: Get the torchzimtohrli source that keeps the metric in step with selective checkpointing
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: turian/torchzimtohrli
-          ref: 84397ff3f6d8ce7af650f15074c98205a8d9b6f3
-          path: checkpoint-product
-          persist-credentials: false
-      - name: Require the metric under a selective checkpoint on the fixed development wheel
+      - name: Require the metric under a selective checkpoint on the published 0.9.7 wheel
         working-directory: ${{ runner.temp }}
         env:
           VIRTUAL_ENV: ${{ runner.temp }}/env
           OMP_NUM_THREADS: "1"
         run: >-
           set -o pipefail &&
-          wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.5-py3-none-any.whl" &&
-          rm "$wheel" &&
-          uv build --no-sources --wheel --out-dir "$VIRTUAL_ENV" "$GITHUB_WORKSPACE/checkpoint-product" &&
-          uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel" &&
-          export ZIMT_WHEEL_SHA256=a8f48bd26a3769b19a4017c32a76b85d9d45a40c97968e1d4c4db8b623cf211b &&
+          wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.7-py3-none-any.whl" &&
+          curl --proto '=https' --proto-redir '=https' -fsS --retry 2 -o "$wheel" https://files.pythonhosted.org/packages/58/a1/2f7ecafc57cad25cbc4079b5f06b0499077a6086aef06cf8def89f3e3676/torchzimtohrli-0.9.7-py3-none-any.whl &&
+          export ZIMT_WHEEL_SHA256=cbe9ffe0d3a02781f2e226022a6a08eaa4aa5f28831eb0162704c963d03f337d &&
           echo "$ZIMT_WHEEL_SHA256  $wheel" | sha256sum --strict --check &&
+          uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel" &&
           observer="$GITHUB_WORKSPACE/checkpoint-observer/tools/verification/observe_selective_checkpoint_metric.py" &&
           helper="$GITHUB_WORKSPACE/checkpoint-observer/tools/verification/verify_wheel.py" &&
           claims="$GITHUB_WORKSPACE/verifier/target/debug/selective-checkpoint-metric-claims" &&

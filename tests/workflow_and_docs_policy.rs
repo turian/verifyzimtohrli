@@ -579,10 +579,10 @@ fn unchecked_builds(workflow: &str) -> usize {
 #[test]
 fn every_development_wheel_is_checked_against_a_recorded_hash() {
     let workflow = include_str!("../.github/workflows/pinned-claims.yml");
-    // The replay lanes build one of the development wheels.
+    // The replay lanes install only published wheels, but a build added there must be checked too.
     let lanes = include_str!("../.github/wheel-claims.mk");
+    assert!(workflow.contains("uv build"));
     for source in [workflow, lanes] {
-        assert!(source.contains("uv build"));
         assert_eq!(unchecked_builds(source), 0);
     }
     let printed_only = "uv build --wheel && sha256sum \"$wheel\" && uv pip install \"$wheel\"";

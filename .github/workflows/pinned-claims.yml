@@ -220,20 +220,6 @@ jobs:
             /tools/verification/observe_negated_cotangent.py
             /tools/verification/verify_wheel.py
           persist-credentials: false
-      - name: Get the torchzimtohrli source that resolves negated cotangents
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: turian/torchzimtohrli
-          ref: 3cea608abe868e3b5f0b3efe25f55dec051f1cf1
-          path: cotangent-product
-          persist-credentials: false
-      - name: Get the torchzimtohrli main source for the path and gradient comparisons
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: turian/torchzimtohrli
-          ref: 8c3a9b91789cc938fa40684ebb7f9bcdb725a300
-          path: path-product
-          persist-credentials: false
       - name: Get the separately pinned metric transforms observer
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -253,13 +239,6 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /tools/verification/observe_jit_trace.py
-          persist-credentials: false
-      - name: Get the torchzimtohrli source with equal one-cell alignment costs
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: turian/torchzimtohrli
-          ref: 140914dcc7a490745886630b7d040cda241db859
-          path: tie-product
           persist-credentials: false
       - name: Verify the autograd observer
         run: >-
@@ -406,6 +385,16 @@ jobs:
           "$claims" inputs --contract dist-sync |
           env/bin/python -IB "$helper" "$observer" |
           "$claims" check --wheel "$wheel" --observer "$observer" --installation-helper "$helper"
+      - name: Keep the 0.9.5 wheel and fetch and verify the published 0.9.7 wheel
+        working-directory: ${{ runner.temp }}
+        env:
+          WHEEL_SHA: cbe9ffe0d3a02781f2e226022a6a08eaa4aa5f28831eb0162704c963d03f337d
+        run: >-
+          mkdir published &&
+          mv env/torchzimtohrli-0.9.5-py3-none-any.whl published/ &&
+          wheel=published/torchzimtohrli-0.9.7-py3-none-any.whl &&
+          curl --proto '=https' -fsS --retry 2 -o "$wheel" https://files.pythonhosted.org/packages/58/a1/2f7ecafc57cad25cbc4079b5f06b0499077a6086aef06cf8def89f3e3676/torchzimtohrli-0.9.7-py3-none-any.whl &&
+          echo "$WHEEL_SHA  $wheel" | sha256sum --strict --check
       - name: Replay the score laws, gradients and paths of installed wheels, and reject every planted fault
         working-directory: ${{ runner.temp }}
         env:
@@ -424,10 +413,9 @@ jobs:
           echo "fc57e4c0ab24a187090e631e778c9519cdd3ed2ebf8950444e3daa8648ee2595  tie/$TORCH_WHEEL" | sha256sum --strict --check &&
           (cd "$GITHUB_WORKSPACE/observers" && UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/tie/env" uv sync --locked --no-default-groups --no-install-project --python 3.13.18) &&
           uv pip install --python tie/env/bin/python --no-deps --no-index --reinstall "tie/$TORCH_WHEEL" &&
-          uv build --no-sources --wheel --out-dir tie/env "$GITHUB_WORKSPACE/tie-product" &&
-          echo "70354eb787ab8a920dde28950c83ced64a6812f4145f30d74c1b3d2b01b9bfcc  tie/env/torchzimtohrli-0.9.5-py3-none-any.whl" | sha256sum --strict --check &&
-          uv pip install --python tie/env/bin/python --no-deps --no-index tie/env/torchzimtohrli-0.9.5-py3-none-any.whl &&
-          VIRTUAL_ENV="$RUNNER_TEMP/tie/env" RUNNER_TEMP="$RUNNER_TEMP/tie" "$GITHUB_WORKSPACE/verifier/target/debug/walk-paths" "$GITHUB_WORKSPACE/path-observer/tools/verification" torchzimtohrli-0.9.5-py3-none-any.whl one-cell &&
+          cp published/torchzimtohrli-0.9.7-py3-none-any.whl tie/env/ &&
+          uv pip install --python tie/env/bin/python --no-deps --no-index tie/env/torchzimtohrli-0.9.7-py3-none-any.whl &&
+          VIRTUAL_ENV="$RUNNER_TEMP/tie/env" RUNNER_TEMP="$RUNNER_TEMP/tie" "$GITHUB_WORKSPACE/verifier/target/debug/walk-paths" "$GITHUB_WORKSPACE/path-observer/tools/verification" torchzimtohrli-0.9.7-py3-none-any.whl one-cell &&
           rm -r tie
       - name: Check the memory the CUDA adjoint hands its kernels, and reject the removed fix
         working-directory: ${{ runner.temp }}
@@ -436,9 +424,8 @@ jobs:
           OMP_NUM_THREADS: "1"
           MKL_NUM_THREADS: "1"
         run: >-
-          wheel=torchzimtohrli-0.9.5-py3-none-any.whl &&
-          uv build --no-sources --wheel --out-dir "$VIRTUAL_ENV" "$GITHUB_WORKSPACE/cotangent-product" &&
-          echo "57e2373302634c0f72f353e998381fde2a8bc1315fb93eb0f409b6d192e83227  env/$wheel" | sha256sum --strict --check &&
+          wheel=torchzimtohrli-0.9.7-py3-none-any.whl &&
+          cp "published/$wheel" env/ &&
           uv pip install --python env/bin/python --no-deps --no-index --reinstall "env/$wheel" &&
           "$GITHUB_WORKSPACE/verifier/target/debug/negated-cotangent" "$GITHUB_WORKSPACE/cotangent-observer/tools/verification" "$wheel" &&
           rm "env/$wheel"
