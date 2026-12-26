@@ -6,6 +6,7 @@ mod support;
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::io::{Read, Write};
 use std::{fs, path::Path, process::Command};
 use support::Scratch;
 
@@ -982,15 +983,40 @@ fn candidate_requires_both_floors_and_both_embedded_gpu_declarations() {
             run(&changed, reason);
         }
         // Correct members do not excuse bytes outside the archive itself.
-        let padded = if i == 0 {
-            [&bytes[i][..], &b"x"[..]].concat()
+        let after = [&bytes[i][..], &b"x"[..]].concat();
+        let mut padded = vec![after];
+        if i == 0 {
+            let mut tar = Vec::new();
+            flate2::read::GzDecoder::new(&bytes[i][..]).read_to_end(&mut tar).unwrap();
+            // A second archive after the end of the first, in the same gzip member.
+            let mut changed = vec![tar.repeat(2)];
+            // A byte after the first file.
+            let mut header = tar::Header::new_old();
+            header.as_mut_bytes().copy_from_slice(&tar[..512]);
+            let end = 512 + usize::try_from(header.size().unwrap()).unwrap();
+            assert_ne!(end % 512, 0);
+            let mut after_file = tar.clone();
+            after_file[end] = b'x';
+            changed.push(after_file);
+            // A byte in the unused end of its header.
+            header.as_mut_bytes()[511] = b'x';
+            header.set_cksum();
+            changed.push([header.as_bytes(), &tar[512..]].concat());
+            for tar in changed {
+                let mut gzip =
+                    flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+                gzip.write_all(&tar).unwrap();
+                padded.push(gzip.finish().unwrap());
+            }
         } else {
-            [&b"x"[..], &bytes[i][..]].concat()
-        };
-        fs::write(root.join(name), &padded).unwrap();
-        let mut wrong = current.clone();
-        wrong["artifacts"][i]["sha256"] = json!(hash(&padded));
-        run(&wrong, Some("invalid candidate archive"));
+            padded.push([&b"x"[..], &bytes[i][..]].concat());
+        }
+        for padded in padded {
+            fs::write(root.join(name), &padded).unwrap();
+            let mut wrong = current.clone();
+            wrong["artifacts"][i]["sha256"] = json!(hash(&padded));
+            run(&wrong, Some("invalid candidate archive"));
+        }
         fs::write(root.join(name), &bytes[i]).unwrap();
         assert_eq!(run(&current, None), accepted);
     }

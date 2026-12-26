@@ -620,7 +620,7 @@ fn private_archives_require_unique_regular_members_and_reviewed_notice_bytes() {
             reject("gzip-fextra", "invalid gzip header");
             reject("gzip-fcomment", "invalid gzip header");
             reject("gzip-fname", "invalid gzip header");
-            reject("orphan-pax", "unreadable archive or inventory");
+            reject("orphan-pax", "invalid tar member");
             reject("hard-link", "invalid tar member");
             reject("pax-global", "invalid tar member");
             reject("pax-nul", "invalid member path");

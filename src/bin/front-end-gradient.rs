@@ -23,7 +23,7 @@ use wheel_replay::{Replay, version};
 
 pub(crate) type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const OBSERVER_PIN: &str = "7ea84ebf89bbff6e18f8cd50c74b95bd1cb36bbd81160d1e3dd03edd6616522f";
+const OBSERVER_PIN: &str = "011e6aa050ae0c04abdf2ffc4256c9b1f310dd2cf496bfc8b746d40592aeab92";
 const BLOCK: usize = 564;
 const BANDS: usize = 128;
 /// The resonator's two feedback factors, rounded to binary32 as Google stores them.
@@ -361,13 +361,34 @@ fn cases() -> Vec<Case> {
 struct Route {
     gradient: Vec<f64>,
     nodes: Vec<String>,
+    /// Only the CPU observer reports this. The GPU sweep's record has none.
+    #[serde(default)]
+    derivative_of_backward: Option<Derivative>,
 }
+
+/// `torch.func.jvp` of the gradient in a factor on its weights, or the error's name.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Derivative {
+    #[serde(default)]
+    gradient: Option<Vec<f64>>,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+/// Releases whose hand-written backward pass raises under `torch.func.jvp` when it
+/// also records its own graph (`create_graph=True`).
+const RAISES_UNDER_JVP: [&str; 2] = ["0.9.6", "0.9.7"];
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Observed {
     plain: Route,
     checkpointed: Route,
+    /// The gradient that a checkpointed region takes at a leaf it makes itself, read
+    /// through `torch.func.jvp`. Only the CPU observer reports this.
+    #[serde(default)]
+    own_leaf: Option<Derivative>,
 }
 
 #[derive(Deserialize)]
@@ -443,8 +464,74 @@ fn worst_error(expected: &[Vec<f64>], report: &Report) -> Result<[f64; 2]> {
     Ok(worst)
 }
 
+/// Differentiate the backward pass itself. It is linear in its weights, so the derivative
+/// in a common factor must equal the gradient, which we derive ourselves.
+fn check_derivative(expected: &[Vec<f64>], report: &Report, version: &str) -> Result<()> {
+    let known_failure = RAISES_UNDER_JVP.contains(&version);
+    for (want, seen) in expected.iter().zip(&report.cases) {
+        for (name, route) in [("plain", &seen.plain), ("checkpointed", &seen.checkpointed)] {
+            // The checkpoint of these releases uses PyTorch's recorded graph, which is right.
+            let must_raise = known_failure && name == "plain";
+            let seen = route
+                .derivative_of_backward
+                .as_ref()
+                .map(|d| (d.gradient.as_deref(), d.error.as_deref()));
+            let right = match seen {
+                Some((None, Some(e))) => must_raise && e == "RuntimeError",
+                Some((Some(g), None)) => !must_raise && error(want, g)? <= allowed(want.len()),
+                _ => false,
+            };
+            if !right {
+                let rule = if must_raise { "a RuntimeError" } else { "the gradient" };
+                return Err(format!(
+                    "expected {rule} from the derivative of the {name} backward pass of {version}"
+                )
+                .into());
+            }
+        }
+    }
+    println!(
+        "Derivative of the backward pass: {}",
+        if known_failure {
+            "raises without a checkpoint, a known failure of this release"
+        } else {
+            "right with and without a checkpoint"
+        }
+    );
+    Ok(())
+}
+
+/// Require the gradient that a checkpointed region takes at its own leaf.
+///
+/// `torch.func.jvp` over the backward pass wraps that leaf when the checkpoint recomputes
+/// it, but not in the forward pass. If the wrapper changes how the package saves tensors,
+/// PyTorch pairs the wrong ones and can return a wrong gradient silently.
+fn check_own_leaf(expected: &[Vec<f64>], report: &Report) -> Result<()> {
+    for (want, seen) in expected.iter().zip(&report.cases) {
+        let right = match &seen.own_leaf {
+            Some(Derivative {
+                gradient: Some(g),
+                error: None,
+            }) => error(want, g)? <= allowed(want.len()),
+            _ => false,
+        };
+        if !right {
+            return Err("wrong gradient at a leaf made inside a checkpoint".into());
+        }
+    }
+    Ok(())
+}
+
+/// Make the package refuse the wrapped leaf in the recomputation only. Releases up to
+/// 0.9.7 record every checkpoint, so they have no such line.
+const LEAF_FAULT: (&str, &str, &str) = (
+    RESONATOR,
+    "or (_saved_tensors_hooks_active() and not _is_batched(t))",
+    "or False",
+);
+
 /// Whether a checkpoint used a hand-written pass for both stages in every case.
-/// torchzimtohrli `main` records the graph there. Its checkpoint-adjoint branch does not.
+/// torchzimtohrli records the graph there up to 0.9.7.
 fn hand_written_checkpoint(report: &Report) -> bool {
     report.cases.iter().all(|case| {
         ["Resonate", "FrameEnergy"].iter().all(|stage| {
@@ -591,6 +678,9 @@ fn main() -> Result<()> {
             if !ours.read_by(&report) {
                 return Err("the observer read different inputs".into());
             }
+            if report.device == "cpu" {
+                println!("Not judged here: the CPU gradients read through torch.func.jvp");
+            }
             return ours.accept(&report);
         }
         [dir, name] => (*dir, *name),
@@ -607,7 +697,11 @@ fn main() -> Result<()> {
     let original = replay.wheel()?;
     let pin = sha256(&original);
     println!("wheel={name} wheel_sha256={pin} observer_sha256={OBSERVER_PIN}");
-    accept(&expected, &observe(&replay, &raw, &pin)?)?;
+    let report = observe(&replay, &raw, &pin)?;
+    accept(&expected, &report)?;
+    check_derivative(&expected, &report, version)?;
+    check_own_leaf(&expected, &report)?;
+    println!("Gradient at a leaf made inside a checkpoint: right");
     let controls = (|| -> Result<()> {
         for (fault, edit) in FAULTS {
             let wheel = wheel_edit::rewrite(&original, &pin, version, edit)?;
@@ -617,6 +711,16 @@ fn main() -> Result<()> {
                 return Err(format!("accepted a gradient that {fault}").into());
             }
             println!("Rejected a gradient that {fault}: {plain:.0} times the allowed error");
+        }
+        if hand_written_checkpoint(&report) {
+            let wheel = wheel_edit::rewrite(&original, &pin, version, LEAF_FAULT)?;
+            replay.install(&wheel)?;
+            let broken = observe(&replay, &raw, &sha256(&wheel))?;
+            accept(&expected, &broken)?;
+            if check_own_leaf(&expected, &broken).is_ok() {
+                return Err("accepted a checkpoint whose passes treat a leaf differently".into());
+            }
+            println!("Rejected a checkpoint whose two passes treat its own leaf differently");
         }
         Ok(())
     })();
@@ -686,6 +790,7 @@ mod tests {
         let route = |gradient: [f64; 2]| Route {
             gradient: gradient.into(),
             nodes: CPU_NODES.map(String::from).into(),
+            derivative_of_backward: None,
         };
         let report = Report {
             input_sha256: String::new(),
@@ -694,6 +799,7 @@ mod tests {
             cases: vec![Observed {
                 plain: route([2.0, -3.0]),
                 checkpointed: route([2.0, -2.0]),
+                own_leaf: None,
             }],
         };
         assert_eq!(
@@ -703,10 +809,70 @@ mod tests {
     }
 
     #[test]
+    fn the_derivative_of_the_backward_pass_must_equal_the_gradient() {
+        let want = [vec![2.0, -4.0]];
+        let judge = |version: &str, plain: &str, checkpointed: &str| {
+            let route = |derivative: &str| {
+                format!(r#"{{"gradient":[2.0,-4.0],"nodes":[]{derivative}}}"#)
+            };
+            let report: Report = serde_json::from_str(&format!(
+                r#"{{"input_sha256":"","torch":"","device":"cpu","cases":[{{"plain":{},"checkpointed":{}}}]}}"#,
+                route(plain),
+                route(checkpointed)
+            ))
+            .unwrap();
+            check_derivative(&want, &report, version).is_ok()
+        };
+        let right = r#","derivative_of_backward":{"gradient":[2.0,-4.0]}"#;
+        let raises = r#","derivative_of_backward":{"error":"RuntimeError"}"#;
+        assert!(judge("0.9.8", right, right));
+        assert!(judge("0.9.7", raises, right));
+        // The old error is not accepted from a later release, nor a repair from an old one.
+        assert!(!judge("0.9.8", raises, right));
+        assert!(!judge("0.9.8", right, raises));
+        assert!(!judge("0.9.7", right, right));
+        assert!(!judge("0.9.7", raises, raises));
+        for wrong in [
+            "",
+            r#","derivative_of_backward":{"gradient":[0.0,0.0]}"#,
+            r#","derivative_of_backward":{"gradient":[4.0,-8.0]}"#,
+            r#","derivative_of_backward":{"gradient":[2.0]}"#,
+            r#","derivative_of_backward":{"error":"ValueError"}"#,
+        ] {
+            assert!(!judge("0.9.8", wrong, right));
+            assert!(!judge("0.9.8", right, wrong));
+            assert!(!judge("0.9.7", wrong, right));
+        }
+    }
+
+    #[test]
+    fn the_gradient_at_a_leaf_made_inside_a_checkpoint_must_be_right() {
+        let judge = |own_leaf: &str| {
+            let route = r#"{"gradient":[2.0,-4.0],"nodes":[]}"#;
+            let report: Report = serde_json::from_str(&format!(
+                r#"{{"input_sha256":"","torch":"","device":"cpu","cases":[{{"plain":{route},"checkpointed":{route}{own_leaf}}}]}}"#
+            ))
+            .unwrap();
+            check_own_leaf(&[vec![2.0, -4.0]], &report).is_ok()
+        };
+        assert!(judge(r#","own_leaf":{"gradient":[2.0,-4.0]}"#));
+        for wrong in [
+            "",
+            r#","own_leaf":{"gradient":[0.0,0.0]}"#,
+            r#","own_leaf":{"gradient":[2.0,-3.9]}"#,
+            r#","own_leaf":{"error":"CheckpointError"}"#,
+            r#","own_leaf":{"gradient":[2.0,-4.0],"error":"RuntimeError"}"#,
+        ] {
+            assert!(!judge(wrong));
+        }
+    }
+
+    #[test]
     fn the_plain_route_must_use_both_hand_written_nodes() {
         let route = |nodes: &[&str]| Route {
             gradient: vec![1.0],
             nodes: nodes.iter().map(|n| n.to_string()).collect(),
+            derivative_of_backward: None,
         };
         let report = |device: &str, nodes: &[&str]| Report {
             input_sha256: String::new(),
@@ -715,6 +881,7 @@ mod tests {
             cases: vec![Observed {
                 plain: route(nodes),
                 checkpointed: route(&[]),
+                own_leaf: None,
             }],
         };
         let want = [vec![1.0]];

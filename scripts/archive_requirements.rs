@@ -1,7 +1,11 @@
 //! Check the candidate's embedded requirements and GPU declaration after
 //! authenticating each archive. The separate permissions check covers the
 //! full inventory and extraction rules. Never extract files here.
-use std::io::{Cursor, Read};
+use std::io::Read;
+
+#[path = "archive_end.rs"]
+#[allow(dead_code)]
+mod archive_end;
 
 const CAPABILITIES: &[u8] = include_bytes!("gpu_sweep/manifest.json");
 const EIGHT_KERNELS: &[u8] = include_bytes!("gpu_sweep/manifest-eight-kernels.json");
@@ -32,6 +36,12 @@ pub(crate) fn declaration(loader: &[u8]) -> &'static [u8] {
 }
 const INVALID: &str = "invalid candidate archive";
 const LIMIT: u64 = 8 << 20;
+const WHEEL: archive_end::WheelRules = archive_end::WheelRules {
+    max_members: 4096,
+    max_member_bytes: 32 << 20,
+    max_expanded_bytes: 128 << 20,
+    streamed: true,
+};
 
 const REQUIREMENTS: [&str; 3] = [
     "torch>=2.15 ; python_full_version >= '3.15'",
@@ -125,46 +135,22 @@ pub(crate) fn check(raw: &[u8], wheel: bool, version: &str) -> Result<(), &'stat
         Ok(())
     };
     if wheel {
-        let mut zip = zip::ZipArchive::new(Cursor::new(raw)).map_err(|_| INVALID)?;
-        if zip.has_duplicate_names() || zip.offset() != 0 {
-            return Err(INVALID);
-        }
-        for i in 0..zip.len() {
-            let mut file = zip.by_index(i).map_err(|_| INVALID)?;
-            let name = file.name().map_err(|_| INVALID)?.into_owned();
-            if file.is_dir() {
-                continue;
+        let (mut zip, members) =
+            archive_end::wheel_members(raw, &WHEEL).map_err(|_| INVALID)?;
+        for (index, name, directory) in members {
+            if !directory {
+                inspect(&name, &mut zip.by_index(index).map_err(|_| INVALID)?)?;
             }
-            if !matches!(file.unix_mode().unwrap_or(0) & 0o170000, 0 | 0o100000) {
-                return Err(INVALID);
-            }
-            inspect(&name, &mut file)?;
         }
     } else {
-        let mut decoder = flate2::bufread::GzDecoder::new(raw);
-        let mut bytes = Vec::new();
-        if decoder
-            .by_ref()
-            .take(LIMIT + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| INVALID)?
-            > LIMIT as usize
-            || !decoder.into_inner().is_empty()
-        {
-            return Err(INVALID);
-        }
-        let mut tar = tar::Archive::new(bytes.as_slice());
-        for file in tar.entries().map_err(|_| INVALID)? {
-            let mut file = file.map_err(|_| INVALID)?;
-            if file.header().entry_type().is_dir() {
-                continue;
+        let mut wrong = INVALID;
+        let read = archive_end::read_sdist(raw, LIMIT, &mut |name, directory, _, file| {
+            if directory {
+                return Ok(());
             }
-            if !file.header().entry_type().is_file() {
-                return Err(INVALID);
-            }
-            let path = file.path_bytes().into_owned();
-            inspect(std::str::from_utf8(&path).map_err(|_| INVALID)?, &mut file)?;
-        }
+            inspect(name, file).inspect_err(|&reason| wrong = reason)
+        });
+        read.map_err(|_| wrong)?;
     }
     let (true, Some(declared), Some(required)) = (saw_info, declared, required) else {
         return Err("missing embedded release evidence");
