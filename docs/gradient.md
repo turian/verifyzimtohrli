@@ -380,7 +380,7 @@ the previous frame's weights, one reads the window weight of the neighboring sam
 wheel must pass.
 
 The published 0.9.5 has no hand-written pass, so we do not run this check on it. The published
-0.9.6 has one, but we have not run this check on it.
+0.9.6 has one, but we have not run this check on it on a CPU or with the planted mistakes.
 
 This is an executable comparison on four inputs, not a proof. It leaves open longer
 recordings, batches, other PyTorch versions, and whether rounding matters more on quiet or
@@ -388,15 +388,16 @@ nearly cancelling inputs. We did not write a Lean theorem about the transposed r
 It would hold for exact numbers in a model that no code here runs, and would leave
 the rounding and the package's code exactly as open as before.
 
-**On a GPU (`MEASURED` once, on a development wheel).** We ran the check on one Tesla T4 with
+**On a GPU (`MEASURED`).** We first ran the check on one Tesla T4 with
 PyTorch 2.15.0+cu132, on a wheel built from torchzimtohrli
 [8733a22](https://github.com/turian/torchzimtohrli/commit/8733a22f7bf983a7bea2b3cf821b56f952680ddb).
 The largest error was 0.25 of what we allow, or 0.24 under a checkpoint. The sweep's separate
-record on the same GPU and wheel counted the launches of the CUDA gradient kernels. No other
-GPU and no published wheel has run this command. The sweep compares gradients by the same rule,
-and there the published 0.9.6 and 0.9.7 wheels [passed on all seven required
-architectures](gpu-sweep.md#did-the-gradient-kernels-run). The CUDA front end takes lanes in pairs, so
-the observer sends each case with its time reversal and reports the first lane.
+record on the same GPU and wheel counted the launches of the CUDA gradient kernels. The published
+0.9.6 and 0.9.7 wheels later passed this command on all seven required GPUs with
+PyTorch 2.16.0+cu132, with the same largest errors. The sweep compares gradients by the same
+rule, and both wheels [passed that part on all seven](gpu-sweep.md#did-the-gradient-kernels-run).
+The CUDA front end takes lanes in pairs, so the observer sends each case with its time reversal
+and reports the first lane.
 
 `$OBSERVER` is the observer pinned in the workflow and `$HELPER` is the pinned
 `verify_wheel.py`. The helper accepts only a wheel that lies in `$VIRTUAL_ENV` and was installed

@@ -570,6 +570,8 @@ fn unchecked_builds(workflow: &str) -> usize {
         .split("uv build")
         .skip(1)
         .filter(|after| {
+            // wheel-claims.mk names its installation command in a variable.
+            let after = after.replace("$(INSTALL)", "uv pip install");
             let before = after.split("uv pip install").next().unwrap_or_default();
             !before.contains("sha256sum --strict --check")
         })
@@ -589,4 +591,6 @@ fn every_development_wheel_is_checked_against_a_recorded_hash() {
     assert_eq!(unchecked_builds(printed_only), 1);
     let checked_after = "uv build && uv pip install w && sha256sum --strict --check";
     assert_eq!(unchecked_builds(checked_after), 1);
+    let hidden_install = "uv build && $(INSTALL) w && sha256sum --strict --check";
+    assert_eq!(unchecked_builds(hidden_install), 1);
 }
