@@ -150,8 +150,8 @@ pub(super) fn verify(raw: Value, wheel: &str) -> Result<Status> {
     if obs.fused_executed.frontend == 0 || obs.fused_executed.walk == 0 {
         return Ok(Fail);
     }
-    // Wheels after 0.9.5 also load the window-sum kernel, in a third module. The
-    // observer does not count its launches, so its presence shows only that it loaded.
+    // A wheel with the window-sum kernel loads it in a third module. The observer
+    // does not report its launches, so its presence shows only that it loaded.
     let [frontend, walk, sum @ ..] = obs.modules.as_slice() else {
         return Err(Read("GPU loader modules"));
     };

@@ -20,9 +20,9 @@ const MODULES: &[&str] = &[
     "metric.py",
 ];
 pub(crate) const FILE: &str = "gpu-capabilities.json";
+type Kernels = &'static [&'static str];
 /// A reviewed manifest and the kernels it declares, for the alignment module, the
 /// CUDA loader module and the similarity module.
-type Kernels = &'static [&'static str];
 type Profile = (&'static str, Kernels, Kernels, Kernels);
 const WITH_GRADIENT: &[&str] = &["fir", "resonate", "bank", "resonate_adjoint", "bank_adjoint"];
 /// The current product, which takes its window sums in `trailing_sum`.

@@ -21,8 +21,8 @@ The [source scan](../scripts/gpu_sweep/capabilities.rs) checks
 the custom tier and the expected CUDA definitions in their owning modules.
 The manifest must declare exactly those kernels: eight with the window-sum
 kernel of the similarity, seven with the grid kernel of the fused walk but no
-window-sum kernel, six for a product without it, or four for the published 0.9.5
-wheel.
+window-sum kernel, six for a product with neither of those two, or four for the
+published 0.9.5 wheel.
 We reject extra files and recognized kernel or loader markers in other
 modules. This lexical check can miss dynamically constructed code. It
 cannot establish what PyTorch loads at runtime or replace package integrity
@@ -108,10 +108,12 @@ we obtained 0.02804654836654663 against 0.028046607971191406, exactly
 cargo run --locked --bin release -- verify-gpu-sweep verification/quiet-bands-0.9.5 a2ceddb9619f30202102566a6ee511e1382cb6e8b89a3272ee69ae0f7101e9cf "$WHEEL" --observations-only
 ```
 
-The current wheel loads the window-sum kernel as a third binary on every fused
-call. The [loader reader](../scripts/gpu_loader.rs) checks that binary's identity,
-format and device when the record has it. The pinned observer does not count that
-kernel's launches, so the record shows that it loaded and not that it ran.
+A wheel with the window-sum kernel loads it as a third binary, once per device,
+on the first fused call. The published 0.9.5 wheel has no such kernel. The
+[loader reader](../scripts/gpu_loader.rs) checks that binary's identity, format
+and device when the record has it, but does not require it. The pinned observer
+does not report that kernel's launches, so the record shows that it loaded and
+not that it ran.
 
 ## Did the gradient kernels run?
 
