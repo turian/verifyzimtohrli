@@ -149,9 +149,14 @@ PyTorch 2.15.0+cu132 ran a wheel built from torchzimtohrli
 with an earlier commit of the observer. An L40S and an A10G with PyTorch 2.14.1+cu130 ran a wheel
 built from [4fb7d4f](https://github.com/turian/torchzimtohrli/commit/4fb7d4fbb20bb2a364464191cdcb711b3dbdf35f)
 with the commit above. All passed our reader, and the largest gradient error was 0.25 of what we
-allow. The published 0.9.6 wheel also passed this part on the L40S. Each sweep was **BLOCKED** or
-failed, as it should, because it lacked architectures or failed the next check. We did not archive
-these records. Our tests use synthetic ones.
+allow. Each sweep was **BLOCKED**, as it should be, because it lacked architectures.
+
+**The published 0.9.6 wheel passed this part on all seven required architectures (`MEASURED`),**
+[with PyTorch 2.16.0+cu132](https://github.com/turian/torchzimtohrli/issues/229#issuecomment-8083076537)
+and the [reader we used](https://github.com/turian/verifyzimtohrli/commit/a72a6c6ee365ab431c2bb6b525c54851aca3db7b).
+The largest error was again 0.25 of what we allow. That reader did not yet ask for the record
+of the next section, which this wheel fails. We did not archive any of these records here.
+Our tests use synthetic ones.
 
 ## Do identical gradient calls return identical bits?
 

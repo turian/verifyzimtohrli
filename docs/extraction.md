@@ -78,7 +78,7 @@ We also repeated both comparisons once outside CI with PyTorch 2.14.1 forced to 
 AVX-512. Both wheels reported `dispatch=AVX2`, agreed on every path and rejected all four
 wrong walks. 0.9.5 showed the known cost failure and the `main` wheel did not.
 
-It does not follow `main`. After the next torchzimtohrli release:
+It does not follow `main`. 0.9.6 has since been published, and these steps are still to do for it or a later release:
 
 - Point the download step at the new wheel, with its version, URL and SHA-256 digest.
 - Replace the pinned `main` commit (`path-product`) if the release does not already cover it.

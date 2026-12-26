@@ -381,9 +381,9 @@ the state carried to the previous sample, one flips the sign of the part from th
 the previous frame's weights, one reads the window weight of the neighboring sample, and one skips a decay. Each must fail, and the restored
 wheel must pass.
 
-The published 0.9.5 has no hand-written pass, so we do not run this check on it. After the
-next torchzimtohrli release, build or download that wheel in this step in place of the pinned commit, with its
-version and digest.
+The published 0.9.5 has no hand-written pass, so we do not run this check on it. The published
+0.9.6 has one, but this step still checks the pinned commit. To check a published wheel, download
+it in place of that build, with its version and digest.
 
 This is an executable comparison on four inputs, not a proof. It leaves open longer
 recordings, batches, other PyTorch versions, and whether rounding matters more on quiet or
@@ -396,8 +396,9 @@ PyTorch 2.15.0+cu132, on a wheel built from torchzimtohrli
 [8733a22](https://github.com/turian/torchzimtohrli/commit/8733a22f7bf983a7bea2b3cf821b56f952680ddb).
 The largest error was 0.25 of what we allow, or 0.24 under a checkpoint. The sweep's separate
 record on the same GPU and wheel counted the launches of the CUDA gradient kernels. No other
-GPU and no published wheel has run this check. The sweep's record [has passed on two
-more](gpu-sweep.md#did-the-gradient-kernels-run). The CUDA front end takes lanes in pairs, so
+GPU and no published wheel has run this command. The sweep compares gradients by the same rule,
+and there the published 0.9.6 wheel [passed on all seven required
+architectures](gpu-sweep.md#did-the-gradient-kernels-run). The CUDA front end takes lanes in pairs, so
 the observer sends each case with its time reversal and reports the first lane.
 
 `$OBSERVER` is the observer pinned in the workflow and `$HELPER` is the pinned

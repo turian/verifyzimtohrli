@@ -107,7 +107,7 @@ fn probe_versioned(
     failure: Option<&str>,
 ) -> Vec<u8> {
     let expected_pin = |name: &str| {
-        if ["0.9.5", "0.9.6"]
+        if ["0.9.5", "0.9.6", "0.9.7"]
             .iter()
             .any(|version| name.starts_with(&format!("torchzimtohrli-{version}")))
         {
@@ -856,7 +856,7 @@ fn control_version(
         "build": {"python": "3.13.18", "system": "Linux", "machine": "x86_64",
             "packages": {"torch": "2.14.1+cpu", "torchmetrics": "1.9.0",
                 "uv-build": match version {
-                    "0.9.6" => "0.13.13",
+                    "0.9.6" | "0.9.7" => "0.13.13",
                     "0.9.4" | "0.9.5" => "0.13.10",
                     _ => "0.13.8",
                 }}},
@@ -869,14 +869,14 @@ fn candidate_requires_both_floors_and_both_embedded_gpu_declarations() {
     let dir = Scratch::new();
     let root = &dir.0;
     let names = [
-        "torchzimtohrli-0.9.6.tar.gz",
-        "torchzimtohrli-0.9.6-py3-none-any.whl",
+        "torchzimtohrli-0.9.7.tar.gz",
+        "torchzimtohrli-0.9.7-py3-none-any.whl",
     ];
     let run = |doc: &Value, failure| {
         probe_versioned(root, &save(root, doc), None, names[0], names[1], failure)
     };
     let metrics = r#"torchmetrics>=1.9; extra == "metrics""#;
-    let mut current = control_version(root, "0.9.6", ">=3.11,<3.16", "torch>=2.4.0", metrics);
+    let mut current = control_version(root, "0.9.7", ">=3.11,<3.16", "torch>=2.4.0", metrics);
     let mut bytes = Vec::new();
     for (i, name) in names.iter().enumerate() {
         let row = &mut current["artifacts"][i];
@@ -928,7 +928,7 @@ fn candidate_requires_both_floors_and_both_embedded_gpu_declarations() {
             ("2.4.0 ;", "2.3.0 ;"),
             ("< '3.15'", "<= '3.15'"),
             ("3.11,", "3.12,"),
-            ("Version: 0.9.6", "Version: 0.9.5"),
+            ("Version: 0.9.7", "Version: 0.9.6"),
             (
                 "Provides-Extra: metrics",
                 "Provides-Extra: metrics\nRequires-Dist: torch",
@@ -997,20 +997,43 @@ fn candidate_requires_both_floors_and_both_embedded_gpu_declarations() {
 }
 
 #[test]
-fn the_published_0_9_5_keeps_its_backend_split_torch_and_gpu_declaration() {
+fn published_releases_keep_their_backend_split_torch_and_gpu_declaration() {
+    keeps_its_profile(
+        "0.9.5",
+        "0.13.13",
+        "__global__ void bank(",
+        include_str!("../scripts/gpu_sweep/manifest-four-kernels.json"),
+    );
+    keeps_its_profile(
+        "0.9.6",
+        "0.13.10",
+        "names = [\"trailing_sum\"]",
+        include_str!("../scripts/gpu_sweep/manifest-eight-kernels.json"),
+    );
+}
+
+/// The published archives declare the kernels that their own loader needs, and pass with
+/// neither another backend nor another release's version or declaration.
+fn keeps_its_profile(version: &str, other_backend: &str, loader: &str, kernels: &str) {
     let dir = Scratch::new();
     let root = &dir.0;
     let names = [
-        "torchzimtohrli-0.9.5.tar.gz",
-        "torchzimtohrli-0.9.5-py3-none-any.whl",
+        format!("torchzimtohrli-{version}.tar.gz"),
+        format!("torchzimtohrli-{version}-py3-none-any.whl"),
     ];
     let run = |doc: &Value, failure| {
-        probe_versioned(root, &save(root, doc), None, names[0], names[1], failure)
+        probe_versioned(root, &save(root, doc), None, &names[0], &names[1], failure)
+    };
+    let write = |name: &str, edit: &dyn Fn(&mut String, &mut Option<String>)| {
+        candidate_archives::write_with_loader(root, name, loader, |info, gpu| {
+            *gpu = Some(kernels.to_owned());
+            edit(info, gpu);
+        })
     };
     let metrics = r#"torchmetrics>=1.9; extra == "metrics""#;
-    let mut plain = control_version(root, "0.9.5", ">=3.11,<3.16", "torch>=2.4.0", metrics);
+    let mut plain = control_version(root, version, ">=3.11,<3.16", "torch>=2.4.0", metrics);
     for (i, name) in names.iter().enumerate() {
-        plain["artifacts"][i]["sha256"] = json!(candidate_archives::write(root, name, |_, _| {}));
+        plain["artifacts"][i]["sha256"] = json!(write(name, &|_, _| {}));
     }
     let mut undeclared = plain.clone();
     for row in undeclared["artifacts"].as_array_mut().unwrap() {
@@ -1029,27 +1052,32 @@ fn the_published_0_9_5_keeps_its_backend_split_torch_and_gpu_declaration() {
     run(&published, None);
     run(&plain, Some("unexpected release metadata"));
     run(&undeclared, Some("inventory mismatch"));
-    let mut later_backend = published.clone();
-    later_backend["build"]["packages"]["uv-build"] = json!("0.13.13");
+    let mut wrong_backend = published.clone();
+    wrong_backend["build"]["packages"]["uv-build"] = json!(other_backend);
     run(
-        &later_backend,
+        &wrong_backend,
         Some("expected the reviewed Linux CPU build matrix"),
     );
     // We open these archives too, so correct declarations outside them are not enough.
     for (i, name) in names.iter().enumerate() {
         let original = fs::read(root.join(name)).unwrap();
-        for (from, to) in [("2.4.0 ;", "2.3.0 ;"), ("Version: 0.9.5", "Version: 0.9.6")] {
+        let label = format!("Version: {version}");
+        for (from, to) in [("2.4.0 ;", "2.3.0 ;"), (&*label, "Version: 0.9.7")] {
             let mut wrong = published.clone();
             wrong["artifacts"][i]["sha256"] =
-                json!(candidate_archives::write(root, name, |info, _| {
-                    *info = info.replace(from, to);
-                }));
+                json!(write(name, &|info, _| *info = info.replace(from, to)));
             run(&wrong, Some("incorrect embedded package requirements"));
         }
-        let mut wrong = published.clone();
-        wrong["artifacts"][i]["sha256"] =
-            json!(candidate_archives::write(root, name, |_, gpu| *gpu = None));
-        run(&wrong, Some("missing embedded release evidence"));
+        let candidate = include_str!("../scripts/gpu_sweep/manifest.json");
+        for (declared, reason) in [
+            (None, "missing embedded release evidence"),
+            (Some(candidate), "incorrect embedded GPU declaration"),
+        ] {
+            let mut wrong = published.clone();
+            wrong["artifacts"][i]["sha256"] =
+                json!(write(name, &|_, gpu| *gpu = declared.map(str::to_owned)));
+            run(&wrong, Some(reason));
+        }
         fs::write(root.join(name), &original).unwrap();
         run(&published, None);
     }
@@ -1484,7 +1512,7 @@ fn accept_0_9_1_through_0_9_4_optional_metrics_and_reject_legacy_or_mixed_versio
 
     // Unlisted, prerelease, and sentinel versions must block.
     for bad_version in [
-        "0.9.7", "0.9.6rc1", "0.9.5rc1", "0.9.4rc1", "0.9.3rc1", "0.9.2rc1", "0.0.0",
+        "0.9.8", "0.9.7rc1", "0.9.6rc1", "0.9.5rc1", "0.9.4rc1", "0.9.3rc1", "0.9.2rc1", "0.0.0",
     ] {
         let unlisted = control_version(
             root,

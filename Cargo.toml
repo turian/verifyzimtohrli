@@ -4,7 +4,7 @@ resolver = "3"
 [package]
 name = "verifyzimtohrli"
 authors = ["Joseph Turian"]
-version = "0.9.6"
+version = "0.9.7"
 edition = "2024"
 rust-version = "1.93"
 license = "Apache-2.0"

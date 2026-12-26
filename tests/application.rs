@@ -17,6 +17,7 @@ const OLD_RELEASE: &str = "torchzimtohrli_0_9_0_bca3c9cdaa505b2c1c2c4ef083c514db
 const UNPINNED_094: &str = "torchzimtohrli_0_9_4_bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94";
 const UNPINNED_095: &str = "torchzimtohrli_0_9_5_bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94";
 const UNPINNED_096: &str = "torchzimtohrli_0_9_6_bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94";
+const UNPINNED_097: &str = "torchzimtohrli_0_9_7_bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94";
 const RC_RELEASE: &str = "torchzimtohrli_0_9_3rc1_bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94";
 const OTHER_PIN: &str = "torchzimtohrli_0_9_3_5c23d9e76958edcec0d596ba2073916ee33dbfa7";
 
@@ -337,6 +338,7 @@ fn recount_worker_blocks_in_manifest_order_and_preserve_unequal_channels() {
         UNPINNED_094,
         UNPINNED_095,
         UNPINNED_096,
+        UNPINNED_097,
         RC_RELEASE,
         OTHER_PIN,
     ] {

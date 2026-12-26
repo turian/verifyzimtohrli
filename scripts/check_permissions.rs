@@ -31,13 +31,14 @@ const ARCHIVE_LIMITS: ArchiveLimits = ArchiveLimits {
 const MAX_INVENTORY_BYTES: u64 = 4 * 1024 * 1024;
 // torchzimtohrli releases whose archive names we accept. The last follows this
 // crate's version; a test pins the whole set so a version bump cannot drop one.
-const ACCEPTED_VERSIONS: [&str; 7] = [
+const ACCEPTED_VERSIONS: [&str; 8] = [
     "0.9.0",
     "0.9.1",
     "0.9.2",
     "0.9.3",
     "0.9.4",
     "0.9.5",
+    "0.9.6",
     env!("CARGO_PKG_VERSION"),
 ];
 
@@ -838,7 +839,9 @@ mod tests {
     fn accepted_versions_and_archive_names_are_pinned() {
         assert_eq!(
             ACCEPTED_VERSIONS,
-            ["0.9.0", "0.9.1", "0.9.2", "0.9.3", "0.9.4", "0.9.5", "0.9.6"]
+            [
+                "0.9.0", "0.9.1", "0.9.2", "0.9.3", "0.9.4", "0.9.5", "0.9.6", "0.9.7"
+            ]
         );
         assert_eq!(
             distribution(Some("torchzimtohrli-0.9.1-py3-none-any.whl")),
@@ -1260,7 +1263,9 @@ e1f9ed3e6170def2c0a8b42887d83e62ffd81a278baadb8e2447ffd16ede463b  torchzimtohrli
 3b2d98b407a057cbdade2dfde1fb3719484bd83d6afc34a3d22853cfa9d70cd1  torchzimtohrli-0.9.4-py3-none-any.whl
 1dfb7869aaaf286dfb30127a811f30a056961eef72d1757d90ebb61da6de0e11  torchzimtohrli-0.9.4.tar.gz
 1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645  torchzimtohrli-0.9.5-py3-none-any.whl
-6b18df58125cf760425ada5e5f099f704446eea4baf7f3fdf752e14597975448  torchzimtohrli-0.9.5.tar.gz";
+6b18df58125cf760425ada5e5f099f704446eea4baf7f3fdf752e14597975448  torchzimtohrli-0.9.5.tar.gz
+5549b6582f1236c05a86b5b9c467256e03d9bfb3ce6965337050b5616dfce427  torchzimtohrli-0.9.6-py3-none-any.whl
+c3b1c1d9df28a2ab262cfee6f01cf940282624ca615b073e8a16a1cab74789bb  torchzimtohrli-0.9.6.tar.gz";
 
     // candidate.yml downloads these files. Rejecting one would block a release.
     #[test]
