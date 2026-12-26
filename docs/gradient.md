@@ -391,18 +391,22 @@ nearly cancelling inputs. We did not write a Lean theorem about the transposed r
 It would hold for exact numbers in a model that no code here runs, and would leave
 the rounding and the package's code exactly as open as before.
 
-**On a GPU (`UNMEASURED`).** The CUDA gradient kernels merged in
-[torchzimtohrli PR 456](https://github.com/turian/torchzimtohrli/pull/456). On a machine with the
-wheel installed, `$OBSERVER` set to the observer pinned in the workflow and `$HELPER` to its
-`verify_wheel.py`, we would run the command below. **It fails today.** On an NVIDIA L4 it stopped
-before computing a gradient, with `ValueError: cuda_fused requires nonempty pairs of
-waveforms`. The observer sends one waveform, and the CUDA front end of torchzimtohrli `main`
-refuses an odd number of lanes. The command needs an observer that sends a pair, and then the
-new observer's commit and digest in the workflow and the program.
-The [GPU sweep](gpu-sweep.md#did-the-gradient-kernels-run) already uses such an observer
-and also counts the kernel launches.
+**On a GPU (`MEASURED` once, on a development wheel).** We ran the check on one Tesla T4 with
+PyTorch 2.15.0+cu132, on a wheel built from torchzimtohrli
+[8733a22](https://github.com/turian/torchzimtohrli/commit/8733a22f7bf983a7bea2b3cf821b56f952680ddb).
+The CUDA gradient kernels ran, and the largest error was 0.25 of what we allow, or 0.24 under a
+checkpoint. No other GPU and no published wheel has run it. The CUDA front end takes lanes in
+pairs, so the observer sends each case with its time reversal and reports the first lane.
+
+`$OBSERVER` is the observer pinned in the workflow and `$HELPER` is the pinned
+`verify_wheel.py`. The helper accepts only a wheel that lies in `$VIRTUAL_ENV` and was installed
+from there. It refuses any file that the wheel lacks, so we install without compiling bytecode.
+The [GPU sweep](gpu-sweep.md#did-the-gradient-kernels-run) uses a similar observer and also
+counts the kernel launches.
 
 ```sh
+cp "$WHEEL" "$VIRTUAL_ENV/"
+UV_COMPILE_BYTECODE=0 uv pip install --no-deps --no-index "$VIRTUAL_ENV/$(basename "$WHEEL")"
 target/debug/front-end-gradient inputs > recipe.json
 ZIMT_WHEEL_SHA256=... python -IB "$HELPER" "$OBSERVER" cuda:0 < recipe.json > gpu.json
 target/debug/front-end-gradient check gpu.json
