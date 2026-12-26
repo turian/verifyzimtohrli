@@ -395,6 +395,94 @@ jobs:
           wheel=published/torchzimtohrli-0.9.7-py3-none-any.whl &&
           curl --proto '=https' -fsS --retry 2 -o "$wheel" https://files.pythonhosted.org/packages/58/a1/2f7ecafc57cad25cbc4079b5f06b0499077a6086aef06cf8def89f3e3676/torchzimtohrli-0.9.7-py3-none-any.whl &&
           echo "$WHEEL_SHA  $wheel" | sha256sum --strict --check
+      - name: Install the published 0.9.7 wheel
+        working-directory: ${{ runner.temp }}
+        run: >-
+          cp published/torchzimtohrli-0.9.7-py3-none-any.whl env/ &&
+          uv pip install --python env/bin/python --no-deps --no-index --reinstall env/torchzimtohrli-0.9.7-py3-none-any.whl
+      - name: Require a manual sync and an interrupted reset on the published 0.9.7 wheel
+        working-directory: ${{ runner.temp }}
+        env:
+          VIRTUAL_ENV: ${{ runner.temp }}/env
+          ZIMT_WHEEL_SHA256: cbe9ffe0d3a02781f2e226022a6a08eaa4aa5f28831eb0162704c963d03f337d
+        run: >-
+          set -o pipefail &&
+          wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.7-py3-none-any.whl" &&
+          observer="$GITHUB_WORKSPACE/sync-observer/tools/verification/observe_metric_sync_reset.py" &&
+          helper="$GITHUB_WORKSPACE/gradient-observer/tools/verification/verify_wheel.py" &&
+          claims="$GITHUB_WORKSPACE/verifier/target/debug/metric-state-claims" &&
+          "$claims" inputs --contract sync-reset |
+          env/bin/python -IB "$helper" "$observer" |
+          "$claims" check --wheel "$wheel" --observer "$observer" --installation-helper "$helper"
+      - name: Require plain metric state after torch.func transforms on the published 0.9.7 wheel
+        working-directory: ${{ runner.temp }}
+        env:
+          VIRTUAL_ENV: ${{ runner.temp }}/env
+          ZIMT_WHEEL_SHA256: cbe9ffe0d3a02781f2e226022a6a08eaa4aa5f28831eb0162704c963d03f337d
+        run: >-
+          set -o pipefail &&
+          wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.7-py3-none-any.whl" &&
+          observer="$GITHUB_WORKSPACE/transforms-observer/tools/verification/observe_metric_transforms.py" &&
+          helper="$GITHUB_WORKSPACE/gradient-observer/tools/verification/verify_wheel.py" &&
+          claims="$GITHUB_WORKSPACE/verifier/target/debug/metric-state-claims" &&
+          "$claims" inputs --contract transforms |
+          env/bin/python -IB "$helper" "$observer" |
+          "$claims" check --wheel "$wheel" --observer "$observer" --installation-helper "$helper"
+      - name: Require a refusal to trace on the published 0.9.7 wheel
+        working-directory: ${{ runner.temp }}
+        env:
+          VIRTUAL_ENV: ${{ runner.temp }}/env
+          ZIMT_WHEEL_SHA256: cbe9ffe0d3a02781f2e226022a6a08eaa4aa5f28831eb0162704c963d03f337d
+        run: >-
+          set -o pipefail &&
+          wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.7-py3-none-any.whl" &&
+          observer="$GITHUB_WORKSPACE/trace-observer/tools/verification/observe_jit_trace.py" &&
+          helper="$GITHUB_WORKSPACE/gradient-observer/tools/verification/verify_wheel.py" &&
+          claims="$GITHUB_WORKSPACE/verifier/target/debug/jit-trace-claims" &&
+          "$claims" inputs |
+          env/bin/python -IB "$helper" "$observer" |
+          "$claims" check --wheel "$wheel" --observer "$observer" --installation-helper "$helper"
+      - name: Require a refusal after a batch rejected on one of two ranks on the published 0.9.7 wheel
+        working-directory: ${{ runner.temp }}
+        env:
+          VIRTUAL_ENV: ${{ runner.temp }}/env
+          ZIMT_WHEEL_SHA256: cbe9ffe0d3a02781f2e226022a6a08eaa4aa5f28831eb0162704c963d03f337d
+        run: >-
+          set -o pipefail &&
+          wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.7-py3-none-any.whl" &&
+          observer="$GITHUB_WORKSPACE/dist-observer/tools/verification/observe_metric_dist_sync.py" &&
+          helper="$GITHUB_WORKSPACE/gradient-observer/tools/verification/verify_wheel.py" &&
+          claims="$GITHUB_WORKSPACE/verifier/target/debug/metric-state-claims" &&
+          "$claims" inputs --contract dist-sync |
+          env/bin/python -IB "$helper" "$observer" |
+          "$claims" check --wheel "$wheel" --observer "$observer" --installation-helper "$helper"
+      - name: Require separate states in a metric collection on the published 0.9.7 wheel
+        working-directory: ${{ runner.temp }}
+        env:
+          VIRTUAL_ENV: ${{ runner.temp }}/env
+          ZIMT_WHEEL_SHA256: cbe9ffe0d3a02781f2e226022a6a08eaa4aa5f28831eb0162704c963d03f337d
+        run: >-
+          set -o pipefail &&
+          wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.7-py3-none-any.whl" &&
+          observer="$GITHUB_WORKSPACE/metric-observer/tools/observe_metric_state_v2.py" &&
+          helper="$GITHUB_WORKSPACE/gradient-observer/tools/verification/verify_wheel.py" &&
+          claims="$GITHUB_WORKSPACE/verifier/target/debug/metric-state-claims" &&
+          env/bin/python -IB "$helper" "$observer" < metric-v2-recipe.json |
+          "$claims" check --allow-candidate-pins --wheel "$wheel" --observer "$observer" --installation-helper "$helper"
+      - name: Require forward mode inside forward mode on the published 0.9.7 wheel
+        working-directory: ${{ runner.temp }}
+        env:
+          VIRTUAL_ENV: ${{ runner.temp }}/env
+          ZIMT_WHEEL_SHA256: cbe9ffe0d3a02781f2e226022a6a08eaa4aa5f28831eb0162704c963d03f337d
+        run: >-
+          set -o pipefail &&
+          wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.7-py3-none-any.whl" &&
+          observer="$GITHUB_WORKSPACE/edge-observer/tools/autograd_edges.py" &&
+          helper="$GITHUB_WORKSPACE/gradient-observer/tools/verification/verify_wheel.py" &&
+          claims="$GITHUB_WORKSPACE/verifier/target/debug/autograd-edges-claims" &&
+          "$claims" inputs |
+          env/bin/python -IB "$helper" "$observer" |
+          "$claims" check --allow-candidate-pins --wheel "$wheel" --observer "$observer" --installation-helper "$helper"
       - name: Replay the score laws, gradients and paths of installed wheels, and reject every planted fault
         working-directory: ${{ runner.temp }}
         env:

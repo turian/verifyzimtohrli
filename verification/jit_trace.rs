@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::process::ExitCode;
 use verifyzimtohrli::claim_provenance::{
-    PinPolicy, ProvenanceInput, parse_check_args, resolve_cli_provenance, sha256_hex,
+    PinPolicy, ProvenanceInput, accepted_release, parse_check_args, resolve_cli_provenance, sha256_hex,
 };
 use verifyzimtohrli::json::{parse_unique_str, record_from_value};
 
@@ -163,11 +163,12 @@ fn verdict(published: bool, observed: &BTreeMap<String, Entry>) -> Result<(), St
 }
 
 fn check_pins(version: &str, cli: &ProvenanceInput) -> Result<(), String> {
-    require(version == VERSION, || {
-        format!("expected version {VERSION}, observed {version}")
+    let (expected, wheel) = accepted_release(version, VERSION, WHEEL);
+    require(version == expected, || {
+        format!("expected version {expected}, observed {version}")
     })?;
     for (label, seen, pin) in [
-        ("wheel_sha256", &cli.wheel_sha256, WHEEL),
+        ("wheel_sha256", &cli.wheel_sha256, wheel),
         ("observer_sha256", &cli.observer_sha256, OBSERVER),
         (
             "installation helper sha256",
@@ -359,6 +360,7 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use verifyzimtohrli::claim_provenance::{FIXED_VERSION, FIXED_WHEEL};
 
     /// Observations recorded on CPU with torch 2.14.1 from the published 0.9.5 wheel
     /// and from the source that refuses tracing.
@@ -389,5 +391,18 @@ mod tests {
         assert!(silent.contains("returned a program"), "{silent}");
         let unpinned = check(RELEASE, &none, PinPolicy::PinnedRelease).unwrap_err();
         assert!(unpinned.starts_with("wheel_sha256 mismatch"), "{unpinned}");
+        // The published fix must refuse, and neither release may stand in for the other.
+        let published = ProvenanceInput { wheel_sha256: Some(FIXED_WHEEL.into()), ..pins() };
+        let rename = |text: &str| {
+            let mut obs: Value = serde_json::from_str(text).unwrap();
+            obs["torchzimtohrli_version"] = FIXED_VERSION.into();
+            obs.to_string()
+        };
+        let judge = |text: &str, cli: &ProvenanceInput| check(text, cli, PinPolicy::PinnedRelease);
+        assert!(judge(&rename(FIXED), &published).unwrap().starts_with("PASS"));
+        assert!(judge(&rename(RELEASE), &published).unwrap_err().contains("returned a program"));
+        for (text, cli) in [(rename(FIXED), &pins()), (RELEASE.into(), &published)] {
+            assert!(judge(&text, cli).unwrap_err().starts_with("wheel_sha256 mismatch"));
+        }
     }
 }

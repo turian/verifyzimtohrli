@@ -177,9 +177,10 @@ pub(super) fn check(root: &Value, cli: &ProvenanceInput, pin_policy: PinPolicy) 
     }
     verify_provenance(&PINS, &obs.torchzimtohrli_version, None, cli, pin_policy)?;
     let result = verdict(&obs.torchzimtohrli_version, &obs.observed)?;
+    let (_, wheel) = accepted_release(&obs.torchzimtohrli_version, PINS.version, PINS.wheel);
     Ok(format!(
-        "{result}\non wheel {}, observer {}, recipe {sha}, Python {}, torch {}, torchmetrics {}",
-        PINS.wheel, PINS.observer, obs.python, obs.torch, obs.torchmetrics
+        "{result}\non wheel {wheel}, observer {}, recipe {sha}, Python {}, torch {}, torchmetrics {}",
+        PINS.observer, obs.python, obs.torch, obs.torchmetrics
     ))
 }
 
