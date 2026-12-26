@@ -476,7 +476,7 @@ from a clean directory without a local checkout. The command names no `--tag` or
 `--rev`, so it builds the default branch, `main`.
 
 ```sh
-cargo install --locked --git https://github.com/turian/verifyzimtohrli.git --bin synthetic
+cargo install --locked --git https://github.com/turian/verifyzimtohrli.git --bin synthetic verifyzimtohrli
 synthetic check
 ```
 
