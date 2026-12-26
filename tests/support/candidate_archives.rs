@@ -20,11 +20,11 @@ pub fn write_with_loader(
     loader: &str,
     edit: impl FnOnce(&mut String, &mut Option<String>),
 ) -> String {
-    let version = if name.starts_with("torchzimtohrli-0.9.5") {
-        "0.9.5"
-    } else {
-        "0.9.6"
-    };
+    let version = name.strip_prefix("torchzimtohrli-").unwrap();
+    let version = version
+        .strip_suffix(".tar.gz")
+        .or_else(|| version.strip_suffix("-py3-none-any.whl"))
+        .unwrap();
     let mut metadata = format!(
         "Metadata-Version: 2.4
 Name: torchzimtohrli

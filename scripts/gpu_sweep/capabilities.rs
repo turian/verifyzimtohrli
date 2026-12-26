@@ -391,6 +391,10 @@ fn manifest_must_declare_the_repeat_kernel() {
     let released = fixture(|files| {
         files.insert(manifest, WITHOUT_REPEAT.0.into());
         files.insert(similarity, sum.into());
+        *files = std::mem::take(files)
+            .into_iter()
+            .map(|(name, text)| (name.replace(VERSIONS[0], "0.9.6"), text))
+            .collect();
     });
     check(&released).unwrap();
 }

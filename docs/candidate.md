@@ -8,7 +8,7 @@ SHA-256 digests for `uv.lock`, the sdist and the wheel. We use lowercase
 hexadecimal. A checksum supplied with a replacement archive cannot authorize
 a change to any of these values.
 
-We stage `manifest.json` alongside the matching `0.9.0`, `0.9.1`, `0.9.2`, `0.9.3`, `0.9.4`, `0.9.5` or `0.9.6` archives
+We stage `manifest.json` alongside the matching `0.9.0`, `0.9.1`, `0.9.2`, `0.9.3`, `0.9.4`, `0.9.5`, `0.9.6` or `0.9.7` archives
 (`torchzimtohrli-<version>.tar.gz` and
 `torchzimtohrli-<version>-py3-none-any.whl`) as regular files in a private,
 immutable directory outside both checkouts. We take `SOURCE_COMMIT` from
@@ -88,7 +88,7 @@ requirements, including the one without the GPU declaration. Neither
 rehearsal qualifies a later release.
 
 We require `uv-build==0.13.8` for 0.9.0 through 0.9.3,
-`uv-build==0.13.10` for 0.9.4 and 0.9.5, and `uv-build==0.13.13` for 0.9.6. We check the Linux CPU
+`uv-build==0.13.10` for 0.9.4 and 0.9.5, and `uv-build==0.13.13` for 0.9.6 and 0.9.7. We check the Linux CPU
 build matrix, the exact file inventories including `_cuda_fused.py` and
 positive API, metric and WAV test counts for both formats. We require
 identical release metadata, module hashes and license hashes across formats.
@@ -103,7 +103,7 @@ historical six-argument mode omits this field and can accept two matching
 declarations of the same wrong digest.
 
 The [controls](../tests/candidate.rs) use opaque bytes for historical versions.
-For 0.9.5 and 0.9.6 we change one archive at a time, recalculate the archive and
+For 0.9.5, 0.9.6 and 0.9.7 we change one archive at a time, recalculate the archive and
 manifest digests and require rejection of altered headers and missing or
 changed GPU declarations. We then restore the original bytes.
 
