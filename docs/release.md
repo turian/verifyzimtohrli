@@ -172,9 +172,11 @@ earlier run left in the same directory, so a blocked run cannot leave an old PAS
 `release_verify` run by hand does the same once it has read its arguments. A wrong argument
 stops it before it knows the directory, and then the old files stay.
 
-If the terminal or log closes, the run continues and still writes its receipt. It then
-exits `4`, which make reports as 2, because some output was lost. We never read that as a
-PASS. A phase that needs the lost output can still fail, and the receipt then records FAIL.
+If its output closes, for example a closed pipe or a full disk, the run continues and still
+writes its receipt. It then exits `4`, which make reports as 2, because some output was
+lost. We never read that as a PASS. A phase that needs the lost output can still fail, and
+the receipt then records FAIL. Closing the terminal itself still kills the run, and no
+receipt is written.
 
 During `native_smoke`, `make release-verify` invokes
 `native_repeat --allow-non-hosted-baseline` so exact fresh-process
