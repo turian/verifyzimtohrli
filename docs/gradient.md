@@ -369,6 +369,15 @@ common factor of the weights. It is linear in that factor, so the derivative mus
 gradient. 0.9.6 and 0.9.7 [raise an error there](reference-bugs.md#torchzimtohrli-raises-when-forward-mode-runs-over-a-recorded-backward-pass)
 without a checkpoint, and we require that known failure from them.
 
+A last checkpoint makes its own leaf from the waveform and takes the same gradient there. Its
+output is the sum of that gradient under a set of weights, so the derivative in the weights is again
+the gradient we derived. We read it with `torch.func.jvp` over the backward pass. PyTorch then
+wraps the leaf when it recomputes the region, but not in the forward pass, and it matches the tensors of the two
+passes by position. A package that treats the wrapped leaf differently can therefore return a wrong
+gradient without an error. [We found such a mistake during development](reference-bugs.md#a-checkpoint-whose-two-passes-treat-a-leaf-differently).
+We require the right gradient from every release, and we plant that mistake in releases that use
+the hand-written passes inside a checkpoint.
+
 **The allowed error comes from the arithmetic.** For $n$ samples we allow
 $\sqrt{128}\,\sqrt{10n+150}\;2^{-24}$ of the largest gradient entry, which is $8\times10^{-5}$ at
 1,500 samples. The path from an output weight to an input sample passes over the samples
