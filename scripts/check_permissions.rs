@@ -1,18 +1,16 @@
 //! Stage only listed, regular files from a pinned distribution for holdout bundle.
-use flate2::bufread::{DeflateDecoder, GzDecoder};
+mod archive_end;
+
+use archive_end::{Result, UNREADABLE, WheelRules, read_bounded, read_sdist, wheel_members};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::{self, Cursor, Read};
+use std::io::{self, Read};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
-use zip::{HasZipMetadata, ZipArchive};
-
-const UNREADABLE: &str = "unreadable archive or inventory";
-type Result<T> = std::result::Result<T, &'static str>;
 
 #[derive(Clone, Copy, Debug)]
 struct ArchiveLimits {
@@ -41,20 +39,6 @@ const ACCEPTED_VERSIONS: [&str; 8] = [
     "0.9.6",
     env!("CARGO_PKG_VERSION"),
 ];
-
-fn read_bounded(
-    reader: impl Read,
-    max_bytes: u64,
-    overflow_err: &'static str,
-) -> Result<Vec<u8>> {
-    let mut out = Vec::new();
-    let mut limited = reader.take(max_bytes.saturating_add(1));
-    limited.read_to_end(&mut out).map_err(|_| UNREADABLE)?;
-    if (out.len() as u64) > max_bytes {
-        return Err(overflow_err);
-    }
-    Ok(out)
-}
 
 fn pinned_with_limit(path: &Path, pin: &OsStr, max_bytes: u64) -> Result<Vec<u8>> {
     let meta = path.symlink_metadata().map_err(|_| UNREADABLE)?;
@@ -102,282 +86,6 @@ struct Stage<'a> {
     member_count: usize,
 }
 
-fn u16_le(bytes: &[u8], offset: usize) -> Option<u16> {
-    Some(u16::from_le_bytes(
-        bytes
-            .get(offset..offset.checked_add(2)?)?
-            .try_into()
-            .ok()?,
-    ))
-}
-
-fn u32_le(bytes: &[u8], offset: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(
-        bytes
-            .get(offset..offset.checked_add(4)?)?
-            .try_into()
-            .ok()?,
-    ))
-}
-
-fn u64_le(bytes: &[u8], offset: usize) -> Option<u64> {
-    Some(u64::from_le_bytes(
-        bytes
-            .get(offset..offset.checked_add(8)?)?
-            .try_into()
-            .ok()?,
-    ))
-}
-
-fn check_extra_fields(mut extra: &[u8], central: bool) -> Result<Option<&[u8]>> {
-    let mut zip64 = None;
-    let mut seen_ut = false;
-    let mut seen_ux = false;
-    while !extra.is_empty() {
-        let id = u16_le(extra, 0).ok_or("invalid ZIP member")?;
-        let len = usize::from(u16_le(extra, 2).ok_or("invalid ZIP member")?);
-        let next = 4usize.checked_add(len).ok_or("invalid ZIP member")?;
-        if next > extra.len() {
-            return Err("invalid ZIP member");
-        }
-        let body = &extra[4..next];
-        match id {
-            0x0001 => {
-                if zip64.is_some() {
-                    return Err("invalid ZIP member");
-                }
-                zip64 = Some(body);
-            }
-            0x5455 => {
-                if seen_ut || body.is_empty() {
-                    return Err("invalid ZIP member");
-                }
-                seen_ut = true;
-                let flags = body[0];
-                if (flags & !0x07) != 0 {
-                    return Err("invalid ZIP member");
-                }
-                let timestamps = if central {
-                    usize::from((flags & 0x01) != 0)
-                } else {
-                    usize::try_from((flags & 0x07).count_ones())
-                        .map_err(|_| "invalid ZIP member")?
-                };
-                if body.len() != 1 + 4 * timestamps {
-                    return Err("invalid ZIP member");
-                }
-            }
-            0x7875 => {
-                if seen_ux {
-                    return Err("invalid ZIP member");
-                }
-                seen_ux = true;
-                if !(central && body.is_empty()) {
-                    if body.len() < 3 || body[0] != 1 {
-                        return Err("invalid ZIP member");
-                    }
-                    let uid_len = usize::from(body[1]);
-                    let gid_pos = 2usize.checked_add(uid_len).ok_or("invalid ZIP member")?;
-                    let gid_len = usize::from(*body.get(gid_pos).ok_or("invalid ZIP member")?);
-                    if !(1..=8).contains(&uid_len)
-                        || !(1..=8).contains(&gid_len)
-                        || body.len() != 3 + uid_len + gid_len
-                    {
-                        return Err("invalid ZIP member");
-                    }
-                }
-            }
-            _ => return Err("invalid ZIP member"),
-        }
-        extra = &extra[next..];
-    }
-    Ok(zip64)
-}
-
-fn central_header_values(
-    uncomp32: u32,
-    comp32: u32,
-    offset32: u32,
-    disk16: u16,
-    zip64: Option<&[u8]>,
-) -> Result<(u64, u64, u64, u32)> {
-    let need_uncomp = uncomp32 == u32::MAX;
-    let need_comp = comp32 == u32::MAX;
-    let need_offset = offset32 == u32::MAX;
-    let need_disk = disk16 == u16::MAX;
-    let expected = usize::from(need_uncomp) * 8
-        + usize::from(need_comp) * 8
-        + usize::from(need_offset) * 8
-        + usize::from(need_disk) * 4;
-    if expected == 0 {
-        if zip64.is_some() {
-            return Err("invalid ZIP member");
-        }
-        return Ok((
-            u64::from(uncomp32),
-            u64::from(comp32),
-            u64::from(offset32),
-            u32::from(disk16),
-        ));
-    }
-    let data = zip64.ok_or("invalid ZIP member")?;
-    if data.len() != expected {
-        return Err("invalid ZIP member");
-    }
-    let mut offset = 0usize;
-    let uncomp = if need_uncomp {
-        let value = u64_le(data, offset).ok_or("invalid ZIP member")?;
-        offset += 8;
-        value
-    } else {
-        u64::from(uncomp32)
-    };
-    let comp = if need_comp {
-        let value = u64_le(data, offset).ok_or("invalid ZIP member")?;
-        offset += 8;
-        value
-    } else {
-        u64::from(comp32)
-    };
-    let rel_offset = if need_offset {
-        let value = u64_le(data, offset).ok_or("invalid ZIP member")?;
-        offset += 8;
-        value
-    } else {
-        u64::from(offset32)
-    };
-    let disk = if need_disk {
-        let value = u32_le(data, offset).ok_or("invalid ZIP member")?;
-        offset += 4;
-        value
-    } else {
-        u32::from(disk16)
-    };
-    if offset != data.len() {
-        return Err("invalid ZIP member");
-    }
-    Ok((uncomp, comp, rel_offset, disk))
-}
-
-fn local_header_sizes(uncomp32: u32, comp32: u32, zip64: Option<&[u8]>) -> Result<(u64, u64)> {
-    if uncomp32 != u32::MAX && comp32 != u32::MAX {
-        if zip64.is_some() {
-            return Err("invalid ZIP member");
-        }
-        return Ok((u64::from(uncomp32), u64::from(comp32)));
-    }
-    if uncomp32 != u32::MAX || comp32 != u32::MAX {
-        return Err("invalid ZIP member");
-    }
-    let data = zip64.ok_or("invalid ZIP member")?;
-    if data.len() != 16 {
-        return Err("invalid ZIP member");
-    }
-    let uncomp = u64_le(data, 0).ok_or("invalid ZIP member")?;
-    let comp = u64_le(data, 8).ok_or("invalid ZIP member")?;
-    Ok((uncomp, comp))
-}
-
-/// Whether `raw` is exactly one Deflate stream that expands to `size` bytes.
-fn deflate_fills(raw: &[u8], size: u64) -> bool {
-    let mut stream = DeflateDecoder::new(raw);
-    io::copy(&mut stream.by_ref().take(size.saturating_add(1)), &mut io::sink())
-        .is_ok_and(|written| written == size)
-        && stream.total_in() == raw.len() as u64
-}
-
-fn check_end_records(
-    tail: &[u8],
-    cd_end: u64,
-    dir_start: u64,
-    cd_size: u64,
-    entry_count: u64,
-) -> bool {
-    if tail.starts_with(b"PK\x05\x06") && tail.len() == 22 {
-        u16_le(tail, 4) == Some(0)
-            && u16_le(tail, 6) == Some(0)
-            && u16_le(tail, 8).filter(|&n| n != u16::MAX).map(u64::from) == Some(entry_count)
-            && u16_le(tail, 10).filter(|&n| n != u16::MAX).map(u64::from) == Some(entry_count)
-            && u32_le(tail, 12).filter(|&n| n != u32::MAX).map(u64::from) == Some(cd_size)
-            && u32_le(tail, 16).filter(|&n| n != u32::MAX).map(u64::from) == Some(dir_start)
-            && u16_le(tail, 20) == Some(0)
-    } else if tail.starts_with(b"PK\x06\x06") && tail.len() == 98 {
-        let eocd64_ok = u64_le(tail, 4) == Some(44)
-            && u32_le(tail, 16) == Some(0)
-            && u32_le(tail, 20) == Some(0)
-            && u64_le(tail, 24) == Some(entry_count)
-            && u64_le(tail, 32) == Some(entry_count)
-            && u64_le(tail, 40) == Some(cd_size)
-            && u64_le(tail, 48) == Some(dir_start);
-        let locator_ok = tail.get(56..60) == Some(b"PK\x06\x07".as_slice())
-            && u32_le(tail, 60) == Some(0)
-            && u64_le(tail, 64) == Some(cd_end)
-            && u32_le(tail, 72) == Some(1);
-        let eocd32_ok = tail.get(76..80) == Some(b"PK\x05\x06".as_slice())
-            && u16_le(tail, 80) == Some(0)
-            && u16_le(tail, 82) == Some(0)
-            && u16_le(tail, 84).is_some_and(|n| n == u16::MAX || u64::from(n) == entry_count)
-            && u16_le(tail, 86).is_some_and(|n| n == u16::MAX || u64::from(n) == entry_count)
-            && u32_le(tail, 88).is_some_and(|n| n == u32::MAX || u64::from(n) == cd_size)
-            && u32_le(tail, 92).is_some_and(|n| n == u32::MAX || u64::from(n) == dir_start)
-            && u16_le(tail, 96) == Some(0);
-        eocd64_ok && locator_ok && eocd32_ok
-    } else {
-        false
-    }
-}
-
-// Our wheel profile accepts only fixed, comment-free ZIP32 and ZIP64
-// endings. Check the count before ZipArchive allocates its entry table,
-// and walk the encoded records without allocating or trusting that count.
-fn check_directory_count(raw: &[u8], limit: usize) -> Result<()> {
-    let invalid = "invalid ZIP archive";
-    let over = "archive exceeds member count limit";
-    let zip64 = raw.len() >= 98
-        && raw[raw.len() - 98..].starts_with(b"PK\x06\x06")
-        && raw[raw.len() - 42..].starts_with(b"PK\x06\x07");
-    let end = raw.len().checked_sub(if zip64 { 98 } else { 22 }).ok_or(UNREADABLE)?;
-    let tail = &raw[end..];
-    let (declared, size) = if zip64 {
-        (u64_le(tail, 32).ok_or(invalid)?, u64_le(tail, 40).ok_or(invalid)?)
-    } else {
-        (
-            u64::from(u16_le(tail, 10).ok_or(invalid)?),
-            u64::from(u32_le(tail, 12).ok_or(invalid)?),
-        )
-    };
-    // Only classify a count as oversized after validating the footer.
-    // Trailing junk must not be interpreted as an entry-count field.
-    let start = end.checked_sub(usize::try_from(size).map_err(|_| invalid)?).ok_or(invalid)?;
-    if !check_end_records(tail, end as u64, start as u64, size, declared) {
-        return Err(invalid);
-    }
-    if declared > limit as u64 {
-        return Err(over);
-    }
-    let mut directory = &raw[start..end];
-    let mut count = 0;
-    while !directory.is_empty() {
-        if count == limit {
-            return Err(over);
-        }
-        if !directory.starts_with(b"PK\x01\x02") {
-            return Err(invalid);
-        }
-        // Fixed central header followed by name, extra fields and comment.
-        let len = 46
-            + usize::from(u16_le(directory, 28).ok_or(invalid)?)
-            + usize::from(u16_le(directory, 30).ok_or(invalid)?)
-            + usize::from(u16_le(directory, 32).ok_or(invalid)?);
-        directory = directory.get(len..).ok_or(invalid)?;
-        count += 1;
-    }
-    if count as u64 != declared {
-        return Err(invalid);
-    }
-    Ok(())
-}
-
 impl Stage<'_> {
     fn member(
         &mut self,
@@ -397,11 +105,6 @@ impl Stage<'_> {
         self.member_count += 1;
         if !self.seen.insert(name.to_owned()) {
             return Err("duplicate member");
-        }
-        if name.contains(['\\', '\0'])
-            || name.split('/').any(|part| matches!(part, "" | "." | ".."))
-        {
-            return Err("invalid member path");
         }
         if directory {
             let parent = format!("{name}/");
@@ -456,183 +159,15 @@ impl Stage<'_> {
         if (raw.len() as u64) > self.limits.max_input_bytes {
             return Err("input exceeds size limit");
         }
-        check_directory_count(raw, self.limits.max_member_count)?;
-        let mut archive = ZipArchive::new(Cursor::new(raw)).map_err(|_| UNREADABLE)?;
-        if archive.len() > self.limits.max_member_count {
-            return Err("archive exceeds member count limit");
-        }
-        if archive.has_duplicate_names() {
-            return Err("duplicate member");
-        }
-        // `check_directory_count` already rejects both: it requires a comment-free
-        // ending whose directory offset is where the directory sits. No input
-        // distinguishes `||` from `&&` here. We keep this as a second check.
-        if archive.offset() != 0 || !archive.comment().is_empty() {
-            return Err("invalid ZIP archive");
-        }
-        let dir_start = archive.central_directory_start();
-        let entry_count = archive.len() as u64;
-        let mut next = dir_start;
-        let mut spans = Vec::with_capacity(archive.len());
-        let mut members = Vec::with_capacity(archive.len());
-        let mut declared_expanded = 0u64;
-        for index in 0..archive.len() {
-            let cd_start = next;
-            let cd_pos = usize::try_from(cd_start).map_err(|_| UNREADABLE)?;
-            let cd = raw.get(cd_pos..).ok_or(UNREADABLE)?;
-            if !cd.starts_with(b"PK\x01\x02") {
-                return Err("invalid ZIP archive");
-            }
-            let cd_flags = u16_le(cd, 8).ok_or(UNREADABLE)?;
-            let cd_method = u16_le(cd, 10).ok_or(UNREADABLE)?;
-            let cd_crc = u32_le(cd, 16).ok_or(UNREADABLE)?;
-            let cd_comp32 = u32_le(cd, 20).ok_or(UNREADABLE)?;
-            let cd_uncomp32 = u32_le(cd, 24).ok_or(UNREADABLE)?;
-            let cd_name_len = usize::from(u16_le(cd, 28).ok_or(UNREADABLE)?);
-            let cd_extra_len = usize::from(u16_le(cd, 30).ok_or(UNREADABLE)?);
-            let cd_comment_len = usize::from(u16_le(cd, 32).ok_or(UNREADABLE)?);
-            let cd_disk16 = u16_le(cd, 34).ok_or(UNREADABLE)?;
-            let cd_external = u32_le(cd, 38).ok_or(UNREADABLE)?;
-            let cd_offset32 = u32_le(cd, 42).ok_or(UNREADABLE)?;
-            let cd_name_end = 46usize.checked_add(cd_name_len).ok_or(UNREADABLE)?;
-            let cd_extra_end = cd_name_end.checked_add(cd_extra_len).ok_or(UNREADABLE)?;
-            let cd_len = cd_extra_end.checked_add(cd_comment_len).ok_or(UNREADABLE)?;
-            let cd_name = cd.get(46..cd_name_end).ok_or(UNREADABLE)?;
-            let cd_extra = cd.get(cd_name_end..cd_extra_end).ok_or(UNREADABLE)?;
-            if cd.len() < cd_len {
-                return Err(UNREADABLE);
-            }
-            next = next.checked_add(cd_len as u64).ok_or(UNREADABLE)?;
-
-            if cd_comment_len != 0 {
-                return Err("invalid ZIP member");
-            }
-            let cd_zip64 = check_extra_fields(cd_extra, true)?;
-            let (cd_uncomp, cd_comp, cd_offset, cd_disk) =
-                central_header_values(cd_uncomp32, cd_comp32, cd_offset32, cd_disk16, cd_zip64)?;
-            let name = std::str::from_utf8(cd_name).map_err(|_| "invalid ZIP member")?;
-            let directory = name.ends_with('/');
-            let kind = (cd_external >> 16) & 0o170000;
-            let expected = if directory { 0o040000 } else { 0o100000 };
-            if cd_disk != 0
-                || cd_name.contains(&0)
-                || (!cd_name.is_ascii() && (cd_flags & 0x0800) == 0)
-                || (kind != 0 && kind != expected)
-                || (!directory && (cd_external & 0x10) != 0)
-            {
-                return Err("invalid ZIP member");
-            }
-            // Read the stored local header directly so local/central metadata,
-            // extra fields and byte spans cannot diverge from the archive bytes.
-            let local_pos = usize::try_from(cd_offset).map_err(|_| UNREADABLE)?;
-            let local = raw.get(local_pos..).ok_or(UNREADABLE)?;
-            if !local.starts_with(b"PK\x03\x04") {
-                return Err("invalid ZIP archive");
-            }
-            let local_flags = u16_le(local, 6).ok_or(UNREADABLE)?;
-            if ((local_flags | cd_flags) & (0x0001 | 0x0008 | 0x0040 | 0x2000)) != 0 {
-                return Err("invalid ZIP archive");
-            }
-            let local_method = u16_le(local, 8).ok_or(UNREADABLE)?;
-            let local_crc = u32_le(local, 14).ok_or(UNREADABLE)?;
-            let local_comp32 = u32_le(local, 18).ok_or(UNREADABLE)?;
-            let local_uncomp32 = u32_le(local, 22).ok_or(UNREADABLE)?;
-            let local_name_len = usize::from(u16_le(local, 26).ok_or(UNREADABLE)?);
-            let local_extra_len = usize::from(u16_le(local, 28).ok_or(UNREADABLE)?);
-            let local_name_end = 30usize.checked_add(local_name_len).ok_or(UNREADABLE)?;
-            let local_extra_end = local_name_end
-                .checked_add(local_extra_len)
-                .ok_or(UNREADABLE)?;
-            let local_name = local.get(30..local_name_end).ok_or(UNREADABLE)?;
-            let local_extra = local
-                .get(local_name_end..local_extra_end)
-                .ok_or(UNREADABLE)?;
-            if local_name != cd_name {
-                return Err(if directory {
-                    "invalid ZIP directory"
-                } else {
-                    "invalid ZIP member"
-                });
-            }
-            let local_zip64 = check_extra_fields(local_extra, false)?;
-            let (local_uncomp, local_comp) =
-                local_header_sizes(local_uncomp32, local_comp32, local_zip64)?;
-            if local_flags != cd_flags
-                || local_method != cd_method
-                || !matches!(cd_method, 0 | 8)
-                || local_crc != cd_crc
-                || local_comp != cd_comp
-                || local_uncomp != cd_uncomp
-                || local_comp32 != cd_comp32
-                || local_uncomp32 != cd_uncomp32
-            {
-                return Err("invalid ZIP member");
-            }
-            let data_start = cd_offset
-                .checked_add(local_extra_end as u64)
-                .ok_or(UNREADABLE)?;
-
-            let file = archive.by_index_raw(index).map_err(|_| UNREADABLE)?;
-            if file.central_header_start() != cd_start {
-                return Err("duplicate member");
-            }
-            let file_name = file.name().map_err(|_| "invalid ZIP member")?;
-            // A cross-check of our parser against the library's, over the same
-            // central header. An input can tell these clauses apart only if the two
-            // parsers disagree, so mutating one `||` to `&&` survives the tests.
-            if cd_offset != file.header_start()
-                || cd_external != file.get_metadata().external_attributes
-                || cd_name != file.name_raw()
-                || name != file_name.as_ref()
-                || !file.comment().is_empty()
-                || cd_crc != file.crc32()
-                || cd_comp != file.compressed_size()
-                || cd_uncomp != file.size()
-            {
-                return Err("invalid ZIP member");
-            }
-            if file.data_start() != Some(data_start) {
-                return Err("invalid ZIP archive");
-            }
-            if cd_uncomp > self.limits.max_member_bytes {
-                return Err("archive member exceeds size limit");
-            }
-            declared_expanded = declared_expanded
-                .checked_add(cd_uncomp)
-                .ok_or("archive exceeds expanded size limit")?;
-            if declared_expanded > self.limits.max_expanded_bytes {
-                return Err("archive exceeds expanded size limit");
-            }
-            let span_end = data_start.checked_add(cd_comp).ok_or(UNREADABLE)?;
-            let span = usize::try_from(data_start).ok().zip(usize::try_from(span_end).ok());
-            let data = span.and_then(|(a, b)| raw.get(a..b)).ok_or(UNREADABLE)?;
-            if cd_method == 8 && !deflate_fills(data, cd_uncomp) {
-                return Err("invalid ZIP member");
-            }
-            spans.push((cd_offset, span_end));
-            members.push((index, name.to_owned(), directory));
-        }
-        spans.sort_unstable_by_key(|&(start, _)| start);
-        let mut cursor = 0u64;
-        for (start, end) in spans {
-            if start != cursor || end > dir_start {
-                return Err("invalid ZIP archive");
-            }
-            cursor = end;
-        }
-        if cursor != dir_start {
-            return Err("invalid ZIP archive");
-        }
-        let cd_size = next.checked_sub(dir_start).ok_or(UNREADABLE)?;
-        let tail = raw
-            .get(usize::try_from(next).map_err(|_| UNREADABLE)?..)
-            .ok_or(UNREADABLE)?;
-        if !check_end_records(tail, next, dir_start, cd_size, entry_count) {
-            return Err("invalid ZIP archive");
-        }
-        archive
-            .validate_header_consistency()
-            .map_err(|_| "invalid ZIP member")?;
+        let (mut archive, members) = wheel_members(
+            raw,
+            &WheelRules {
+                max_members: self.limits.max_member_count,
+                max_member_bytes: self.limits.max_member_bytes,
+                max_expanded_bytes: self.limits.max_expanded_bytes,
+                streamed: false,
+            },
+        )?;
         for (index, name, directory) in members {
             let mut file = archive.by_index(index).map_err(|_| UNREADABLE)?;
             self.member(&name, directory, file.size(), &mut file)?;
@@ -650,53 +185,10 @@ impl Stage<'_> {
         if raw[3] != 0 {
             return Err("invalid gzip header");
         }
-        let mut decoder = GzDecoder::new(Cursor::new(raw));
-        let tar_bytes = read_bounded(
-            &mut decoder,
-            self.limits.max_expanded_bytes,
-            "archive exceeds expanded size limit",
-        )?;
-        if decoder.into_inner().position() != raw.len() as u64 {
-            return Err("trailing tar data");
-        }
-        let mut archive = tar::Archive::new(tar_bytes.as_slice());
-        let mut end = 0u64;
-        for entry in archive.entries().map_err(|_| UNREADABLE)? {
-            let mut entry = entry.map_err(|_| UNREADABLE)?;
-            let kind = entry.header().entry_type();
-            if !kind.is_dir() && !kind.is_file() {
-                return Err("invalid tar member");
-            }
-            let header_bytes = entry.header().as_bytes();
-            if header_bytes[157..257].iter().any(|&b| b != 0)
-                || header_bytes[500..512].iter().any(|&b| b != 0)
-            {
-                return Err("invalid tar member");
-            }
-            let data_start = entry.raw_file_position();
-            let size = entry.size();
-            let data_end = data_start.checked_add(size).ok_or(UNREADABLE)?;
-            let next = data_start
-                .checked_add(size.checked_next_multiple_of(512).ok_or(UNREADABLE)?)
-                .ok_or(UNREADABLE)?;
-            let pad_start = usize::try_from(data_end).map_err(|_| UNREADABLE)?;
-            let pad_end = usize::try_from(next).map_err(|_| UNREADABLE)?;
-            let padding = tar_bytes.get(pad_start..pad_end).ok_or(UNREADABLE)?;
-            if padding.iter().any(|&b| b != 0) {
-                return Err("trailing tar data");
-            }
-            let path = entry.path_bytes().into_owned();
-            let name = std::str::from_utf8(&path).map_err(|_| UNREADABLE)?;
-            self.member(name, kind.is_dir(), size, &mut entry)?;
-            end = next;
-        }
-        let tail = tar_bytes
-            .get(usize::try_from(end).map_err(|_| UNREADABLE)?..)
-            .ok_or(UNREADABLE)?;
-        if tail.iter().any(|&b| b != 0) {
-            return Err("trailing tar data");
-        }
-        Ok(())
+        let limit = self.limits.max_expanded_bytes;
+        read_sdist(raw, limit, &mut |name, directory, size, mut data| {
+            self.member(name, directory, size, &mut data)
+        })
     }
 }
 
@@ -833,7 +325,14 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    use super::archive_end::{
+        TarEntry, central_header_values, check_directory_count, check_end_records,
+        check_extra_fields, check_tar, local_header_sizes, read_entries, u16_le, u32_le,
+    };
     use super::*;
+    use flate2::bufread::GzDecoder;
+    use std::io::Cursor;
+    use zip::ZipArchive;
 
     #[test]
     fn accepted_versions_and_archive_names_are_pinned() {
@@ -1249,6 +748,244 @@ mod tests {
             let mut stage = make_stage(&dir.0, &["a.txt"], ARCHIVE_LIMITS);
             assert_eq!(stage.wheel(&wheel), expected);
         }
+    }
+
+    /// One `ustar` entry. `edit` changes the header before we compute its checksum.
+    fn tar_entry(name: &str, kind: u8, body: &[u8], edit: &dyn Fn(&mut [u8])) -> Vec<u8> {
+        let mut header = tar::Header::new_ustar();
+        let bytes = header.as_mut_bytes();
+        bytes[..name.len()].copy_from_slice(name.as_bytes());
+        bytes[156] = kind;
+        header.set_mode(0o644);
+        header.set_size(body.len() as u64);
+        edit(header.as_mut_bytes());
+        header.set_cksum();
+        let mut out = header.as_bytes().to_vec();
+        out.extend_from_slice(body);
+        out.resize(out.len().next_multiple_of(512), 0);
+        out
+    }
+
+    fn sdist_names(tar: &[u8], header: flate2::GzBuilder) -> Result<Vec<String>> {
+        let mut gzip = header.write(Vec::new(), flate2::Compression::fast());
+        std::io::Write::write_all(&mut gzip, tar).unwrap();
+        let mut names = Vec::new();
+        read_sdist(&gzip.finish().unwrap(), 1 << 20, &mut |name, _, _, _| {
+            names.push(name.to_owned());
+            Ok(())
+        })?;
+        Ok(names)
+    }
+
+    #[test]
+    fn source_archives_are_read_as_tar_tools_read_them() {
+        type Edit = fn(&mut [u8]);
+        let same: Edit = |_| {};
+        let read = |tar: &[u8]| sdist_names(tar, flate2::GzBuilder::new());
+        let file = || tar_entry("p/a", b'0', b"ab", &same);
+        let gnu: Edit = |h| h[257..265].copy_from_slice(b"ustar  \0");
+        let old: Edit = |h| {
+            h[257..500].fill(0);
+            h[329..345].copy_from_slice(b"0000000\x000000000\0");
+        };
+        let end = vec![0; 1024];
+        let pax = b"9 size=2\n12 path=p/b\n14 mtime=-1.5\n15 uid=2500000\n14 uname=zo\xc3\xab\n";
+        let named = |names: &[&str]| Ok(names.iter().map(|name| (*name).to_owned()).collect());
+        for (tar, names) in [
+            ([tar_entry("x", b'x', pax, &same), file(), end.clone()].concat(), named(&["p/b"])),
+            ([tar_entry("L", b'L', b"p/long\0", &gnu), file(), end].concat(), named(&["p/long"])),
+            // Common tools also write a directory, the oldest form and no end block.
+            (tar_entry("p/", b'5', b"", &same), named(&["p/"])),
+            (tar_entry("p/a", 0, b"ab", &old), named(&["p/a"])),
+        ] {
+            assert_eq!(read(&tar), names);
+        }
+
+        let member = "invalid tar member";
+        let mut hidden = file();
+        hidden[512 + 2] = b'x';
+        let long = || tar_entry("L", b'L', b"p/long\0", &gnu);
+        let named_long = |body: &[u8]| tar_entry("L", b'L', body, &gnu);
+        let extended = |body: &[u8]| tar_entry("x", b'x', body, &same);
+        let long_time = format!("43 mtime=1.{}\n", "7".repeat(31)).into_bytes();
+        let long_user = format!("75 uname={}\n", "u".repeat(65)).into_bytes();
+        assert_eq!((long_time.len(), long_user.len()), (43, 75));
+        for (label, tar, reason) in [
+            ("bytes after a file", hidden, "trailing tar data"),
+            ("two forms of a long name", [extended(b"12 path=p/b\n"), long(), file()].concat(), member),
+            ("the other order", [long(), extended(b"12 path=p/b\n"), file()].concat(), member),
+            ("a repeated field", [extended(b"9 size=2\n9 size=2\n"), file()].concat(), member),
+            ("an unknown field", [extended(b"14 comment=ab\n"), file()].concat(), member),
+            ("another length", [extended(b"9 size=1\n"), file()].concat(), member),
+            ("a cut field", [extended(b"9 size=2"), file()].concat(), member),
+            ("a header for no entry", [file(), extended(b"9 size=2\n")].concat(), member),
+            ("bytes after a long name", [tar_entry("L", b'L', b"p\0b", &gnu), file()].concat(), member),
+            ("a user number with a sign", [extended(b"10 uid=+5\n"), file()].concat(), member),
+            ("a time in words", [extended(b"13 mtime=now\n"), file()].concat(), member),
+            ("a long time", [extended(&long_time), file()].concat(), member),
+            ("a long user name", [extended(&long_user), file()].concat(), member),
+            ("a signed length", [extended(b"+13 path=p/b\n"), file()].concat(), member),
+            ("two NULs after a long name", [named_long(b"p/b\0\0"), file()].concat(), member),
+            ("no NUL after a long name", [named_long(b"p/b"), file()].concat(), member),
+            ("a prefix in the GNU form", tar_entry("p/a", b'0', b"", &|h| { gnu(h); h[345] = b'p' }), member),
+            ("a prefix in the oldest form", tar_entry("p/a", b'0', b"", &|h| { old(h); h[345] = b'p' }), member),
+            ("a device number", tar_entry("p/a", b'0', b"", &|h| h[335] = b'1'), member),
+            ("a huge binary number", tar_entry("p/a", b'0', b"", &|h| h[108..116].copy_from_slice(&[0x80, 0, 1, 0, 0, 0, 0, 0])), member),
+            ("a directory with contents", tar_entry("p", b'5', b"ab", &same), member),
+            ("bytes after the name", tar_entry("p/a", b'0', b"", &|h| h[99] = b'x'), member),
+            ("bytes after the user", tar_entry("p/a", b'0', b"", &|h| h[296] = b'x'), member),
+            ("a link name on a file", tar_entry("p/a", b'0', b"", &|h| h[157] = b'x'), member),
+            ("a header tail", tar_entry("p/a", b'0', b"", &|h| h[511] = b'x'), member),
+            ("a tail before a field", tar_entry("x", b'x', b"9 size=2\n", &|h| h[511] = 1), member),
+            ("text in a number", tar_entry("p/a", b'0', b"", &|h| h[104] = b'x'), member),
+            ("a sign in a length", tar_entry("p/a", b'0', b"", &|h| h[124] = b'+'), member),
+            ("a length after a NUL", tar_entry("p/a", b'0', b"", &|h| h[124] = 0), member),
+            ("an unknown form", tar_entry("p/a", b'0', b"", &|h| h[257] = b'x'), member),
+        ] {
+            assert_eq!(read(&tar), Err(reason), "{label}");
+            // Our own reader refuses it before the crate sees it.
+            assert_eq!(check_tar(&tar).err(), Some(reason), "{label}");
+        }
+        // Every way to name an entry follows the same rule.
+        for name in ["", "/p", "p//b", "./p", "p/.", "p/../b", "p\\b", "p\nb", "p\tb", "p\u{85}b", "p/"] {
+            let length = (name.len() + 7..).find(|n| *n == name.len() + 7 + n.to_string().len());
+            let path = format!("{} path={name}\n", length.unwrap());
+            for tar in [
+                tar_entry(name, b'0', b"", &gnu),
+                [extended(path.as_bytes()), file()].concat(),
+                [named_long(format!("{name}\0").as_bytes()), file()].concat(),
+            ] {
+                assert_eq!(read(&tar), Err("invalid member path"), "{name:?}");
+            }
+        }
+        let prefixed = |prefix: u8| tar_entry("a", b'0', b"", &move |h| h[345] = prefix);
+        assert_eq!(read(&prefixed(b'p')), named(&["p/a"]));
+        assert_eq!(read(&prefixed(b'.')), Err("invalid member path"));
+
+        // Tools disagree about which entry of one name counts.
+        for (name, kind) in [("p/a", b'0'), ("p/a", b'5'), ("p/a/", b'5')] {
+            let twice = [file(), tar_entry(name, kind, b"", &same)].concat();
+            assert_eq!(read(&twice), Err("duplicate member"));
+        }
+
+        // The crate must see exactly the entries that we saw.
+        let tar = [file(), tar_entry("p/b", b'0', b"cd", &same)].concat();
+        let seen = check_tar(&tar).unwrap();
+        let compare = |seen: Vec<TarEntry>| read_entries(&tar, seen, &mut |_, _, _, _| Ok(()));
+        assert_eq!(compare(seen.clone()), Ok(()));
+        let changes: [fn(&mut Vec<TarEntry>); 6] = [
+            |seen| seen[1].name.push('b'),
+            |seen| seen[1].size -= 1,
+            |seen| seen[1].start -= 512,
+            |seen| seen[1].directory = true,
+            |seen| drop(seen.pop()),
+            |seen| seen.push(seen[1].clone()),
+        ];
+        for change in changes {
+            let mut changed = seen.clone();
+            change(&mut changed);
+            assert_eq!(compare(changed), Err(member));
+        }
+        for (header, accepted) in [
+            (flate2::GzBuilder::new().filename("p.tar"), true),
+            (flate2::GzBuilder::new().filename("p q"), false),
+            (flate2::GzBuilder::new().comment("p"), false),
+            (flate2::GzBuilder::new().extra("p"), false),
+        ] {
+            let seen = sdist_names(&file(), header);
+            assert_eq!(seen, if accepted { named(&["p/a"]) } else { Err("invalid gzip header") });
+        }
+    }
+
+    #[test]
+    fn wheels_from_streaming_tools_pass_only_where_we_allow_them() {
+        use std::io::Write;
+        let rules = |streamed| WheelRules {
+            max_members: 10,
+            max_member_bytes: 1 << 20,
+            max_expanded_bytes: 1 << 20,
+            streamed,
+        };
+        let check = |wheel: &[u8], streamed| wheel_members(wheel, &rules(streamed)).map(|_| ());
+        let options = zip::write::SimpleFileOptions::default();
+        let write = |large| {
+            let mut zip = zip::ZipWriter::new_stream(Vec::new());
+            for (name, data) in [("a.txt", &b"12345"[..]), ("b.txt", b"")] {
+                zip.start_file(name, options.large_file(large)).unwrap();
+                zip.write_all(data).unwrap();
+            }
+            zip.finish().unwrap().into_inner()
+        };
+        // Python also marks the local sizes when it writes 64-bit ones.
+        let mut large = write(true);
+        for at in 0..large.len() - 4 {
+            if large[at..].starts_with(b"PK\x03\x04") {
+                large[at + 18..at + 26].fill(0xff);
+            }
+        }
+        for wheel in [write(false), large] {
+            check(&wheel, true).unwrap();
+            assert!(check(&wheel, false).is_err());
+        }
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        zip.start_file("a.txt", options.large_file(true)).unwrap();
+        zip.write_all(b"12345").unwrap();
+        let marked = zip.finish().unwrap().into_inner();
+        check(&marked, true).unwrap();
+        // Older Python versions repeat small sizes in the 64-bit field.
+        let mut repeated = marked.clone();
+        let sizes = 30 + 5 + 4;
+        let (uncomp, comp) = (sizes..sizes + 4, sizes + 8..sizes + 12);
+        repeated.copy_within(comp, 18);
+        repeated.copy_within(uncomp, 22);
+        check(&repeated, true).unwrap();
+        repeated[sizes] ^= 1;
+        assert_eq!(check(&repeated, true), Err("invalid ZIP member"));
+
+        // A descriptor that contradicts the directory leaves bytes that we cannot explain.
+        let mut wrong = write(false);
+        let at = wrong.windows(4).position(|w| w == b"PK\x07\x08").unwrap();
+        wrong[at + 4] ^= 1;
+        assert_eq!(check(&wrong, true), Err("invalid ZIP member"));
+
+        let plain = build_test_wheel(&[("a.txt", b"12345"), ("b.txt", b"")]);
+        check(&plain, true).unwrap();
+        let mut renamed = plain.clone();
+        let at = renamed.windows(5).position(|w| w == b"a.txt").unwrap();
+        renamed[at] = b'c';
+        assert_eq!(check(&renamed, true), Err("invalid ZIP member"));
+        for name in ["/a", "p//b", "./a", "p/..", "a\\b", "a\tb"] {
+            let wheel = build_test_wheel(&[(name, b"12345")]);
+            assert_eq!(check(&wheel, true), Err("invalid member path"), "{name:?}");
+        }
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        zip.start_file("a", options).unwrap();
+        zip.add_directory("a/", options).unwrap();
+        let twice = zip.finish().unwrap().into_inner();
+        assert_eq!(check(&twice, true), Err("duplicate member"));
+        // A stored member that declares another length.
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let stored = options.compression_method(zip::CompressionMethod::Stored);
+        zip.start_file("a.txt", stored).unwrap();
+        zip.write_all(b"12345").unwrap();
+        let mut wrong = zip.finish().unwrap().into_inner();
+        check(&wrong, true).unwrap();
+        let central = wrong.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
+        (wrong[22], wrong[central + 24]) = (6, 6);
+        assert_eq!(check(&wrong, true), Err("invalid ZIP member"));
+        // Bytes between the last member and the directory, whose offset we correct.
+        let end = plain.len() - 22;
+        let start = u32_le(&plain, end + 16).unwrap() as usize;
+        let mut gap = [&plain[..start], b"gap", &plain[start..]].concat();
+        let offset = u32::try_from(start + 3).unwrap().to_le_bytes();
+        gap[end + 3 + 16..end + 3 + 20].copy_from_slice(&offset);
+        assert_eq!(check(&gap, true), Err("invalid ZIP archive"));
+        let mut commented = plain.clone();
+        commented[start + 32] = 1;
+        commented.insert(start + 46 + 5, b'x');
+        let size = u32_le(&plain, end + 12).unwrap() + 1;
+        commented[end + 1 + 12..end + 1 + 16].copy_from_slice(&size.to_le_bytes());
+        assert_eq!(check(&commented, true), Err("invalid ZIP member"));
     }
 
     const PUBLISHED: &str = "\

@@ -1613,6 +1613,16 @@ pub fn run_controls() -> Result<(usize, usize), String> {
             needle,
         )?;
     }
+    // The bound holds for every later release, not only for the next one.
+    let mut bad = v2_baseline.clone();
+    bad["torchzimtohrli_version"] = json!("0.10.0");
+    expect_v2_err(
+        "v2_much_later_overflow",
+        &bad.to_string(),
+        &ProvenanceInput::default(),
+        PinPolicy::CandidateFormat,
+        "expected error_type ValueError",
+    )?;
     let mut bad = bounded.clone();
     bad["torchzimtohrli_version"] = json!("0.9.7");
     expect_v2_err(
@@ -2854,7 +2864,7 @@ mod tests {
     fn metric_state_controls_pass_cleanly() {
         let (pos, neg) = run_controls().expect("metric-state controls must pass");
         assert_eq!(pos, 15);
-        assert_eq!(neg, 109);
+        assert_eq!(neg, 110);
     }
 
     #[test]
