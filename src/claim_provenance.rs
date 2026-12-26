@@ -24,6 +24,33 @@ pub fn accepted_release<'a>(seen: &str, version: &'a str, wheel: &'a str) -> (&'
     }
 }
 
+/// The published releases that load and merge a sum of distances above one per example.
+/// Leave this list alone when the pin moves: every later release must refuse such a sum.
+const ACCEPT_IMPOSSIBLE_SUMS: [&str; 8] = [
+    "0.9.0", "0.9.1", "0.9.2", "0.9.3", "0.9.4", "0.9.5", "0.9.6", "0.9.7",
+];
+
+pub fn accepts_impossible_sums(version: &str) -> bool {
+    ACCEPT_IMPOSSIBLE_SUMS.contains(&version)
+}
+
+/// Find the numbers of the recipe that an observation names. The archived recipe holds
+/// impossible sums. We read it only from the releases that accept them, so a later
+/// release cannot pass by accepting them too.
+pub fn named_recipe<T>(
+    sha256: &str,
+    version: &str,
+    recipe: impl Fn(&T) -> Vec<u8>,
+    current: T,
+    archived: T,
+) -> Option<T> {
+    if sha256 == sha256_hex(&recipe(&current)) {
+        return Some(current);
+    }
+    (accepts_impossible_sums(version) && sha256 == sha256_hex(&recipe(&archived)))
+        .then_some(archived)
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProvenanceInput {
     pub wheel_sha256: Option<String>,

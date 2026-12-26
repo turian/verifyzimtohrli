@@ -26,7 +26,8 @@
 //! stateful TorchMetrics wrapper.
 
 use crate::claim_provenance::{
-    PinPolicy, ProvenanceInput, accepted_release, is_lower_hex_64, sha256_hex,
+    PinPolicy, ProvenanceInput, accepted_release, accepts_impossible_sums, is_lower_hex_64,
+    named_recipe, sha256_hex,
 };
 use crate::json::parse_unique_str;
 use serde_json::{Value, json};
@@ -59,12 +60,21 @@ pub const WITNESS_A_INPUT_F64: f64 = 65500.0;
 pub const WITNESS_A_EXPECTED_WIDENED_F64: f64 = 65504.0;
 pub const WITNESS_A_EXPECTED_BITS_HEX: &str = "40effc0000000000";
 const WITNESS_A_EXPECTED_PY_HEX: &str = "0x1.ffc0000000000p+15";
-const WITNESS_A_EXPECTED_TOTAL: i64 = 655;
+
+/// The counts beside the loaded sums of Witness A and Witness B.
+#[derive(Clone, Copy)]
+struct WitnessTotals {
+    a: i64,
+    b: i64,
+}
+/// No distance exceeds 1, so neither may a sum per example. `binary16` rounds the 65500 of
+/// Witness A up to 65504, which is what a run of the largest distances saves.
+const POSSIBLE_TOTALS: WitnessTotals = WitnessTotals { a: 65500, b: 3000 };
+/// The counts of our first recipe, which archived observations name.
+const ARCHIVED_TOTALS: WitnessTotals = WitnessTotals { a: 655, b: 1000 };
 
 pub const WITNESS_B_LOADED_F64: f64 = 2048.0;
 pub const WITNESS_B_LOADED_BITS_HEX: &str = "40a0000000000000";
-const WITNESS_B_LOADED_TOTAL: i64 = 1000;
-const WITNESS_B_EXPECTED_TOTAL_AFTER_UPDATE: i64 = 1001;
 const WITNESS_B_SAMPLE_RATE: i64 = 48_000;
 
 pub const WITNESS_B_REFERENCE: [f32; 8] = [0.25, 0.5, 0.25, -0.25, -0.5, -0.25, 0.125, -0.125];
@@ -117,6 +127,9 @@ const V2_OVERFLOW_F64_PRIOR_SUM_BITS_HEX: &str = "7fefffffffffffff";
 const V2_OVERFLOW_F64_PRIOR_TOTAL: i64 = 1;
 const V2_OVERFLOW_F64_PRIOR_UPDATE_COUNT: i64 = 1;
 const V2_OVERFLOW_F64_INC_SUM_F64: f64 = 1.0e308;
+
+/// What a release that bounds the sum says about an impossible one.
+const V2_SUM_BOUND_MESSAGE: &str = "at most 1 per example";
 
 const V2_STRICT_PRIOR_SUM_F64: f64 = 0.75;
 const V2_STRICT_PRIOR_SUM_BITS_HEX: &str = "3fe8000000000000";
@@ -172,8 +185,13 @@ pub fn round_normal_to_binary16_as_f64(x: f64) -> f64 {
 }
 
 pub fn canonical_recipe_json() -> String {
+    recipe_json(&POSSIBLE_TOTALS)
+}
+
+fn recipe_json(totals: &WitnessTotals) -> String {
+    let WitnessTotals { a, b } = totals;
     format!(
-        r#"{{"schema":"{RECIPE_SCHEMA}","cases":[{{"name":"{WITNESS_A_NAME}","initial_state":null,"checkpoint":{{"sum_distance":{{"dtype":"float16","value":65500.0}},"total":{{"dtype":"int32","value":655}}}},"update":null,"merge_into_fresh":true}},{{"name":"{WITNESS_B_NAME}","initial_state":null,"checkpoint":{{"sum_distance":{{"dtype":"float16","value":2048.0}},"total":{{"dtype":"int32","value":1000}}}},"update":{{"sample_rate":48000,"reference":[0.25,0.5,0.25,-0.25,-0.5,-0.25,0.125,-0.125],"estimate":[0.25,0.375,0.125,-0.125,-0.375,-0.25,0.0,-0.125]}},"merge_into_fresh":true}},{{"name":"{WITNESS_C_NAME}","initial_state":{{"sum_distance":{{"dtype":"float64","value":0.5}},"total":{{"dtype":"int64","value":1}}}},"checkpoint":{{"sum_distance":{{"dtype":"float16","value":"nan"}},"total":{{"dtype":"float32","value":-1.5}}}},"update":null,"merge_into_fresh":true}}]}}"#
+        r#"{{"schema":"{RECIPE_SCHEMA}","cases":[{{"name":"{WITNESS_A_NAME}","initial_state":null,"checkpoint":{{"sum_distance":{{"dtype":"float16","value":65500.0}},"total":{{"dtype":"int32","value":{a}}}}},"update":null,"merge_into_fresh":true}},{{"name":"{WITNESS_B_NAME}","initial_state":null,"checkpoint":{{"sum_distance":{{"dtype":"float16","value":2048.0}},"total":{{"dtype":"int32","value":{b}}}}},"update":{{"sample_rate":48000,"reference":[0.25,0.5,0.25,-0.25,-0.5,-0.25,0.125,-0.125],"estimate":[0.25,0.375,0.125,-0.125,-0.375,-0.25,0.0,-0.125]}},"merge_into_fresh":true}},{{"name":"{WITNESS_C_NAME}","initial_state":{{"sum_distance":{{"dtype":"float64","value":0.5}},"total":{{"dtype":"int64","value":1}}}},"checkpoint":{{"sum_distance":{{"dtype":"float16","value":"nan"}},"total":{{"dtype":"float32","value":-1.5}}}},"update":null,"merge_into_fresh":true}}]}}"#
     )
 }
 
@@ -525,7 +543,7 @@ fn check_canonical_snapshot(snapshot: &Value, context: &str) -> Result<(f64, Str
     Ok((sum_val, sum_bits, total_val))
 }
 
-fn verify_witness_a(case: &Value) -> Result<(), String> {
+fn verify_witness_a(case: &Value, total: i64) -> Result<(), String> {
     let ctx = WITNESS_A_NAME;
     let name = req_str(case, "name", ctx)?;
     if name != WITNESS_A_NAME {
@@ -558,9 +576,9 @@ fn verify_witness_a(case: &Value) -> Result<(), String> {
             "{ctx}.after_load.sum_distance.hex: expected {WITNESS_A_EXPECTED_PY_HEX}, observed {observed_hex}"
         ));
     }
-    if total_val != WITNESS_A_EXPECTED_TOTAL {
+    if total_val != total {
         return Err(format!(
-            "{ctx}.after_load.total: expected {WITNESS_A_EXPECTED_TOTAL}, observed {total_val}"
+            "{ctx}.after_load.total: expected {total}, observed {total_val}"
         ));
     }
 
@@ -582,16 +600,17 @@ fn verify_witness_a(case: &Value) -> Result<(), String> {
     )?;
     if recv_sum.to_bits() != expected_widened.to_bits()
         || recv_bits != WITNESS_A_EXPECTED_BITS_HEX
-        || recv_total != WITNESS_A_EXPECTED_TOTAL
+        || recv_total != total
     {
         return Err(format!(
-            "{ctx}.merge_state.receiver: expected ({expected_widened}, {WITNESS_A_EXPECTED_TOTAL}), observed ({recv_sum}, {recv_total})"
+            "{ctx}.merge_state.receiver: expected ({expected_widened}, {total}), observed ({recv_sum}, {recv_total})"
         ));
     }
     Ok(())
 }
 
-fn verify_witness_b(case: &Value) -> Result<(), String> {
+fn verify_witness_b(case: &Value, total: i64) -> Result<(), String> {
+    let total_after_update = total + 1;
     let ctx = WITNESS_B_NAME;
     let name = req_str(case, "name", ctx)?;
     if name != WITNESS_B_NAME {
@@ -615,10 +634,10 @@ fn verify_witness_b(case: &Value) -> Result<(), String> {
     )?;
     if loaded_sum.to_bits() != WITNESS_B_LOADED_F64.to_bits()
         || loaded_bits != WITNESS_B_LOADED_BITS_HEX
-        || loaded_total != WITNESS_B_LOADED_TOTAL
+        || loaded_total != total
     {
         return Err(format!(
-            "{ctx}.after_load: expected ({WITNESS_B_LOADED_F64}, {WITNESS_B_LOADED_TOTAL}), observed ({loaded_sum}, {loaded_total})"
+            "{ctx}.after_load: expected ({WITNESS_B_LOADED_F64}, {total}), observed ({loaded_sum}, {loaded_total})"
         ));
     }
 
@@ -657,9 +676,9 @@ fn verify_witness_b(case: &Value) -> Result<(), String> {
             "{uctx}.after_update.sum_distance: expected value strictly in (2048.0, 2049.0], observed {updated_sum}"
         ));
     }
-    if updated_total != WITNESS_B_EXPECTED_TOTAL_AFTER_UPDATE {
+    if updated_total != total_after_update {
         return Err(format!(
-            "{uctx}.after_update.total: expected {WITNESS_B_EXPECTED_TOTAL_AFTER_UPDATE}, observed {updated_total}"
+            "{uctx}.after_update.total: expected {total_after_update}, observed {updated_total}"
         ));
     }
     if req_i64(update, "delta_total", &uctx)? != 1 {
@@ -711,10 +730,10 @@ fn verify_witness_b(case: &Value) -> Result<(), String> {
     )?;
     if recv_sum.to_bits() != updated_sum.to_bits()
         || recv_bits != updated_bits
-        || recv_total != WITNESS_B_EXPECTED_TOTAL_AFTER_UPDATE
+        || recv_total != total_after_update
     {
         return Err(format!(
-            "{ctx}.merge_state.receiver: expected ({updated_sum}, {WITNESS_B_EXPECTED_TOTAL_AFTER_UPDATE}), observed ({recv_sum}, {recv_total})"
+            "{ctx}.merge_state.receiver: expected ({updated_sum}, {total_after_update}), observed ({recv_sum}, {recv_total})"
         ));
     }
     Ok(())
@@ -809,15 +828,22 @@ pub fn verify_metric_state_observation(
         ));
     }
 
-    let expected_recipe_sha = canonical_recipe_sha256();
-    let observed_recipe_sha = req_str(&root, "recipe_sha256", "observation")?;
-    if observed_recipe_sha != expected_recipe_sha {
-        return Err(format!(
-            "observation.recipe_sha256: expected {expected_recipe_sha}, observed {observed_recipe_sha}"
-        ));
-    }
-
     let obs_version = req_str(&root, "torchzimtohrli_version", "observation")?;
+    let observed_recipe_sha = req_str(&root, "recipe_sha256", "observation")?;
+    let totals = named_recipe(
+        observed_recipe_sha,
+        obs_version,
+        |totals| recipe_json(totals).into_bytes(),
+        POSSIBLE_TOTALS,
+        ARCHIVED_TOTALS,
+    )
+    .ok_or_else(|| {
+        format!(
+            "observation.recipe_sha256: expected {}, observed {observed_recipe_sha}",
+            canonical_recipe_sha256()
+        )
+    })?;
+
     for key in [
         "torchzimtohrli_version",
         "torch_version",
@@ -849,13 +875,13 @@ pub fn verify_metric_state_observation(
         ));
     }
 
-    verify_witness_a(&cases[0])?;
-    verify_witness_b(&cases[1])?;
+    verify_witness_a(&cases[0], totals.a)?;
+    verify_witness_b(&cases[1], totals.b)?;
     verify_witness_c(&cases[2])?;
     Ok(())
 }
 
-fn synthetic_valid_observation() -> Value {
+fn synthetic_valid_observation(totals: &WitnessTotals) -> Value {
     let delta: f64 = f64::from_bits(0x3f10_2000_0000_0000); // exact 129 * 2^-21
     let updated_sum: f64 = WITNESS_B_LOADED_F64 + delta;
     let zero_scalar = || {
@@ -904,15 +930,15 @@ fn synthetic_valid_observation() -> Value {
 
     let after_a = snap(
         f64_scalar(WITNESS_A_EXPECTED_WIDENED_F64, WITNESS_A_EXPECTED_PY_HEX),
-        WITNESS_A_EXPECTED_TOTAL,
+        totals.a,
     );
     let after_b_load = snap(
         f64_scalar(WITNESS_B_LOADED_F64, "0x1.0000000000000p+11"),
-        WITNESS_B_LOADED_TOTAL,
+        totals.b,
     );
     let after_b_update = snap(
         f64_scalar(updated_sum, "0x1.0000008100000p+11"),
-        WITNESS_B_EXPECTED_TOTAL_AFTER_UPDATE,
+        totals.b + 1,
     );
     let prior_c = snap(
         f64_scalar(WITNESS_C_INITIAL_SUM_F64, "0x1.0000000000000p-1"),
@@ -921,7 +947,7 @@ fn synthetic_valid_observation() -> Value {
 
     json!({
         "schema": OBSERVATION_SCHEMA,
-        "recipe_sha256": canonical_recipe_sha256(),
+        "recipe_sha256": sha256_hex(recipe_json(totals).as_bytes()),
         "torchzimtohrli_version": PINNED_VERSION,
         "torch_version": "2.14.1+cpu",
         "torchmetrics_version": "1.9.0",
@@ -1032,10 +1058,15 @@ pub fn run_controls() -> Result<(usize, usize), String> {
     }
     positive += 1;
 
-    // Positive 2: valid synthetic 0.9.3 observation passes under both PinnedRelease and CandidateFormat.
-    let baseline = synthetic_valid_observation();
-    let baseline_str = baseline.to_string();
+    // Positive: an archived observation of the first recipe stays readable.
+    let archived = synthetic_valid_observation(&ARCHIVED_TOTALS);
     let prov = pinned_provenance();
+    verify_metric_state_observation(&archived.to_string(), &prov, PinPolicy::PinnedRelease)?;
+    positive += 1;
+
+    // Positive 2: valid synthetic 0.9.3 observation passes under both PinnedRelease and CandidateFormat.
+    let baseline = synthetic_valid_observation(&POSSIBLE_TOTALS);
+    let baseline_str = baseline.to_string();
     verify_metric_state_observation(&baseline_str, &prov, PinPolicy::PinnedRelease)?;
     verify_metric_state_observation(
         &baseline_str,
@@ -1065,6 +1096,26 @@ pub fn run_controls() -> Result<(usize, usize), String> {
             }
         }
     };
+
+    // A later release must refuse the sums of the first recipe, so it may not name that recipe.
+    let mut later = archived.clone();
+    later["torchzimtohrli_version"] = json!("0.9.8");
+    expect_err(
+        "archived_recipe_from_a_later_release",
+        &later.to_string(),
+        &ProvenanceInput::default(),
+        PinPolicy::CandidateFormat,
+        "recipe_sha256",
+    )?;
+    // Each recipe requires its own counts.
+    for (label, cases_of, recipe_of) in [
+        ("archived_counts_under_the_current_recipe", &archived, &baseline),
+        ("current_counts_under_the_archived_recipe", &baseline, &archived),
+    ] {
+        let mut bad = cases_of.clone();
+        bad["recipe_sha256"] = recipe_of["recipe_sha256"].clone();
+        expect_err(label, &bad.to_string(), &prov, PinPolicy::PinnedRelease, "after_load.total")?;
+    }
 
     // Negative 1: Witness A float16/int32 downgrade.
     let mut bad = baseline.clone();
@@ -1523,6 +1574,53 @@ pub fn run_controls() -> Result<(usize, usize), String> {
         &ProvenanceInput::default(),
         PinPolicy::CandidateFormat,
         "expected rejection",
+    )?;
+
+    // A release that bounds the sum refuses the same merge as impossible. It may not reach
+    // the overflow, refuse for another reason, accept the merge or change its totals. A
+    // published release may not claim the bound.
+    let bound = "Inconsistent incoming state: 'sum_distance' (1e+308) must be at most 1 per example, but 'total' is 1";
+    let mut bounded = v2_baseline.clone();
+    bounded["torchzimtohrli_version"] = json!("0.9.8");
+    bounded["checked_accumulation"]["float64_sum_overflow"]["operation"] =
+        json!({"rejected": true, "error_type": "ValueError", "error_message": bound});
+    verify_metric_state_contract_v2_observation(
+        &bounded.to_string(),
+        &ProvenanceInput::default(),
+        PinPolicy::CandidateFormat,
+    )?;
+    positive += 1;
+    let overflow = &v2_baseline["checked_accumulation"]["float64_sum_overflow"]["operation"];
+    for (label, pointer, value, needle) in [
+        ("v2_later_overflow", "/operation", overflow.clone(), "expected error_type ValueError"),
+        (
+            "v2_later_other_refusal",
+            "/operation/error_message",
+            json!("Expected finite non-negative incoming 'sum_distance' state, got 1e+308"),
+            "expected a refusal of the impossible sum",
+        ),
+        ("v2_later_accepts", "/operation/rejected", json!(false), "expected rejection"),
+        ("v2_later_mutates", "/after/update_count", json!(2), "rejected float64 overflow mutated"),
+    ] {
+        let mut bad = bounded.clone();
+        let row = &mut bad["checked_accumulation"]["float64_sum_overflow"];
+        *row.pointer_mut(pointer).ok_or("missing control field")? = value;
+        expect_v2_err(
+            label,
+            &bad.to_string(),
+            &ProvenanceInput::default(),
+            PinPolicy::CandidateFormat,
+            needle,
+        )?;
+    }
+    let mut bad = bounded.clone();
+    bad["torchzimtohrli_version"] = json!("0.9.7");
+    expect_v2_err(
+        "v2_published_claims_the_bound",
+        &bad.to_string(),
+        &ProvenanceInput::default(),
+        PinPolicy::CandidateFormat,
+        "expected error_type OverflowError",
     )?;
 
     // Negative 27: inconsistent (sum_distance = 1.0, total = 0) accepted & compute() returns +inf.
@@ -1987,7 +2085,7 @@ fn verify_v2_merge_state_validation(root: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn verify_v2_checked_accumulation(root: &Value) -> Result<(), String> {
+fn verify_v2_checked_accumulation(root: &Value, version: &str) -> Result<(), String> {
     let acc = field(root, "checked_accumulation", "observation")?;
 
     // Both direct update and forward must reject adding one waveform.
@@ -2070,7 +2168,9 @@ fn verify_v2_checked_accumulation(root: &Value) -> Result<(), String> {
         }
     }
 
-    // 2c. float64 sum overflow (f64::MAX + 1.0e308).
+    // 2c. float64 sum overflow (f64::MAX + 1.0e308). At most i64::MAX examples of at most 1
+    // each stay far below f64::MAX, so no possible sum overflows. A release that bounds the
+    // sum must refuse this one as impossible, before the addition.
     {
         let ctx = "checked_accumulation.float64_sum_overflow";
         let sub = field(acc, "float64_sum_overflow", "checked_accumulation")?;
@@ -2087,11 +2187,19 @@ fn verify_v2_checked_accumulation(root: &Value) -> Result<(), String> {
         {
             return Err(format!("{ctx}.before: unexpected prior state ({before:?})"));
         }
+        let operation = field(sub, "operation", ctx)?;
+        let bounded = !accepts_impossible_sums(version);
         check_rejection(
-            field(sub, "operation", ctx)?,
-            "OverflowError",
+            operation,
+            if bounded { "ValueError" } else { "OverflowError" },
             &format!("{ctx}.operation"),
         )?;
+        let message = req_str(operation, "error_message", ctx)?;
+        if bounded && !message.contains(V2_SUM_BOUND_MESSAGE) {
+            return Err(format!(
+                "{ctx}.operation: expected a refusal of the impossible sum, observed {message:?}"
+            ));
+        }
         let after_val = field(sub, "after", ctx)?;
         let after = check_full_state_snapshot(after_val, &format!("{ctx}.after"))?;
         if after != before || after_val != before_val {
@@ -2428,7 +2536,7 @@ fn verify_metric_state_contract_v2_observation(
     )?;
 
     verify_v2_merge_state_validation(&root)?;
-    verify_v2_checked_accumulation(&root)?;
+    verify_v2_checked_accumulation(&root, version)?;
     verify_v2_strict_load_atomicity(&root)?;
     verify_v2_metric_collection_grouping(&root, version)
 }
@@ -2745,16 +2853,35 @@ mod tests {
     #[test]
     fn metric_state_controls_pass_cleanly() {
         let (pos, neg) = run_controls().expect("metric-state controls must pass");
-        assert_eq!(pos, 13);
-        assert_eq!(neg, 91);
+        assert_eq!(pos, 15);
+        assert_eq!(neg, 109);
     }
 
     #[test]
     fn canonical_recipe_sha256_matches_pinned_digest() {
+        assert_eq!(canonical_recipe_sha256(), "b3b0c1fbe597f83e853923771c39621b297e7e4d94f9f3ebe59d564fef082cc0");
         assert_eq!(
-            canonical_recipe_sha256(),
+            sha256_hex(recipe_json(&ARCHIVED_TOTALS).as_bytes()),
             "3c74cca528ebcc7387aad55ae3d1f72e71c3734f556dcb5e7be8e0be3898f811"
         );
+    }
+
+    #[test]
+    fn current_recipes_hold_only_possible_sums() {
+        // One rounding to binary16 can lift a sum by 1 part in 2048.
+        let possible = |sum: &Value, total: &Value| {
+            sum.as_f64().unwrap() <= total.as_f64().unwrap() * (1.0 + 1.0 / 2048.0)
+        };
+        let v1 = parse_unique_str(&canonical_recipe_json()).unwrap();
+        for case in &v1["cases"].as_array().unwrap()[..2] {
+            let state = &case["checkpoint"];
+            assert!(possible(&state["sum_distance"]["value"], &state["total"]["value"]), "{state}");
+        }
+        assert!(round_normal_to_binary16_as_f64(WITNESS_A_INPUT_F64) > POSSIBLE_TOTALS.a as f64);
+        let sync: Value = serde_json::from_slice(&sync_reset_recipe()).unwrap();
+        for rank in ["local", "other"] {
+            assert!(possible(&sync[rank]["sum"], &sync[rank]["total"]), "{sync}");
+        }
     }
 
     #[test]

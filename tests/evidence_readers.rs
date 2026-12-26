@@ -260,20 +260,20 @@ fn the_sync_reset_reader_refuses_positional_records() {
             "171b29634c3c18ff128652cb959dbd2f632f5c622e054040701f0859f8940d9e".into(),
         ),
     };
-    let lost = json!({"error": null, "sum": 20.0, "total": 2});
+    let lost = json!({"error": null, "sum": 0.25, "total": 2});
     let observation = json!({
         "schema": "metric-sync-reset-observation-v1",
         "recipe_sha256": sha(&sync_reset_recipe()),
         "python": "3.13.5", "torch": "2.14.1", "torchmetrics": "1.8.2",
         "torchzimtohrli_version": "0.9.5",
         "observed": {
-            "automatic": [30.0, 30.0],
-            "local_first": {"local": 10.0, "synced": 10.0},
+            "automatic": [0.375, 0.375],
+            "local_first": {"local": 0.125, "synced": 0.125},
             "synced_first": {
-                "synced": [30.0, 30.0], "unsync_error": "TorchMetricsUserError", "local": 30.0,
+                "synced": [0.375, 0.375], "unsync_error": "TorchMetricsUserError", "local": 0.375,
             },
             "interrupted_reset": {"interrupted": true, "sum": 0.0, "total": 2},
-            "interrupted_unsync": {"interrupted": true, "sum": 20.0, "total": 3},
+            "interrupted_unsync": {"interrupted": true, "sum": 0.25, "total": 3},
             "while_synced": {"update": lost, "merge_state": lost, "load_state_dict": lost},
         },
     });
