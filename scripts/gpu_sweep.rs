@@ -13,6 +13,7 @@ mod gradient;
 mod observations;
 mod quiet;
 mod repeat;
+mod transform;
 use Problem::*;
 
 #[derive(Debug, PartialEq)]

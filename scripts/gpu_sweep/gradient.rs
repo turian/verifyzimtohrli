@@ -9,8 +9,8 @@ use std::sync::OnceLock;
 #[path = "../../src/bin/front-end-gradient.rs"]
 mod front_end;
 
-/// The commit that holds this module's observers and the one in `repeat`.
-pub(super) const OBSERVER: &str = "7a1c31d22049f40bbfbeb8ffab13ccd74d97f435";
+/// The commit that holds this module's observers and those in `repeat` and `transform`.
+pub(super) const OBSERVER: &str = "761a536d8c47dd3b33d4c5db9afda7b0a3bad689";
 pub(super) const LOADER: (&str, &str) = (
     "gpu_loader.py",
     "40329ca0611ecaa4671d2902b2b7b5740147b60e7b99be6ffcbfddd8891ce764",

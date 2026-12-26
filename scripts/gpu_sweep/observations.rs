@@ -1,5 +1,5 @@
 use super::super::{Status, gpu_loader};
-use super::{Blocked, Check, Coverage, Failed, Index, Path, Value, gradient, quiet, repeat};
+use super::{Blocked, Check, Coverage, Failed, Index, Path, Value, gradient, quiet, repeat, transform};
 use verifyzimtohrli::json::parse_unique_value;
 
 pub(super) const PRODUCT: &str = "torchzimtohrli";
@@ -11,7 +11,8 @@ pub(super) fn unique(bytes: &[u8]) -> Option<Value> {
 }
 
 /// Replay every record in the index. `gradients` says whether the wheel ships gradient
-/// kernels, and then each architecture must show that they ran and that gradients repeat.
+/// kernels, and then each architecture must show that they ran, that gradients repeat
+/// and that scores work inside `torch.func` transforms.
 pub(super) fn replay(
     dir: &Path,
     index: &Index,
@@ -32,7 +33,12 @@ pub(super) fn replay(
         return Err(Blocked("missing, stale or unexpected gradient observer".into()));
     }
     let suffixes: &[&str] = if gradients {
-        &[".json", ".gradient.json", ".repeated-gradient.json"]
+        &[
+            ".json",
+            ".gradient.json",
+            ".repeated-gradient.json",
+            ".transformed-gradient.json",
+        ]
     } else {
         &[".json"]
     };
@@ -95,6 +101,8 @@ pub(super) fn replay(
             }
             let record = index.attachment(dir, &format!("{requested}.repeated-gradient.json"))?;
             repeat::check(record, &raw, &index.wheel_sha256, requested)?;
+            let record = index.attachment(dir, &format!("{requested}.transformed-gradient.json"))?;
+            transform::check(record, &raw, &index.wheel_sha256, requested)?;
         }
     }
     Ok(())
@@ -171,6 +179,10 @@ mod tests {
             bundle.add(
                 &format!("{}.repeated-gradient.json", cell.sku),
                 &serde_json::to_vec(&repeat::fixture(&raw)).unwrap(),
+            );
+            bundle.add(
+                &format!("{}.transformed-gradient.json", cell.sku),
+                &serde_json::to_vec(&transform::fixture(&raw)).unwrap(),
             );
             bundle.add(
                 &format!("{}.json", cell.sku),
@@ -282,7 +294,12 @@ mod tests {
         bundle.index.gradient_observer_commit = None;
         assert!(matches!(only_observations(&bundle), Err(Blocked(s)) if s.contains("gradient observer")));
         // One architecture without it, and one with nothing else.
-        for name in ["B200.gradient.json", "B200.repeated-gradient.json", "B200.json"] {
+        for name in [
+            "B200.gradient.json",
+            "B200.repeated-gradient.json",
+            "B200.transformed-gradient.json",
+            "B200.json",
+        ] {
             let mut bundle = synthetic();
             bundle.index.files.remove(name);
             assert_eq!(only_observations(&bundle), Err(Blocked(format!("missing {name}"))));
@@ -294,6 +311,13 @@ mod tests {
         raw["calls"][9]["gradients_sha256"][0] = json!("0".repeat(64));
         bundle.add(name, &serde_json::to_vec(&raw).unwrap());
         assert!(matches!(only_observations(&bundle), Err(Failed(s)) if s.contains("A10")));
+        // It also reads the record of the transforms.
+        let mut bundle = synthetic();
+        let name = "A10.transformed-gradient.json";
+        let mut raw = bundle.index.attachment(&bundle.dir, name).unwrap();
+        raw["transforms"]["vjp"]["value"] = json!(0.0);
+        bundle.add(name, &serde_json::to_vec(&raw).unwrap());
+        assert!(matches!(only_observations(&bundle), Err(Failed(s)) if s.contains("vjp")));
     }
 
     #[test]
