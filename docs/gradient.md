@@ -8,7 +8,7 @@ these checks measures listener preference or training effectiveness.
 We use the [gradient verification](https://github.com/turian/verifyzimtohrli/issues/8) protocol
 `directional-f32-v4` in [the Rust probe](../src/gradient.rs). The thresholds
 below govern the analytic controls and developmental probes. We now [check
-the published 0.9.5 wheel](#checking-an-installed-wheel) on CPU in three
+the published 0.9.7 wheel](#checking-an-installed-wheel) on CPU in three
 directions. We have no calibrated release thresholds or qualified devices yet.
 Before confirmation we need the [native observations](https://github.com/turian/verifyzimtohrli/issues/7)
 and [repeatability measurements](https://github.com/turian/verifyzimtohrli/issues/17).
@@ -291,7 +291,7 @@ wheel itself.
 
 ## Checking an installed wheel
 
-We ask whether the gradient from the published torchzimtohrli 0.9.5 wheel
+We ask whether the gradient from the published torchzimtohrli 0.9.7 wheel
 predicts what its own score does. [Our program](../src/bin/installed-gradient.rs)
 generates the waveforms and all nine perturbations. [A pinned observer](https://github.com/turian/torchzimtohrli/blob/232435c20ac2c2aab345fc89f094a8f8d990cef6/tools/verification/observe_gradient.py)
 returns the gradient, scores and alignment path from public calls. It
@@ -315,7 +315,7 @@ These are additional development directions, separate from the frozen list
 gradient and a zero gradient to fail. The first two altered wheels must reproduce
 every score and decision, so only the gradient can change a verdict.
 
-**We chose these cases after a search on the same wheel, so they are regression
+**We chose these cases after a search on the 0.9.5 wheel, so they are regression
 checks and no independent confirmation.** We tried 45 combinations of
 length, level and direction in a Python prototype, plus a few separate trials. Eight agreed, 29 had
 slopes too small to resolve or had not converged, eight crossed a decision, and none
@@ -344,7 +344,7 @@ channels into one score, or about whether the other three lanes' gradients alone
 
 ## Checking the hand-written filter gradient
 
-On CPU, torchzimtohrli's `main` no longer lets PyTorch record every filter
+From 0.9.6, torchzimtohrli on CPU no longer lets PyTorch record every filter
 update. It computes the filter gradient with hand-written backward passes. A slip in one
 would leave every score unchanged and quietly mislead training.
 
@@ -361,9 +361,8 @@ We use one lane and four lengths: 40, 564, 1,128 and 1,500 samples. They cover a
 exact frames and a third partial frame, and they carry filter state across frames. We weight every
 drive sample and every band of every frame. We run the gradient once in ordinary
 reverse mode, where we require the hand-written graph nodes, and once under a
-non-reentrant checkpoint that stands alone. On `main` that checkpoint uses PyTorch's recorded
-graph. The `checkpoint-adjoint` branch gives it a hand-written pass and is not on `main` yet.
-The output names the one that ran.
+non-reentrant checkpoint that stands alone. In 0.9.7 that checkpoint uses PyTorch's recorded
+graph. The output names the one that ran.
 
 **The allowed error comes from the arithmetic.** For $n$ samples we allow
 $\sqrt{128}\,\sqrt{10n+150}\;2^{-24}$ of the largest gradient entry, which is $8\times10^{-5}$ at
@@ -374,16 +373,14 @@ number. The factor $\sqrt{128}$ covers bands whose values cancel while their err
 not. This is a statistical estimate, not a worst-case bound, so we would first examine the arithmetic
 after a result just above it. A uniform error of 0.05% fails.
 
-In [pinned-claims.yml](../.github/workflows/pinned-claims.yml) we build a wheel from a pinned
-commit of `main`, [8c3a9b9](https://github.com/turian/torchzimtohrli/commit/8c3a9b91789cc938fa40684ebb7f9bcdb725a300),
-check it, and plant five mistakes in its backward passes. One drops
+In [pinned-claims.yml](../.github/workflows/pinned-claims.yml) we check the published 0.9.7
+wheel and plant five mistakes in its backward passes. One drops
 the state carried to the previous sample, one flips the sign of the part from the energies, one reads
 the previous frame's weights, one reads the window weight of the neighboring sample, and one skips a decay. Each must fail, and the restored
 wheel must pass.
 
 The published 0.9.5 has no hand-written pass, so we do not run this check on it. The published
-0.9.6 has one, but this step still checks the pinned commit. To check a published wheel, download
-it in place of that build, with its version and digest.
+0.9.6 has one, but we have not run this check on it.
 
 This is an executable comparison on four inputs, not a proof. It leaves open longer
 recordings, batches, other PyTorch versions, and whether rounding matters more on quiet or
@@ -397,7 +394,7 @@ PyTorch 2.15.0+cu132, on a wheel built from torchzimtohrli
 The largest error was 0.25 of what we allow, or 0.24 under a checkpoint. The sweep's separate
 record on the same GPU and wheel counted the launches of the CUDA gradient kernels. No other
 GPU and no published wheel has run this command. The sweep compares gradients by the same rule,
-and there the published 0.9.6 wheel [passed on all seven required
+and there the published 0.9.6 and 0.9.7 wheels [passed on all seven required
 architectures](gpu-sweep.md#did-the-gradient-kernels-run). The CUDA front end takes lanes in pairs, so
 the observer sends each case with its time reversal and reports the first lane.
 

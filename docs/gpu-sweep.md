@@ -155,8 +155,13 @@ allow. Each sweep was **BLOCKED**, as it should be, because it lacked architectu
 [with PyTorch 2.16.0+cu132](https://github.com/turian/torchzimtohrli/issues/229#issuecomment-8083076537)
 and the [reader we used](https://github.com/turian/verifyzimtohrli/commit/a72a6c6ee365ab431c2bb6b525c54851aca3db7b).
 The largest error was again 0.25 of what we allow. That reader did not yet ask for the record
-of the next section, which this wheel fails. We did not archive any of these records here.
-Our tests use synthetic ones.
+of the next section, which this wheel fails.
+
+**The published 0.9.7 wheel passed the whole sweep on the same seven (`MEASURED`),**
+[with PyTorch 2.16.0+cu132](https://github.com/turian/torchzimtohrli/issues/229#issuecomment-8088785834)
+and the [reader we used](https://github.com/turian/verifyzimtohrli/commit/68345d5922c0a6c29f8a4c3335293da8824b1ed0).
+The largest gradient error was 0.25 of what we allow. We did not archive the records of either
+wheel here. Our tests use synthetic ones.
 
 ## Do identical gradient calls return identical bits?
 
@@ -186,16 +191,17 @@ both gradients, and `repeat_sum` must finish twice in each, once per input. The 
 digests, so it says nothing about whether the gradient is right. The gradient record above
 checks the front end's part of that.
 
-**We ran it on two GPUs (`MEASURED`),** an L40S and an A10G, with PyTorch 2.14.1+cu130. In every
+**We first ran it on two GPUs (`MEASURED`),** an L40S and an A10G, with PyTorch 2.14.1+cu130. In every
 call the most visited estimate frame had four visits, and no reference frame had more than two. The published 0.9.6 wheel gave 16 different results in
 16 calls on each GPU. A wheel built from torchzimtohrli
 [4fb7d4f](https://github.com/turian/torchzimtohrli/commit/4fb7d4fbb20bb2a364464191cdcb711b3dbdf35f)
-gave one. We archive the [four records](../verification/repeated-gradient).
+gave one. We archive the [four records](../verification/repeated-gradient). The published 0.9.7
+wheel then gave one result [on each of the seven required architectures](https://github.com/turian/torchzimtohrli/issues/229#issuecomment-8088785834).
 
 We do not exempt the published 0.9.6 wheel, so its sweep fails. Our tests replay its two
 records and require that failure. We keep the known failure there, and not as a special case in
 the reader, so that every pull request shows that the reader rejects real defective runs. On the
-other five required architectures the record is `UNMEASURED`.
+other five required architectures that wheel is `UNMEASURED`.
 
 ## How to interpret a new result
 

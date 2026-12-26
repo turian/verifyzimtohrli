@@ -15,9 +15,8 @@ qualification. A partial replay cannot authorize a release.
 ## Coordinate the pair
 
 The latest release is
-[0.9.6](https://github.com/turian/verifyzimtohrli/releases/tag/v0.9.6). The
-[citation](../CITATION.cff) names 0.9.7, which we are preparing, with its
-planned release date. We check the
+[0.9.7](https://github.com/turian/verifyzimtohrli/releases/tag/v0.9.7), which
+the [citation](../CITATION.cff) names with its release date. We check the
 [split Python requirements and GPU declaration](candidate.md) independently
 in each archive. The installed loader probe remains bound to the supplied
 wheel digest. The [application recount](application.md) continues to require
@@ -48,7 +47,10 @@ after both results, the rights review and owner approval of the exact hashes.
 When advancing the pair to a new version, we land the `verifyzimtohrli`
 version-compatibility update first so [`src/bin/tie.rs`](../src/bin/tie.rs) and
 [`src/bin/candidate.rs`](../src/bin/candidate.rs) accept both the prior pinned
-release and the target version. Only after that verifier commit merges do we
+release and the target version. Every bump also changes
+[`fuzz/Cargo.lock`](../fuzz/Cargo.lock) and [`tests/application.rs`](../tests/application.rs).
+The [product release guide](https://github.com/turian/torchzimtohrli/blob/main/docs/release.md#coordinate-the-pair)
+lists the other files. Only after that verifier commit merges do we
 update the `verifyzimtohrli` pin in
 [torchzimtohrli’s CI workflow](https://github.com/turian/torchzimtohrli/blob/main/.github/workflows/ci.yml)
 alongside the version bump in `torchzimtohrli`. This order keeps the pinned

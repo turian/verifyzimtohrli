@@ -71,17 +71,18 @@ ties, unequal lengths and long unmatched tails, and three pairs with 128 bands
 and no ties. That makes 356 pairs and one waveform call.
 
 [pinned-claims.yml](../.github/workflows/pinned-claims.yml) runs this on pull requests
-and on `main`, whenever a file it reads changes. It checks two wheels: the published 0.9.5, and one built from
-torchzimtohrli `main` at [8c3a9b9](https://github.com/turian/torchzimtohrli/commit/8c3a9b91789cc938fa40684ebb7f9bcdb725a300).
-We also repeated both comparisons once outside CI with PyTorch 2.14.1 forced to AVX2
+and on `main`, whenever a file it reads changes. It checks two published wheels: 0.9.5 and 0.9.7.
+Before 0.9.6 we also compared 0.9.5 and a wheel built from
+torchzimtohrli `main` at [8c3a9b9](https://github.com/turian/torchzimtohrli/commit/8c3a9b91789cc938fa40684ebb7f9bcdb725a300)
+once outside CI, with PyTorch 2.14.1 forced to AVX2
 (`ATEN_CPU_CAPABILITY=avx2`) on an AMD Ryzen 9 7950X3D, which would otherwise use
 AVX-512. Both wheels reported `dispatch=AVX2`, agreed on every path and rejected all four
 wrong walks. 0.9.5 showed the known cost failure and the `main` wheel did not.
 
-It does not follow `main`. 0.9.6 has since been published, and these steps are still to do for it or a later release:
+It does not follow `main`. After a later release:
 
-- Point the download step at the new wheel, with its version, URL and SHA-256 digest.
-- Replace the pinned `main` commit (`path-product`) if the release does not already cover it.
+- Point the 0.9.7 download step and `WHEEL` in [wheel-claims.mk](../.github/wheel-claims.mk) at the new wheel, with its version, URL and SHA-256 digest.
+- Keep 0.9.5, whose known failure shows that the check can fail on a real release.
 - Leave the new wheel's digest out of `UNEVEN_WHEELS` in [`walk-paths`](../src/bin/walk-paths.rs).
   That list names releases with the known cost failure, so a new release must pass.
 
