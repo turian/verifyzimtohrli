@@ -905,6 +905,15 @@ mod tests {
         }
     }
 
+    fn small_wheel(streamed: bool) -> WheelRules {
+        WheelRules {
+            max_members: 10,
+            max_member_bytes: 1 << 20,
+            max_expanded_bytes: 1 << 20,
+            streamed,
+        }
+    }
+
     #[test]
     fn source_archive_header_fields_hold_defined_values() {
         let member = Err("invalid tar member");
@@ -921,8 +930,13 @@ mod tests {
             (100, b"644\0\0 \0\0", member),
             (108, b"\0\0\0\0\0\0\0\0", Ok(())),
             (108, b"\0 \0 \0 \0 ", member),
+            (108, b" \0\0\0\0\0\0\0", member),
+            (100, b"        ", member),
+            (108, b"        ", member),
+            (116, b"        ", member),
+            (136, b"            ", member),
             (329, b"000000 \0", Ok(())),
-            (337, b"        ", Ok(())),
+            (337, b"        ", member),
             (329, b"0 0\x000 0\0", member),
             (337, b"0000001\0", member),
         ] {
@@ -945,40 +959,67 @@ mod tests {
             (8, 4, true),
             (8, 1, false),
             (9, 13, true),
+            (9, 19, true),
             (9, 255, true),
             (9, 14, false),
+            (9, 18, false),
+            (9, 20, false),
         ] {
             let mut changed = packed.clone();
             changed[at] = byte;
             let expected = if accepted { Ok(()) } else { Err("invalid gzip header") };
             assert_eq!(read(&changed), expected, "gzip byte {at} = {byte}");
         }
+        // A valid checksum of the gzip header itself.
+        let mut checked = packed.clone();
+        checked[3] = 0x02;
+        let mut sum = flate2::Crc::new();
+        sum.update(&checked[..10]);
+        let sum = sum.sum().to_le_bytes();
+        checked.splice(10..10, [sum[0], sum[1]]);
+        assert_eq!(read(&checked), Err("invalid gzip header"));
     }
 
     #[test]
-    fn wheel_versions_hold_defined_values() {
-        let rules = |streamed| WheelRules {
-            max_members: 10,
-            max_member_bytes: 1 << 20,
-            max_expanded_bytes: 1 << 20,
-            streamed,
-        };
+    fn wheel_versions_and_flags_hold_defined_values() {
         let plain = build_test_wheel(&[("a.txt", b"12345")]);
         let central = plain.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
         for (local, directory, accepted) in [
             (10, 10, true),
             (20, 20, true),
             (45, 45, true),
+            (46, 46, false),
+            (30, 30, false),
             (255, 255, false),
             (0, 0, false),
             (20, 45, false),
+            (256 + 20, 256 + 20, false),
         ] {
             let mut wheel = plain.clone();
-            (wheel[4], wheel[central + 6]) = (local, directory);
+            wheel[4..6].copy_from_slice(&u16::to_le_bytes(local));
+            wheel[central + 6..central + 8].copy_from_slice(&u16::to_le_bytes(directory));
             for streamed in [false, true] {
                 let expected = if accepted { Ok(()) } else { Err("invalid ZIP member") };
-                let checked = wheel_members(&wheel, &rules(streamed)).map(|_| ());
+                let checked = wheel_members(&wheel, &small_wheel(streamed)).map(|_| ());
                 assert_eq!(checked, expected, "{local} {directory}");
+            }
+        }
+        // Each flag bit, in both headers. The Deflate level and UTF-8 names pass. A streamed
+        // wheel may also have a descriptor, which this one lacks.
+        for bit in 0..16 {
+            let mut wheel = plain.clone();
+            for at in [6, central + 8] {
+                let flags = u16_le(&wheel, at).unwrap() | 1 << bit;
+                wheel[at..at + 2].copy_from_slice(&flags.to_le_bytes());
+            }
+            for streamed in [false, true] {
+                let expected = match bit {
+                    1 | 2 | 11 => Ok(()),
+                    3 if streamed => Err("invalid ZIP member"),
+                    _ => Err("invalid ZIP archive"),
+                };
+                let checked = wheel_members(&wheel, &small_wheel(streamed)).map(|_| ());
+                assert_eq!(checked, expected, "flag bit {bit}");
             }
         }
     }
@@ -986,13 +1027,7 @@ mod tests {
     #[test]
     fn wheels_from_streaming_tools_pass_only_where_we_allow_them() {
         use std::io::Write;
-        let rules = |streamed| WheelRules {
-            max_members: 10,
-            max_member_bytes: 1 << 20,
-            max_expanded_bytes: 1 << 20,
-            streamed,
-        };
-        let check = |wheel: &[u8], streamed| wheel_members(wheel, &rules(streamed)).map(|_| ());
+        let check = |wheel: &[u8], streamed| wheel_members(wheel, &small_wheel(streamed)).map(|_| ());
         let options = zip::write::SimpleFileOptions::default();
         let write = |large| {
             let mut zip = zip::ZipWriter::new_stream(Vec::new());

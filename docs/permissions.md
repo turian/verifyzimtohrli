@@ -123,6 +123,7 @@ name mismatch.
 - Non-UTF-8 raw names, non-ASCII names without the UTF-8 flag (`0x0800`),
   raw-versus-decoded name mismatches and NUL bytes.
 - Nonzero per-entry comments and nonzero disk numbers.
+- A needed ZIP version other than 1.0, 2.0 or 4.5, or a different one in each header.
 - Extra fields outside the allowlist (`0x0001`, `0x5455`, `0x7875`, rejecting
   `0x7075`, `0x6375` and unknown IDs), and duplicate extra fields per header.
 - `0x5455` (Extended Timestamp) or `0x7875` (Info-ZIP New Unix) extra fields
@@ -140,13 +141,14 @@ We also require the following of the whole archive and report a violation as
 `BLOCKED invalid ZIP archive`.
 
 - Zero archive offset and an empty archive comment.
-- No encryption or data-descriptor flags (`0x0001`, `0x0008`, `0x0040`, `0x2000`).
+- No flags except the Deflate level (`0x0006`) and UTF-8 names (`0x0800`).
 - Contiguous local entry spans covering `[0, central_directory_start)` without
   gaps or prefix bytes.
 - Central directory headers terminating directly at the end-of-central-directory
   record (with exact disk numbers, entry counts, central-directory size and offset,
   and no `0xFFFF`/`0xFFFFFFFF` sentinels without ZIP64) or at a standard 44-byte
-  ZIP64 end record, 20-byte locator (matching the ZIP64 end-record offset and
+  ZIP64 end record that needs version 4.5, 20-byte locator (matching the ZIP64
+  end-record offset and
   single-disk counts) and 22-byte EOCD32 (with exact or sentinel fields), with no
   trailing bytes.
 
@@ -154,11 +156,18 @@ For an sdist we require the following.
 
 - A single gzip member with zero header flags. We reject `FTEXT`, `FHCRC`,
   `FEXTRA`, `FNAME`, `FCOMMENT` and reserved flag bits with
-  `BLOCKED invalid gzip header`.
+  `BLOCKED invalid gzip header`. The level byte must be 0, 2 or 4, and the system byte
+  0 to 13, 19 or 255.
+- Tar numbers that end the way common tools end them. A number may be left out with
+  NULs but not with spaces.
 - Zero unused tar header regions (`157..257` and `500..512`,
   `BLOCKED invalid tar member`) and zero 512-byte entry padding bytes.
 - Zero trailing tar bytes after the last parsed entry and no trailing bytes or
   concatenated gzip members after the gzip stream (`BLOCKED trailing tar data`).
+
+The archives that our build backend writes pass these checks. Some that other tools write do
+not, for example from Info-ZIP with `-fz`, yazl with `forceZip64Format` or Perl's
+`IO::Compress::Gzip` with `TextFlag`.
 
 We copy only listed regular files into a fresh private directory.
 
