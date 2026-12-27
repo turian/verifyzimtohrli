@@ -7,11 +7,10 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::io::{self, Read};
 use std::process::ExitCode;
 use verifyzimtohrli::claim_provenance::{
-    FIXED_VERSION, FIXED_WHEEL, PinPolicy, ProvenanceInput, accepted_release, named_recipe,
-    parse_check_args, resolve_cli_provenance, sha256_hex,
+    ClaimCli, FIXED_VERSION, FIXED_WHEEL, PinPolicy, ProvenanceInput, accepted_release,
+    named_recipe, sha256_hex,
 };
 use verifyzimtohrli::json::parse_record;
 
@@ -22,7 +21,6 @@ const VERSION: &str = "0.9.5";
 const WHEEL: &str = "1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645";
 const OBSERVER: &str = "847f9b93d4e2952bb026f88d6f875584a180556544ad9b779f8bafeb5135c091";
 const HELPER: &str = "171b29634c3c18ff128652cb959dbd2f632f5c622e054040701f0859f8940d9e";
-const MAX_OBSERVATION: u64 = 1 << 20;
 
 /// The releases whose refusal we measured.
 /// Leave this list alone when the pin moves: every later release must be right.
@@ -143,7 +141,8 @@ fn verdict(
     })
 }
 
-fn check(buf: &str, files: &ProvenanceInput, candidate: bool) -> Result<String, String> {
+fn check(buf: &str, files: &ProvenanceInput, policy: PinPolicy) -> Result<String, String> {
+    let candidate = policy == PinPolicy::CandidateFormat;
     let obs: Observation = parse_record(buf.as_bytes())
         .map_err(|e| format!("invalid subclass observation: {e}"))?;
     let sha = &obs.recipe_sha256;
@@ -257,39 +256,17 @@ fn controls_of(states: States) -> Result<usize, String> {
     Ok(planted.len())
 }
 
-fn run(args: &[&str]) -> Result<String, String> {
-    match args {
-        ["inputs"] => String::from_utf8(recipe(&POSSIBLE)).map_err(|e| e.to_string()),
-        ["--controls"] => controls()
-            .map(|count| format!("PASS {PROGRAM}, {count} planted mistakes rejected\n")),
-        ["check", rest @ ..] => {
-            let opts = parse_check_args(PROGRAM, rest)?;
-            let files = resolve_cli_provenance(&opts)?;
-            let mut buf = String::new();
-            io::stdin()
-                .take(MAX_OBSERVATION)
-                .read_to_string(&mut buf)
-                .map_err(|e| e.to_string())?;
-            check(&buf, &files, opts.pin_policy == PinPolicy::CandidateFormat)
-                .map(|message| message + "\n")
-        }
-        _ => Err(format!("Usage: {PROGRAM} <inputs|check|--controls>")),
-    }
-}
+const CLI: ClaimCli = ClaimCli {
+    program: PROGRAM,
+    usage: "Usage: metric-subclass-claims <inputs|check|--controls>",
+    failure: "FAIL ",
+    recipe: || recipe(&POSSIBLE),
+    check,
+    controls: Some(|| Ok(format!("PASS {PROGRAM}, {} planted mistakes rejected", controls()?))),
+};
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    match run(&args) {
-        Ok(output) => {
-            print!("{output}");
-            ExitCode::SUCCESS
-        }
-        Err(message) => {
-            eprintln!("FAIL {message}");
-            ExitCode::FAILURE
-        }
-    }
+    CLI.main()
 }
 
 #[cfg(test)]
@@ -327,41 +304,41 @@ mod tests {
         let record = |version: &str, observed| record_of(POSSIBLE, version, observed);
         // Archived observations stay readable, but not from a release that bounds the sum.
         let old = record_of(ARCHIVED, VERSION, super::wrong(ARCHIVED));
-        assert!(check(&old, &pinned(), false).unwrap().starts_with("KNOWN FAILURE"));
+        assert!(check(&old, &pinned(), PinPolicy::PinnedRelease).unwrap().starts_with("KNOWN FAILURE"));
         let mixed = record_of(ARCHIVED, VERSION, wrong());
-        assert!(check(&mixed, &pinned(), false).unwrap_err().starts_with("subclass merge:"));
+        assert!(check(&mixed, &pinned(), PinPolicy::PinnedRelease).unwrap_err().starts_with("subclass merge:"));
         let candidate = ProvenanceInput { wheel_sha256: Some("0".repeat(64)), ..pinned() };
         for (states, version, accepted) in
             [(ARCHIVED, "0.9.7", true), (ARCHIVED, "0.9.8", false), (POSSIBLE, "0.9.8", true)]
         {
             let text = record_of(states, version, super::right(states));
-            assert_eq!(check(&text, &candidate, true).is_ok(), accepted, "{version}");
+            assert_eq!(check(&text, &candidate, PinPolicy::CandidateFormat).is_ok(), accepted, "{version}");
         }
         assert_eq!(sha256_hex(&recipe(&ARCHIVED)), "9bf74158db0ddd027fc53e5cf42742dd7606980b1e32cc749d2dd9c2654a8ee3");
         for (sum, total, _) in [POSSIBLE.receiver, POSSIBLE.source] {
             assert!(sum <= total as f64);
         }
         let text = record(VERSION, wrong());
-        assert!(check(&text, &pinned(), false).unwrap().starts_with("KNOWN FAILURE"));
+        assert!(check(&text, &pinned(), PinPolicy::PinnedRelease).unwrap().starts_with("KNOWN FAILURE"));
         for files in [
             ProvenanceInput { wheel_sha256: Some(HELPER.into()), ..pinned() },
             ProvenanceInput { wheel_sha256: None, ..pinned() },
             ProvenanceInput { observer_sha256: Some(HELPER.into()), ..pinned() },
             ProvenanceInput { installation_helper_sha256: None, ..pinned() },
         ] {
-            assert!(check(&text, &files, false).is_err());
+            assert!(check(&text, &files, PinPolicy::PinnedRelease).is_err());
         }
-        assert!(check(&text, &pinned(), true).unwrap_err().contains("not a candidate"));
+        assert!(check(&text, &pinned(), PinPolicy::CandidateFormat).unwrap_err().contains("not a candidate"));
         // The published fix must be right, and neither release may stand in for the other.
         let published = ProvenanceInput { wheel_sha256: Some(FIXED_WHEEL.into()), ..pinned() };
         let fixed = record(FIXED_VERSION, right());
-        assert!(check(&fixed, &published, false).unwrap().starts_with("PASS torchzimtohrli"));
+        assert!(check(&fixed, &published, PinPolicy::PinnedRelease).unwrap().starts_with("PASS torchzimtohrli"));
         let still_wrong = record(FIXED_VERSION, wrong());
-        assert!(check(&still_wrong, &published, false).unwrap_err().starts_with("subclass merge:"));
+        assert!(check(&still_wrong, &published, PinPolicy::PinnedRelease).unwrap_err().starts_with("subclass merge:"));
         for (text, files) in [(&fixed, pinned()), (&text, published)] {
-            assert!(check(text, &files, false).unwrap_err().starts_with("expected the published"));
+            assert!(check(text, &files, PinPolicy::PinnedRelease).unwrap_err().starts_with("expected the published"));
         }
         let repeated = text.replacen("\"total\":", "\"total\":9,\"total\":", 1);
-        assert!(check(&repeated, &pinned(), false).unwrap_err().starts_with("invalid"));
+        assert!(check(&repeated, &pinned(), PinPolicy::PinnedRelease).unwrap_err().starts_with("invalid"));
     }
 }

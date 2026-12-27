@@ -499,6 +499,27 @@ mod tests {
         assert_eq!(error.to_string(), "Git pack rejected");
     }
 
+    /// Git accepts this empty pack, so only the entry's type is wrong.
+    #[test]
+    fn a_git_pack_must_be_a_regular_file() {
+        let scratch = ScratchDir::new("special-pack").unwrap();
+        let pack = Command::new("git").args(["pack-objects", "--stdout"]).stdin(Stdio::null()).output().unwrap().stdout;
+        assert!(pack.starts_with(b"PACK"));
+        let pin = json!({"url":"https://github.com/example/dep","rev":"0","tree":"0"});
+        for (kind, refused) in [(tar::EntryType::Regular, false), (tar::EntryType::Continuous, true), (tar::EntryType::Symlink, true)] {
+            let archive = scratch.path().join(format!("{kind:?}.tar"));
+            let mut tar = tar::Builder::new(File::create_new(&archive).unwrap());
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(kind);
+            header.set_size(pack.len() as u64);
+            header.set_mode(0o644);
+            tar.append_data(&mut header, ".git/objects/pack/data.pack", pack.as_slice()).unwrap();
+            tar.finish().unwrap();
+            let error = checkout(&archive, &scratch.path().join(format!("{kind:?}")), &pin).unwrap_err();
+            assert_eq!(error.to_string() == "invalid Git pack entry", refused, "{kind:?}: {error}");
+        }
+    }
+
     #[test]
     fn lake_checkout_uses_the_pinned_tree_and_ignores_other_tar_members() {
         let scratch = ScratchDir::new("lake-checkout").unwrap();

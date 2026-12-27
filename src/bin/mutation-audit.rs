@@ -10,6 +10,10 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::process::ExitCode;
 
+#[path = "../../scripts/mutant_verdict.rs"]
+mod mutant_verdict;
+use mutant_verdict::{survivor_problems, unviable_problem};
+
 #[derive(Debug, Default)]
 struct Report {
     counts: String,
@@ -83,11 +87,7 @@ fn judge(outcomes: &str, functions: &str, survivors: &str) -> Result<Report, Str
     if timeout != 0 {
         errors.push(format!("{timeout} mutants timed out"));
     }
-    // cargo-mutants reports any failed build as unviable, including a killed compiler.
-    // Healthy runs have stayed under 7%, so more than a tenth fails.
-    if unviable.saturating_mul(10) > total {
-        errors.push(format!("{unviable} of {total} mutants did not compile"));
-    }
+    errors.extend(unviable_problem(unviable as usize, total as usize));
     if functions.split_whitespace().next().is_none() {
         errors.push("FUNCTIONS names no function".into());
     }
@@ -101,21 +101,8 @@ fn judge(outcomes: &str, functions: &str, survivors: &str) -> Result<Report, Str
         }
     }
 
-    for line in survivors
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-    {
-        *survived.entry(line.into()).or_default() -= 1;
-    }
-    for (change, excess) in survived {
-        if excess > 0 {
-            errors.push(format!("new survivor ({excess}): {change}"));
-        } else if excess < 0 {
-            let missing = -excess;
-            errors.push(format!("listed survivor did not survive ({missing}): {change}"));
-        }
-    }
+    let reviewed = survivors.lines().map(str::trim).filter(|l| !l.is_empty());
+    errors.extend(survivor_problems(survived, reviewed));
     Ok(report)
 }
 
@@ -208,13 +195,13 @@ mod tests {
     fn a_new_or_repeated_survivor_fails() {
         assert_eq!(
             errors(&GOOD, "walk check", ""),
-            [format!("new survivor (1): {KNOWN}")]
+            [format!("UNEXPECTED survivor (x1): {KNOWN}")]
         );
         let mut twice = GOOD.to_vec();
         twice.push(("walk", "MissedMutant"));
         assert_eq!(
             errors(&twice, "walk check", KNOWN),
-            [format!("new survivor (1): {KNOWN}")]
+            [format!("UNEXPECTED survivor (x1): {KNOWN}")]
         );
     }
 
@@ -222,7 +209,7 @@ mod tests {
     fn a_caught_listed_survivor_fails_as_stale() {
         assert_eq!(
             errors(&GOOD[..2], "walk check", KNOWN),
-            [format!("listed survivor did not survive (1): {KNOWN}")]
+            [format!("STALE expectation (x1): {KNOWN}")]
         );
     }
 

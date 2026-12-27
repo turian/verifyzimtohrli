@@ -206,7 +206,7 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{NOT_COMPILED, Tally, tests_for};
+    use super::{NOT_COMPILED, SAME_CODE, Tally, tests_for};
     use std::{env, fs, process};
 
     #[test]
@@ -235,11 +235,31 @@ mod tests {
         let mut lines = known("src/json.rs");
         let report = read(&lines);
         assert!((report.caught, report.unviable) == (15, 0) && report.passes());
-        lines.extend(["src/json.rs:9:9: new".to_owned(), "src/json.rs:9:9: other".to_owned()]);
+        for change in ["replace new -> bool with true".to_owned(), format!("{} again", NOT_COMPILED[1])] {
+            lines.push(format!("src/json.rs:9:9: {change}"));
+        }
         let report = read(&lines);
         assert!(report.unviable == 2 && !report.passes());
         assert_eq!(read(&known("src/compare.rs")).unviable, 11);
         fs::remove_dir_all(out).unwrap();
+    }
+
+    #[test]
+    fn only_the_change_that_alters_nothing_is_skipped() {
+        let visitor = "replace <impl Visitor<'de> for UniqueVisitor>";
+        let skipped = |change: &str| {
+            let line = format!("src/json.rs:30:9: {change}");
+            // cargo-mutants reads the pattern as a Rust regular expression. For this one, grep agrees.
+            let script = r#"printf '%s\n' "$1" | grep -qE -e "$2""#;
+            process::Command::new("sh").args(["-c", script, "sh", &line, SAME_CODE]).status().unwrap().success()
+        };
+        let same = format!("{visitor}::visit_unit -> Result<Self::Value, E> with Ok(Default::default())");
+        assert!(skipped(&same));
+        for other in ["visit_bool", "visit_str", "visit_seq"] {
+            assert!(!skipped(&same.replace("visit_unit", other)), "{other}");
+        }
+        assert!(!skipped(&same.replace("Default::default()", "Value::from(0)")));
+        assert!(!NOT_COMPILED.into_iter().any(skipped));
     }
 
     #[test]

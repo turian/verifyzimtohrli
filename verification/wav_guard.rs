@@ -740,7 +740,7 @@ mod tests {
         let w_8192 = pcm16_stereo(64);
         let w_4096 = pcm16_stereo(32);
 
-        // Unequal pair lengths regression witness
+        // Unequal pair lengths (McGill PQevalAudio.m:141 regression witness)
         assert_eq!(
             validate_wav_pair_bytes(&w_8192, &w_4096, &policy),
             Err(WavError::UnequalPairLength {
@@ -1849,34 +1849,26 @@ mod tests {
         // 1. `ensure_output_writable_regular`: non-`NotFound` I/O error (`ENOTDIR` when parent is
         //    a regular file) must fail output validation BEFORE input WAV validation runs.
         //    (Kills `e.kind() == ErrorKind::NotFound` -> `true` in `ensure_output_writable_regular`.)
-        #[cfg(unix)]
-        {
-            let blocker_file = tmp.0.join("regular_file_not_a_dir");
-            fs::write(&blocker_file, b"not a directory").unwrap();
-            let corrupt_input = tmp.0.join("corrupt.wav");
-            fs::write(&corrupt_input, b"NOT_A_RIFF_FILE").unwrap();
-            let blocked_out = blocker_file.join("out.wav");
-            let enotdir_err = strict_ffmpeg_decode_with(
-                &corrupt_input,
-                &blocked_out,
-                &policy,
-                48_000,
-                Some(2),
-                FfmpegOutputCodec::PcmS16Le,
-                true,
-                |_args, _stdin, _staged| {
-                    panic!("ffmpeg must not run when output parent is not a dir")
-                },
-            )
-            .unwrap_err();
-            assert!(
-                matches!(
-                    enotdir_err,
-                    StrictFfmpegError::OutputValidation(WavError::Io(_))
-                ),
-                "expected OutputValidation(Io) before InputValidation, got {enotdir_err:?}"
-            );
-        }
+        let blocker_file = tmp.0.join("regular_file_not_a_dir");
+        fs::write(&blocker_file, b"not a directory").unwrap();
+        let corrupt_input = tmp.0.join("corrupt.wav");
+        fs::write(&corrupt_input, b"NOT_A_RIFF_FILE").unwrap();
+        let blocked_out = blocker_file.join("out.wav");
+        let enotdir_err = strict_ffmpeg_decode_with(
+            &corrupt_input,
+            &blocked_out,
+            &policy,
+            48_000,
+            Some(2),
+            FfmpegOutputCodec::PcmS16Le,
+            true,
+            |_args, _stdin, _staged| panic!("ffmpeg must not run when output parent is not a dir"),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(enotdir_err, StrictFfmpegError::OutputValidation(WavError::Io(_))),
+            "expected OutputValidation(Io) before InputValidation, got {enotdir_err:?}"
+        );
 
         // 2. `output_parent_dir`: bare filename resolves to `.`, nested path keeps its parent.
         //    (Kills all three `!p.as_os_str().is_empty()` guard mutants.)
@@ -1907,22 +1899,17 @@ mod tests {
         assert!(!staged_dir.exists(), "created staging dir must be removed on Drop");
         assert!(colliding_dir.exists(), "pre-existing colliding dir must not be deleted");
 
-        #[cfg(unix)]
-        {
-            let blocker_file = tmp.0.join("regular_file_not_a_dir_stage");
-            fs::write(&blocker_file, b"not a directory").unwrap();
-            let canon_blocker = fs::canonicalize(&blocker_file).unwrap();
-            let non_dir_err = StagedFfmpegDir::create_in_parent_with_counter(
-                &canon_blocker,
-                &AtomicUsize::new(0),
-            )
-            .err()
-            .expect("creating staging dir inside a regular file must fail");
-            assert!(
-                matches!(non_dir_err, WavError::Io(_)),
-                "expected immediate WavError::Io on ENOTDIR (not 64-retry InvalidStage), got {non_dir_err:?}"
-            );
-        }
+        let canon_blocker = fs::canonicalize(&blocker_file).unwrap();
+        let non_dir_err = StagedFfmpegDir::create_in_parent_with_counter(
+            &canon_blocker,
+            &AtomicUsize::new(0),
+        )
+        .err()
+        .expect("creating staging dir inside a regular file must fail");
+        assert!(
+            matches!(non_dir_err, WavError::Io(_)),
+            "expected immediate WavError::Io on ENOTDIR (not 64-retry InvalidStage), got {non_dir_err:?}"
+        );
 
         // 4. `build_extensible_wav_bytes` channel_mask: 0x4 (front center) for mono vs 0x3 (L+R) for stereo.
         let ext_mono = build_extensible_wav_bytes(SampleFormat::Pcm16, 1, 48_000, &[0_u8; 4]);
@@ -1957,15 +1944,12 @@ mod tests {
         fs::write(&fake_flac, b"fLaCmock").unwrap();
         fs::write(&mono_template, &mono_wav).unwrap();
 
-        let mono_str = mono_template.to_str().unwrap();
         let fake_ffmpeg = tmp.0.join("fake_ffmpeg_check_no_ac.sh");
         // Fail loudly with exit 88 if `-ac` is passed; otherwise emit the mono WAV so
         // `odaq_stereo_48k()` must reject it fail-closed.
         fs::write(
             &fake_ffmpeg,
-            format!(
-                "#!/bin/sh\n[ \"$1\" = -version ] && exec echo ffmpeg version fake\ncat >/dev/null\nfor a in \"$@\"; do\n  if [ \"$a\" = \"-ac\" ]; then exit 88; fi\n  last=\"$a\"\ndone\ncp '{mono_str}' \"${{last#file:}}\" || exit 99\nexit 0\n"
-            ),
+            "#!/bin/sh\n[ \"$1\" = -version ] && exec echo ffmpeg version fake\ncat >/dev/null && for a do [ \"$a\" = -ac ] && exit 88; last=$a; done; exec cp \"${0%/*}/mono_template.wav\" \"${last#file:}\"\n",
         )
         .unwrap();
         fs::set_permissions(&fake_ffmpeg, fs::Permissions::from_mode(0o755)).unwrap();

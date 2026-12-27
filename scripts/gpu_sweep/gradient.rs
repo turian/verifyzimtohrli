@@ -152,7 +152,7 @@ pub(super) fn check(raw: Value, loader: &Value, wheel: &str, sku: &str) -> Check
         return Err(Blocked(format!("{sku} gradient module inventory")));
     }
     for module in pair {
-        if !super::super::devbox_receipt::is_sha256(&module.sha256) {
+        if !super::super::super::devbox_receipt::is_sha256(&module.sha256) {
             return Err(Blocked(format!("{sku} gradient module identity")));
         }
         if module.artifact_format != "cubin" {
@@ -190,7 +190,7 @@ pub(super) fn check(raw: Value, loader: &Value, wheel: &str, sku: &str) -> Check
 /// A synthetic record that agrees with a loader record. It is never run evidence.
 #[cfg(test)]
 pub(super) fn fixture(loader: &Value, sku: &str) -> Value {
-    use super::digest;
+    use super::super::digest;
     use serde_json::json;
     let names = FORWARD.iter().chain(&GRADIENT);
     let once: BTreeMap<_, _> = names.map(|name| (name.to_string(), 1)).collect();

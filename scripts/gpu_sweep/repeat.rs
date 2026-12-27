@@ -110,7 +110,7 @@ pub(super) fn check(raw: Value, loader: &Value, wheel: &str, sku: &str) -> Check
         .calls
         .iter()
         .flat_map(|c| &c.gradients_sha256)
-        .all(|d| super::super::devbox_receipt::is_sha256(d))
+        .all(|d| super::super::super::devbox_receipt::is_sha256(d))
     {
         return blocked("digest is malformed");
     }
@@ -151,7 +151,7 @@ pub(super) fn fixture(loader: &Value) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::super::digest;
+    use super::super::super::digest;
     use super::*;
     use serde_json::json;
 

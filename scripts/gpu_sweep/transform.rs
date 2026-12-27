@@ -166,7 +166,7 @@ pub(super) fn fixture(loader: &Value) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::super::digest;
+    use super::super::super::digest;
     use super::*;
     use serde_json::json;
 

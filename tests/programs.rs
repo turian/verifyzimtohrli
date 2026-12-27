@@ -89,6 +89,74 @@ fn the_statement_check_needs_every_kernel_verdict() {
     assert!(errors.contains("changed-selector: lake comparator: expected exit 1"), "{errors}");
 }
 
+/// This `lake` answers as real Lean does in every sandbox, so the whole check passes. We record
+/// each call, because a skipped replay or config check would pass too.
+#[test]
+#[cfg(target_os = "linux")]
+fn the_statement_check_replays_the_original_and_checks_every_narrowed_config() {
+    use std::{collections::BTreeSet, fs, os::unix::fs::PermissionsExt, path::Path};
+    let run = |name: &str, tamper: &str| {
+        let tools = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", std::process::id()));
+        fs::create_dir(&tools).unwrap();
+        // The check runs the two programs beside it. Hard links also keep its own name.
+        fs::hard_link(env!("CARGO_BIN_EXE_check_statement"), tools.join("check_statement")).unwrap();
+        fs::hard_link(env!("CARGO_BIN_EXE_check_kernels"), tools.join("check_kernels")).unwrap();
+        let check_axioms = env!("CARGO_BIN_EXE_check_axioms");
+        for (program, script) in [
+            ("check_axioms", format!("echo \"$(basename \"$(dirname \"$2\")\") $1\" >> \"$CALLS\"\nexec '{check_axioms}' \"$@\"\n")),
+            ("lake", r#"here=$(basename "$PWD")
+echo "$here $*" >> "$CALLS"
+refuse() { echo 'Lean default kernel accepts the solution'; echo "$1"; exit 1; }
+if grep -q '^axiom fourth' VerifyZimtohrli.lean; then refuse "Axiom 'VerifyZimtohrli.fourth' is not permitted"; fi
+case "$here $1" in
+weaker-*' comparator')
+    if [ -e accepted ]; then refuse "theorem statement do not match: 'VerifyZimtohrli.${here#weaker-}'"; fi
+    touch accepted
+    eval "$TAMPER" ;;
+'changed-selector comparator') refuse "Const does not match between challenge and target 'VerifyZimtohrli.choose'" ;;
+esac
+for kernel in 'Lean default' 'Lean paranoid' lean4lean nanoda con-leche con-ron; do echo "$kernel kernel accepts the solution"; done
+echo 'Your solution is okay!'
+"#.to_owned()),
+        ] {
+            fs::write(tools.join(program), format!("#!/bin/sh\n{script}")).unwrap();
+            fs::set_permissions(tools.join(program), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let output = Command::new(tools.join("check_statement"))
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .env("PATH", format!("{}:{}", tools.display(), std::env::var("PATH").unwrap()))
+            .env("COMPARATOR_BWRAP", "/usr/bin/true")
+            .env("CALLS", tools.join("calls"))
+            .env("TAMPER", tamper)
+            .output()
+            .unwrap();
+        let calls = fs::read_to_string(tools.join("calls")).unwrap();
+        fs::remove_dir_all(tools).unwrap();
+        (output.status.code(), String::from_utf8(output.stderr).unwrap(), calls)
+    };
+    let (code, errors, calls) = run("honest-lake", "");
+    assert_eq!(code, Some(0), "{errors}");
+    let ran = |command: &str| -> BTreeSet<_> { calls.lines().filter_map(|call| call.strip_suffix(command)).collect() };
+    let replayed = ran(" comparator --paranoid");
+    for sandbox in ["original", "extra-axiom-restore"] {
+        assert!(ran(" check").contains(sandbox) && replayed.contains(sandbox), "{sandbox}: {calls}");
+    }
+    let mut narrowed = ran(" comparator");
+    narrowed.remove("extra-axiom-restore");
+    assert!(narrowed.len() > 30 && narrowed.contains("changed-selector"), "{calls}");
+    narrowed.insert("original");
+    assert_eq!(ran(" --check-config"), narrowed);
+
+    // A proof run that changes either file would make the rejection meaningless.
+    for (name, tamper) in [
+        ("changed-solution", "echo >> VerifyZimtohrli.lean"),
+        ("changed-challenge", "ln -sf /dev/null Challenge.lean"),
+    ] {
+        let (code, errors, _) = run(name, tamper);
+        assert!(code == Some(1) && errors.contains("control sources changed before comparison"), "{name}: {errors}");
+    }
+}
+
 /// Both steps come before any proof, so without them the check would stop at the missing `lake`.
 #[test]
 #[cfg(target_os = "linux")]

@@ -35,7 +35,7 @@ fn main() {
         .then(|| git(&["rev-parse", "--verify", "HEAD"]))
         .flatten();
     println!(
-        "cargo::rustc-env=VERIFYZIMTOHRLI_BUILD_COMMIT={}",
+        "cargo::rustc-env=VERIFIER_BUILD_COMMIT={}",
         commit.as_deref().unwrap_or("unknown")
     );
 }

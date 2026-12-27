@@ -206,7 +206,7 @@ pub(super) fn check(root: &Value, cli: &ProvenanceInput, pin_policy: PinPolicy) 
     if obs.python.is_empty() || obs.torch.is_empty() || obs.torchmetrics.is_empty() {
         return Err("missing runtime metadata".into());
     }
-    verify_provenance(&PINS, &obs.torchzimtohrli_version, None, cli, pin_policy)?;
+    PINS.verify(&obs.torchzimtohrli_version, None, cli, pin_policy)?;
     let result = verdict(&obs.torchzimtohrli_version, sums, &obs.observed)?;
     let (_, wheel) = accepted_release(&obs.torchzimtohrli_version, PINS.version, PINS.wheel);
     Ok(format!(
@@ -338,7 +338,7 @@ mod tests {
                     observer_sha256: Some(pins.observer.into()),
                     installation_helper_sha256: Some(helper.into()),
                 };
-                verify_provenance(pins, pins.version, pins.module, &cli, PinPolicy::PinnedRelease)
+                pins.verify(pins.version, pins.module, &cli, PinPolicy::PinnedRelease).map_err(String::from)
             };
             assert_eq!(check(own), Ok(()));
             assert!(check(other).unwrap_err().starts_with("installation helper sha256 mismatch"));

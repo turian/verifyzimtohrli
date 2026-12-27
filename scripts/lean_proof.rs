@@ -9,10 +9,13 @@
 
 use std::env;
 use std::fs;
-use std::os::unix::fs::DirBuilderExt;
-use std::path::{Path, PathBuf};
-use std::process::{self, Command, ExitCode};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::path::Path;
+use std::process::{Command, ExitCode};
+
+mod offline_tool;
+mod scratch_dir;
+use offline_tool::cargo;
+use scratch_dir::ScratchDir;
 
 const MODEL: &str = "VerifyZimtohrli.lean";
 const PLANTED: &str = "\ntheorem planted_false : (1 : Nat) + 1 = 3 := by decide\n";
@@ -32,16 +35,8 @@ fn read(path: &str) -> Result<String> {
     fs::read_to_string(path).map_err(|e| failed(format!("{path}: {e}")))
 }
 
-/// The output of a version query, without letting a toolchain manager download.
 fn version(tool: &str) -> Result<String> {
-    let out = Command::new(tool)
-        .arg("--version")
-        .env("RUSTUP_AUTO_INSTALL", "0")
-        .output()
-        .ok()
-        .filter(|out| out.status.success())
-        .ok_or_else(|| Stop::Blocked(format!("missing tool {tool}")))?;
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    offline_tool::version(tool).map_err(Stop::Blocked)
 }
 
 fn require_version(tool: &str, found: &str, expected: &str) -> Result {
@@ -84,17 +79,11 @@ fn preflight() -> Result {
         ));
     }
     // check_axioms is a Cargo binary.
-    let fetched = cargo(&["fetch", "--quiet", "--target", "x86_64-unknown-linux-gnu"]).status();
+    let fetched = offline_tool::fetch().status();
     if !fetched.is_ok_and(|s| s.success()) {
         return Err(Stop::Blocked("missing crate cache for Cargo.lock".into()));
     }
     Ok(())
-}
-
-fn cargo(args: &[&str]) -> Command {
-    let mut cmd = Command::new("cargo");
-    cmd.args(args).args(["--locked", "--offline"]).env("RUSTUP_AUTO_INSTALL", "0");
-    cmd
 }
 
 fn run(mut cmd: Command, what: &str) -> Result {
@@ -113,19 +102,9 @@ fn lake(args: &[&str], dir: &Path) -> Command {
     cmd
 }
 
-struct Scratch(PathBuf);
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 /// A fresh copy of the package with a false theorem at the end of the model.
-fn planted_copy() -> Result<Scratch> {
-    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).map_err(failed)?.as_nanos();
-    let scratch = Scratch(env::temp_dir().join(format!("lean-proof-{}-{nonce}", process::id())));
-    fs::DirBuilder::new().mode(0o700).create(&scratch.0).map_err(failed)?;
+fn planted_copy() -> Result<ScratchDir> {
+    let scratch = ScratchDir::new("lean-proof").map_err(failed)?;
     for name in [
         "lean-toolchain",
         "lakefile.toml",
@@ -135,9 +114,9 @@ fn planted_copy() -> Result<Scratch> {
         "Stress.lean",
         MODEL,
     ] {
-        fs::copy(name, scratch.0.join(name)).map_err(|e| failed(format!("{name}: {e}")))?;
+        fs::copy(name, scratch.path().join(name)).map_err(|e| failed(format!("{name}: {e}")))?;
     }
-    let path = scratch.0.join(MODEL);
+    let path = scratch.path().join(MODEL);
     let model = fs::read_to_string(&path).map_err(failed)?;
     fs::write(&path, model + PLANTED).map_err(failed)?;
     Ok(scratch)
@@ -147,7 +126,7 @@ fn check() -> Result {
     preflight()?;
     if env::var("PLANT").is_ok_and(|v| v == "1") {
         let copy = planted_copy()?;
-        return run(lake(&["build"], &copy.0), "lake build of the planted copy");
+        return run(lake(&["build"], copy.path()), "lake build of the planted copy");
     }
     let here = Path::new(".");
     run(lake(&["build"], here), "lake build")?;
@@ -155,7 +134,7 @@ fn check() -> Result {
     // The audit rejects planted extra, shadowed and faked axiom reports on each run.
     run(cargo(&["run", "--quiet", "--bin", "check_axioms"]), "check_axioms")?;
     let copy = planted_copy()?;
-    let out = lake(&["build"], &copy.0).output().map_err(failed)?;
+    let out = lake(&["build"], copy.path()).output().map_err(failed)?;
     let log = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
     if out.status.success() || !log.contains("(1 : Nat) + 1 = 3") && !log.contains("1 + 1 = 3") {
         return Err(failed(format!("negative control: the false theorem was not rejected\n{log}")));
