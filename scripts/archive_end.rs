@@ -69,7 +69,9 @@ pub fn check_end_records(
             && u32_le(tail, 16).filter(|&n| n != u32::MAX).map(u64::from) == Some(dir_start)
             && u16_le(tail, 20) == Some(0)
     } else if tail.starts_with(b"PK\x06\x06") && tail.len() == 98 {
+        // ZIP64 needs version 4.5.
         let eocd64_ok = u64_le(tail, 4) == Some(44)
+            && u16_le(tail, 14) == Some(45)
             && u32_le(tail, 16) == Some(0)
             && u32_le(tail, 20) == Some(0)
             && u64_le(tail, 24) == Some(entry_count)
@@ -360,6 +362,7 @@ pub fn wheel_members<'a>(raw: &'a [u8], rules: &WheelRules) -> Result<Wheel<'a>>
         if !cd.starts_with(b"PK\x01\x02") {
             return Err("invalid ZIP archive");
         }
+        let needed = u16_le(cd, 6).ok_or(UNREADABLE)?;
         let cd_flags = u16_le(cd, 8).ok_or(UNREADABLE)?;
         let cd_method = u16_le(cd, 10).ok_or(UNREADABLE)?;
         let cd_crc = u32_le(cd, 16).ok_or(UNREADABLE)?;
@@ -450,6 +453,10 @@ pub fn wheel_members<'a>(raw: &'a [u8], rules: &WheelRules) -> Result<Wheel<'a>>
         if local_flags != cd_flags
             || local_method != cd_method
             || !matches!(cd_method, 0 | 8)
+            // Such members need version 1.0, 2.0 or, with ZIP64, 4.5. Python refuses to
+            // read a member that needs a much newer one.
+            || u16_le(local, 4) != Some(needed)
+            || !matches!(needed, 10 | 20 | 45)
             // A stored member has one length.
             || (cd_method == 0 && cd_comp != cd_uncomp)
             // With a descriptor, the local header may leave these at zero.
@@ -598,18 +605,22 @@ fn text(bytes: &[u8]) -> Option<&[u8]> {
 }
 
 /// Whether tools read one number here: octal, or tar's binary form of one that does not fit.
+/// Tools end an octal one with NULs, spaces, a space and NULs, or a NUL and a space.
 fn tar_number(field: &[u8]) -> bool {
     let digits = field.iter().take_while(|b| matches!(b, b'0'..=b'7')).count();
     let fill = if field[0] == 0xff { 0xff } else { 0 };
-    field[digits..].iter().all(|b| matches!(b, 0 | b' '))
+    let end = &field[digits..];
+    zero(end)
+        || end.iter().all(|&b| b == b' ')
+        || digits > 0 && (end == b"\0 " || end.strip_prefix(b" ").is_some_and(zero))
         || matches!(field[0], 0x80 | 0xff)
             && field[1..field.len() - 4].iter().all(|&b| b == fill)
 }
 
 /// Whether every part of a header holds what tools write there.
 fn tar_header(header: &[u8]) -> bool {
-    // Name, link, user, group and prefix.
-    let texts = [0..100, 157..257, 265..297, 297..329, 345..500];
+    // Name, user, group and prefix.
+    let texts = [0..100, 265..297, 297..329, 345..500];
     // Mode, user, group, length, time and checksum. Only devices have device numbers.
     let numbers = [100..108, 108..116, 116..124, 124..136, 136..148, 148..156];
     // The POSIX form, the GNU form, which has no prefix, or the oldest form.
@@ -620,7 +631,12 @@ fn tar_header(header: &[u8]) -> bool {
     };
     form && texts.into_iter().all(|at| text(&header[at]).is_some())
         && numbers.into_iter().all(|at| tar_number(&header[at]))
-        && header[329..345].iter().all(|b| matches!(b, 0 | b'0' | b' '))
+        && [329..337, 337..345].into_iter().all(|at| {
+            tar_number(&header[at.clone()])
+                && header[at].iter().all(|b| matches!(b, 0 | b'0' | b' '))
+        })
+        // Only links, which we refuse, name another file.
+        && zero(&header[157..257])
         && zero(&header[500..])
 }
 
@@ -662,7 +678,7 @@ pub fn check_tar(raw: &[u8]) -> Result<Vec<TarEntry>> {
                 fields.insert("path".into(), name.ok_or(INVALID_TAR)?.into());
             }
             // Only a regular file has contents.
-            kind @ (0 | b'0' | b'5') if zero(&header[157..257]) => {
+            kind @ (0 | b'0' | b'5') => {
                 let directory = kind == b'5';
                 let agrees = |field: &String| field.parse() == Ok(size);
                 if (directory && size != 0) || !fields.get("size").is_none_or(agrees) {
@@ -732,6 +748,11 @@ pub fn read_sdist(raw: &[u8], max_expanded_bytes: u64, member: &mut Member) -> R
             && header.comment().is_none()
             && header.filename().is_none_or(named)
     });
+    // RFC 1952 assigns these flags, levels and systems. The only flag we accept is a file name.
+    let plain = plain
+        && matches!(raw[3], 0 | 0x08)
+        && matches!(raw[8], 0 | 2 | 4)
+        && matches!(raw[9], 0..=13 | 255);
     if !plain {
         return Err("invalid gzip header");
     }
