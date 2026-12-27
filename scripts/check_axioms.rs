@@ -425,7 +425,7 @@ fn word(c: char) -> bool {
 }
 
 fn name_char(c: char) -> bool {
-    word(c) || c == '.'
+    word(c) || matches!(c, '.' | '?')
 }
 
 // Whether the word at `i` may be a Lean keyword rather than part of a name.
@@ -723,7 +723,7 @@ const CHANGED: &str = "review changed theorem inventory";
 
 fn inventory(text: &str, required: &[&str]) -> Audit<Commands> {
     let code = code_only(text)?;
-    // Match after modifiers, retaining primes and repeated short names.
+    // Match after modifiers, retaining primes, question marks and repeated short names.
     let mut declared = Vec::new();
     for (i, keyword) in code.match_indices("theorem") {
         let rest = &code[i + keyword.len()..];
@@ -1074,7 +1074,7 @@ fn check_escapes_at(root: &Path) -> Audit<()> {
     Ok(())
 }
 
-fn report(data: &str) -> Option<(&str, Option<&str>)> {
+fn report(data: &str) -> Option<(&str, Option<Vec<&str>>)> {
     let (name, tail) = data
         .trim_end_matches('\n')
         .strip_prefix('\'')?
@@ -1091,7 +1091,24 @@ fn report(data: &str) -> Option<(&str, Option<&str>)> {
     if deps.is_empty() || deps.contains(']') {
         return None;
     }
-    Some((name, Some(deps)))
+    let mut axioms = Vec::new();
+    for (idx, part) in deps.split(',').enumerate() {
+        let axiom = if idx == 0 {
+            part
+        } else {
+            // Lean's pretty-printer separates entries with ", " or ",\n" plus indentation spaces.
+            let trimmed = part.trim_start_matches([' ', '\n']);
+            if trimmed.len() == part.len() {
+                return None;
+            }
+            trimmed
+        };
+        if axiom.is_empty() || !axiom.chars().all(name_char) {
+            return None;
+        }
+        axioms.push(axiom);
+    }
+    Some((name, Some(axioms)))
 }
 
 fn names<'a>(items: impl Iterator<Item = &'a str>) -> String {
@@ -1128,7 +1145,7 @@ pub fn check(source: &Path, messages: &[Value], required: &[&str]) -> Audit<()> 
         }
         if let Some(deps) = dependencies {
             let forbidden: BTreeSet<_> =
-                deps.split(", ").filter(|s| !ALLOWED.contains(s)).collect();
+                deps.into_iter().filter(|s| !ALLOWED.contains(s)).collect();
             if !forbidden.is_empty() {
                 return Err(format!(
                     "{name}: forbidden axioms {}",
@@ -1305,7 +1322,11 @@ end Audit
         [m] => m["data"]
             .as_str()
             .and_then(|s| report(s.trim_end()))
-            .and_then(|(_, deps)| deps),
+            .and_then(|(_, deps)| deps)
+            .and_then(|deps| match deps.as_slice() {
+                [only] => Some(*only),
+                _ => None,
+            }),
         _ => None,
     };
     let Some(dep @ ("propext" | "Audit.propext")) = printed else {
@@ -1661,6 +1682,9 @@ mod tests {
         assert_eq!(commands[&(2, 7)], "A.x'");
         assert!(inventory(&format!("{code}\ntheorem x' : True := trivial"), &["A.x'"]).is_err());
         assert!(code_only("/- /- -/").is_err());
+        // A name may end in `?`, so this is another theorem.
+        let other = "theorem x? : True := trivial";
+        require_rejection(inventory(other, &["A.x"]), CHANGED).unwrap();
     }
 
     #[test]
@@ -2046,16 +2070,28 @@ mod tests {
     }
 
     #[test]
-    fn require_complete_reports() {
+    fn require_complete_and_wrapped_reports() {
         assert_eq!(
             report("'A.x'' depends on axioms: [Quot.sound, propext]\n"),
-            Some(("A.x'", Some("Quot.sound, propext")))
+            Some(("A.x'", Some(vec!["Quot.sound", "propext"])))
+        );
+        assert_eq!(
+            report(
+                "'VerifyZimtohrli.A.a_name_long_enough_to_wrap_the_list' depends on axioms: [propext,\n Classical.choice,\n Quot.sound]\n"
+            ),
+            Some((
+                "VerifyZimtohrli.A.a_name_long_enough_to_wrap_the_list",
+                Some(vec!["propext", "Classical.choice", "Quot.sound"])
+            ))
         );
         assert_eq!(
             report("'A.x' does not depend on any axioms"),
             Some(("A.x", None))
         );
         assert!(report("'A.x' depends on axioms: []").is_none());
+        assert!(report("'A.x' depends on axioms: [propext,]").is_none());
+        assert!(report("'A.x' depends on axioms: [propext,\n").is_none());
+        assert!(report("'A.x' depends on axioms: [propext,Quot.sound]").is_none());
         assert!(report("'A.x' depends on axioms: [propext] extra").is_none());
         assert!(report("'' does not depend on any axioms").is_none());
         assert!(report("'A x' does not depend on any axioms").is_none());
@@ -2401,5 +2437,24 @@ mod tests {
             assert!(verify(&altered).is_err(), "{field}");
         }
         verify(&messages).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lean_messages_have_unique_keys() {
+        use std::os::unix::process::ExitStatusExt;
+        let read = |stdout: &str, stderr: &str| {
+            lean_messages(Output {
+                status: std::process::ExitStatus::from_raw(0),
+                stdout: stdout.into(),
+                stderr: stderr.into(),
+            })
+        };
+        let good = r#"{"severity":"information"}"#;
+        assert_eq!(read(good, good).unwrap().len(), 2);
+        let repeated = r#"{"severity":"information","severity":"information"}"#;
+        for err in [read(repeated, ""), read("", repeated)].map(Result::unwrap_err) {
+            assert!(err.contains("duplicate JSON key"), "{err}");
+        }
     }
 }

@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::env;
 use std::path::Path;
-use verifyzimtohrli::json::parse_record;
 
 #[path = "../../verification/wheel_edit.rs"]
 mod wheel_edit;
@@ -105,10 +104,7 @@ fn wrong_memory(recipe: &Recipe, calls: &[Read]) -> Result<Option<String>> {
 
 fn observe(replay: &Replay, recipe: &Recipe, pin: &str) -> Result<Option<String>> {
     let raw = serde_json::to_vec(recipe)?;
-    let report: Report = parse_record(&replay.observe(&raw, pin)?)?;
-    if report.input_sha256 != sha256(&raw) {
-        return Err("the observer read different inputs".into());
-    }
+    let report = replay.observe(&raw, pin, |report: &Report| &report.input_sha256)?;
     wrong_memory(recipe, &report.calls)
 }
 
@@ -130,7 +126,7 @@ fn main() -> Result<()> {
         }
     };
     pristine(&replay)?;
-    let control = (|| -> Result<()> {
+    let control = || -> Result<()> {
         let wheel = wheel_edit::rewrite(&original, &pin, version, FAULT)?;
         replay.install(&wheel)?;
         match observe(&replay, &recipe, &sha256(&wheel))? {
@@ -140,12 +136,12 @@ fn main() -> Result<()> {
             }
             other => Err(format!("missing the exact rejection, observed {other:?}").into()),
         }
-    })();
-    // Always restore, even if the planted mistake failed to install or escaped.
-    replay.install(&original)?;
-    pristine(&replay)?;
-    println!("Restored the wheel. The kernels read the cotangents' values");
-    control
+    };
+    replay.restore_after(&original, control, || {
+        pristine(&replay)?;
+        println!("Restored the wheel. The kernels read the cotangents' values");
+        Ok(())
+    })
 }
 
 #[cfg(test)]

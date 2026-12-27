@@ -5,7 +5,9 @@
 use super::{F64Obs, named};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use verifyzimtohrli::claim_provenance::{PinPolicy, ProvenanceInput, accepted_release, sha256_hex};
+use verifyzimtohrli::claim_provenance::{
+    PinPolicy, PinRefusal, ProvenanceInput, ReleasePins, accepted_release, sha256_hex,
+};
 use verifyzimtohrli::json::{parse_unique_str, record_from_value};
 
 pub(super) const VERSION: &str = "0.9.5";
@@ -14,6 +16,8 @@ pub(super) const OBSERVER: &str =
     "a76ae1d8fcf5c689679cf6fa3e879a94415c0f277fbb162e2ea64a15b2a7ae66";
 /// verify_wheel.py, which checks the installation before it runs the observer.
 pub(super) const HELPER: &str = "0011eb7a0c29f4412854b46dca8251e9a70db4630eb64307c509231c75f521a5";
+const PINS: ReleasePins =
+    ReleasePins { version: VERSION, wheel: WHEEL, observer: OBSERVER, module: None, helper: HELPER };
 const RECIPE: &str = "compiled-jacobian-recipe-v1";
 const OBSERVATION: &str = "compiled-jacobian-observation-v1";
 /// Adds the scorer's refusal, with no compiled Jacobian beside it.
@@ -211,22 +215,12 @@ fn verdict(obs: &Observation) -> Result<String, String> {
 }
 
 fn verify_provenance(version: &str, cli: &ProvenanceInput) -> Result<(), String> {
-    let (release, wheel) = accepted_release(version, VERSION, WHEEL);
-    for (label, got, want) in [
-        ("torchzimtohrli version", Some(version), release),
-        ("wheel sha256", cli.wheel_sha256.as_deref(), wheel),
-        ("observer sha256", cli.observer_sha256.as_deref(), OBSERVER),
-        (
-            "installation helper sha256",
-            cli.installation_helper_sha256.as_deref(),
-            HELPER,
-        ),
-    ] {
-        if got != Some(want) {
-            return Err(format!("{label}: expected {want}, observed {got:?}"));
+    PINS.verify(version, None, cli, PinPolicy::PinnedRelease).map_err(|refusal| match &refusal {
+        PinRefusal::Pin { label, expected, observed } => {
+            format!("{}: expected {expected}, observed {observed:?}", label.replace('_', " "))
         }
-    }
-    Ok(())
+        _ => refusal.to_string(),
+    })
 }
 
 pub(super) fn check(buf: &str, cli: &ProvenanceInput, policy: PinPolicy) -> Result<String, String> {

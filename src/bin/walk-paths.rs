@@ -15,7 +15,6 @@ use std::env;
 use std::path::Path;
 use verifyzimtohrli::alignment::{Alignment, Position, align};
 use verifyzimtohrli::gradient::seeded_direction;
-use verifyzimtohrli::json::parse_record;
 
 #[path = "../../verification/wheel_edit.rs"]
 mod wheel_edit;
@@ -308,11 +307,7 @@ const ONE_CELL_FAULT: (&str, &str) = (
 
 fn observe(replay: &Replay, recipe: &Recipe, pin: &str) -> Result<Report> {
     let raw = serde_json::to_vec(recipe)?;
-    let report: Report = parse_record(&replay.observe(&raw, pin)?)?;
-    if report.input_sha256 != sha256(&raw) {
-        return Err("the observer read different inputs".into());
-    }
-    Ok(report)
+    replay.observe(&raw, pin, |report: &Report| &report.input_sha256)
 }
 
 fn main() -> Result<()> {
@@ -335,7 +330,7 @@ fn main() -> Result<()> {
         equal_costs: vec![],
         waves: vec![],
     };
-    let controls = (|| -> Result<()> {
+    let controls = || -> Result<()> {
         for (fault, old, new) in FAULTS {
             let wheel = wheel_edit::rewrite(&original, &pin, version, (TARGET, old, new))?;
             replay.install(&wheel)?;
@@ -365,12 +360,12 @@ fn main() -> Result<()> {
             }
         }
         Ok(())
-    })();
-    // Always restore, even if a planted walk failed to install or escaped.
-    replay.install(&original)?;
-    check(&full, &observe(&replay, &full, &pin)?, known_uneven)?;
-    println!("Restored the wheel and reproduced its paths");
-    controls
+    };
+    replay.restore_after(&original, controls, || {
+        check(&full, &observe(&replay, &full, &pin)?, known_uneven)?;
+        println!("Restored the wheel and reproduced its paths");
+        Ok(())
+    })
 }
 
 #[cfg(test)]

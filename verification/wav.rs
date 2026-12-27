@@ -119,7 +119,7 @@ impl Default for WavPolicy {
 }
 
 impl WavPolicy {
-    /// Strict 48 kHz mono/stereo policy for Zimtohrli verification (PCM16/24/32 and IEEE float32/64).
+    /// Strict 48 kHz mono/stereo policy for verification (PCM16/24/32 and IEEE float32/64).
     pub fn strict_48k() -> Self {
         Self {
             allowed_sample_rates: vec![DEFAULT_SAMPLE_RATE],
@@ -1130,8 +1130,8 @@ fn build_pair_receipt(
 }
 
 /// Validate decoded planar/interleaved little-endian `f32le` PCM bytes (called by
-/// `adapters/odaq/check_stage.rs` and `scripts/check_adapters.rs` on every distinct staged
-/// ODAQ payload) for exact sample count, finiteness, and `[-1.0, 1.0]` range.
+/// `adapters/odaq/check_stage.rs` on every distinct staged ODAQ payload) for exact sample
+/// count, finiteness, and `[-1.0, 1.0]` range.
 pub fn validate_f32le_pcm_bytes(
     bytes: &[u8],
     channels: u16,
@@ -2378,7 +2378,7 @@ pub fn run_synthetic_controls() -> Result<(usize, usize), String> {
     dup_fact[4..8].copy_from_slice(&dup_fact_riff.to_le_bytes());
     expect_err("duplicate_fact_chunk", &dup_fact, "duplicate_chunk")?;
 
-    // Unequal pair lengths regression witness
+    // Unequal pair lengths (McGill PQevalAudio.m:141 regression witness)
     let short_raw = vec![0_u8; 8];
     let short_wav = build_wav_bytes(SampleFormat::Pcm16, 2, 48_000, &short_raw, &[], &[], false);
     match validate_wav_pair_bytes(&pcm16_wav, &short_wav, &policy) {
@@ -2422,7 +2422,7 @@ pub fn run_synthetic_controls() -> Result<(usize, usize), String> {
         }
     }
 
-    // Planar f32le payload validation (positive + truncated negative control)
+    // Raw f32le payloads: one that passes, then non-finite, out-of-range and short ones
     let f32le_ok: Vec<u8> = [-1.0_f32, 0.0, 0.5, 1.0]
         .iter()
         .flat_map(|s| s.to_le_bytes())

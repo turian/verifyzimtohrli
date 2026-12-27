@@ -88,7 +88,7 @@ pub(super) fn fixture() -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::super::digest;
+    use super::super::super::digest;
     use super::*;
     use serde_json::json;
 

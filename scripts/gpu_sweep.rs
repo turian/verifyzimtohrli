@@ -3,18 +3,16 @@
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
 mod capabilities;
-mod gradient;
+// What this product observes, and the readers of those observations.
 mod observations;
-mod quiet;
-mod repeat;
-mod transform;
 use Problem::*;
+use observations::Index;
 
 #[derive(Debug, PartialEq)]
 enum Problem {
@@ -42,19 +40,19 @@ struct Cell {
     advisory: bool,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Index {
-    schema: String,
-    product: String,
-    wheel_sha256: String,
-    observer_commit: Option<String>,
-    gradient_observer_commit: Option<String>,
-    files: BTreeMap<String, String>,
-}
-
 fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
+}
+
+/// Write generated waveforms, unless this machine generated other bytes than we pinned.
+fn emit(bytes: &[u8], pin: &str) -> Check<()> {
+    if digest(bytes) != pin {
+        return Err(Blocked("waveform generation drifted".into()));
+    }
+    std::io::stdout()
+        .lock()
+        .write_all(bytes)
+        .map_err(|e| Blocked(format!("writing inputs: {e}")))
 }
 
 fn pinned(path: &Path, pin: &str, limit: u64) -> Check<Vec<u8>> {
@@ -86,6 +84,8 @@ impl Index {
 struct Coverage {
     policy: Policy,
     seen: BTreeSet<String>,
+    /// Whether the index also holds a run on two L40S devices.
+    isolated: bool,
     warnings: Vec<String>,
 }
 
@@ -95,6 +95,7 @@ impl Coverage {
             // JSON syntax is the portable subset of the shared YAML policy.
             policy: serde_json::from_str(include_str!("gpu-matrix.yaml")).expect("checked matrix"),
             seen: BTreeSet::new(),
+            isolated: false,
             warnings: Vec::new(),
         }
     }
@@ -142,17 +143,6 @@ impl Coverage {
     }
 }
 
-/// Write generated waveforms, unless this machine generated other bytes than we pinned.
-fn emit(bytes: &[u8], pin: &str) -> Check<()> {
-    if digest(bytes) != pin {
-        return Err(Blocked("waveform generation drifted".into()));
-    }
-    std::io::stdout()
-        .lock()
-        .write_all(bytes)
-        .map_err(|e| Blocked(format!("writing inputs: {e}")))
-}
-
 fn scan(wheel: &[u8]) -> Check<()> {
     capabilities::check(wheel).map_err(|msg| Blocked(msg.into()))?;
     println!(
@@ -164,19 +154,15 @@ fn scan(wheel: &[u8]) -> Check<()> {
 
 fn verify(dir: &Path, index_hash: &str, wheel: &Path, observations_only: bool) -> Check<Coverage> {
     let data = pinned(&dir.join("sweep.json"), index_hash, 32 << 10)?;
-    let index: Index = verifyzimtohrli::json::parse_record(&data)
+    // Serde alone would also take the fields as a positional array.
+    let index: Index = observations::parse_record(&data)
         .map_err(|_| Blocked("invalid sweep index".into()))?;
     let mut coverage = Coverage::new();
     if index.schema != coverage.policy.schema || index.product != observations::PRODUCT {
         return Err(Blocked("wrong matrix version or product".into()));
     }
     let wheel = pinned(wheel, &index.wheel_sha256, 32 << 20)?;
-    observations::replay(
-        dir,
-        &index,
-        !gradient::EXEMPT.contains(&index.wheel_sha256.as_str()),
-        &mut coverage,
-    )?;
+    observations::replay(dir, &index, &mut coverage)?;
     coverage.complete()?;
     if !observations_only {
         scan(&wheel)?;
@@ -215,8 +201,13 @@ fn run(args: &[String]) -> Check<()> {
     if !observations_only {
         // Neither product currently emits the remaining bound observations.
         // A successful partial replay must never silently open the release gate.
+        let devices = if coverage.isolated {
+            ""
+        } else {
+            "two L40S devices, "
+        };
         return Err(Blocked(format!(
-            "{} Full sweep requires a bound run, L40S ODAQ and sanitizer evidence, two L40S devices, old-runtime and driver-580 controls. Reuse unsupported.",
+            "{} Full sweep requires a bound run, L40S ODAQ and sanitizer evidence, {devices}old-runtime and driver-580 controls. Reuse unsupported.",
             observations::LIMIT
         )));
     }
@@ -229,14 +220,12 @@ fn run(args: &[String]) -> Check<()> {
 
 pub(super) fn cli(args: &[String]) -> Option<ExitCode> {
     let result = match args.first()?.as_str() {
-        "quiet-band-inputs" if args.len() == 1 => emit(&quiet::waves(), quiet::INPUT),
-        "repeated-gradient-inputs" if args.len() == 1 => emit(&repeat::pair(), repeat::INPUT),
         "verify-gpu-sweep" => run(&args[1..]),
         "verify-gpu-wheel" => match &args[1..] {
             [wheel, hash] => pinned(Path::new(wheel), hash, 32 << 20).and_then(|data| scan(&data)),
             _ => Err(Blocked("verify-gpu-wheel WHEEL WHEEL_SHA256".into())),
         },
-        _ => return None,
+        _ => observations::print_inputs(args)?,
     };
     Some(match result {
         Ok(()) => ExitCode::SUCCESS,

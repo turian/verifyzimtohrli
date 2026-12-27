@@ -7,11 +7,16 @@ use std::num::NonZeroUsize;
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{self, Command, ExitCode, ExitStatus};
+use std::process::{Command, ExitCode, ExitStatus};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::thread;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
+#[cfg(test)]
+use std::time::{SystemTime, UNIX_EPOCH};
+
+mod scratch_dir;
+use scratch_dir::ScratchDir;
 
 #[derive(Debug)]
 struct Failure(u8, String);
@@ -34,41 +39,12 @@ fn main() -> ExitCode {
     }
 }
 
-struct ScratchDir(Option<PathBuf>);
-
-impl ScratchDir {
-    fn create(path: PathBuf) -> Result<Self> {
-        fs::DirBuilder::new().mode(0o700).create(&path)?;
-        Ok(Self(Some(path)))
-    }
-
-    fn path(&self) -> &Path {
-        self.0.as_deref().expect("scratch dir already removed")
-    }
-
-    fn remove(mut self) -> Result {
-        if let Some(path) = self.0.take() {
-            fs::remove_dir_all(path)?;
-        }
-        Ok(())
-    }
-}
-
-impl Drop for ScratchDir {
-    fn drop(&mut self) {
-        if let Some(path) = self.0.take() {
-            let _ = fs::remove_dir_all(path);
-        }
-    }
-}
-
 fn run_in_scratch() -> Result {
-    let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-    let scratch =
-        ScratchDir::create(env::temp_dir().join(format!("lean-{}-{nonce}", process::id())))?;
-    let result = check(scratch.path());
-    scratch.remove()?;
-    result
+    let scratch = ScratchDir::new("lean")?;
+    check(scratch.path())?;
+    // A failed check removes the folder too, and keeps its own error.
+    fs::remove_dir_all(scratch.path())?;
+    Ok(())
 }
 
 fn status_of(cmd: &mut Command) -> Result<ExitStatus> {
@@ -942,27 +918,10 @@ fn sandbox_failure_messages_include_sandbox_name() {
     );
 }
 
-#[test]
-fn scratch_dir_removes_temp_directory_on_panic() {
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let path = env::temp_dir().join(format!("lean-scratch-guard-{}-{nonce}", process::id()));
-    let path_for_closure = path.clone();
-    let result = std::panic::catch_unwind(move || {
-        let scratch = ScratchDir::create(path_for_closure).unwrap();
-        assert!(scratch.path().is_dir());
-        panic!("planted worker panic");
-    });
-    assert!(result.is_err());
-    assert!(!path.exists(), "scratch dir was not removed on panic");
-}
-
 // Everything besides STAGE_FILES that can change this replay's verdict. ci.yml skips the
 // replay on a pull request that changes none of these files.
 #[cfg(test)]
-const OTHER_INPUTS: [&str; 17] = [
+const OTHER_INPUTS: [&str; 19] = [
     ".cargo",
     ":(glob)**/.gitattributes",
     ".github/stage-bubblewrap.rs",
@@ -977,7 +936,9 @@ const OTHER_INPUTS: [&str; 17] = [
     "scripts/check_axioms.rs",
     "scripts/check_kernels.rs",
     "scripts/check_statement.rs",
+    "scripts/scratch_dir.rs",
     "scripts/toolchains.rs",
+    "scripts/verifier.rs",
     "src/json.rs",
     "src/lib.rs",
 ];
@@ -990,9 +951,12 @@ const ADDABLE: [&str; 4] = [".cargo", ":(glob)**/.gitattributes", "build.rs", "r
 #[test]
 fn replay_binaries_import_only_listed_modules() {
     for source in [include_str!("check_statement.rs"), include_str!("check_axioms.rs"), include_str!("check_kernels.rs"), include_str!("toolchains.rs"), include_str!("../.github/stage-bubblewrap.rs")] {
-        for rest in source.split("\nuse verifyzimtohrli::").skip(1) {
-            let module = rest.split(':').next().unwrap();
-            assert!(OTHER_INPUTS.contains(&format!("src/{module}.rs").as_str()), "{module}");
+        // Shared files import the library through scripts/verifier.rs.
+        for library in ["verifyzimtohrli", "verifier"] {
+            for rest in source.split(&format!("\nuse {library}::")).skip(1) {
+                let module = rest.split(':').next().unwrap();
+                assert!(OTHER_INPUTS.contains(&format!("src/{module}.rs").as_str()), "{module}");
+            }
         }
     }
 }
@@ -1024,7 +988,7 @@ fn only_unrelated_pull_requests_skip_the_replay() {
     assert!(workflow.contains("\n          fetch-depth: 2\n"));
     let command = decide;
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-    let repo = std::env::temp_dir().join(format!("skip-{}-{nonce}", process::id()));
+    let repo = std::env::temp_dir().join(format!("skip-{}-{nonce}", std::process::id()));
     fs::create_dir(&repo).unwrap();
     let git = |args: &[&str]| {
         let status = Command::new("git")

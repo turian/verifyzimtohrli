@@ -19,7 +19,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 
 use reference_stage::{
-    GOOGLE_OBSERVER, Result, Scratch, Stop, blocked, build_google, check_inputs, check_tools,
+    GOOGLE_OBSERVER, Result, ScratchDir, Stop, blocked, build_google, check_inputs, check_tools,
     failed, google_scores, pinned_downloads, run_logged, sandbox,
 };
 
@@ -432,8 +432,8 @@ fn run() -> Result {
     let plant = env::var("PLANT").is_ok_and(|v| v == "1");
     println!("SEED={seed} CASES={count}");
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let scratch = Scratch::new("reference-differential")?;
-    let stage = stage(root, &directory, &all, &scratch.0)?;
+    let scratch = ScratchDir::new("reference-differential").map_err(failed)?;
+    let stage = stage(root, &directory, &all, scratch.path())?;
     compare(seed, count, plant, &stage).map_err(|stop| match stop {
         Stop::Failed(message) => Stop::Failed(format!(
             "{message}\nreplay: make reference-differential SEED={seed} CASES={count}"

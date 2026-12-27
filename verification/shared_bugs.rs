@@ -20,10 +20,10 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::io::{self, Read};
 use std::process::ExitCode;
 use verifyzimtohrli::claim_provenance::{
-    PinPolicy, ProvenanceInput, parse_check_args, resolve_cli_provenance, sha256_hex,
+    PinPolicy, ProvenanceInput, parse_check_args, read_observation, resolve_cli_provenance,
+    sha256_hex,
 };
 use verifyzimtohrli::json::parse_record;
 
@@ -40,7 +40,6 @@ const UNBOUNDED_SUM: (&str, &str) =
     ("0.9.7", "cbe9ffe0d3a02781f2e226022a6a08eaa4aa5f28831eb0162704c963d03f337d");
 const OBSERVER: &str = "c63812318ac8eb3294ac55b5eaf31700ed49545eb6b285102cc01dc5496e7350";
 const HELPER: &str = "0011eb7a0c29f4412854b46dca8251e9a70db4630eb64307c509231c75f521a5";
-const MAX_OBSERVATION: u64 = 1 << 20;
 
 const REVERSE: &str = "reverse, reverse";
 /// Orders of modes, and whether 0.9.5 loses a tangent there.
@@ -589,11 +588,7 @@ fn run(args: &[&str]) -> Result<String> {
         ["check", rest @ ..] => {
             let opts = parse_check_args(PROGRAM, rest)?;
             let files = resolve_cli_provenance(&opts)?;
-            let mut buf = String::new();
-            io::stdin()
-                .take(MAX_OBSERVATION)
-                .read_to_string(&mut buf)
-                .map_err(|e| e.to_string())?;
+            let buf = read_observation(std::io::stdin())?;
             check(&buf, &files, opts.pin_policy == PinPolicy::CandidateFormat)
                 .map(|message| message + "\n")
         }
