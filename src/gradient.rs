@@ -247,6 +247,7 @@ fn power_of_two_exp(v: f64) -> Option<i32> {
 fn exact_dot_diff(g: &[f32], right: &[f32], left: &[f32]) -> ExactSum {
     let mut acc = ExactSum::ZERO;
     for (&v, (&r, &l)) in g.iter().zip(right.iter().zip(left)) {
+        // This only saves time: a zero product adds nothing and equal products cancel exactly.
         if v == 0.0 || r == l {
             continue;
         }
@@ -579,6 +580,7 @@ pub fn probe(
             exact,
         });
     }
+    // The last two of four steps. Here `len / 2` happens to be the same index.
     let fine = &differences[STEPS.len() - 2..];
     let fine_agreements = &step_agreements[STEPS.len() - 2..];
     // A kink can cancel in every centered difference. Extrapolate the
@@ -1075,5 +1077,15 @@ mod tests {
             ),
             Verdict::Agreement
         );
+
+        // A slope of exactly four budgets is not yet a signal.
+        let weak = fine.map(|d| Difference { budget: 0.25, ..d });
+        for (required, verdict) in [(true, Verdict::Unresolved), (false, Verdict::Agreement)] {
+            let agree = [Some(true), Some(true)];
+            assert_eq!(
+                classify_verdict(&obs, &weak, &weak, &agree, 0.0, budget, required),
+                verdict
+            );
+        }
     }
 }

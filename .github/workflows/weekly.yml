@@ -74,9 +74,9 @@ jobs:
       # Eight scopes at once would take over a large share of the account's runners.
       max-parallel: 3
       matrix:
-        # Each name in `functions` needs a mutant that compiles. `survivors` lists
-        # the changes the tests are known to miss, not all of them equivalent.
-        # Any other survivor fails the job. See src/bin/mutation-audit.rs.
+        # Each name in `functions` needs a mutant that compiles. `survivors` lists the
+        # changes the tests are known to miss. Any other survivor fails the job, and so
+        # does a listed change that the tests now catch. See src/bin/mutation-audit.rs.
         include:
           - scope: step
             tests: --test=alignment_step
@@ -106,35 +106,26 @@ jobs:
             tests: --lib --test=gradient
             select: -f src/gradient.rs --re probe|exact_dot_diff|exact_step|centered_slope
             functions: probe exact_dot_diff exact_step centered_slope
+            # None of these three changes a result. The comments in the source say why.
             survivors: |
               src/gradient.rs: replace || with && in exact_dot_diff
               src/gradient.rs: replace - with / in probe
               src/gradient.rs: replace - with / in probe
-              src/gradient.rs: replace + with - in probe
-              src/gradient.rs: replace + with * in probe
           - scope: gradient rules
             tests: --lib --test=gradient
             select: -f src/gradient.rs --re classify_verdict|stable_with|validate|valid_input|owned_vjp
             functions: classify_verdict stable_with validate valid_input owned_vjp
-            survivors: |
-              src/gradient.rs: replace + with * in classify_verdict
-              src/gradient.rs: replace > with >= in classify_verdict
-              src/gradient.rs: replace || with && in owned_vjp
-              src/gradient.rs: replace > with < in owned_vjp
+            survivors: ""
           - scope: installed gradient
             tests: --bin=installed-gradient
             select: -f src/bin/installed-gradient.rs --re same|judge|check|corrupted_gradients
             functions: same judge check check_batch check_fault check_leak corrupted_gradients
-            survivors: |
-              src/bin/installed-gradient.rs: replace == with != in check
-              src/bin/installed-gradient.rs: replace ^ with & in corrupted_gradients
-              src/bin/installed-gradient.rs: replace && with || in check_fault
+            survivors: ""
           - scope: rank keys and tolerances
             tests: --lib --bin=odaq --test=odaq_compare --test=compare
             select: -f src/odaq.rs -f src/compare.rs --re valid_distance|checked_google_rank_key|effective_tolerance|valid_allowance|operand_agrees|check_policy
             functions: valid_distance checked_google_rank_key effective_tolerance valid_allowance operand_agrees check_policy
-            survivors: |
-              src/compare.rs: replace || with && in check_policy
+            survivors: ""
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

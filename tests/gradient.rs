@@ -119,6 +119,9 @@ fn rejects_missing_leaking_and_nonfinite_gradients() {
     assert_eq!(owned_vjp(None, 3, 0..3), Err(Error::MissingGradient));
     let mut g = [0.0, 0.0, 0.0, 1.0, 2.0, 2.0];
     assert_eq!(owned_vjp(Some(&g), 6, 3..6).unwrap(), &G);
+    for outside in [3..7, 3..3] {
+        assert_eq!(owned_vjp(Some(&g), 6, outside), Err(Error::Shape));
+    }
     g[1] = f32::MIN_POSITIVE;
     assert_eq!(owned_vjp(Some(&g), 6, 3..6), Err(Error::Leakage(1)));
     g[1] = f32::NAN;
@@ -187,6 +190,19 @@ fn centered_agreement_can_hide_a_kink_or_a_stale_original_score() {
         }
         assert_eq!(result.verdict, verdict);
     }
+}
+
+#[test]
+fn a_slope_may_change_between_steps_within_the_two_budgets() {
+    // The cubic changes the two finest slopes by about 0.003, and each budget is above 0.005.
+    let cubic = |v: &[f32]| {
+        let t = v[0] - 0.25;
+        Ok(linear_observation(0.5 + t + 4096.0 * t * t * t))
+    };
+    let result = probe(&[0.25], &[1.0], &[1.0], true, cubic).unwrap();
+    let [coarse, fine] = [&result.differences[2], &result.differences[3]];
+    assert!((coarse.slope - fine.slope).abs() > 0.002);
+    assert_eq!(result.verdict, Verdict::Agreement);
 }
 
 #[test]
@@ -927,7 +943,12 @@ fn rounded_steps_cannot_cancel_a_kink() {
     assert_eq!(unstable.unwrap().verdict, Verdict::BranchUnstable);
     // With exact steps the same kink shows in the gap, whatever the gradient says.
     let exact_d = [1.0, 0.0, 0.0];
-    for (kink, expected) in [(0.125, Verdict::Unresolved), (0.0, Verdict::Agreement)] {
+    // A kink of 1/128 gives a gap of 1/64, inside the allowance of about 1/31.
+    for (kink, expected) in [
+        (0.125, Verdict::Unresolved),
+        (1.0 / 128.0, Verdict::Agreement),
+        (0.0, Verdict::Agreement),
+    ] {
         let probe = rounding_witness(&x, &exact_d, &slopes, &g, kink);
         assert_eq!(probe.verdict, expected);
     }
