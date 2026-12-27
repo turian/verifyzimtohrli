@@ -20,10 +20,11 @@ fn the_axiom_check_refuses_a_bad_config_and_a_missing_lean() {
     assert_eq!(run(&["--check-config", "Cargo.toml"]).0, Some(1));
     let (code, error, _) = run(&["--check", config]);
     assert!(code == Some(1) && error.starts_with("usage: "), "{error}");
-    // The config self-test needs no Lean, so it has run by the time Lean is missing.
+    // The config self-test and the source scan need no Lean, so both have run by now.
     let (code, error, printed) = run(&[]);
     assert!(code == Some(1) && error.starts_with("lake env lean: "), "{error}");
     assert!(printed.contains("comparator.json: rejected 9 policy and schema changes"), "{printed}");
+    assert!(printed.contains("Inventoried and scanned "), "{printed}");
 }
 
 /// This `lake` accepts every proof, so the check must stop at the first mistake we plant.
@@ -47,6 +48,77 @@ fn the_statement_check_fails_when_lean_accepts_a_fourth_axiom() {
     let errors = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{errors}");
     assert!(errors.contains("lake check: expected exit 1"), "{errors}");
+}
+
+/// This `lake` behaves as real Lean does on the fourth axiom and on the restored model, except
+/// for the kernel verdicts that we choose. Without all six, the restored model must not pass.
+#[test]
+#[cfg(target_os = "linux")]
+fn the_statement_check_needs_every_kernel_verdict() {
+    use std::{env, fs, os::unix::fs::PermissionsExt};
+    let kernels = ["Lean default", "Lean paranoid", "lean4lean", "nanoda", "con-leche", "con-ron"];
+    let run = |name: &str, kernels: &[&str]| {
+        let tools = env::temp_dir().join(format!("{name}-lake-{}", std::process::id()));
+        fs::create_dir(&tools).unwrap();
+        let verdicts: String = kernels.iter().map(|k| format!("echo '{k} kernel accepts the solution'\n")).collect();
+        let lake = tools.join("lake");
+        let script = format!(
+            "#!/bin/sh\nif grep -q '^axiom fourth' VerifyZimtohrli.lean; then\n\
+             echo 'Lean default kernel accepts the solution'\n\
+             echo \"Axiom 'VerifyZimtohrli.fourth' is not permitted\"\nexit 1\nfi\n\
+             {verdicts}echo 'Your solution is okay!'\n"
+        );
+        fs::write(&lake, script).unwrap();
+        fs::set_permissions(&lake, fs::Permissions::from_mode(0o755)).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_check_statement"))
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .env("PATH", format!("{}:{}", tools.display(), env::var("PATH").unwrap()))
+            .env("COMPARATOR_BWRAP", "/usr/bin/true")
+            .env("CHECK_STATEMENT_JOBS", "1")
+            .output()
+            .unwrap();
+        fs::remove_dir_all(tools).unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let errors = run("silent-kernel", &kernels[..5]);
+    assert!(errors.contains("extra-axiom-restore: check_kernels: exit status: 1"), "{errors}");
+    // With all six, the same model passes, and the check stops at a later mistake.
+    let errors = run("agreeing-kernels", &kernels);
+    assert!(errors.contains("| restore and recheck |"), "{errors}");
+    assert!(errors.contains("changed-selector: lake comparator: expected exit 1"), "{errors}");
+}
+
+/// Both steps come before any proof, so without them the check would stop at the missing `lake`.
+#[test]
+#[cfg(target_os = "linux")]
+fn the_statement_check_needs_a_sandbox_and_a_sound_staged_config() {
+    use std::{env, fs};
+    let root = env::temp_dir().join(format!("bad-comparator-config-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    for file in [
+        "lean-toolchain", "lakefile.toml", "lake-manifest.json", "comparator.json",
+        "Challenge.lean", "PaperChannels.lean", "VerifyZimtohrli.lean",
+    ] {
+        fs::copy(format!("{}/{file}", env!("CARGO_MANIFEST_DIR")), root.join(file)).unwrap();
+    }
+    let run = |bwrap: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_check_statement"))
+            .current_dir(&root)
+            .env("PATH", "/no/such/tools")
+            .env("COMPARATOR_BWRAP", bwrap)
+            .output()
+            .unwrap();
+        (output.status.code(), String::from_utf8(output.stderr).unwrap())
+    };
+    let (code, error) = run("/usr/bin/true");
+    assert!(code == Some(127) && error.contains("\"lake\""), "{error}");
+    let (code, error) = run("/usr/bin/false");
+    assert!(code == Some(1) && error.starts_with("\"/usr/bin/false\""), "{error}");
+    fs::write(root.join("comparator.json"), "{}").unwrap();
+    let (code, error) = run("/usr/bin/true");
+    fs::remove_dir_all(&root).unwrap();
+    assert!(code == Some(1) && error.contains("\"--check-config\""), "{error}");
 }
 
 #[test]
