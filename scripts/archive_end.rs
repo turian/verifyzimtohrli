@@ -418,7 +418,8 @@ pub fn wheel_members<'a>(raw: &'a [u8], rules: &WheelRules) -> Result<Wheel<'a>>
         }
         let local_flags = u16_le(local, 6).ok_or(UNREADABLE)?;
         let descriptor = local_flags & 0x0008 != 0;
-        if ((local_flags | cd_flags) & (0x0001 | 0x0040 | 0x2000)) != 0
+        // The Deflate level, the descriptor and UTF-8 names.
+        if (local_flags | cd_flags) & !(0x0006 | 0x0008 | 0x0800) != 0
             || (descriptor && !rules.streamed)
         {
             return Err("invalid ZIP archive");
@@ -453,8 +454,8 @@ pub fn wheel_members<'a>(raw: &'a [u8], rules: &WheelRules) -> Result<Wheel<'a>>
         if local_flags != cd_flags
             || local_method != cd_method
             || !matches!(cd_method, 0 | 8)
-            // Such members need version 1.0, 2.0 or, with ZIP64, 4.5. Python refuses to
-            // read a member that needs a much newer one.
+            // Such members need version 1.0, 2.0 or, with ZIP64, 4.5. Python's `zipfile`
+            // refuses a member that needs more than 6.3.
             || u16_le(local, 4) != Some(needed)
             || !matches!(needed, 10 | 20 | 45)
             // A stored member has one length.
@@ -606,13 +607,16 @@ fn text(bytes: &[u8]) -> Option<&[u8]> {
 
 /// Whether tools read one number here: octal, or tar's binary form of one that does not fit.
 /// Tools end an octal one with NULs, spaces, a space and NULs, or a NUL and a space.
+/// They leave a number out with NULs. GNU tar cannot read one of only spaces.
 fn tar_number(field: &[u8]) -> bool {
     let digits = field.iter().take_while(|b| matches!(b, b'0'..=b'7')).count();
     let fill = if field[0] == 0xff { 0xff } else { 0 };
     let end = &field[digits..];
     zero(end)
-        || end.iter().all(|&b| b == b' ')
-        || digits > 0 && (end == b"\0 " || end.strip_prefix(b" ").is_some_and(zero))
+        || digits > 0
+            && (end.iter().all(|&b| b == b' ')
+                || end == b"\0 "
+                || end.strip_prefix(b" ").is_some_and(zero))
         || matches!(field[0], 0x80 | 0xff)
             && field[1..field.len() - 4].iter().all(|&b| b == fill)
 }
@@ -744,15 +748,14 @@ pub fn read_sdist(raw: &[u8], max_expanded_bytes: u64, member: &mut Member) -> R
     )?;
     let plain = decoder.header().is_some_and(|header| {
         let named = |name: &[u8]| name.len() <= 255 && name.iter().all(u8::is_ascii_graphic);
-        header.extra().is_none()
-            && header.comment().is_none()
-            && header.filename().is_none_or(named)
+        header.filename().is_none_or(named)
     });
-    // RFC 1952 assigns these flags, levels and systems. The only flag we accept is a file name.
+    // RFC 1952 assigns these flags, levels and systems, except system 19, which zlib writes
+    // on macOS. The only flag we accept is a file name.
     let plain = plain
         && matches!(raw[3], 0 | 0x08)
         && matches!(raw[8], 0 | 2 | 4)
-        && matches!(raw[9], 0..=13 | 255);
+        && matches!(raw[9], 0..=13 | 19 | 255);
     if !plain {
         return Err("invalid gzip header");
     }
