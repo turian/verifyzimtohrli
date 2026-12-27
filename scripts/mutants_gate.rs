@@ -54,6 +54,9 @@ const NOT_COMPILED: [&str; 11] = [
     "replace <impl Deserializer<'de> for Named>::deserialize_enum -> Result<V::Value, Self::Error> with Ok(Default::default())",
 ];
 
+/// JSON `null` is already the default `Value`, so this change to src/json.rs alters nothing.
+const SAME_CODE: &str = r"UniqueVisitor>::visit_unit -> .* with Ok\(Default::default\(\)\)$";
+
 /// Whether a line `FILE:LINE:COLUMN: CHANGE` names one of the changes above.
 fn cannot_compile(line: &str) -> bool {
     line.strip_prefix("src/json.rs:")
@@ -156,7 +159,7 @@ fn run(files: &[String]) -> Result<(), Box<dyn Error>> {
     }
     println!("make mutants: the weak control was rejected as expected: {weak:?}");
 
-    let mut args = vec!["--cargo-arg=--locked".to_owned()];
+    let mut args = vec!["--cargo-arg=--locked".to_owned(), format!("--exclude-re={SAME_CODE}")];
     args.extend(tests_for(files).iter().map(|t| format!("--cargo-arg={t}")));
     for file in files {
         args.extend(["--file".to_owned(), file.clone()]);

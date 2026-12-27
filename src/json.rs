@@ -208,6 +208,16 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn a_value_that_json_cannot_hold_is_named_in_the_error() {
+        let bytes = de::value::BytesDeserializer::<serde_json::Error>::new(b"x");
+        let error = deserialize_unique_value(bytes).unwrap_err().to_string();
+        assert_eq!(
+            error,
+            "invalid type: byte array, expected JSON with unique object keys"
+        );
+    }
+
+    #[test]
     fn accepts_valid_json_and_preserves_number_kinds() {
         let input = r#"{
             "null": null,
