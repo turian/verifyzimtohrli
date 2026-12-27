@@ -38,6 +38,29 @@ const TESTS: &[(&str, &[&str])] = &[
     ),
 ];
 
+/// Changes in src/json.rs that do not compile: each needs a default value of a type that has
+/// none. We do not count them. Any other change that does not compile still counts.
+const NOT_COMPILED: [&str; 11] = [
+    "replace <impl Deserialize<'de> for UniqueValue>::deserialize -> Result<Self, D::Error> with Ok(Default::default())",
+    "replace parse_record -> Result<T, serde_json::Error> with Ok(Default::default())",
+    "replace record_from_value -> Result<T, serde_json::Error> with Ok(Default::default())",
+    "replace Named::field -> (String, Self) with (String::new(), Default::default())",
+    "replace Named::field -> (String, Self) with (\"xyzzy\".into(), Default::default())",
+    "replace <impl IntoDeserializer<'de, serde_json::Error> for Named>::into_deserializer -> Self with Default::default()",
+    "replace <impl Deserializer<'de> for Named>::deserialize_any -> Result<V::Value, Self::Error> with Ok(Default::default())",
+    "replace <impl Deserializer<'de> for Named>::deserialize_struct -> Result<V::Value, Self::Error> with Ok(Default::default())",
+    "replace <impl Deserializer<'de> for Named>::deserialize_option -> Result<V::Value, Self::Error> with Ok(Default::default())",
+    "replace <impl Deserializer<'de> for Named>::deserialize_newtype_struct -> Result<V::Value, Self::Error> with Ok(Default::default())",
+    "replace <impl Deserializer<'de> for Named>::deserialize_enum -> Result<V::Value, Self::Error> with Ok(Default::default())",
+];
+
+/// Whether a line `FILE:LINE:COLUMN: CHANGE` names one of the changes above.
+fn cannot_compile(line: &str) -> bool {
+    line.strip_prefix("src/json.rs:")
+        .and_then(|at| at.splitn(3, ':').nth(2))
+        .is_some_and(|change| NOT_COMPILED.contains(&change.trim_start()))
+}
+
 /// The planted mistake: nothing asks what happens above the limit.
 const CONTROL: &str = "pub fn accepts(x: f64) -> bool {\n    x <= 1.0\n}\n\n\
     #[cfg(test)]\nmod tests {\n    #[test]\n    fn accepts_zero() {\n        \
@@ -66,16 +89,23 @@ impl Tally {
 
     fn read(out: &Path, succeeded: bool) -> Self {
         // A missing list counts as empty, so an absent report catches nothing.
-        let count = |name: &str| {
-            fs::read_to_string(out.join("mutants.out").join(name))
-                .map_or(0, |text| text.lines().filter(|l| !l.is_empty()).count())
-        };
+        let read = |name: &str| fs::read_to_string(out.join("mutants.out").join(name)).unwrap_or_default();
+        let count = |name: &str| read(name).lines().filter(|l| !l.is_empty()).count();
+        let unviable = read("unviable.txt");
+        let (known, unviable): (Vec<_>, Vec<_>) =
+            unviable.lines().filter(|l| !l.is_empty()).partition(|line| cannot_compile(line));
+        for line in &known {
+            println!("did not compile, as expected: {line}");
+        }
+        for line in &unviable {
+            println!("did not compile: {line}");
+        }
         Self {
             succeeded,
             caught: count("caught.txt"),
             missed: count("missed.txt"),
             timeout: count("timeout.txt"),
-            unviable: count("unviable.txt"),
+            unviable: unviable.len(),
         }
     }
 }
@@ -173,7 +203,8 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{Tally, tests_for};
+    use super::{NOT_COMPILED, Tally, tests_for};
+    use std::{env, fs, process};
 
     #[test]
     fn survivors_timeouts_and_empty_runs_fail() {
@@ -186,6 +217,26 @@ mod tests {
         assert!(Tally { caught: 18, unviable: 2, ..good() }.passes());
         assert!(!Tally { caught: 17, unviable: 2, ..good() }.passes());
         assert!(!Tally::read(std::path::Path::new("no-such-report"), true).passes());
+    }
+
+    #[test]
+    fn only_the_named_changes_may_fail_to_compile() {
+        let out = env::temp_dir().join(format!("mutants-gate-report-{}", process::id()));
+        fs::create_dir_all(out.join("mutants.out")).unwrap();
+        fs::write(out.join("mutants.out/caught.txt"), "src/json.rs:1:1: a\n".repeat(15)).unwrap();
+        let read = |lines: &[String]| {
+            fs::write(out.join("mutants.out/unviable.txt"), lines.join("\n") + "\n").unwrap();
+            Tally::read(&out, true)
+        };
+        let known = |file: &str| NOT_COMPILED.map(|change| format!("{file}:15:9: {change}")).to_vec();
+        let mut lines = known("src/json.rs");
+        let report = read(&lines);
+        assert!((report.caught, report.unviable) == (15, 0) && report.passes());
+        lines.extend(["src/json.rs:9:9: new".to_owned(), "src/json.rs:9:9: other".to_owned()]);
+        let report = read(&lines);
+        assert!(report.unviable == 2 && !report.passes());
+        assert_eq!(read(&known("src/compare.rs")).unviable, 11);
+        fs::remove_dir_all(out).unwrap();
     }
 
     #[test]
