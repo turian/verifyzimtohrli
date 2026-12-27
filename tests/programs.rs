@@ -11,15 +11,19 @@ fn the_axiom_check_refuses_a_bad_config_and_a_missing_lean() {
             .args(args)
             .output()
             .unwrap();
-        (output.status.code(), String::from_utf8(output.stderr).unwrap())
+        let text = |bytes| String::from_utf8(bytes).unwrap();
+        (output.status.code(), text(output.stderr), text(output.stdout))
     };
     let config = "extraction/comparator.json";
-    assert_eq!(run(&["--check-config", config]), (Some(0), String::new()));
+    let (code, error, _) = run(&["--check-config", config]);
+    assert_eq!((code, error.as_str()), (Some(0), ""));
     assert_eq!(run(&["--check-config", "Cargo.toml"]).0, Some(1));
-    let (code, error) = run(&["--check", config]);
+    let (code, error, _) = run(&["--check", config]);
     assert!(code == Some(1) && error.starts_with("usage: "), "{error}");
-    let (code, error) = run(&[]);
+    // The config self-test needs no Lean, so it has run by the time Lean is missing.
+    let (code, error, printed) = run(&[]);
     assert!(code == Some(1) && error.starts_with("lake env lean: "), "{error}");
+    assert!(printed.contains("comparator.json: rejected 9 policy and schema changes"), "{printed}");
 }
 
 /// This `lake` accepts every proof, so the check must stop at the first mistake we plant.

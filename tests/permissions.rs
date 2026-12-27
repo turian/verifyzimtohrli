@@ -613,6 +613,10 @@ fn private_archives_require_unique_regular_members_and_reviewed_notice_bytes() {
             reject("trailing-cd", "invalid ZIP archive");
             reject("local-dir", "invalid ZIP directory");
         } else {
+            // An archive too short for a gzip header is refused, not indexed.
+            fs::write(&archive, b"").unwrap();
+            let empty = format!("{:x}", Sha256::digest(b""));
+            probe(CHECKER, &archive, &empty, Some("unreadable archive or inventory"));
             reject("concat-gzip", "trailing tar data");
             reject("trailing-tar", "trailing tar data");
             reject("tar-padding", "trailing tar data");
