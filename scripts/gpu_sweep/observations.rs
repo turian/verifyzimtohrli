@@ -1,6 +1,18 @@
 use super::super::{Status, gpu_loader};
-use super::{Blocked, Check, Coverage, Failed, Index, Path, Value, gradient, quiet, repeat, transform};
+use super::{Blocked, Check, Coverage, Failed, Path, Value, emit};
+use serde::Deserialize;
+use std::collections::BTreeMap;
+pub(super) use verifyzimtohrli::json::parse_record;
 use verifyzimtohrli::json::parse_unique_value;
+
+#[path = "gradient.rs"]
+mod gradient;
+#[path = "quiet.rs"]
+mod quiet;
+#[path = "repeat.rs"]
+mod repeat;
+#[path = "transform.rs"]
+mod transform;
 
 pub(super) const PRODUCT: &str = "torchzimtohrli";
 pub(super) const LIMIT: &str =
@@ -10,10 +22,47 @@ pub(super) fn unique(bytes: &[u8]) -> Option<Value> {
     parse_unique_value(bytes).ok()
 }
 
+/// The index of one sweep, `sweep.json`.
+#[derive(Default, Deserialize)]
+#[cfg_attr(test, derive(serde::Serialize))]
+#[serde(deny_unknown_fields)]
+pub(super) struct Index {
+    pub(super) schema: String,
+    pub(super) product: String,
+    pub(super) wheel_sha256: String,
+    pub(super) observer_commit: Option<String>,
+    pub(super) gradient_observer_commit: Option<String>,
+    pub(super) files: BTreeMap<String, String>,
+}
+
+#[cfg(test)]
+impl Index {
+    /// The same fields as an array, in the order above. Serde alone would accept it.
+    pub(super) fn positional(&self) -> Value {
+        serde_json::json!([
+            self.schema, self.product, self.wheel_sha256, self.observer_commit, self.gradient_observer_commit, self.files
+        ])
+    }
+}
+
+/// Write the waveforms that one of our observers reads.
+pub(super) fn print_inputs(args: &[String]) -> Option<Check<()>> {
+    match args {
+        [name] if name == "quiet-band-inputs" => Some(emit(&quiet::waves(), quiet::INPUT)),
+        [name] if name == "repeated-gradient-inputs" => Some(emit(&repeat::pair(), repeat::INPUT)),
+        _ => None,
+    }
+}
+
+pub(super) fn replay(dir: &Path, index: &Index, coverage: &mut Coverage) -> Check<()> {
+    let gradients = !gradient::EXEMPT.contains(&index.wheel_sha256.as_str());
+    replay_records(dir, index, gradients, coverage)
+}
+
 /// Replay every record in the index. `gradients` says whether the wheel ships gradient
 /// kernels, and then each architecture must show that they ran, that gradients repeat
 /// and that scores work inside `torch.func` transforms.
-pub(super) fn replay(
+fn replay_records(
     dir: &Path,
     index: &Index,
     gradients: bool,
@@ -124,7 +173,7 @@ mod tests {
         ).unwrap();
         let index: Index = serde_json::from_slice(&data).unwrap();
         let mut coverage = Coverage::new();
-        replay(&dir, &index, false, &mut coverage).unwrap();
+        replay_records(&dir, &index, false, &mut coverage).unwrap();
         coverage.complete().unwrap();
         assert_eq!(coverage.seen.len(), 7);
     }
@@ -138,7 +187,7 @@ mod tests {
         );
         bundle.use_documented_index();
         let mut coverage = Coverage::new();
-        replay(&bundle.dir, &bundle.index, true, &mut coverage).unwrap();
+        replay_records(&bundle.dir, &bundle.index, true, &mut coverage).unwrap();
         assert_eq!(coverage.warnings.len(), 1);
         assert!(matches!(coverage.complete(),Err(Blocked(reason)) if reason.contains("T4")));
     }
@@ -350,7 +399,7 @@ mod tests {
         assert!(gradient::EXEMPT.contains(&index.wheel_sha256.as_str()));
         let mut bundle = synthetic();
         let replayed = |bundle: &Bundle| {
-            replay(&bundle.dir, &bundle.index, false, &mut Coverage::new())
+            replay_records(&bundle.dir, &bundle.index, false, &mut Coverage::new())
         };
         assert!(matches!(replayed(&bundle), Err(Blocked(s)) if s.contains("unexpected")));
         bundle.index.gradient_observer_commit = None;

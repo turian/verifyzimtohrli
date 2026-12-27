@@ -55,6 +55,34 @@ fn workspace_checkout(step: &Value) -> bool {
         })
 }
 
+fn has_event(on: &Value, name: &str) -> bool {
+    on.get(name).is_some()
+        || on == name
+        || on
+            .as_array()
+            .is_some_and(|events| events.iter().any(|event| event == name))
+}
+
+// A pull request must test its merge commit. In a called workflow, `github` describes
+// the caller, so a checkout that names this repository must use the called commit.
+fn check_workspace_ref(step: &Value, on: &Value) -> Result<()> {
+    let called = has_event(on, "workflow_call");
+    let reference = step["with"].get("ref");
+    let by_name = step["with"]["repository"]
+        .as_str()
+        .is_some_and(|repo| repo != "${{ github.repository }}");
+    if called && by_name {
+        if reference.is_none_or(|r| r != "${{ job.workflow_sha }}") {
+            return Err("a called workflow must check itself out at job.workflow_sha".into());
+        }
+    } else if (called || has_event(on, "pull_request"))
+        && reference.is_some_and(|r| r != "${{ github.sha }}")
+    {
+        return Err("PR and called checkouts must use the run's merge commit".into());
+    }
+    Ok(())
+}
+
 // Without a full commit, another repository's checkout follows a branch or tag.
 // A ref may name one `env` entry; the innermost definition wins.
 fn pinned_ref(step: &Value, job: &Value, document: &Value) -> bool {
@@ -122,6 +150,19 @@ fn pinned(spec: &str) -> Result<(&str, &str)> {
         return Err(format!("invalid package pin {spec}").into());
     }
     Ok((name, version))
+}
+
+/// Spell a project name as PEP 503 does, so one project has one name.
+fn project_name(name: &str) -> String {
+    let mut normal = String::new();
+    for c in name.chars() {
+        if !matches!(c, '-' | '_' | '.') {
+            normal.push(c.to_ascii_lowercase());
+        } else if !normal.ends_with('-') {
+            normal.push('-');
+        }
+    }
+    normal
 }
 
 fn public_version(version: &str) -> Result<&str> {
@@ -300,7 +341,7 @@ impl Inventory {
         if name.is_empty() || version.is_empty() {
             return Err("empty PyPI name or version".into());
         }
-        self.packages.insert(("PyPI", name.into(), version.into()));
+        self.packages.insert(("PyPI", project_name(name), version.into()));
         Ok(())
     }
 
@@ -348,7 +389,7 @@ impl Inventory {
         let metadata: Value = toml::from_str(&fields)?;
         for dep in array(&metadata["dependencies"])? {
             let (name, version) = pinned(string(dep)?)?;
-            self.pypi(&name.to_lowercase(), version)?;
+            self.pypi(name, version)?;
         }
         Ok(())
     }
@@ -480,7 +521,7 @@ impl Inventory {
                 };
                 for item in spec.split(',') {
                     let (name, version) = pinned(item)?;
-                    self.pypi(&name.to_lowercase(), public_version(version)?)?;
+                    self.pypi(name, public_version(version)?)?;
                 }
             }
         }
@@ -509,7 +550,7 @@ impl Inventory {
                 .unwrap_or_default();
             if spec.contains("==") {
                 let (name, version) = pinned(spec)?;
-                self.pypi(&name.to_lowercase(), public_version(version)?)?;
+                self.pypi(name, public_version(version)?)?;
             }
         }
         Ok(())
@@ -518,11 +559,6 @@ impl Inventory {
     fn workflow(&mut self, text: &str) -> Result<()> {
         let doc = yaml(text)?;
         let on = &doc["on"];
-        let tests_pull_request = on.get("pull_request").is_some()
-            || on == "pull_request"
-            || on
-                .as_array()
-                .is_some_and(|events| events.iter().any(|event| event == "pull_request"));
         let mut jobs = Vec::new();
         if let Some(value) = doc.get("jobs") {
             jobs.extend(value.as_object().ok_or("invalid jobs")?.values());
@@ -538,17 +574,24 @@ impl Inventory {
             if let Some(steps) = job.get("steps") {
                 for step in array(steps)? {
                     self.action(step, job)?;
+                    // GitHub ignores the case of input names; the checks below do not.
+                    if checkout(step)
+                        && step["with"].as_object().is_some_and(|inputs| {
+                            inputs
+                                .keys()
+                                .any(|k| k.bytes().any(|b| b.is_ascii_uppercase()))
+                        })
+                    {
+                        return Err("checkout input names must be lowercase".into());
+                    }
                     if checkout(step) && !workspace_checkout(step) && !pinned_ref(step, job, &doc) {
                         return Err("another repository's checkout must name a full commit".into());
                     }
-                    if tests_pull_request
-                        && workspace_checkout(step)
-                        && let Some(reference) = step["with"].get("ref")
-                        && reference != "${{ github.sha }}"
-                        && !(on.get("workflow_call").is_some()
-                            && reference == "${{ job.workflow_sha }}")
-                    {
-                        return Err("PR checkout must use the merge commit".into());
+                    if workspace_checkout(step) {
+                        check_workspace_ref(step, on)?;
+                    }
+                    if let Some(script) = step.get("run") {
+                        string(script)?;
                     }
                 }
             }
@@ -712,18 +755,36 @@ fn is_uv_command(args: &[String]) -> bool {
     matches!(name.as_str(), "uv" | "uvx")
 }
 
-fn check_manifest(text: &str, locked: bool) -> Result<()> {
-    let manifest: Value = toml::from_str(text)?;
-    for key in ["dependencies", "dev-dependencies", "build-dependencies"] {
-        if let Some(deps) = manifest.get(key)
+fn has_dependencies(table: &Value, keys: &[&str]) -> Result<bool> {
+    for &key in keys {
+        if let Some(deps) = table.get(key)
             && !deps
                 .as_object()
                 .ok_or("invalid dependency table")?
                 .is_empty()
-            && !locked
         {
-            return Err("missing tracked Cargo.lock".into());
+            return Ok(true);
         }
+    }
+    Ok(false)
+}
+
+fn check_manifest(text: &str, locked: bool) -> Result<()> {
+    const DEP_KEYS: [&str; 3] = ["dependencies", "dev-dependencies", "build-dependencies"];
+    let manifest: Value = toml::from_str(text)?;
+    let mut has_deps = has_dependencies(&manifest, &DEP_KEYS)?;
+    if let Some(workspace) = manifest.get("workspace") {
+        let _ = workspace.as_object().ok_or("invalid workspace table")?;
+        has_deps |= has_dependencies(workspace, &["dependencies"])?;
+    }
+    if let Some(targets) = manifest.get("target") {
+        for target in targets.as_object().ok_or("invalid target table")?.values() {
+            let _ = target.as_object().ok_or("invalid target entry")?;
+            has_deps |= has_dependencies(target, &DEP_KEYS)?;
+        }
+    }
+    if has_deps && !locked {
+        return Err("missing tracked Cargo.lock".into());
     }
     Ok(())
 }
@@ -738,6 +799,15 @@ fn command(cmd: &mut Command) -> Result<String> {
         .into());
     }
     Ok(String::from_utf8(output.stdout)?)
+}
+
+fn repository_git(root: &Path) -> Command {
+    let mut git = Command::new("git");
+    git.current_dir(root)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE");
+    git
 }
 
 fn inventory_at(root: &Path, tracked: &BTreeSet<&Path>, current_uv: &str) -> Result<Inventory> {
@@ -757,7 +827,7 @@ fn inventory_at(root: &Path, tracked: &BTreeSet<&Path>, current_uv: &str) -> Res
         }
         for tool in array(&project["build-system"]["requires"])? {
             let (name, version) = pinned(string(tool)?)?;
-            inv.pypi(&name.replace('_', "-"), version)?;
+            inv.pypi(name, version)?;
         }
     }
 
@@ -800,9 +870,7 @@ fn inventory() -> Result<Inventory> {
     let top = command(Command::new("git").args(["rev-parse", "--show-toplevel"]))?;
     let root = Path::new(top.trim_end());
     let files = command(
-        Command::new("git")
-            .current_dir(root)
-            .args(["ls-files", "-z"]),
+        repository_git(root).args(["ls-files", "-z"]),
     )?;
     let tracked: BTreeSet<_> = files.split_terminator('\0').map(Path::new).collect();
     let uv = command(Command::new("uv").arg("--version"))?;
@@ -1147,6 +1215,56 @@ mod tests {
     }
 
     #[test]
+    fn called_workflows_check_out_the_called_commit() {
+        const OWN: &str = concat!("turian/", env!("CARGO_PKG_NAME"));
+        const CALLED: &str = "${{ job.workflow_sha }}";
+        const RUN: &str = "${{ github.sha }}";
+        const CALLER: &str = "${{ github.repository }}";
+        let check = |on: &str, repository: Option<&str>, reference: Option<&str>| {
+            let mut step = format!("uses: actions/checkout@{SHA}, with: {{path: self");
+            for (key, value) in [("repository", repository), ("ref", reference)] {
+                if let Some(value) = value {
+                    step += &format!(", {key}: '{value}'");
+                }
+            }
+            Inventory::default().workflow(&format!(
+                "on: {on}\njobs: {{check: {{steps: [{{{step}}}}}]}}}}\n"
+            ))
+        };
+        for on in [
+            "workflow_call",
+            "[workflow_call, push]",
+            "{workflow_call: null}",
+            "{workflow_call: null, pull_request: null}",
+        ] {
+            check(on, Some(OWN), Some(CALLED)).unwrap();
+            for bad in [None, Some("main"), Some(RUN), Some(SHA)] {
+                let error = check(on, Some(OWN), bad).unwrap_err();
+                assert!(error.to_string().contains("workflow_sha"), "{on} {bad:?}");
+            }
+            for repository in [None, Some(CALLER)] {
+                check(on, repository, None).unwrap();
+                check(on, repository, Some(RUN)).unwrap();
+                for bad in ["main", CALLED, SHA] {
+                    let error = check(on, repository, Some(bad)).unwrap_err();
+                    assert!(error.to_string().contains("merge commit"), "{on} {bad}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn checkout_inputs_are_lowercase() {
+        for key in ["Repository", "REF"] {
+            let workflow = format!(
+                "jobs:\n  check:\n    steps:\n      - uses: actions/checkout@{SHA}\n        with: {{{key}: other/observer}}\n"
+            );
+            let error = Inventory::default().workflow(&workflow).unwrap_err();
+            assert!(error.to_string().contains("lowercase"), "{key}");
+        }
+    }
+
+    #[test]
     fn other_repository_checkouts_name_a_commit() {
         let workflow = format!(
             "env: {{PIN: main}}\njobs:\n  check:\n    env: {{PIN: {SHA}}}\n    steps:\n      - uses: actions/checkout@{SHA}\n        with:\n          repository: other/observer\n          ref: {SHA}\n"
@@ -1222,6 +1340,17 @@ mod tests {
         assert!(check_manifest(deps, false).is_err());
         check_manifest(deps, true).unwrap();
         check_manifest("[package]\nname = 'local'", false).unwrap();
+        for manifest in [
+            "[workspace.dependencies]\ntoml = '=1.1.6'",
+            "[target.'cfg(unix)'.dependencies]\nlibc = '=0.2.155'",
+            "[target.'cfg(unix)'.dev-dependencies]\nlibc = '=0.2.155'",
+            "[target.x86_64-unknown-linux-gnu.build-dependencies]\ncc = '=1.0.0'",
+        ] {
+            assert!(check_manifest(manifest, false).is_err(), "{manifest}");
+            check_manifest(manifest, true).unwrap();
+        }
+        check_manifest("[workspace.dependencies]", false).unwrap();
+        check_manifest("[target.'cfg(unix)'.dependencies]", false).unwrap();
     }
 
     // A dependency that the check cannot send to the advisory service must stop it.
@@ -1357,6 +1486,20 @@ mod tests {
                 ("PyPI", "a-b".into(), "1.3".into()),
                 ("PyPI", "tool".into(), "1.0".into()),
             ])
+        );
+        // One project has one name, whichever separators or case a file uses.
+        let mut one = Inventory::default();
+        one.requirements(
+            "Typing_Extensions==4.0\ntyping.extensions==4.0\ntyping-_-extensions==4.0",
+        )
+        .unwrap();
+        one.inline_pins("# /// script\n# dependencies = ['typing_extensions==4.0']\n# ///")
+            .unwrap();
+        one.run_pins("uv run --with typing.extensions==4.0 tool")
+            .unwrap();
+        assert_eq!(
+            one.packages,
+            BTreeSet::from([("PyPI", "typing-extensions".into(), "4.0".into())])
         );
         assert!(inv.requirements("pkg>=1.3").is_err());
     }

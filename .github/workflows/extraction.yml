@@ -10,6 +10,7 @@ on:
       - Cargo.toml
       - Cargo.lock
       - scripts/toolchains.rs
+      - scripts/verifier.rs
       - scripts/check_kernels.rs
       - rust-toolchain.toml
       - comparator.json
@@ -23,6 +24,7 @@ on:
       - VerifyZimtohrli.lean
       - scripts/check_axioms.rs
       - scripts/check_lake.rs
+      - scripts/product.rs
       - scripts/scratch_dir.rs
       - lakefile.toml
       - lake-manifest.json

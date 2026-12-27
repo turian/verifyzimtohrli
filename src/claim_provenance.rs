@@ -379,6 +379,17 @@ pub struct ClaimCli {
 /// An observation is a few numbers.
 const MAX_OBSERVATION: u64 = 1 << 20;
 
+/// Read an observation, and refuse one that is too long. Reading only the start of it would
+/// accept valid JSON followed by padding and then anything else.
+pub fn read_observation(input: impl Read) -> Result<String, String> {
+    let mut text = String::new();
+    let read = input.take(MAX_OBSERVATION + 1).read_to_string(&mut text).map_err(|e| e.to_string())?;
+    if read as u64 > MAX_OBSERVATION {
+        return Err(format!("observation exceeds {MAX_OBSERVATION} bytes"));
+    }
+    Ok(text)
+}
+
 impl ClaimCli {
     pub fn main(&self) -> ExitCode {
         let args: Vec<String> = std::env::args().skip(1).collect();
@@ -403,11 +414,7 @@ impl ClaimCli {
             (["check", rest @ ..], _) => {
                 let opts = parse_check_args(self.program, rest)?;
                 let cli = resolve_cli_provenance(&opts)?;
-                let mut text = String::new();
-                stdin
-                    .take(MAX_OBSERVATION)
-                    .read_to_string(&mut text)
-                    .map_err(|e| e.to_string())?;
+                let text = read_observation(stdin)?;
                 (self.check)(&text, &cli, opts.pin_policy).map(line)
             }
             _ => Err(self.usage.into()),
@@ -475,6 +482,14 @@ mod tests {
         assert!(!check(&known, FIXED_VERSION, &pinned()));
         assert!(!check(&known, KNOWN_VERSION, &fixed));
         assert!(!check(&PINS, FIXED_VERSION, &fixed));
+    }
+
+    #[test]
+    fn an_overlong_observation_is_refused_even_after_valid_json() {
+        let padded = |length| (&b"{}"[..]).chain(io::repeat(b' ')).take(length);
+        assert_eq!(read_observation(padded(MAX_OBSERVATION)).unwrap().trim_end(), "{}");
+        let error = read_observation(padded(MAX_OBSERVATION).chain(&b"junk"[..])).unwrap_err();
+        assert!(error.starts_with("observation exceeds"), "{error}");
     }
 
     #[test]

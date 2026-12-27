@@ -1327,7 +1327,7 @@ fn run(cli: CliArgs<'_>) -> ExitCode {
     ));
 
     let config = RunConfig {
-        build_commit: env!("VERIFYZIMTOHRLI_BUILD_COMMIT").to_owned(),
+        build_commit: env!("VERIFIER_BUILD_COMMIT").to_owned(),
         archive_receipt: staged.archive_receipt.clone(),
         os: env::consts::OS.to_owned(),
         arch: env::consts::ARCH.to_owned(),

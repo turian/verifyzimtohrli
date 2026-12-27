@@ -62,6 +62,9 @@ mod tests {
                 assert!(cmd.get_args().any(|arg| arg == flag), "{flag}");
             }
         }
-        assert_eq!(version("no-such-tool"), Err("missing tool no-such-tool".into()));
+        assert_eq!(
+            version("no-such-tool"),
+            Err("missing tool no-such-tool".into())
+        );
     }
 }

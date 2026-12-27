@@ -43,9 +43,21 @@ mod tests {
     fn the_folder_is_private_and_goes_away() {
         let scratch = ScratchDir::new("scratch-dir").unwrap();
         let path = scratch.path().to_owned();
-        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
         fs::write(path.join("file"), "x").unwrap();
         drop(scratch);
         assert!(!path.exists());
+
+        let (send, receive) = std::sync::mpsc::channel();
+        let panicked = std::panic::catch_unwind(move || {
+            let scratch = ScratchDir::new("scratch-dir").unwrap();
+            send.send(scratch.path().to_owned()).unwrap();
+            panic!("planted panic");
+        });
+        assert!(panicked.is_err());
+        assert!(!receive.recv().unwrap().exists());
     }
 }
