@@ -378,6 +378,13 @@ gradient without an error. [We found such a mistake during development](referenc
 We require the right gradient from every release, and we plant that mistake in releases that use
 the hand-written passes inside a checkpoint.
 
+We also checkpoint a public score followed by the sines of one or two ramps, whose gradient is
+their cosine. When the recomputation alone runs an extra score, its first saved tensors take the
+place of the ramps. 0.9.6 and 0.9.7 then [return a wrong gradient silently](reference-bugs.md#torchzimtohrli-accepts-an-extra-score-in-a-checkpoints-recomputation),
+and we require that known failure from them. Later releases must raise a `CheckpointError`. We
+remove their check from the installed wheel and require the wrong gradient to return. In every
+release the gradient must be right when both passes run the same operations.
+
 **The allowed error comes from the arithmetic.** For $n$ samples we allow
 $\sqrt{128}\,\sqrt{10n+150}\;2^{-24}$ of the largest gradient entry, which is $8\times10^{-5}$ at
 1,500 samples. The path from an output weight to an input sample passes over the samples
