@@ -8,8 +8,9 @@
 //! finite at edge values, whether the metric refuses a sum that no scores can produce, and whether
 //! it keeps its totals inside `torch.func.functionalize`.
 //!
-//! The published 0.9.5 wheel must show its known wrong derivatives. The published 0.9.7 wheel must
-//! be right except that its metric accepts impossible sums, and that a copy or a `state_dict()`
+//! The published 0.9.5 wheel must show its known wrong derivatives. We saw all of them on PyTorch
+//! 2.14.1 and 2.16.0. On 2.8.0, 2.12.0 and 2.13.0 its Hessian of silence is not zero, so the claim
+//! fails there. The published 0.9.7 wheel must be right except that its metric accepts impossible sums, and that a copy or a `state_dict()`
 //! taken inside `functionalize` holds arbitrary totals. A later wheel must be right everywhere.
 //! We then plant each mistake in the observation and require its rejection.
 //!
@@ -62,8 +63,11 @@ const HESSIAN: [&str; 3] = [REVERSE, "reverse, forward", "functional.hvp"];
 const STEP: f64 = 0.5;
 /// The largest relative gap we allow between modes. We measured about 1e-6 in binary32.
 const MODES_AGREE: f64 = 1e-4;
-/// The central difference has its own error. We measured 0.4% for the third derivative.
-const DIFFERENCE_AGREES: f64 = 0.02;
+/// The central difference has its own error, from the step and from binary32. We measured 0.12% for
+/// the second derivative and 0.37% for the third, on PyTorch 2.8.0 to 2.16.0 with and without AVX,
+/// and allow twice that. A smaller or larger step does not make both errors smaller.
+const SECOND_AGREES: f64 = 0.0025;
+const THIRD_AGREES: f64 = 0.0075;
 
 /// A pair of clips: a name, whether its score must be 0, whether the gradient must be 0 (an
 /// even function of the prediction, or a score at its minimum), and whether we require a nonzero
@@ -274,18 +278,23 @@ fn check_checkpoints(runs: &Checkpoints) -> Result<()> {
     Ok(())
 }
 
+fn central_difference(below: &[String; 2]) -> Result<f64> {
+    Ok((float(&below[1])? - float(&below[0])?) / (2.0 * STEP))
+}
+
 /// Compare every order of modes with reverse mode, and reverse mode with a central difference
 /// of the derivative one order below.
 fn check_order(
-    seen: &BTreeMap<String, String>, orders: &[(&str, bool); 5], below: &[String; 2], lost: bool,
+    seen: &BTreeMap<String, String>, orders: &[(&str, bool); 5], below: &[String; 2],
+    agrees: f64, lost: bool,
 ) -> Result<()> {
-    let difference = (float(&below[1])? - float(&below[0])?) / (2.0 * STEP);
+    let difference = central_difference(below)?;
     require(difference.abs() > 1e-9 && seen.len() == orders.len(), || {
         format!("a central difference of {difference} and {} orders of modes", seen.len())
     })?;
     let value = |name: &str| float(seen.get(name).ok_or(format!("missing {name}"))?);
     let reverse = value(orders[0].0)?;
-    require(close(reverse, difference, DIFFERENCE_AGREES), || {
+    require(close(reverse, difference, agrees), || {
         format!("reverse mode gives {reverse}, a central difference {difference}")
     })?;
     for &(name, known) in orders {
@@ -410,9 +419,9 @@ fn verdict(release: Release, results: &Results) -> Result<()> {
     }
     check_checkpoints(&results.first_checkpoint)?;
     let derivatives = &results.derivatives;
-    check_order(&derivatives.second, &SECOND, &derivatives.first_nearby, lost)
+    check_order(&derivatives.second, &SECOND, &derivatives.first_nearby, SECOND_AGREES, lost)
         .map_err(|e| format!("second derivative: {e}"))?;
-    check_order(&derivatives.third, &THIRD, &derivatives.second_nearby, lost)
+    check_order(&derivatives.third, &THIRD, &derivatives.second_nearby, THIRD_AGREES, lost)
         .map_err(|e| format!("third derivative: {e}"))?;
     require(results.edges.len() == EDGES.len(), || format!("{} edges", results.edges.len()))?;
     for (edge, rule) in results.edges.iter().zip(EDGES) {
@@ -491,6 +500,19 @@ fn plant(release: Release, results: &Results) -> Result<usize> {
         let mut wrong = right.clone();
         *wrong.pointer_mut(&pointer).ok_or(format!("nothing at {pointer}"))? = value;
         reject(release, &pointer, wrong)?;
+    }
+    // An error that every order of modes shares shows only against the central difference.
+    let derivatives = &results.derivatives;
+    for (order, names, below, agrees) in [
+        ("second", SECOND, &derivatives.first_nearby, SECOND_AGREES),
+        ("third", THIRD, &derivatives.second_nearby, THIRD_AGREES),
+    ] {
+        for error in [1.01 * agrees, -1.01 * agrees] {
+            let value = hex(central_difference(below)? * (1.0 + error));
+            let mut shared = right.clone();
+            shared["derivatives"][order] = names.iter().map(|&(name, _)| (name, value.as_str())).collect();
+            reject(release, &format!("every {order} derivative off by {error}"), shared)?;
+        }
     }
     let mut without_export = right.clone();
     without_export["first_export"] = json!([]);
@@ -671,9 +693,10 @@ mod tests {
     #[test]
     fn every_planted_mistake_is_rejected() {
         // Two mistakes in each of 10 derivatives, 18 Hessians, 10 sums and 9 metric
-        // operations, and 10 others. A copy in 0.9.7 has one, and that release has 3 more.
-        assert_eq!(plant(Release::Later, &results(Release::Later)).unwrap(), 105);
-        assert_eq!(plant(Release::UnboundedSum, &results(Release::UnboundedSum)).unwrap(), 106);
+        // operations, two errors that all modes share in each of two orders, and 11 others. A copy in
+        // 0.9.7 has one, and that release has 3 more.
+        assert_eq!(plant(Release::Later, &results(Release::Later)).unwrap(), 109);
+        assert_eq!(plant(Release::UnboundedSum, &results(Release::UnboundedSum)).unwrap(), 110);
     }
 
     #[test]
