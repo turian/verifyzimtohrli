@@ -45,7 +45,7 @@ fn fetch(name: &str, into: &Path) -> Result {
             let archive = into.with_extension("tar.gz");
             run(Command::new("curl")
                 .args(["-q", "--proto", "=https", "--proto-redir", "=https", "--tlsv1.2"])
-                .args(["-fsSL", "--retry", "2", "-o"])
+                .args(["-fsSL", "--retry", "7", "--retry-max-time", "180", "-o"])
                 .arg(&archive)
                 .arg(url))?;
             archive

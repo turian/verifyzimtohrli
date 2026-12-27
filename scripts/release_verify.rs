@@ -405,7 +405,9 @@ fn stage_file(archives: Option<&Path>, url: &str, dest: &Path) -> Result<(), Str
                 "=https",
                 "-fsSL",
                 "--retry",
-                "2",
+                "7",
+                "--retry-max-time",
+                "180",
                 "-o",
             ])
             .arg(dest)

@@ -281,7 +281,7 @@ jobs:
         run: >-
           set -o pipefail &&
           wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.4-py3-none-any.whl" &&
-          curl --proto '=https' -fsS --retry 2 -o "$wheel" https://files.pythonhosted.org/packages/ec/3a/0fe35685204c3163e1f65174d89fea6206896be5290f7772fadd7846c7a2/torchzimtohrli-0.9.4-py3-none-any.whl &&
+          curl --proto '=https' -fsS --retry 7 --retry-max-time 180 -o "$wheel" https://files.pythonhosted.org/packages/ec/3a/0fe35685204c3163e1f65174d89fea6206896be5290f7772fadd7846c7a2/torchzimtohrli-0.9.4-py3-none-any.whl &&
           echo "$ZIMT_WHEEL_SHA256  $wheel" | sha256sum --strict --check &&
           uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel"
       - name: Replay metric-state v2 on the pinned 0.9.4 wheel
@@ -326,7 +326,7 @@ jobs:
           WHEEL_SHA: 1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645
         run: >-
           wheel=env/torchzimtohrli-0.9.5-py3-none-any.whl &&
-          curl --proto '=https' -fsS --retry 2 -o "$wheel" https://files.pythonhosted.org/packages/a7/a6/e1c766d7ead5171a21b5ec64a68e75d40833f321a8317747125ac69893b0/torchzimtohrli-0.9.5-py3-none-any.whl &&
+          curl --proto '=https' -fsS --retry 7 --retry-max-time 180 -o "$wheel" https://files.pythonhosted.org/packages/a7/a6/e1c766d7ead5171a21b5ec64a68e75d40833f321a8317747125ac69893b0/torchzimtohrli-0.9.5-py3-none-any.whl &&
           echo "$WHEEL_SHA  $wheel" | sha256sum --strict --check &&
           uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel"
       - name: Replay a manual sync and an interrupted reset, known failures in 0.9.5
@@ -393,7 +393,7 @@ jobs:
           mkdir published &&
           mv env/torchzimtohrli-0.9.5-py3-none-any.whl published/ &&
           wheel=published/torchzimtohrli-0.9.7-py3-none-any.whl &&
-          curl --proto '=https' -fsS --retry 2 -o "$wheel" https://files.pythonhosted.org/packages/58/a1/2f7ecafc57cad25cbc4079b5f06b0499077a6086aef06cf8def89f3e3676/torchzimtohrli-0.9.7-py3-none-any.whl &&
+          curl --proto '=https' -fsS --retry 7 --retry-max-time 180 -o "$wheel" https://files.pythonhosted.org/packages/58/a1/2f7ecafc57cad25cbc4079b5f06b0499077a6086aef06cf8def89f3e3676/torchzimtohrli-0.9.7-py3-none-any.whl &&
           echo "$WHEEL_SHA  $wheel" | sha256sum --strict --check
       - name: Install the published 0.9.7 wheel
         working-directory: ${{ runner.temp }}
@@ -497,7 +497,7 @@ jobs:
           TORCH_WHEEL: torch-2.16.0+cpu-cp313-cp313-manylinux_2_28_x86_64.whl
         run: >-
           mkdir tie &&
-          curl --proto '=https' --proto-redir '=https' -fsS --retry 2 -o "tie/$TORCH_WHEEL" https://download-r2.pytorch.org/whl/cpu/torch-2.16.0%2Bcpu-cp313-cp313-manylinux_2_28_x86_64.whl &&
+          curl --proto '=https' --proto-redir '=https' -fsS --retry 7 --retry-max-time 180 -o "tie/$TORCH_WHEEL" https://download-r2.pytorch.org/whl/cpu/torch-2.16.0%2Bcpu-cp313-cp313-manylinux_2_28_x86_64.whl &&
           echo "fc57e4c0ab24a187090e631e778c9519cdd3ed2ebf8950444e3daa8648ee2595  tie/$TORCH_WHEEL" | sha256sum --strict --check &&
           (cd "$GITHUB_WORKSPACE/observers" && UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/tie/env" uv sync --locked --no-default-groups --no-install-project --python 3.13.18) &&
           uv pip install --python tie/env/bin/python --no-deps --no-index --reinstall "tie/$TORCH_WHEEL" &&
@@ -522,7 +522,7 @@ jobs:
         env:
           WHEEL_SHA: 534aa7d8aeaeac8fae4766728e0e51cc10c85c2c3c3a1f3fb25385c9690f5a7c
         run: >-
-          curl --proto '=https' --proto-redir '=https' -fsS --retry 2 -o env/torchzimtohrli-0.9.3-py3-none-any.whl https://files.pythonhosted.org/packages/3e/76/9a9fc811ade5ab1ce540564b9ae01fb294cd3388953bf335506bb76b4e48/torchzimtohrli-0.9.3-py3-none-any.whl &&
+          curl --proto '=https' --proto-redir '=https' -fsS --retry 7 --retry-max-time 180 -o env/torchzimtohrli-0.9.3-py3-none-any.whl https://files.pythonhosted.org/packages/3e/76/9a9fc811ade5ab1ce540564b9ae01fb294cd3388953bf335506bb76b4e48/torchzimtohrli-0.9.3-py3-none-any.whl &&
           echo "$WHEEL_SHA  env/torchzimtohrli-0.9.3-py3-none-any.whl" | sha256sum --strict --check &&
           uv pip install --python env/bin/python --no-deps --no-index --reinstall "$RUNNER_TEMP/env/torchzimtohrli-0.9.3-py3-none-any.whl" &&
           VIRTUAL_ENV="$RUNNER_TEMP/env" ZIMT_WHEEL_SHA256="$WHEEL_SHA" env/bin/python -IB "$GITHUB_WORKSPACE/observers/tools/verification/verify_wheel.py" --check-only

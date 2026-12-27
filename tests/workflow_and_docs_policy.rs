@@ -598,3 +598,60 @@ fn every_development_wheel_is_checked_against_a_recorded_hash() {
     let hidden_install = "uv build && $(INSTALL) w && sha256sum --strict --check";
     assert_eq!(unchecked_builds(hidden_install), 1);
 }
+
+/// List the pinned downloads that do not retry for about two minutes. curl doubles its wait
+/// from one second, so seven retries wait 127 seconds, and it does not retry a 404.
+fn short_retries(source: &str) -> usize {
+    let flat = source.split_whitespace().collect::<Vec<_>>().join(" ");
+    let commands = flat.split("curl --").skip(1);
+    let shell = commands.filter(|rest| {
+        let own = rest.split("curl --").next().unwrap_or_default();
+        let options = own.split("https://").next().unwrap_or_default();
+        !options.contains("--retry 7 --retry-max-time 180 ")
+    });
+    let calls = flat.matches("Command::new(\"curl\")").count() + flat.matches("[ \"curl\",").count();
+    let retried = flat.matches("\"--retry\", \"7\", \"--retry-max-time\", \"180\"").count();
+    shell.count() + calls.saturating_sub(retried)
+}
+
+/// Read every workflow, Rust and Python file below `dir`.
+fn download_sources(dir: &Path, sources: &mut Vec<(PathBuf, String)>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_str().unwrap();
+        if path.is_dir() {
+            if name == ".github" || !(name.starts_with('.') || name == "target") {
+                download_sources(&path, sources);
+            }
+        } else if [".yml", ".rs", ".py"].iter().any(|end| name.ends_with(end)) {
+            sources.push((path.clone(), std::fs::read_to_string(&path).unwrap()));
+        }
+    }
+}
+
+#[test]
+fn every_pinned_download_outlasts_a_one_minute_outage() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut sources = Vec::new();
+    download_sources(root, &mut sources);
+    let mut checked = 0;
+    for (path, source) in &sources {
+        // The advisory audit asks live services and downloads no pinned file. This file plants
+        // short retries.
+        if path.ends_with("scripts/dependencies.rs") || path.ends_with(file!()) {
+            continue;
+        }
+        assert_eq!(short_retries(source), 0, "{}", path.display());
+        checked += source.matches("--retry-max-time").count();
+        for (long, short) in [
+            ("--retry 7 --retry-max-time 180 ", "--retry 2 "),
+            ("--retry 7 --retry-max-time 180 ", ""),
+            ("\"--retry-max-time\"", "\"--max-time\""),
+        ] {
+            if source.contains(long) {
+                assert!(short_retries(&source.replacen(long, short, 1)) > 0, "{}", path.display());
+            }
+        }
+    }
+    assert!(checked >= 27, "found only {checked} downloads");
+}
