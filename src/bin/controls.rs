@@ -1274,6 +1274,11 @@ mod tests {
             let mut reshaped = observed.clone();
             reshaped["calls"][0]["shape"][0] = json!(9);
             assert_eq!(run(&reshaped).err(), Some("control observation shape"));
+            for key in ["output_shape", "reference_sha256", "estimate_sha256", "distances"] {
+                let mut short = observed.clone();
+                short["calls"][0][key].as_array_mut().unwrap().pop();
+                assert_eq!(run(&short).err(), Some("control observation shape"), "{key}");
+            }
         }
     }
 

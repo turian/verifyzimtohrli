@@ -720,6 +720,20 @@ fn challenge_installed_import_and_restore() {
     }
 }
 
+#[test]
+fn the_recipe_names_scalar_or_batched_calls() {
+    let run = |mode: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_controls")).args(["recipe", mode]).output();
+        output.unwrap()
+    };
+    for (mode, calls) in [("scalar", 129), ("batched", 20)] {
+        let recipe: Value = serde_json::from_slice(&run(mode).stdout).unwrap();
+        assert_eq!(recipe["batched"], mode == "batched");
+        assert_eq!(recipe["calls"].as_array().unwrap().len(), calls);
+    }
+    assert_eq!(run("other").status.code(), Some(2));
+}
+
 // The hosted launcher supplies both real receipts. Never allow a test digest
 // to stand in for the pinned native score on the CLI.
 #[test]

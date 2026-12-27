@@ -258,6 +258,17 @@ fn check_pin_summary_rejects_case_count_overflow_and_single_field_mutations() {
             bad_url,
         );
     }
+    // One lane cites its workflow run instead of a comment.
+    for run in ["", "1x"] {
+        let bad_url = format!("https://github.com/turian/verifyzimtohrli/actions/runs/{run}");
+        let mut m = base.clone();
+        m["lanes"]["numerical_stability_sanitizer"]["evidence"] = json!(bad_url);
+        assert_rejects(
+            &m,
+            "characterization lane missing valid GitHub evidence comment URL",
+            &bad_url,
+        );
+    }
 
     // Pin metadata field mismatches (highway_archive_sha256).
     let mut bad_hwy = base.clone();

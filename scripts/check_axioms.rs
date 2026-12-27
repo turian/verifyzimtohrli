@@ -824,10 +824,6 @@ fn check_lean_file_inventory_at(root: &Path) -> Audit<()> {
     Ok(())
 }
 
-fn check_lean_file_inventory() -> Audit<()> {
-    check_lean_file_inventory_at(Path::new(env!("CARGO_MANIFEST_DIR")))
-}
-
 // One line may hold several imports. A modifier such as `all` is no module here.
 fn imports_allowed(code: &str) -> bool {
     code.match_indices("import")
@@ -1078,10 +1074,6 @@ fn check_escapes_at(root: &Path) -> Audit<()> {
     Ok(())
 }
 
-fn check_escapes() -> Audit<()> {
-    check_escapes_at(Path::new(env!("CARGO_MANIFEST_DIR")))
-}
-
 fn report(data: &str) -> Option<(&str, Option<&str>)> {
     let (name, tail) = data
         .trim_end_matches('\n')
@@ -1281,10 +1273,6 @@ private theorem hidden : True := trivial
     Ok(())
 }
 
-fn check_inventory() -> Audit<()> {
-    check_inventory_at(Path::new(env!("CARGO_MANIFEST_DIR")))
-}
-
 fn proof_controls(control: &Path) -> Audit<()> {
     let required = &["Audit.probe"];
     let probe = "import VerifyZimtohrli
@@ -1390,11 +1378,16 @@ impl Drop for TempDir {
     }
 }
 
+/// Every check of our Lean text that needs no Lean run.
+fn check_sources(root: &Path) -> Audit<()> {
+    check_lean_file_inventory_at(root)?;
+    check_inventory_at(root)?;
+    check_escapes_at(root)
+}
+
 fn audit() -> Audit<()> {
     check_configs(None)?;
-    check_lean_file_inventory()?;
-    check_inventory()?;
-    check_escapes()?;
+    check_sources(Path::new(env!("CARGO_MANIFEST_DIR")))?;
     let model = Path::new(MODEL);
     let channels = Path::new(CHANNELS);
     let messages = lean(model, true)?;
@@ -1463,6 +1456,8 @@ mod tests {
             ("ab'c', 'd' e", "ab'c',     e"),
             ("a --é\nb /-é\n-/c", "a    \nb    \n  c"),
             ("é\"é\"a-b/c", "é   a-b/c"),
+            // A raw string that ends in a backslash, straight after a brace.
+            ("{r\"\\\"", "{    "),
         ] {
             assert_eq!(code_only(text).unwrap(), code, "{text}");
         }
@@ -1514,6 +1509,25 @@ mod tests {
                 "challenge: sorry outside challenge theorem stub",
             )
             .unwrap();
+        }
+        // The stub must close the statement itself, with nothing unusual inside it.
+        check("theorem probe {a : Nat} [Inhabited Nat] ⦃b : Nat⦄ (c : Nat) : True := by sorry")
+            .unwrap();
+        for changed in [
+            "theorem probe : True := by\n  have h : False := by sorry",
+            "theorem probe : (by exact True) := by sorry",
+            "theorem probe (h : True := by sorry",
+            "theorem probe (h : True] : True := by sorry",
+            "theorem probe (\n  let p := True\n  ) : p := by sorry",
+            "theorem probe :\n  let := True\n  True := by sorry",
+            "theorem probe :\n  let p q := True\n  True := by sorry",
+            "theorem probe :\n  let p :=\n  True := by sorry",
+        ] {
+            require_rejection(
+                check(changed),
+                "challenge: sorry outside challenge theorem stub",
+            )
+            .unwrap_or_else(|e| panic!("{changed}: {e}"));
         }
         require_rejection(
             check("theorem other : True := by sorry"),
@@ -1638,7 +1652,6 @@ mod tests {
 
     #[test]
     fn preserve_positions_and_declaration_counts() {
-        check_inventory().unwrap();
         let code = "theorem x' : True := trivial\n/-α-/  #print axioms A.x'\n«theorem fake»";
         let commands = inventory(code, &["A.x'"]).unwrap();
         assert_eq!(commands[&(2, 7)], "A.x'");
@@ -1648,7 +1661,6 @@ mod tests {
 
     #[test]
     fn reject_escapes_outside_comments_and_strings() {
-        check_escapes().unwrap();
         assert!(escape_free("t", "theorem unsafe_name : True := trivial").is_ok());
         assert!(escape_free("t", "@[implemented_by f] def g := 0").is_err());
         assert!(escape_free("t", "set_option autoImplicit true").is_err());
@@ -2187,8 +2199,8 @@ mod tests {
 
     #[test]
     fn reject_unlisted_lean_files_and_extraction_escapes_in_subdirs() {
-        check_lean_file_inventory().unwrap();
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        check_sources(manifest).unwrap();
         let scratch = TempDir::new().unwrap();
         for rel in SOURCES {
             let dst = scratch.0.join(rel);
@@ -2203,9 +2215,25 @@ mod tests {
             fs::create_dir_all(dst.parent().unwrap()).unwrap();
             fs::write(&dst, "axiom ignored_generated : False\n").unwrap();
         }
-        check_lean_file_inventory_at(&scratch.0).unwrap();
-        check_inventory_at(&scratch.0).unwrap();
-        check_escapes_at(&scratch.0).unwrap();
+        check_sources(&scratch.0).unwrap();
+
+        // The audit itself must run all three checks, so each mistake fails only one of them.
+        for (rel, addition, reason) in [
+            ("Extra.lean", "", "review changed Lean file inventory"),
+            (STEP_REFINEMENT, "theorem extra : True := trivial\n", CHANGED),
+            (STEP_REFINEMENT, "axiom extra : False\n", "uses axiom"),
+        ] {
+            let path = scratch.0.join(rel);
+            let before = fs::read_to_string(&path).ok();
+            fs::write(&path, before.clone().unwrap_or_default() + "\n" + addition).unwrap();
+            let error = check_sources(&scratch.0).unwrap_err();
+            assert!(error.contains(reason), "{rel}: {error}");
+            match before {
+                Some(text) => fs::write(&path, text).unwrap(),
+                None => fs::remove_file(&path).unwrap(),
+            }
+        }
+        check_sources(&scratch.0).unwrap();
 
         // Unlisted Lean files in recursive subdirectories—including nested target/.venv
         // directories and uppercase .LEAN extensions—must fail the file inventory.
