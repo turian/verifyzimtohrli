@@ -73,7 +73,7 @@ jobs:
         run: |
           for version in 0.9.{0..7}; do
             base=https://files.pythonhosted.org/packages
-            curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --output-dir "$PUBLISHED_ARCHIVES" --create-dirs \
+            curl --proto '=https' --proto-redir '=https' -fsSL --retry 7 --retry-max-time 180 --output-dir "$PUBLISHED_ARCHIVES" --create-dirs \
               -O "$base/py3/t/torchzimtohrli/torchzimtohrli-$version-py3-none-any.whl" \
               -O "$base/source/t/torchzimtohrli/torchzimtohrli-$version.tar.gz"
           done

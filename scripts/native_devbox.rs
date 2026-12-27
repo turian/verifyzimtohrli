@@ -129,7 +129,8 @@ pub fn build(archives: &Path, binary: &Path, stage: &Path) -> Check {
         let wheel = stage.join(wheel_name(url)?);
         run_status(
             Command::new("curl")
-                .args(["--disable", "-fsS", "--proto", "=https", "--output"])
+                .args(["--disable", "-fsS", "--proto", "=https"])
+                .args(["--retry", "7", "--retry-max-time", "180", "--output"])
                 .arg(&wheel)
                 .arg(url),
         )?;
