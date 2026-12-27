@@ -11,6 +11,7 @@ on:
       - src/claim_provenance.rs
       - src/json.rs
       - src/schema.rs
+      - verification/metric_copies.rs
       - verification/metric_subclass_merge.rs
       - verification/selective_checkpoint_metric.rs
       - verification/shared_bugs.rs
@@ -197,6 +198,34 @@ jobs:
           observer="$GITHUB_WORKSPACE/shared-observer/tools/verification/observe_shared_bugs.py" &&
           helper="$GITHUB_WORKSPACE/shared-observer/tools/verification/verify_wheel.py" &&
           claims="$GITHUB_WORKSPACE/verifier/target/debug/shared-bugs-claims" &&
+          "$claims" inputs |
+          env/bin/python -IB "$helper" "$observer" |
+          "$claims" check --wheel env/torchzimtohrli-0.9.7-py3-none-any.whl --observer "$observer" --installation-helper "$helper"
+      - name: Get the separately pinned observer of copied metric subclasses
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torchzimtohrli
+          ref: fbffdb09b817bb1fc9ec999a9ae2c474b3c021fa
+          path: copies-observer
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tools/verification/observe_metric_copies.py
+            /tools/verification/verify_wheel.py
+          persist-credentials: false
+      - name: Build the claim about copied metric subclasses
+        working-directory: verifier
+        run: cargo build --locked --bin metric-copies-claims
+      - name: Replay copies of unusual metric subclasses, a known failure in 0.9.7
+        working-directory: ${{ runner.temp }}
+        env:
+          VIRTUAL_ENV: ${{ runner.temp }}/env
+          ZIMT_WHEEL_SHA256: cbe9ffe0d3a02781f2e226022a6a08eaa4aa5f28831eb0162704c963d03f337d
+          OMP_NUM_THREADS: "1"
+        run: >-
+          set -o pipefail &&
+          observer="$GITHUB_WORKSPACE/copies-observer/tools/verification/observe_metric_copies.py" &&
+          helper="$GITHUB_WORKSPACE/copies-observer/tools/verification/verify_wheel.py" &&
+          claims="$GITHUB_WORKSPACE/verifier/target/debug/metric-copies-claims" &&
           "$claims" inputs |
           env/bin/python -IB "$helper" "$observer" |
           "$claims" check --wheel env/torchzimtohrli-0.9.7-py3-none-any.whl --observer "$observer" --installation-helper "$helper"
