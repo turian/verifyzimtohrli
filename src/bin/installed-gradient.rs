@@ -630,6 +630,8 @@ mod tests {
         let flat = report(0.5);
         let escaped = check_fault(cases, &flat, &report(0.5), &FAULTS[0]).unwrap_err();
         assert!(escaped.to_string().contains("escaped gain"));
+        // A case that the fault does not name may keep its verdict.
+        check_fault(cases, &flat, &report(0.5), &FAULTS[2]).unwrap();
         let moved = check_fault(cases, &flat, &report(0.75), &FAULTS[0]).unwrap_err();
         assert!(moved.to_string().contains("changed a forward result"));
     }
@@ -669,20 +671,20 @@ mod tests {
                     .collect(),
             }
         };
+        let report = |records: Vec<(&str, Record)>| Report {
+            input_sha256: String::new(),
+            torch: String::new(),
+            python: String::new(),
+            machine: String::new(),
+            cpu_dispatch: String::new(),
+            settings: Value::Null,
+            observed: vec![],
+            recomputed: vec![],
+            cases: records.into_iter().map(|(n, r)| (n.into(), r)).collect(),
+            batches: BTreeMap::new(),
+        };
         let run = |records: Vec<(&str, Record)>| {
-            let report = Report {
-                input_sha256: String::new(),
-                torch: String::new(),
-                python: String::new(),
-                machine: String::new(),
-                cpu_dispatch: String::new(),
-                settings: Value::Null,
-                observed: vec![],
-                recomputed: vec![],
-                cases: records.into_iter().map(|(n, r)| (n.into(), r)).collect(),
-                batches: BTreeMap::new(),
-            };
-            check(&[case()], &report).map_err(|e| e.to_string())
+            check(&[case()], &report(records)).map_err(|e| e.to_string())
         };
         // The moving component is negative, so making every sign negative keeps its slope.
         // Only a true reversal is a mismatch.
@@ -714,6 +716,21 @@ mod tests {
         let extra = run(vec![("linear", good()), ("other", good())]);
         assert_eq!(extra, Err("unexpected case inventory".into()));
 
+        // We plant no gradient faults on a case that must stay unstable.
+        let mut unstable = good();
+        unstable.rows[8].observation.branch.nonlinear[0] = 0;
+        let case_unstable = Case { expected: Verdict::BranchUnstable, ..case() };
+        assert_eq!(judge(&case_unstable, &unstable).unwrap().0, Verdict::BranchUnstable);
+        let report = report(vec![("linear", unstable)]);
+        check(&[case_unstable], &report).unwrap();
+
+        // If the recorded gradient already points the wrong way, its reversal agrees.
+        let escaped = corrupted_gradients(&case(), &record([1.0, 0.5], -1.0)).unwrap_err();
+        assert!(
+            escaped
+                .to_string()
+                .contains("reversed gradient gave Ok(Agreement)")
+        );
         // With a flat score, reversing the gradient cannot produce a mismatch.
         let escaped = corrupted_gradients(&case(), &record([-1.0, 0.5], 0.0)).unwrap_err();
         assert!(

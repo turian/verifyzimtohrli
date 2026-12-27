@@ -179,6 +179,8 @@ impl Stage<'_> {
         if (raw.len() as u64) > self.limits.max_input_bytes {
             return Err("input exceeds size limit");
         }
+        // The length check comes first so that a short archive cannot make us panic. The decoder
+        // below also refuses the three wrong bytes, so no test can tell those clauses apart.
         if raw.len() < 10 || raw[0] != 0x1f || raw[1] != 0x8b || raw[2] != 0x08 {
             return Err(UNREADABLE);
         }

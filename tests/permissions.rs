@@ -613,6 +613,10 @@ fn private_archives_require_unique_regular_members_and_reviewed_notice_bytes() {
             reject("trailing-cd", "invalid ZIP archive");
             reject("local-dir", "invalid ZIP directory");
         } else {
+            // An archive too short for a gzip header is refused, not indexed.
+            fs::write(&archive, b"").unwrap();
+            let empty = format!("{:x}", Sha256::digest(b""));
+            probe(CHECKER, &archive, &empty, Some("unreadable archive or inventory"));
             reject("concat-gzip", "trailing tar data");
             reject("trailing-tar", "trailing tar data");
             reject("tar-padding", "trailing tar data");
@@ -1033,6 +1037,8 @@ fn accepts_0_9_1_through_0_9_7_distributions_and_rejects_unlisted_versions() {
     let scratch = Scratch::new();
     let license = include_bytes!("../LICENSE").as_slice();
     let notice = include_bytes!("../THIRD_PARTY_NOTICES.md").as_slice();
+    let private = scratch.0.join("private");
+    fs::create_dir(&private).unwrap();
 
     let run = |path: &Path,
                pin: &str,
@@ -1040,6 +1046,7 @@ fn accepts_0_9_1_through_0_9_7_distributions_and_rejects_unlisted_versions() {
                inventory_pin: &str,
                expected: Result<&str, &str>| {
         let output = Command::new(env!("CARGO_BIN_EXE_check_permissions"))
+            .env("TMPDIR", &private)
             .arg(CHECKER)
             .arg(path)
             .arg(pin)
@@ -1047,6 +1054,7 @@ fn accepts_0_9_1_through_0_9_7_distributions_and_rejects_unlisted_versions() {
             .arg(inventory_pin)
             .output()
             .unwrap();
+        assert_eq!(fs::read_dir(&private).unwrap().count(), 0, "left unpacked files behind");
         match expected {
             Ok(destination) => {
                 assert!(
