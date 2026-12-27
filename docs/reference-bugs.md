@@ -671,7 +671,7 @@ The [fix for ordinary copies](#a-metric-copied-inside-functionalize-holds-arbitr
 
 **Claim.** [`metric-copies-claims`](../verification/metric_copies.rs) copies both subclasses outside any transform, inside `grad` and inside `functionalize`. The published 0.9.7 wheel may return any totals inside `functionalize`, and the claim reports how many were wrong. Any other wheel must return the right totals everywhere, or the named refusal for the second subclass inside `functionalize`. The claim also rejects 36 planted mistakes. A wheel built from torchzimtohrli just before the fix fails (`MEASURED`).
 
-**Sibling probe.** torch2fmodel had the same bug and has the same fix and [claim](https://github.com/turian/verify2fmodel/blob/main/verification/metric_copies.rs).
+**Sibling probe.** torch2fmodel had the same bug and has the same fix and [claim](https://github.com/turian/verify2fmodel/blob/8e6dc8a657b7bbc0b00b6c99517642334fe84bca/verification/metric_copies.rs).
 
 ### Mistakes we looked for because torch2fmodel made them
 
