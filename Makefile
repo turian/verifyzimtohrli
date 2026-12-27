@@ -151,7 +151,7 @@ mutants:
 help: verdict-help
 verdict-help:
 	@echo "make kani proves the verdict rules on non-finite, subnormal and zero inputs with Kani 0.68.0; planted mistakes must fail."
-	@echo "make mutants FILES='src/compare.rs ...' audits those files with cargo-mutants 27.1.0; survivors, timeouts and zero caught mutants fail."
+	@echo "make mutants FILES='src/compare.rs ...' audits those files with cargo-mutants 27.1.0; survivors, timeouts and zero caught mutants fail, and so does a run in which more than a tenth do not compile."
 
 # Bounded fuzzing of the verdict readers on a devbox, with a planted-mistake control.
 # We fetch both lockfiles first; the build and the run are offline.

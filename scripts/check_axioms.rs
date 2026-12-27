@@ -1382,7 +1382,13 @@ impl Drop for TempDir {
 fn check_sources(root: &Path) -> Audit<()> {
     check_lean_file_inventory_at(root)?;
     check_inventory_at(root)?;
-    check_escapes_at(root)
+    check_escapes_at(root)?;
+    println!(
+        "Inventoried and scanned {} sources for {} escape and meta-command forms.",
+        SOURCES.len(),
+        ESCAPES.len() + 1,
+    );
+    Ok(())
 }
 
 fn audit() -> Audit<()> {
@@ -1423,9 +1429,7 @@ fn audit() -> Audit<()> {
     check(stress, &stress_messages, STRESS_CLAIMS)?;
     let total = messages.len() + channel_messages.len() + stress_messages.len();
     println!(
-        "Audited {total} Lean theorems. Rejected extra and shadowed axioms, missing and fake reports and auto-bound names. Inventoried and scanned {} sources for {} escape and meta-command forms.",
-        SOURCES.len(),
-        ESCAPES.len() + 1,
+        "Audited {total} Lean theorems. Rejected extra and shadowed axioms, missing and fake reports and auto-bound names."
     );
     Ok(())
 }

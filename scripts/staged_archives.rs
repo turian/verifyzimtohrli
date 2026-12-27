@@ -5,10 +5,14 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use verifyzimtohrli::json::{parse_record, parse_unique_value};
+
+#[path = "../verification/feed.rs"]
+mod feed;
+use feed::feed;
 
 const MANIFEST: &[u8] = include_bytes!("../.devbox/pinned-archives.json");
 const RECEIPT: &str = "pinned-archives.receipt.json";
@@ -268,16 +272,14 @@ fn checkout(archive: &Path, dir: &Path, pin: &Value) -> Check<()> {
         if !file.header().entry_type().is_file() {
             return Err("invalid Git pack entry".into());
         }
-        let mut child = Command::new("git")
+        let mut pack = Vec::new();
+        file.read_to_end(&mut pack)?;
+        let mut index = Command::new("git");
+        index
             .current_dir(dir)
             .args(["index-pack", "--stdin"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .spawn()?;
-        let copied = io::copy(&mut file, &mut child.stdin.take().unwrap());
-        let status = child.wait()?;
-        copied?;
-        if !status.success() {
+            .stdout(Stdio::null());
+        if !feed(&mut index, &pack)?.status.success() {
             return Err("Git pack rejected".into());
         }
     }
@@ -477,6 +479,24 @@ mod tests {
                 .to_string()
                 .contains("differs from pin")
         );
+    }
+
+    #[test]
+    fn a_rejected_git_pack_is_reported_even_when_git_stops_reading_early() {
+        let scratch = ScratchDir::new("rejected-pack").unwrap();
+        let archive = scratch.path().join("dep.tar");
+        // More bytes than a pipe holds, so Git stops before it has read them all.
+        let junk = vec![b'x'; 1 << 20];
+        let mut tar = tar::Builder::new(File::create_new(&archive).unwrap());
+        let mut header = tar::Header::new_gnu();
+        header.set_size(junk.len() as u64);
+        header.set_mode(0o644);
+        tar.append_data(&mut header, ".git/objects/pack/data.pack", junk.as_slice())
+            .unwrap();
+        tar.finish().unwrap();
+        let pin = json!({"url":"https://github.com/example/dep","rev":"0","tree":"0"});
+        let error = checkout(&archive, &scratch.path().join("dep"), &pin).unwrap_err();
+        assert_eq!(error.to_string(), "Git pack rejected");
     }
 
     #[test]
