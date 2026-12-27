@@ -599,6 +599,35 @@ fn every_development_wheel_is_checked_against_a_recorded_hash() {
     assert_eq!(unchecked_builds(hidden_install), 1);
 }
 
+/// GitHub reports a failed step or job as a success when it may continue on error.
+fn may_hide_a_failure(workflow: &Value) -> bool {
+    let set = |part: &Value| part.get("continue-on-error").is_some();
+    workflow["jobs"].as_object().unwrap().values().any(|job| {
+        set(job) || job["steps"].as_array().is_some_and(|steps| steps.iter().any(set))
+    })
+}
+
+#[test]
+fn no_workflow_hides_a_failed_step_or_job() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    // A composite action could hide a failure too. We have none to read.
+    assert!(!root.join("action.yml").exists() && !root.join(".github/actions").exists());
+    let mut read = 0;
+    for entry in std::fs::read_dir(root.join(".github/workflows")).unwrap() {
+        let path = entry.unwrap().path();
+        let mut workflow = parse_yaml(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(!may_hide_a_failure(&workflow), "{}", path.display());
+        // Planted mistake: the same workflow with one job that may fail.
+        let job = workflow["jobs"].as_object_mut().unwrap().values_mut().next().unwrap();
+        job["continue-on-error"] = Value::Bool(true);
+        assert!(may_hide_a_failure(&workflow), "{}", path.display());
+        read += 1;
+    }
+    assert!(read > 0);
+    let step = "jobs: {a: {steps: [{run: 'false', continue-on-error: '${{ true }}'}]}}";
+    assert!(may_hide_a_failure(&parse_yaml(step).unwrap()));
+}
+
 /// Count the curl commands that may give up before two minutes. curl doubles its wait from one
 /// second, so seven retries wait 127 seconds, and it does not retry a 404. A fixed
 /// `--retry-delay` would replace those growing waits. In Rust and Python we look for the program
