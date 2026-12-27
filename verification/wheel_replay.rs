@@ -1,9 +1,12 @@
 //! Install a wheel in the disposable runner environment and run a pinned observer on it.
 use super::{Result, sha256};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::{env, fs};
+
+#[path = "feed.rs"]
+mod feed;
+use feed::feed;
 
 /// `verify_wheel.py` from torchzimtohrli, which checks the installed files first.
 const HELPER_PIN: &str = "171b29634c3c18ff128652cb959dbd2f632f5c622e054040701f0859f8940d9e";
@@ -65,20 +68,15 @@ impl Replay {
 
     /// Send the inputs to the observer and return its report.
     pub fn observe(&self, raw: &[u8], wheel_pin: &str) -> Result<Vec<u8>> {
-        let mut child = Command::new(&self.python)
-            .arg("-IB")
-            .arg(&self.helper)
-            .arg(&self.observer)
-            .env("ZIMT_WHEEL_SHA256", wheel_pin)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()?;
-        child
-            .stdin
-            .take()
-            .ok_or("missing observer stdin")?
-            .write_all(raw)?;
-        let output = child.wait_with_output()?;
+        let output = feed(
+            Command::new(&self.python)
+                .arg("-IB")
+                .arg(&self.helper)
+                .arg(&self.observer)
+                .env("ZIMT_WHEEL_SHA256", wheel_pin)
+                .stdout(Stdio::piped()),
+            raw,
+        )?;
         if !output.status.success() {
             return Err(format!("wheel provenance or observation failed {}", output.status).into());
         }

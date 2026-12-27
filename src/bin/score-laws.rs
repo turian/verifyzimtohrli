@@ -3,18 +3,20 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::{env, fs};
 use verifyzimtohrli::json::{parse_unique_value, record_from_value};
 
+#[path = "../../verification/feed.rs"]
+mod feed;
 #[path = "../../verification/score_law_inputs.rs"]
 mod inputs;
 #[path = "../../verification/tied_pairs.rs"]
 mod tied_pairs;
 #[path = "../../verification/wheel_control.rs"]
 mod wheel_control;
+use feed::feed;
 use inputs::MARGIN;
 use tied_pairs::TIED_PAIRS;
 use wheel_control::Fault;
@@ -240,20 +242,15 @@ impl Replay {
 
     fn observe(&self, raw: &[u8], pin: &str) -> Result<Value> {
         println!("wheel_sha256={pin} input_sha256={}", sha256(raw));
-        let mut child = Command::new(&self.python)
-            .arg("-IB")
-            .arg(&self.helper)
-            .arg(&self.observer)
-            .env("ZIMT_WHEEL_SHA256", pin)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()?;
-        child
-            .stdin
-            .take()
-            .ok_or("missing observer stdin")?
-            .write_all(raw)?;
-        let output = child.wait_with_output()?;
+        let output = feed(
+            Command::new(&self.python)
+                .arg("-IB")
+                .arg(&self.helper)
+                .arg(&self.observer)
+                .env("ZIMT_WHEEL_SHA256", pin)
+                .stdout(Stdio::piped()),
+            raw,
+        )?;
         if !output.status.success() {
             return Err(format!("wheel provenance or observation failed {}", output.status).into());
         }
