@@ -34,7 +34,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Check all tracked Markdown links
-        uses: turian/verify2fmodel@fa10cd74436b361daef9d100a83e40ad3b33539b
+        uses: turian/verify2fmodel@a70ed20f6fce09371bd774caab11cc253deceeb7
       - name: Stage the pinned toolchains and locked crates
         run: |
           rustup show active-toolchain
