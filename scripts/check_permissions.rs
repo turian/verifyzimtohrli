@@ -524,6 +524,13 @@ mod tests {
         z64.extend_from_slice(&eocd32);
         assert!(check_end_records(&z64, 300, 200, 100, 3));
 
+        // The version that the ZIP64 record needs.
+        for version in [44, 46] {
+            let mut other = z64.clone();
+            other[14] = version;
+            assert!(!check_end_records(&other, 300, 200, 100, 3));
+        }
+
         // Independent sentinel / mismatch on EOCD32 total entries (offset 86).
         let mut sentinel_total = z64.clone();
         sentinel_total[86..88].copy_from_slice(&u16::MAX.to_le_bytes());
@@ -649,6 +656,7 @@ mod tests {
         let mut zip64 = [0_u8; 98];
         zip64[..4].copy_from_slice(b"PK\x06\x06");
         zip64[4..12].copy_from_slice(&44_u64.to_le_bytes());
+        zip64[14] = 45;
         zip64[56..60].copy_from_slice(b"PK\x06\x07");
         zip64[72..76].copy_from_slice(&1_u32.to_le_bytes());
         zip64[76..80].copy_from_slice(b"PK\x05\x06");
@@ -894,6 +902,84 @@ mod tests {
         ] {
             let seen = sdist_names(&file(), header);
             assert_eq!(seen, if accepted { named(&["p/a"]) } else { Err("invalid gzip header") });
+        }
+    }
+
+    #[test]
+    fn source_archive_header_fields_hold_defined_values() {
+        let member = Err("invalid tar member");
+        let edited = |at: usize, value: &'static [u8]| {
+            check_tar(&tar_entry("p/a", b'0', b"", &|h| h[at..at + value.len()].copy_from_slice(value)))
+                .map(|_| ())
+        };
+        for (at, value, expected) in [
+            (100, b"000644 \0".as_slice(), Ok(())),
+            (100, b"0000644 ", Ok(())),
+            (100, b"000644\0 ", Ok(())),
+            (100, b"644 \0\0\0\0", Ok(())),
+            (100, b"644 \0 \0 ", member),
+            (100, b"644\0\0 \0\0", member),
+            (108, b"\0\0\0\0\0\0\0\0", Ok(())),
+            (108, b"\0 \0 \0 \0 ", member),
+            (329, b"000000 \0", Ok(())),
+            (337, b"        ", Ok(())),
+            (329, b"0 0\x000 0\0", member),
+            (337, b"0000001\0", member),
+        ] {
+            assert_eq!(edited(at, value), expected, "{at} {value:?}");
+        }
+        for (kind, body) in [(b'x', b"9 size=0\n".as_slice()), (b'L', b"p/b\0")] {
+            let linked = tar_entry("x", kind, body, &|h| h[157] = b'x');
+            let tar = [linked, tar_entry("p/a", b'0', b"", &|_| {})].concat();
+            assert_eq!(check_tar(&tar).map(|_| ()), member);
+        }
+
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        std::io::Write::write_all(&mut gzip, &tar_entry("p/a", b'0', b"", &|_| {})).unwrap();
+        let packed = gzip.finish().unwrap();
+        let read = |raw: &[u8]| read_sdist(raw, 1 << 20, &mut |_, _, _, _| Ok(()));
+        for (at, byte, accepted) in [
+            (3, 0x01, false),
+            (8, 0, true),
+            (8, 2, true),
+            (8, 4, true),
+            (8, 1, false),
+            (9, 13, true),
+            (9, 255, true),
+            (9, 14, false),
+        ] {
+            let mut changed = packed.clone();
+            changed[at] = byte;
+            let expected = if accepted { Ok(()) } else { Err("invalid gzip header") };
+            assert_eq!(read(&changed), expected, "gzip byte {at} = {byte}");
+        }
+    }
+
+    #[test]
+    fn wheel_versions_hold_defined_values() {
+        let rules = |streamed| WheelRules {
+            max_members: 10,
+            max_member_bytes: 1 << 20,
+            max_expanded_bytes: 1 << 20,
+            streamed,
+        };
+        let plain = build_test_wheel(&[("a.txt", b"12345")]);
+        let central = plain.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
+        for (local, directory, accepted) in [
+            (10, 10, true),
+            (20, 20, true),
+            (45, 45, true),
+            (255, 255, false),
+            (0, 0, false),
+            (20, 45, false),
+        ] {
+            let mut wheel = plain.clone();
+            (wheel[4], wheel[central + 6]) = (local, directory);
+            for streamed in [false, true] {
+                let expected = if accepted { Ok(()) } else { Err("invalid ZIP member") };
+                let checked = wheel_members(&wheel, &rules(streamed)).map(|_| ());
+                assert_eq!(checked, expected, "{local} {directory}");
+            }
         }
     }
 
