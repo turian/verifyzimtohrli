@@ -8,7 +8,10 @@
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Command, ExitCode};
+
+mod offline_tool;
+use offline_tool::{cargo, command, fetch, output, version};
 
 const BWRAP: &str = "bubblewrap 0.13.1";
 const COMPONENTS: [&str; 3] = ["rustc-dev", "rust-src", "llvm-tools"];
@@ -35,30 +38,6 @@ fn pin<'a>(text: &'a str, key: &str) -> Result<&'a str> {
 
 fn read(path: &str) -> Result<String> {
     fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))
-}
-
-fn command(program: &str) -> Command {
-    let mut cmd = Command::new(program);
-    // Never let a toolchain manager download.
-    cmd.env("RUSTUP_AUTO_INSTALL", "0")
-        .env("CARGO_NET_OFFLINE", "true");
-    cmd
-}
-
-fn output(mut cmd: Command, what: &str) -> Result<String> {
-    let out = cmd
-        .stderr(Stdio::null())
-        .output()
-        .ok()
-        .filter(|out| out.status.success())
-        .ok_or_else(|| format!("missing tool {what}"))?;
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
-}
-
-fn version(tool: &str) -> Result<String> {
-    let mut cmd = command(tool);
-    cmd.arg("--version");
-    output(cmd, tool)
 }
 
 fn require_components(installed: &str, toolchain: &str) -> Result {
@@ -169,14 +148,6 @@ fn preflight() -> Result<String> {
     Ok(bwrap)
 }
 
-fn cargo(args: &[&str]) -> Command {
-    let mut cmd = command("cargo");
-    cmd.args(args)
-        .args(["--locked", "--offline"])
-        .env_remove("RUSTUP_TOOLCHAIN");
-    cmd
-}
-
 /// Only a failed fetch blocks. With the crates present, a failed build is our fault.
 fn fetch_and_build(mut fetch: Command, mut build: Command) -> std::result::Result<(), Stop> {
     if !fetch.status().is_ok_and(|s| s.success()) {
@@ -191,7 +162,6 @@ fn fetch_and_build(mut fetch: Command, mut build: Command) -> std::result::Resul
 }
 
 fn build() -> std::result::Result<(), Stop> {
-    let fetch = cargo(&["fetch", "--quiet", "--target", "x86_64-unknown-linux-gnu"]);
     let mut args = vec!["build", "--quiet"];
     for bin in [
         "release_verify",
@@ -202,7 +172,7 @@ fn build() -> std::result::Result<(), Stop> {
     ] {
         args.extend(["--bin", bin]);
     }
-    fetch_and_build(fetch, cargo(&args))
+    fetch_and_build(fetch(), cargo(&args))
 }
 
 fn main() -> ExitCode {
@@ -213,7 +183,6 @@ fn main() -> ExitCode {
         command("target/debug/release_verify")
             .arg("--extraction")
             .env("COMPARATOR_BWRAP", bwrap)
-            .env_remove("RUSTUP_TOOLCHAIN")
             .status()
             .map_err(|e| Stop::Blocked(format!("release_verify did not start: {e}")))
     });

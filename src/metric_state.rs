@@ -26,8 +26,8 @@
 //! stateful TorchMetrics wrapper.
 
 use crate::claim_provenance::{
-    PinPolicy, ProvenanceInput, accepted_release, accepts_impossible_sums, is_lower_hex_64,
-    named_recipe, sha256_hex,
+    PinPolicy, ProvenanceInput, ReleasePins, accepted_release, accepts_impossible_sums,
+    is_lower_hex_64, named_recipe, sha256_hex,
 };
 use crate::json::parse_unique_str;
 use serde_json::{Value, json};
@@ -304,14 +304,6 @@ fn canonical_contract_v2_recipe_sha256() -> String {
     sha256_hex(canonical_contract_v2_recipe_json().as_bytes())
 }
 
-struct ReleasePins {
-    version: &'static str,
-    wheel: &'static str,
-    observer: &'static str,
-    module: Option<&'static str>,
-    helper: &'static str,
-}
-
 const V1_RELEASE: ReleasePins = ReleasePins {
     version: PINNED_VERSION,
     wheel: PINNED_WHEEL_SHA256,
@@ -327,82 +319,6 @@ const V2_RELEASE: ReleasePins = ReleasePins {
     module: Some("04876d3d3d6196ea8c272170244ec5d50dd34184a479ad47442a0d6d76a62f03"),
     helper: PINNED_INSTALLATION_HELPER_SHA256,
 };
-
-fn verify_provenance(
-    pins: &ReleasePins,
-    obs_version: &str,
-    obs_metric_module_sha256: Option<&str>,
-    cli: &ProvenanceInput,
-    pin_policy: PinPolicy,
-) -> Result<(), String> {
-    for (label, digest) in [
-        ("wheel_sha256", cli.wheel_sha256.as_deref()),
-        ("observer_sha256", cli.observer_sha256.as_deref()),
-        (
-            "installation helper sha256",
-            cli.installation_helper_sha256.as_deref(),
-        ),
-    ] {
-        if let Some(hex) = digest
-            && !is_lower_hex_64(hex)
-        {
-            return Err(format!(
-                "invalid {label} (expected 64 lowercase hex): {hex:?}"
-            ));
-        }
-    }
-
-    if pin_policy == PinPolicy::PinnedRelease {
-        let (version, pinned_wheel) = accepted_release(obs_version, pins.version, pins.wheel);
-        if obs_version != version {
-            return Err(format!(
-                "torchzimtohrli_version mismatch: expected pinned {version:?}, observed {obs_version:?}"
-            ));
-        }
-        if obs_metric_module_sha256 != pins.module {
-            return Err(format!(
-                "metric_module_sha256 mismatch: expected pinned {:?}, observed {obs_metric_module_sha256:?}",
-                pins.module
-            ));
-        }
-        let Some(wheel) = cli.wheel_sha256.as_deref() else {
-            return Err(
-                "missing CLI wheel_sha256 provenance (pass --wheel or --wheel-sha256, or --allow-candidate-pins)"
-                    .into(),
-            );
-        };
-        if wheel != pinned_wheel {
-            return Err(format!(
-                "wheel_sha256 mismatch: expected pinned {pinned_wheel}, observed {wheel}"
-            ));
-        }
-        let Some(observer) = cli.observer_sha256.as_deref() else {
-            return Err(
-                "missing CLI observer_sha256 provenance (pass --observer or --observer-sha256, or --allow-candidate-pins)"
-                    .into(),
-            );
-        };
-        if observer != pins.observer {
-            return Err(format!(
-                "observer_sha256 mismatch: expected pinned {}, observed {observer}",
-                pins.observer
-            ));
-        }
-        let Some(helper) = cli.installation_helper_sha256.as_deref() else {
-            return Err(
-                "missing CLI installation helper sha256 provenance (pass --installation-helper, --installation-sha256, or sibling installation.py/verify_wheel.py)"
-                    .into(),
-            );
-        };
-        if helper != pins.helper {
-            return Err(format!(
-                "installation helper sha256 mismatch: expected pinned {}, observed {helper}",
-                pins.helper
-            ));
-        }
-    }
-    Ok(())
-}
 
 fn field<'a>(object: &'a Value, key: &str, context: &str) -> Result<&'a Value, String> {
     object
@@ -863,7 +779,7 @@ pub fn verify_metric_state_observation(
         ));
     }
 
-    verify_provenance(&V1_RELEASE, obs_version, Some(module_sha), cli, pin_policy)?;
+    V1_RELEASE.verify(obs_version, Some(module_sha), cli, pin_policy)?;
 
     let cases = field(&root, "cases", "observation")?
         .as_array()
@@ -2537,8 +2453,7 @@ fn verify_metric_state_contract_v2_observation(
     }
 
     let version = req_str(&root, "torchzimtohrli_version", "observation")?;
-    verify_provenance(
-        &V2_RELEASE,
+    V2_RELEASE.verify(
         version,
         Some(module_sha),
         cli,

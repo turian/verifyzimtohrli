@@ -4,13 +4,19 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs::{self, File};
-use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
-use std::process::{self, Command, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::process::{Command, Stdio};
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+
+#[path = "../adapters/reference/bubblewrap.rs"]
+mod bubblewrap;
+#[path = "../adapters/reference/native_build.rs"]
+mod native_build;
+#[path = "scratch_dir.rs"]
+mod scratch_dir;
+pub use scratch_dir::ScratchDir;
 
 const GXX_VERSION: &str = "14.2.0";
 const PINS: &str = include_str!("../adapters/reference/pins.json");
@@ -90,26 +96,13 @@ pub fn check_tools() -> Result {
     Ok(())
 }
 
-/// A command with a read-only /usr, its own session, no network, no capabilities and only the
-/// listed mounts.
+/// The sandbox of the native release check, limited to 15 minutes, with only the listed mounts.
 pub fn sandbox(mounts: &[(&str, &Path, bool)], argv: &[&str]) -> Command {
     let mut cmd = Command::new("/usr/bin/timeout");
-    cmd.args(["900", "/usr/bin/bwrap", "--unshare-all", "--die-with-parent", "--new-session"]);
-    cmd.args(["--cap-drop", "ALL", "--clearenv"]);
-    for (key, value) in [
-        ("PATH", "/usr/bin:/bin"),
-        ("HOME", "/tmp"),
-        ("OPENBLAS_NUM_THREADS", "1"),
-        ("OMP_NUM_THREADS", "1"),
-        ("CXXFLAGS", cxxflags().as_str()),
-    ] {
-        cmd.args(["--setenv", key, value]);
-    }
-    cmd.args(["--ro-bind", "/usr", "/usr", "--ro-bind-try", "/etc/alternatives", "/etc/alternatives"]);
-    for (from, to) in [("usr/bin", "/bin"), ("usr/lib", "/lib"), ("usr/lib64", "/lib64")] {
-        cmd.args(["--symlink", from, to]);
-    }
-    cmd.args(["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]);
+    cmd.args(["900", "/usr/bin/bwrap"]);
+    bubblewrap::isolate(&mut cmd);
+    cmd.args(["--setenv", "CXXFLAGS", &cxxflags()]);
+    cmd.args(["--ro-bind-try", "/etc/alternatives", "/etc/alternatives"]);
     for (target, source, writable) in mounts {
         cmd.arg(if *writable { "--bind" } else { "--ro-bind" }).arg(source).arg(target);
     }
@@ -122,7 +115,8 @@ pub fn sandbox(mounts: &[(&str, &Path, bool)], argv: &[&str]) -> Command {
 }
 
 pub fn cxxflags() -> String {
-    serde_json::from_str::<Value>(PINS).ok().and_then(|p| p["cxxflags"].as_str().map(str::to_owned)).unwrap_or_default()
+    let pins: Value = serde_json::from_str(PINS).expect("pins.json is JSON");
+    pins["cxxflags"].as_str().expect("pins.json names the compiler flags").to_owned()
 }
 
 pub fn run_logged(mut cmd: Command, log: &Path, what: &str) -> Result {
@@ -141,24 +135,6 @@ pub fn run_logged(mut cmd: Command, log: &Path, what: &str) -> Result {
     Err(failed(format!("{what}: {status}\n{}", tail.join("\n"))))
 }
 
-pub struct Scratch(pub PathBuf);
-
-impl Scratch {
-    pub fn new(prefix: &str) -> Result<Self> {
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).map_err(failed)?.as_nanos();
-        let path = env::temp_dir().join(format!("{prefix}-{}-{nonce}", process::id()));
-        fs::DirBuilder::new().mode(0o700).create(&path).map_err(failed)?;
-        Ok(Self(path))
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-
 /// Lay out the stage as `adapters/reference/stage.py` does, then build Google offline.
 pub fn build_google(root: &Path, inputs: &Path, all: &[(String, String)], scratch: &Path) -> Result<PathBuf> {
     let stage = scratch.join("stage");
@@ -167,18 +143,11 @@ pub fn build_google(root: &Path, inputs: &Path, all: &[(String, String)], scratc
         fs::copy(inputs.join(name), stage.join(name)).map_err(failed)?;
     }
     let pins: Value = serde_json::from_str(PINS).map_err(failed)?;
-    for (name, target) in [("python", "python"), ("google", "source"), ("highway", "source/third_party/highway")] {
+    for (name, target) in native_build::ARCHIVES {
         let url = pins["downloads"][name]["url"].as_str().ok_or_else(|| failed("pins.json url"))?;
         let archive = stage.join(url.rsplit('/').next().unwrap_or(url));
         fs::create_dir_all(stage.join(target)).map_err(failed)?;
-        let status = Command::new("/usr/bin/tar")
-            .arg("-xzf")
-            .arg(archive)
-            .arg("-C")
-            .arg(stage.join(target))
-            .args(["--strip-components=1", "--no-same-owner"])
-            .status()
-            .map_err(failed)?;
+        let status = native_build::unpack(&archive, &stage.join(target)).status().map_err(failed)?;
         if !status.success() {
             return Err(failed(format!("tar {name}: {status}")));
         }
@@ -188,17 +157,13 @@ pub fn build_google(root: &Path, inputs: &Path, all: &[(String, String)], scratc
         return Err(blocked("missing target/debug/build_reference, run this through make"));
     }
     let adapter = root.join("adapters/reference");
-    let source = root.join("provenance/source.json");
-    let alignment = root.join("fixtures/alignment");
-    let filter = root.join("fixtures/filter");
-    let mounts: [(&str, &Path, bool); 6] = [
+    let sources = native_build::inputs(root);
+    let mut mounts: Vec<(&str, &Path, bool)> = vec![
         ("/stage", &stage, true),
         ("/adapter", &adapter, false),
         ("/build_reference", &builder, false),
-        ("/source.json", &source, false),
-        ("/alignment", &alignment, false),
-        ("/filter", &filter, false),
     ];
+    mounts.extend(sources.iter().map(|(target, source)| (*target, source.as_path(), false)));
     eprintln!("Building pinned Google offline");
     run_logged(sandbox(&mounts, &["/build_reference"]), &scratch.join("build.log"), "Google build")?;
     Ok(stage)
@@ -323,45 +288,22 @@ mod tests {
         }
     }
 
-    /// The isolation options of `adapters/reference/bubblewrap.rs` that a command lacks.
-    fn missing_isolation(args: &[&str]) -> Vec<&'static str> {
-        // Later words set up the environment and mounts or belong to the sandboxed program.
-        let end = args.iter().position(|a| *a == "--setenv").unwrap_or(args.len());
-        let options = &args[..end];
-        let mut missing: Vec<_> = ["--unshare-all", "--die-with-parent", "--new-session", "--clearenv"]
-            .into_iter()
-            .filter(|flag| !options.contains(flag))
-            .collect();
-        if !options.windows(2).any(|w| w == ["--cap-drop", "ALL"]) {
-            missing.push("--cap-drop ALL");
-        }
-        missing
-    }
-
     #[test]
     fn the_sandbox_keeps_every_isolation_option() {
         let cmd = sandbox(&[("/stage", Path::new("/scratch"), false)], &["/usr/bin/true"]);
-        let args: Vec<_> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
-        assert_eq!(missing_isolation(&args), Vec::<&str>::new());
-        assert!(!args.contains(&"--share-net") && !args.contains(&"--cap-add"));
-        // Planted mistake: leave out one option at a time.
-        for flag in ["--unshare-all", "--die-with-parent", "--new-session", "--clearenv", "--cap-drop"] {
-            let planted: Vec<_> = args.iter().copied().filter(|a| *a != flag).collect();
-            let missing = missing_isolation(&planted);
-            assert!(matches!(missing[..], [one] if one.starts_with(flag)), "{flag}: {missing:?}");
-        }
+        bubblewrap::assert_isolated(&cmd);
     }
 
     #[test]
     fn missing_and_changed_inputs_are_blocked() {
-        let scratch = Scratch::new("reference-inputs-test").ok().unwrap();
+        let scratch = ScratchDir::new("reference-inputs-test").unwrap();
         let wanted = [("a".to_owned(), "0".repeat(64))];
         let message = |r: Result| match r {
             Err(Stop::Blocked(m)) => m,
             _ => panic!("expected BLOCKED"),
         };
-        assert!(message(check_inputs(&scratch.0, &wanted)).starts_with("missing input a"));
-        fs::write(scratch.0.join("a"), b"changed").unwrap();
-        assert!(message(check_inputs(&scratch.0, &wanted)).contains("expected 000"));
+        assert!(message(check_inputs(scratch.path(), &wanted)).starts_with("missing input a"));
+        fs::write(scratch.path().join("a"), b"changed").unwrap();
+        assert!(message(check_inputs(scratch.path(), &wanted)).contains("expected 000"));
     }
 }

@@ -591,11 +591,7 @@ const FAULTS: [(&str, (&str, &str, &str)); 5] = [
 ];
 
 fn observe(replay: &Replay, raw: &[u8], pin: &str) -> Result<Report> {
-    let report: Report = parse_record(&replay.observe(raw, pin)?)?;
-    if report.input_sha256 != sha256(raw) {
-        return Err("the observer read different inputs".into());
-    }
-    Ok(report)
+    replay.observe(raw, pin, |report: &Report| &report.input_sha256)
 }
 
 fn accept(expected: &[Vec<f64>], report: &Report) -> Result<()> {
@@ -702,7 +698,7 @@ fn main() -> Result<()> {
     check_derivative(&expected, &report, version)?;
     check_own_leaf(&expected, &report)?;
     println!("Gradient at a leaf made inside a checkpoint: right");
-    let controls = (|| -> Result<()> {
+    let controls = || -> Result<()> {
         for (fault, edit) in FAULTS {
             let wheel = wheel_edit::rewrite(&original, &pin, version, edit)?;
             replay.install(&wheel)?;
@@ -723,12 +719,12 @@ fn main() -> Result<()> {
             println!("Rejected a checkpoint whose two passes treat its own leaf differently");
         }
         Ok(())
-    })();
-    // Always restore, even if a planted gradient failed to install or escaped.
-    replay.install(&original)?;
-    accept(&expected, &observe(&replay, &raw, &pin)?)?;
-    println!("Restored the wheel and reproduced its gradients");
-    controls
+    };
+    replay.restore_after(&original, controls, || {
+        accept(&expected, &observe(&replay, &raw, &pin)?)?;
+        println!("Restored the wheel and reproduced its gradients");
+        Ok(())
+    })
 }
 
 #[cfg(test)]
