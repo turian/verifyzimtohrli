@@ -1,6 +1,7 @@
 //! `make mutants FILES=...`: cargo-mutants with plain `cargo test` on named files.
 //!
-//! Survivors, timeouts and a run that catches nothing all fail. We first mutate a
+//! Survivors, timeouts and a run that catches nothing all fail. So does a run in which more
+//! than a tenth of the mutants did not compile, because those were never tested. We first mutate a
 //! small crate with a deliberately weak test, which the same rule must reject.
 use std::error::Error;
 use std::path::{Path, PathBuf};
@@ -50,11 +51,17 @@ struct Tally {
     caught: usize,
     missed: usize,
     timeout: usize,
+    unviable: usize,
 }
 
 impl Tally {
     fn passes(&self) -> bool {
-        self.succeeded && self.caught > 0 && self.missed == 0 && self.timeout == 0
+        let total = self.caught + self.missed + self.timeout + self.unviable;
+        self.succeeded
+            && self.caught > 0
+            && self.missed == 0
+            && self.timeout == 0
+            && 10 * self.unviable <= total
     }
 
     fn read(out: &Path, succeeded: bool) -> Self {
@@ -68,6 +75,7 @@ impl Tally {
             caught: count("caught.txt"),
             missed: count("missed.txt"),
             timeout: count("timeout.txt"),
+            unviable: count("unviable.txt"),
         }
     }
 }
@@ -127,7 +135,7 @@ fn run(files: &[String]) -> Result<(), Box<dyn Error>> {
     let tally = mutate(Path::new("."), &out, &args)?;
     println!("make mutants: {tally:?}, report in {}", out.display());
     if !tally.passes() {
-        return Err("survivors, timeouts, no caught mutant or a failed run".into());
+        return Err("survivors, timeouts, too many mutants that did not compile, no caught mutant or a failed run".into());
     }
     Ok(())
 }
@@ -169,12 +177,14 @@ mod tests {
 
     #[test]
     fn survivors_timeouts_and_empty_runs_fail() {
-        let good = || Tally { succeeded: true, caught: 3, missed: 0, timeout: 0 };
+        let good = || Tally { succeeded: true, caught: 3, missed: 0, timeout: 0, unviable: 0 };
         assert!(good().passes());
         assert!(!Tally { succeeded: false, ..good() }.passes());
         assert!(!Tally { caught: 0, ..good() }.passes());
         assert!(!Tally { missed: 1, ..good() }.passes());
         assert!(!Tally { timeout: 1, ..good() }.passes());
+        assert!(Tally { caught: 18, unviable: 2, ..good() }.passes());
+        assert!(!Tally { caught: 17, unviable: 2, ..good() }.passes());
         assert!(!Tally::read(std::path::Path::new("no-such-report"), true).passes());
     }
 
