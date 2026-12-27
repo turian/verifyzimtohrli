@@ -731,3 +731,33 @@ fn every_curl_download_outlasts_a_one_minute_outage() {
     }
     assert!(checked >= 27, "found only {checked} downloads");
 }
+
+/// GitHub keeps one waiting run per group, so main pushes in one group cancel each other.
+fn verify_main_runs_are_kept(workflow: &str) -> Result<(), String> {
+    let workflow = parse_yaml(workflow)?;
+    let group = workflow["concurrency"]["group"].as_str().unwrap_or("github.run_id");
+    let own_group = group.contains("github.sha") || group.contains("github.run_id");
+    if workflow["on"].get("push").is_some() && !own_group {
+        return Err(format!("main pushes share the group {group}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn every_main_commit_keeps_its_own_run() {
+    let mut pushed = 0;
+    for entry in std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows")).unwrap() {
+        let path = entry.unwrap().path();
+        // Only the newest site matters, so a newer publication may replace a waiting one.
+        if path.ends_with("pages.yml") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        verify_main_runs_are_kept(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        pushed += usize::from(parse_yaml(&text).unwrap()["on"].get("push").is_some());
+    }
+    assert!(pushed > 3);
+    // Planted mistake: the group that main pushes used to share.
+    let shared = "on: {push: {branches: [main]}}\nconcurrency:\n  group: ci-${{ github.ref }}\n";
+    assert!(verify_main_runs_are_kept(shared).is_err());
+}
