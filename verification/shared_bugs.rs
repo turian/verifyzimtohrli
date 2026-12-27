@@ -64,8 +64,8 @@ const STEP: f64 = 0.5;
 /// The largest relative gap we allow between modes. We measured about 1e-6 in binary32.
 const MODES_AGREE: f64 = 1e-4;
 /// The central difference has its own error, from the step and from binary32. We measured 0.12% for
-/// the second derivative and 0.37% for the third, on PyTorch 2.8.0 to 2.16.0 with and without AVX,
-/// and allow twice that. A smaller or larger step does not make both errors smaller.
+/// the second derivative and 0.37% for the third on PyTorch 2.8.0 to 2.16.0, and 0.11% and 0.36%
+/// without AVX. We allow twice the larger ones. No other step that we tried makes both smaller.
 const SECOND_AGREES: f64 = 0.0025;
 const THIRD_AGREES: f64 = 0.0075;
 
