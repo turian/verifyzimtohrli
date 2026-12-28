@@ -2,7 +2,7 @@
 use super::{Result, sha256};
 use serde::de::DeserializeOwned;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::{env, fs};
 use verifyzimtohrli::json::parse_record;
 
@@ -22,6 +22,7 @@ pub struct Replay {
     helper: PathBuf,
 }
 
+#[allow(dead_code)] // Some programs replay one fixed version.
 /// Take the version from a file name such as `torchzimtohrli-0.9.5-py3-none-any.whl`.
 pub fn version(name: &str) -> Option<&str> {
     let version = name
@@ -44,12 +45,20 @@ impl Replay {
             observer: tools.join(observer),
             helper: tools.join("verify_wheel.py"),
         };
-        if sha256(&fs::read(&replay.observer)?) != observer_pin
-            || sha256(&fs::read(&replay.helper)?) != HELPER_PIN
-        {
-            return Err("observer or helper pin mismatch".into());
-        }
+        replay.check_pins(observer_pin)?;
         Ok(replay)
+    }
+
+    fn check_pins(&self, observer_pin: &str) -> Result<()> {
+        for (what, path, pin) in
+            [("observer", &self.observer, observer_pin), ("helper", &self.helper, HELPER_PIN)]
+        {
+            let seen = sha256(&fs::read(path)?);
+            if seen != pin {
+                return Err(format!("{what} pin mismatch: expected {pin}, found {seen}").into());
+            }
+        }
+        Ok(())
     }
 
     pub fn wheel(&self) -> Result<Vec<u8>> {
@@ -101,15 +110,61 @@ impl Replay {
                 .stdout(Stdio::piped()),
             raw,
         )?;
-        if !output.status.success() {
-            return Err(format!("wheel provenance or observation failed {}", output.status).into());
-        }
-        let report = parse_record(&output.stdout)?;
-        if read(&report) != sha256(raw) {
-            return Err("the observer read different inputs".into());
-        }
-        Ok(report)
+        accept(raw, &output, read)
     }
+}
+
+/// Read the report of an observer that succeeded on these inputs.
+fn accept<T: DeserializeOwned>(
+    raw: &[u8],
+    output: &Output,
+    read: impl FnOnce(&T) -> &str,
+) -> Result<T> {
+    if !output.status.success() {
+        return Err(format!("wheel provenance or observation failed {}", output.status).into());
+    }
+    let report = parse_record(&output.stdout)?;
+    if read(&report) != sha256(raw) {
+        return Err("the observer read different inputs".into());
+    }
+    Ok(report)
+}
+
+#[test]
+fn only_a_successful_observer_of_our_inputs_reports() {
+    use std::os::unix::process::ExitStatusExt;
+    let judge = |code: i32, seen: &[u8]| {
+        let output = Output {
+            status: std::process::ExitStatus::from_raw(code << 8),
+            stdout: format!(r#"{{"input_sha256":"{}"}}"#, sha256(seen)).into_bytes(),
+            stderr: Vec::new(),
+        };
+        accept(b"inputs", &output, |report: &serde_json::Value| {
+            report["input_sha256"].as_str().unwrap_or_default()
+        })
+        .map_err(|error| error.to_string())
+    };
+    assert_eq!(judge(0, b"inputs").unwrap()["input_sha256"], sha256(b"inputs"));
+    assert!(judge(1, b"inputs").unwrap_err().contains("observation failed"));
+    assert_eq!(judge(0, b"others").unwrap_err(), "the observer read different inputs");
+}
+
+#[test]
+fn the_observer_and_the_helper_are_both_pinned() {
+    let dir = env::temp_dir().join(format!(
+        "replay-pins-{}-{}",
+        std::process::id(),
+        env!("CARGO_BIN_NAME")
+    ));
+    fs::create_dir(&dir).unwrap();
+    let [observer, helper] = ["observer.py", "verify_wheel.py"].map(|name| dir.join(name));
+    fs::write(&observer, "observer").unwrap();
+    fs::write(&helper, "changed helper").unwrap();
+    let replay = Replay { wheel: dir.clone(), python: dir.clone(), observer, helper };
+    let refusal = |pin: &str| replay.check_pins(pin).unwrap_err().to_string();
+    assert!(refusal(HELPER_PIN).starts_with("observer pin mismatch"));
+    assert!(refusal(&sha256(b"observer")).starts_with("helper pin mismatch"));
+    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]

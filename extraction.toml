@@ -1,5 +1,5 @@
 # The extraction study uses the Lean backend and Charon packaged with this
-# Aeneas release. The independent model keeps its own root lean-toolchain.
+# Aeneas release. The backend and the root lean-toolchain must agree.
 [aeneas]
 repository = "https://github.com/AeneasVerif/aeneas"
 revision = "b89ab1eb38812ae8d668fae9974bbb92ca3eb37f"

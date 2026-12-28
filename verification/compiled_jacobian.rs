@@ -415,4 +415,29 @@ mod tests {
     fn planted_mistakes_are_rejected() {
         assert_eq!(controls().unwrap(), 10);
     }
+
+    #[test]
+    fn only_the_pinned_wheel_observer_and_helper_answer() {
+        let mut obs = observation("2.11.0+cpu", true);
+        obs.recipe_sha256 = sha256_hex(&recipe());
+        let raw = serde_json::to_string(&obs).unwrap();
+        let pinned = ProvenanceInput {
+            wheel_sha256: Some(WHEEL.into()),
+            observer_sha256: Some(OBSERVER.into()),
+            installation_helper_sha256: Some(HELPER.into()),
+        };
+        let passed = check(&raw, &pinned, PinPolicy::PinnedRelease).unwrap();
+        assert!(passed.starts_with("KNOWN FAILURE"), "{passed}");
+        let candidate = check(&raw, &pinned, PinPolicy::CandidateFormat).unwrap_err();
+        assert!(candidate.contains("requires the pinned release wheel"), "{candidate}");
+        let other = Some("d".repeat(64));
+        for files in [
+            ProvenanceInput { wheel_sha256: other.clone(), ..pinned.clone() },
+            ProvenanceInput { observer_sha256: other.clone(), ..pinned.clone() },
+            ProvenanceInput { installation_helper_sha256: other, ..pinned },
+        ] {
+            let error = check(&raw, &files, PinPolicy::PinnedRelease).unwrap_err();
+            assert!(error.contains(": expected "), "{error}");
+        }
+    }
 }

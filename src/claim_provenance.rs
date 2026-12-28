@@ -61,6 +61,18 @@ pub struct ProvenanceInput {
     pub installation_helper_sha256: Option<String>,
 }
 
+impl ProvenanceInput {
+    /// Require the pinned observer and helper, and return the digest of the wheel we were given.
+    pub fn pinned_wheel(&self, observer: &str, helper: &str) -> Result<&str, String> {
+        if self.observer_sha256.as_deref() != Some(observer)
+            || self.installation_helper_sha256.as_deref() != Some(helper)
+        {
+            return Err(format!("expected observer {observer} and verify_wheel.py {helper}"));
+        }
+        self.wheel_sha256.as_deref().ok_or("name the installed wheel with --wheel".into())
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct CheckCliOptions {
     wheel_path: Option<PathBuf>,
@@ -438,6 +450,16 @@ mod tests {
             observer_sha256: Some(B.into()),
             installation_helper_sha256: Some(C.into()),
         }
+    }
+
+    #[test]
+    fn a_named_wheel_needs_the_pinned_observer_and_helper() {
+        assert_eq!(pinned().pinned_wheel(B, C), Ok(A));
+        let wrong = "expected observer";
+        assert!(pinned().pinned_wheel(A, C).unwrap_err().starts_with(wrong));
+        assert!(pinned().pinned_wheel(B, A).unwrap_err().starts_with(wrong));
+        let missing = ProvenanceInput { wheel_sha256: None, ..pinned() };
+        assert!(missing.pinned_wheel(B, C).unwrap_err().starts_with("name the installed wheel"));
     }
 
     #[test]

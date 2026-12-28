@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use std::io::{self, Read, Write};
 use std::process::ExitCode;
 use verifyzimtohrli::claim_provenance::{
-    PinPolicy, ProvenanceInput, is_lower_hex_64, parse_check_args, resolve_cli_provenance,
+    FIXED_VERSION, FIXED_WHEEL, PinPolicy, ProvenanceInput, is_lower_hex_64, parse_check_args, resolve_cli_provenance,
     sha256_hex,
 };
 use verifyzimtohrli::json::{parse_unique_str, record_from_value};
@@ -42,6 +42,9 @@ const PINNED_OBSERVER_SHA256: &str =
 const PINNED_OBSERVER_COMMIT: &str = "cd87c3f6cce86aaaae960f4f4425b67f2b7d10f2";
 const PINNED_INSTALLATION_HELPER_SHA256: &str =
     "37378fab58afa182f42a425715e311781dd1d1f54ebcf235986147abe05658bd";
+/// The helper that accepts the wheels from 0.9.5 on.
+const FIXED_INSTALLATION_HELPER_SHA256: &str =
+    "171b29634c3c18ff128652cb959dbd2f632f5c622e054040701f0859f8940d9e";
 /// Releases whose `_TrailingSum` loses the outer tangent of `jvp(jvp)`, so our probe returns zero.
 /// Our observer cannot run on earlier releases. Leave this list alone when the pin moves:
 /// every later release must be right.
@@ -146,17 +149,22 @@ fn verify_provenance(
     }
 
     if pin_policy == PinPolicy::PinnedRelease {
-        if obs_version != PINNED_VERSION {
+        let (version, pinned_wheel, pinned_helper) = if obs_version == FIXED_VERSION {
+            (FIXED_VERSION, FIXED_WHEEL, FIXED_INSTALLATION_HELPER_SHA256)
+        } else {
+            (PINNED_VERSION, PINNED_WHEEL_SHA256, PINNED_INSTALLATION_HELPER_SHA256)
+        };
+        if obs_version != version {
             return Err(format!(
-                "torchzimtohrli_version mismatch: expected pinned {PINNED_VERSION:?}, observed {obs_version:?}"
+                "torchzimtohrli_version mismatch: expected pinned {version:?}, observed {obs_version:?}"
             ));
         }
         let wheel = wheel_sha256
             .as_deref()
             .expect("require_cli guarantees Some(wheel_sha256)");
-        if wheel != PINNED_WHEEL_SHA256 {
+        if wheel != pinned_wheel {
             return Err(format!(
-                "wheel_sha256 mismatch: expected pinned {PINNED_WHEEL_SHA256}, observed {wheel}"
+                "wheel_sha256 mismatch: expected pinned {pinned_wheel}, observed {wheel}"
             ));
         }
         let Some(helper) = cli.installation_helper_sha256.as_deref() else {
@@ -165,9 +173,9 @@ fn verify_provenance(
                     .into(),
             );
         };
-        if helper != PINNED_INSTALLATION_HELPER_SHA256 {
+        if helper != pinned_helper {
             return Err(format!(
-                "installation helper sha256 mismatch: expected pinned {PINNED_INSTALLATION_HELPER_SHA256}, observed {helper}"
+                "installation helper sha256 mismatch: expected pinned {pinned_helper}, observed {helper}"
             ));
         }
         if obs_wheel_sha256.is_none() || obs_observer_sha256.is_none() {
@@ -1356,7 +1364,7 @@ fn verify_observation_json(
     raw_json: &str,
     cli: &ProvenanceInput,
     pin_policy: PinPolicy,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let parsed =
         parse_unique_str(raw_json).map_err(|e| format!("invalid observation JSON: {e}"))?;
     let obs: AutogradEdgesObservation =
@@ -1412,7 +1420,19 @@ fn verify_observation_json(
         }
         verify_case(case, spec, &obs.torch, &obs.torchzimtohrli_version)?;
     }
-    Ok(())
+    let version = &obs.torchzimtohrli_version;
+    let known = if NESTED_FORWARD_WRONG.contains(&version.as_str()) {
+        format!(
+            "\nKNOWN FAILURE in torchzimtohrli {version}: jvp of jvp through the trailing sum returns zero."
+        )
+    } else {
+        String::new()
+    };
+    let wheel = cli.wheel_sha256.as_deref().or(obs.wheel_sha256.as_deref()).unwrap_or("not named");
+    Ok(format!(
+        "Verified {OBSERVATION_SCHEMA} ({} cases, policy={pin_policy:?}).{known}\non torchzimtohrli {version:?}, wheel {wheel}",
+        cases.len()
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -2049,7 +2069,7 @@ fn run_controls() -> Result<(usize, usize), String> {
                              needle: &str|
      -> Result<(), String> {
         match verify_observation_json(raw, cli, policy) {
-            Ok(()) => Err(format!(
+            Ok(_) => Err(format!(
                 "planted negative control '{label}' unexpectedly passed"
             )),
             Err(err) => {
@@ -2544,19 +2564,8 @@ fn main() -> ExitCode {
                 return ExitCode::from(1);
             }
             match verify_observation_json(&buf, &prov, opts.pin_policy) {
-                Ok(()) => {
-                    println!(
-                        "Verified autograd-edges-observation-v1 ({} cases, policy={:?}).",
-                        canonical_recipe_value()["cases"].as_array().unwrap().len(),
-                        opts.pin_policy
-                    );
-                    if opts.pin_policy == PinPolicy::PinnedRelease
-                        && NESTED_FORWARD_WRONG.contains(&PINNED_VERSION)
-                    {
-                        println!(
-                            "KNOWN FAILURE in torchzimtohrli {PINNED_VERSION}: jvp of jvp through the trailing sum returns zero."
-                        );
-                    }
+                Ok(message) => {
+                    println!("{message}");
                     ExitCode::SUCCESS
                 }
                 Err(err) => {
@@ -2603,6 +2612,44 @@ mod tests {
         assert!(workflow.contains(&format!(
             "{PINNED_INSTALLATION_HELPER_SHA256}  metric-observer/tools/verification/verify_wheel.py"
         )));
+    }
+
+    #[test]
+    fn each_published_wheel_answers_for_its_own_nested_forward_result() {
+        let judge = |obs: &AutogradEdgesObservation, wheel: &str, helper: &str| {
+            let cli = ProvenanceInput {
+                wheel_sha256: Some(wheel.into()),
+                observer_sha256: Some(PINNED_OBSERVER_SHA256.into()),
+                installation_helper_sha256: Some(helper.into()),
+            };
+            let raw = serde_json::to_string(obs).unwrap();
+            verify_observation_json(&raw, &cli, PinPolicy::PinnedRelease)
+        };
+        let known = synthetic_valid_observation(PINNED_OBSERVER_SHA256);
+        let passed = judge(&known, PINNED_WHEEL_SHA256, PINNED_INSTALLATION_HELPER_SHA256).unwrap();
+        assert!(passed.contains("KNOWN FAILURE in torchzimtohrli 0.9.4"), "{passed}");
+        let mut fixed = known.clone();
+        fixed.torchzimtohrli_version = FIXED_VERSION.into();
+        fixed.wheel_sha256 = Some(FIXED_WHEEL.into());
+        // The published fix may not lose the outer tangent.
+        let lost = judge(&fixed, FIXED_WHEEL, FIXED_INSTALLATION_HELPER_SHA256).unwrap_err();
+        assert!(lost.contains("squares_jvp_of_jvp"), "{lost}");
+        for case in &mut fixed.results {
+            if let CaseObs::TrailingSum(x) = case {
+                x.squares_jvp_of_jvp = x.squares_jvp_of_grad.clone();
+            }
+        }
+        let passed = judge(&fixed, FIXED_WHEEL, FIXED_INSTALLATION_HELPER_SHA256).unwrap();
+        assert!(!passed.contains("KNOWN FAILURE"), "{passed}");
+        assert!(passed.ends_with(&format!("on torchzimtohrli \"0.9.7\", wheel {FIXED_WHEEL}")), "{passed}");
+        // The pins of 0.9.4 do not vouch for 0.9.7, nor the other way round.
+        let helper = judge(&fixed, FIXED_WHEEL, PINNED_INSTALLATION_HELPER_SHA256).unwrap_err();
+        assert!(helper.starts_with("installation helper sha256 mismatch"), "{helper}");
+        for (mut obs, wheel) in [(fixed, PINNED_WHEEL_SHA256), (known, FIXED_WHEEL)] {
+            obs.wheel_sha256 = Some(wheel.into());
+            let error = judge(&obs, wheel, FIXED_INSTALLATION_HELPER_SHA256).unwrap_err();
+            assert!(error.starts_with("wheel_sha256 mismatch"), "{error}");
+        }
     }
 
     #[test]

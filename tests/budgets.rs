@@ -90,6 +90,8 @@ fn a_replacement_policy_and_registration_cannot_supply_their_own_pin() {
             ("justification", ""),
             ("justification", " \t"),
             ("justification", "\u{a0}"),
+            ("environment", "\u{feff}"),
+            ("justification", "\u{feff}"),
         ] {
             draft[device] = registration[device].clone();
             draft[device][field] = json!(value);
@@ -134,7 +136,7 @@ fn a_replacement_policy_and_registration_cannot_supply_their_own_pin() {
         let evidence = fs::read(dir.join(file)).unwrap();
         fs::remove_file(dir.join(file)).unwrap();
         run(dir, &pin, Some("missing or changed registration input"));
-        for blank in [" \t\n", "\u{a0}"] {
+        for blank in [" \t\n", "\u{a0}", "\u{feff}"] {
             fs::write(dir.join(file), blank).unwrap();
             let mut empty = registration.clone();
             empty[field] = json!(hash(blank.as_bytes()));

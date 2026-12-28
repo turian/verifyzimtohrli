@@ -1,7 +1,7 @@
 //! Validate both device decisions and keep the exact policies we authenticated.
 use crate::{
     holdout::read_pinned,
-    json::parse_record,
+    json::{is_blank, parse_record},
     odaq::{ScorePolicy, score_policy, validate_manifest},
 };
 use serde::Deserialize;
@@ -177,8 +177,8 @@ struct Decision {
 
 fn policy(dir: &Path, file: &str, decision: Decision) -> Result<RegisteredPolicy, &'static str> {
     if decision.status != "approved"
-        || decision.environment.trim().is_empty()
-        || decision.justification.trim().is_empty()
+        || is_blank(&decision.environment)
+        || is_blank(&decision.justification)
     {
         return Err("missing approved device decision");
     }
@@ -223,7 +223,7 @@ pub fn check(dir: &Path, pin: &str) -> Result<CheckedRegistration, &'static str>
     ] {
         let bytes = read_pinned(&dir.join(name), hash)
             .map_err(|_| "missing or changed registration input")?;
-        if std::str::from_utf8(&bytes).is_ok_and(|text| text.trim().is_empty()) {
+        if std::str::from_utf8(&bytes).is_ok_and(is_blank) {
             return Err("empty registration input");
         }
     }

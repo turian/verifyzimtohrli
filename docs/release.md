@@ -165,8 +165,8 @@ Linux devbox or approved Linux worker, `make release-verify` takes these steps.
 
 `make release-verify` exits 2 for both FAIL and BLOCKED, because GNU make
 reports any failed recipe as 2. Read the result from `release-verify.json` with
-the reader above, which exits 1 for a failed step and 2 for missing or
-inconsistent evidence. A blocked setup writes no receipt and prints `BLOCKED`
+`cargo run --locked --bin release -- --ref "$REF" --devbox-receipt "$OUT" --check-receipt-structure`,
+which exits 1 for a failed step and 2 for missing or inconsistent evidence. A blocked setup writes no receipt and prints `BLOCKED`
 with the reason. `make release-verify` first removes the receipt and sidecar that an
 earlier run left in the same directory, so a blocked run cannot leave an old PASS there.
 `release_verify` run by hand does the same once it has read its arguments. A wrong argument

@@ -112,8 +112,8 @@ cargo run --locked --bin release -- verify-gpu-sweep verification/quiet-bands-0.
 A wheel with the window-sum kernel loads it as a third binary, once per device,
 on the first fused call. A wheel with the repeated-frame kernel compiles both into
 that binary. The published 0.9.5 wheel has neither. The
-[loader reader](../scripts/gpu_loader.rs) checks that binary's identity, format
-and device when the record has it, but does not require it. The pinned observer
+[loader reader](../scripts/gpu_loader.rs) requires that binary exactly when the wheel's
+own declaration names its kernels, and checks its identity, format and device. The pinned observer
 does not report the launches of those kernels, so the record shows that they
 loaded and not that they ran.
 

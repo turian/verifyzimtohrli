@@ -26,6 +26,7 @@
 //! stateful TorchMetrics wrapper.
 
 use crate::claim_provenance::{
+    FIXED_VERSION, FIXED_WHEEL,
     PinPolicy, ProvenanceInput, ReleasePins, accepted_release, accepts_impossible_sums,
     is_lower_hex_64, named_recipe, sha256_hex,
 };
@@ -318,6 +319,15 @@ const V2_RELEASE: ReleasePins = ReleasePins {
     observer: "061f4ae20857ed2b9babcb03a3dbd04c27e0476a53c179e7fd3fb0f7d78c1f79",
     module: Some("04876d3d3d6196ea8c272170244ec5d50dd34184a479ad47442a0d6d76a62f03"),
     helper: PINNED_INSTALLATION_HELPER_SHA256,
+};
+
+/// The published release that keeps the states of a collection apart, read by the same observer.
+const V2_FIXED: ReleasePins = ReleasePins {
+    version: FIXED_VERSION,
+    wheel: FIXED_WHEEL,
+    module: Some("2e0d7a4632afb71bcdb68384e62a2abad70176e8abc11f10051d9eab3aaabee3"),
+    helper: sync_reset::HELPER,
+    ..V2_RELEASE
 };
 
 fn field<'a>(object: &'a Value, key: &str, context: &str) -> Result<&'a Value, String> {
@@ -2453,12 +2463,8 @@ fn verify_metric_state_contract_v2_observation(
     }
 
     let version = req_str(&root, "torchzimtohrli_version", "observation")?;
-    V2_RELEASE.verify(
-        version,
-        Some(module_sha),
-        cli,
-        pin_policy,
-    )?;
+    let pins = if version == FIXED_VERSION { V2_FIXED } else { V2_RELEASE };
+    pins.verify(version, Some(module_sha), cli, pin_policy)?;
 
     verify_v2_merge_state_validation(&root)?;
     verify_v2_checked_accumulation(&root, version)?;
@@ -2705,8 +2711,9 @@ pub fn verify_observation_dispatch(
             } else {
                 String::new()
             };
+            let wheel = cli.wheel_sha256.as_deref().unwrap_or("not named");
             Ok(format!(
-                "Verified {CONTRACT_V2_OBSERVATION_SCHEMA} (4 contract invariants, policy={pin_policy:?}).{known}"
+                "Verified {CONTRACT_V2_OBSERVATION_SCHEMA} (4 contract invariants, policy={pin_policy:?}).{known}\non torchzimtohrli {version:?}, wheel {wheel}"
             ))
         }
         sync_reset::OBSERVATION => sync_reset::check(&root, cli, pin_policy),
@@ -2780,6 +2787,48 @@ mod tests {
         let (pos, neg) = run_controls().expect("metric-state controls must pass");
         assert_eq!(pos, 15);
         assert_eq!(neg, 110);
+    }
+
+    #[test]
+    fn each_published_wheel_answers_for_its_own_collection_result() {
+        let pins = |release: &ReleasePins| ProvenanceInput {
+            wheel_sha256: Some(release.wheel.into()),
+            observer_sha256: Some(release.observer.into()),
+            installation_helper_sha256: Some(release.helper.into()),
+        };
+        let judge = |obs: &Value, cli: &ProvenanceInput| {
+            verify_observation_dispatch(&obs.to_string(), cli, PinPolicy::PinnedRelease)
+        };
+        let mut right = synthetic_valid_contract_v2_observation();
+        right["torchzimtohrli_version"] = json!(V2_FIXED.version);
+        right["metric_module_sha256"] = json!(V2_FIXED.module);
+        let passed = judge(&right, &pins(&V2_FIXED)).unwrap();
+        assert!(!passed.contains("KNOWN FAILURE"), "{passed}");
+        assert!(passed.ends_with(&format!("on torchzimtohrli \"0.9.7\", wheel {FIXED_WHEEL}")), "{passed}");
+        // The pins of 0.9.4 do not vouch for 0.9.7, one by one or together.
+        let older = pins(&V2_RELEASE);
+        for (label, cli) in [
+            ("wheel_sha256", ProvenanceInput { wheel_sha256: older.wheel_sha256.clone(), ..pins(&V2_FIXED) }),
+            ("installation helper sha256", ProvenanceInput {
+                installation_helper_sha256: older.installation_helper_sha256.clone(),
+                ..pins(&V2_FIXED)
+            }),
+        ] {
+            let error = judge(&right, &cli).unwrap_err();
+            assert!(error.starts_with(&format!("{label} mismatch: expected pinned ")), "{error}");
+        }
+        let mut other = right.clone();
+        other["metric_module_sha256"] = json!(V2_RELEASE.module);
+        assert!(judge(&other, &pins(&V2_FIXED)).unwrap_err().starts_with("metric_module_sha256 mismatch"));
+        let mut other = right.clone();
+        other["torchzimtohrli_version"] = json!(V2_RELEASE.version);
+        other["metric_module_sha256"] = json!(V2_RELEASE.module);
+        assert!(judge(&other, &pins(&V2_FIXED)).unwrap_err().starts_with("wheel_sha256 mismatch"));
+        // The published fix may not merge a mono and a stereo metric.
+        let mono = right["metric_collection_grouping"]["standalone"]["mono"].clone();
+        right["grouped_collection"]["compute_group_count"] = json!(1);
+        right["grouped_collection"]["collection"]["stereo_rms"] = mono;
+        assert!(judge(&right, &pins(&V2_FIXED)).unwrap_err().contains("expected 2 compute groups"));
     }
 
     #[test]
