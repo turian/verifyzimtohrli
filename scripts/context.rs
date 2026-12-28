@@ -7,25 +7,29 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const REPO: &str = "verifyzimtohrli";
-const OPTIONS: &str =
-    "-h --help --paper --latex --core --reference --google --sources --repo --all";
-const HELP: &str = "usage: context [-h] [--paper] [--latex] [--core] [--reference] [--sources]
-               [--repo] [--all]
 
-Print selected audit sources together as UTF-8 text for private review.
+mod context_sources;
+mod product;
+use context_sources::{HELP, OPTIONS, VALUED};
 
-options:
-  -h, --help            show this help message and exit
-  --paper               arXiv v1 PDF text (needs pdftotext)
-  --latex               original TeX and bibliography
-  --core                only Google's zimtohrli.h and .cc
-  --reference, --google
-                        Google source and tests
-  --sources             both paper formats and full source
-  --repo                verifier files at the local Git HEAD
-  --all                 combine --sources and --repo
-";
+/// What the reader asked for.
+struct Request<'a> {
+    flags: Vec<&'static str>,
+    /// What follows the `VALUED` option, which only one of the two verifiers has.
+    #[allow(dead_code)]
+    value: Option<String>,
+    /// Every source, from `--sources` or `--all`.
+    sources: bool,
+    root: &'a Path,
+    /// The commit of this checkout, when its files are printed too.
+    revision: Option<String>,
+}
+
+impl Request<'_> {
+    fn has(&self, name: &str) -> bool {
+        self.flags.contains(&name)
+    }
+}
 
 // Drain stdout while feeding stdin. A PDF or a tar stream can fill both pipes.
 fn output(cmd: &mut Command, data: &[u8]) -> Result<Vec<u8>> {
@@ -66,7 +70,7 @@ fn sha256(data: &[u8]) -> Result<String> {
         .to_owned())
 }
 
-fn valid_source_pin(url: &str, digest: &str) -> bool {
+fn is_valid_source_pin(url: &str, digest: &str) -> bool {
     url.starts_with("https://")
         && digest.len() == 64
         && digest
@@ -74,8 +78,8 @@ fn valid_source_pin(url: &str, digest: &str) -> bool {
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn fetch_in(url: &str, digest: &str, cache: &Path) -> Result<Vec<u8>> {
-    if !valid_source_pin(url, digest) {
+fn fetch_in(cache: &Path, url: &str, digest: &str) -> Result<Vec<u8>> {
+    if !is_valid_source_pin(url, digest) {
         return Err("Invalid source pin".into());
     }
     let path = cache.join(digest);
@@ -109,8 +113,8 @@ fn fetch(url: &str, digest: &str) -> Result<Vec<u8>> {
         .map(PathBuf::from)
         .or_else(|| env::home_dir().map(|p| p.join(".cache")))
         .ok_or("Missing cache directory")?
-        .join(REPO);
-    fetch_in(url, digest, &cache)
+        .join(product::PACKAGE);
+    fetch_in(&cache, url, digest)
 }
 
 fn pdf(data: &[u8]) -> Result<String> {
@@ -228,7 +232,9 @@ fn usage(message: String) -> ! {
 
 fn run() -> Result<String> {
     let mut flags = Vec::new();
-    for arg in env::args().skip(1) {
+    let mut path = None;
+    let mut args = env::args().skip(1);
+    while let Some(arg) = args.next() {
         let (key, value) = arg
             .split_once('=')
             .map_or((arg.as_str(), None), |(k, v)| (k, Some(v)));
@@ -245,7 +251,17 @@ fn run() -> Result<String> {
                 options.join(", ")
             )),
         };
-
+        if Some(option) == VALUED {
+            path = Some(match value {
+                Some(path) => path.to_owned(),
+                None => args
+                    .next()
+                    .filter(|v| !v.starts_with('-') || v == "-")
+                    .unwrap_or_else(|| usage(format!("argument {option}: expected one argument"))),
+            });
+            flags.push(option);
+            continue;
+        }
         if let Some(value) = value {
             usage(format!(
                 "argument {option}: ignored explicit argument '{value}'"
@@ -257,7 +273,6 @@ fn run() -> Result<String> {
         return Ok(HELP.into());
     }
     let has = |name: &str| flags.contains(&name);
-    let sources = has("--sources") || has("--all");
     // Compile with an absolute source path. Leave the caller's cwd unchanged.
     let root = Path::new(file!())
         .ancestors()
@@ -277,65 +292,14 @@ fn run() -> Result<String> {
     } else {
         None
     };
-    let mut parts = Vec::new();
-
-    if has("--paper") || sources {
-        parts.push(section(
-            "Alakuijala et al. · Zimtohrli v1 · CC BY 4.0 · extracted PDF text",
-            "https://arxiv.org/pdf/2509.26133v1",
-            "6c77ff65c63dd5206f4e887531d63b37829e366530332370fef3443802ebe7e5",
-            pdf,
-        )?);
-    }
-    if has("--latex") || sources {
-        parts.push(section(
-            "Alakuijala et al. · Zimtohrli v1 · CC BY 4.0 · LaTeX",
-            "https://arxiv.org/src/2509.26133v1",
-            "0facedb054827c86b7fe8a991697c819fb1ce564088f33ae28653421656319f5",
-            |data| {
-                archive(
-                    data,
-                    Some(&|n| n.ends_with(".tex") || n.ends_with(".bbl") || n == "refs.bib"),
-                )
-            },
-        )?);
-    }
-    let full = has("--reference") || has("--google") || sources;
-    if has("--core") || full {
-        const PINS: &str = "adapters/reference/pins.json";
-        let raw = match &revision {
-            Some(rev) => git(&root, &["show", &format!("{rev}:{PINS}")])?,
-            None => fs::read(root.join(PINS))?,
-        };
-        let pin = String::from_utf8(output(
-            Command::new("jq").args(["-er", ".downloads.google | .url, .sha256"]),
-            &raw,
-        )?)?;
-        let fields: Vec<_> = pin.lines().collect();
-        let [url, digest] = fields.as_slice() else {
-            return Err("Invalid source pin".into());
-        };
-        let suffixes = if full {
-            ".cc .h .go .py .sh .cmake .ipynb .md /CMakeLists.txt /LICENSE /pyproject.toml /go.mod /MANIFEST.in"
-        } else {
-            "/cpp/zimt/zimtohrli.h /cpp/zimt/zimtohrli.cc"
-        };
-        parts.push(section(
-            "Google Zimtohrli · Apache-2.0",
-            url,
-            digest,
-            |data| {
-                archive(
-                    data,
-                    Some(&|n| {
-                        suffixes
-                            .split_ascii_whitespace()
-                            .any(|suffix| n.ends_with(suffix))
-                    }),
-                )
-            },
-        )?);
-    }
+    let request = Request {
+        sources: has("--sources") || has("--all"),
+        flags,
+        value: path,
+        root: &root,
+        revision,
+    };
+    let parts = context_sources::parts(&request)?;
 
     let mut sections = Vec::new();
     let wrap = |label: &str, text: String| {
@@ -346,10 +310,10 @@ fn run() -> Result<String> {
     if !parts.is_empty() {
         sections.push(wrap("REFERENCE MATERIAL", parts.join("\n\n")));
     }
-    if let Some(rev) = revision {
-        let files = archive(&git(&root, &["archive", "--format=tar", &rev])?, None)?;
+    if let Some(rev) = request.revision {
+        let files = archive(&git(request.root, &["archive", "--format=tar", &rev])?, None)?;
         sections.push(wrap(
-            &format!("VERIFIER UNDER REVIEW · turian/{REPO} @ {rev}"),
+            &format!("VERIFIER UNDER REVIEW · turian/{} @ {rev}", product::PACKAGE),
             files,
         ));
     }
@@ -408,42 +372,41 @@ fn repo_follows_the_tree_without_a_file_list() {
 }
 
 #[test]
-fn fetch_rejects_uppercase_short_long_and_non_hex_digests() {
+fn fetch_rejects_uppercase_and_malformed_sha256_pins() {
     let url = "https://127.0.0.1:1/unreachable";
-    let witness = "A196681577a501e38f36abd377261940a2abb882103283c705cfff1c62870d59";
-    let valid_x = "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881";
-    let upper_x = valid_x.to_uppercase();
-    let short = &valid_x[..63];
-    let long = format!("{valid_x}0");
-    let non_hex = format!("g{}", &valid_x[1..]);
+    let valid = "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881";
+    let upper = valid.to_uppercase();
+    // `is_ascii_hexdigit` once accepted this digest.
+    assert!(upper.bytes().all(|b| b.is_ascii_hexdigit()));
+    let last_upper = format!("{}F", "a".repeat(63));
+    let long = format!("{valid}0");
+    let non_hex = format!("g{}", &valid[1..]);
 
     // A cache of our own, so a regression cannot read or write the real one.
     let temp = env::temp_dir().join(format!("context-fetch-test-{}", std::process::id()));
     let _ = fs::remove_dir_all(&temp);
     fs::create_dir_all(&temp).unwrap();
-
-    for bad in [witness, upper_x.as_str(), "", short, long.as_str(), non_hex.as_str()] {
-        assert_eq!(
-            fetch_in(url, bad, &temp).unwrap_err().to_string(),
-            "Invalid source pin",
-            "digest={bad:?}"
-        );
+    // Even a cached file does not excuse a bad pin.
+    for cached in [valid, upper.as_str()] {
+        fs::write(temp.join(cached), b"x").unwrap();
     }
-    assert_eq!(
-        fetch_in("http://127.0.0.1:1/unreachable", valid_x, &temp)
-            .unwrap_err()
-            .to_string(),
-        "Invalid source pin"
-    );
-
-    // Plant cached files for both the valid lowercase digest and the uppercase
-    // witness: the valid digest loads from cache, while the uppercase witness
-    // is rejected as "Invalid source pin" before any cache lookup or hashing.
-    fs::write(temp.join(valid_x), b"x").unwrap();
-    fs::write(temp.join(witness), b"x").unwrap();
-    let ok = fetch_in(url, valid_x, &temp).unwrap();
-    let rejected = fetch_in(url, witness, &temp).unwrap_err().to_string();
+    let read = fetch_in(&temp, url, valid);
+    let mut refused = Vec::new();
+    for (url, digest) in [
+        (url, upper.as_str()),
+        (url, last_upper.as_str()),
+        (url, ""),
+        (url, &valid[..63]),
+        (url, long.as_str()),
+        (url, non_hex.as_str()),
+        ("http://127.0.0.1:1/unreachable", valid),
+    ] {
+        refused.push((format!("{url} {digest}"), fetch_in(&temp, url, digest)));
+        refused.push((format!("{url} {digest}"), fetch(url, digest)));
+    }
     fs::remove_dir_all(&temp).unwrap();
-    assert_eq!(ok, b"x");
-    assert_eq!(rejected, "Invalid source pin");
+    assert_eq!(read.unwrap(), b"x");
+    for (pin, result) in refused {
+        assert_eq!(result.unwrap_err().to_string(), "Invalid source pin", "{pin}");
+    }
 }

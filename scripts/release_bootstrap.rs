@@ -4,10 +4,9 @@
 use std::env;
 use std::error::Error;
 use std::fs;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 use std::process::{Command, ExitCode};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 #[path = "output.rs"]
 #[allow(dead_code)]
@@ -15,48 +14,36 @@ mod output;
 #[path = "receipt_dir.rs"]
 #[allow(dead_code)]
 mod receipt_dir;
+#[path = "scratch_dir.rs"]
+mod scratch_dir;
+
+use scratch_dir::ScratchDir;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const RUST: &str = "1.100.1";
 const CHARON_RUST: &str = "nightly-2026-11-25";
 
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new() -> Result<Self> {
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-        let path = env::temp_dir().join(format!("release-rust-{}-{nonce}", std::process::id()));
-        fs::DirBuilder::new().mode(0o700).create(&path)?;
-        Ok(Self(path))
-    }
-
-    fn command(&self, program: &Path) -> Result<Command> {
-        let cargo = self.0.join("cargo");
-        let path = env::var_os("PATH").ok_or("missing PATH")?;
-        let mut cmd = Command::new(program);
-        cmd.env("CARGO_HOME", &cargo)
-            .env("RUSTUP_HOME", self.0.join("rustup"))
-            .env(
-                "PATH",
-                env::join_paths(
-                    [cargo.join("bin")]
-                        .into_iter()
-                        .chain(env::split_paths(&path)),
-                )?,
-            )
-            .env("RUSTUP_DIST_SERVER", "https://static.rust-lang.org")
-            .env_remove("RUSTUP_TOOLCHAIN")
-            .env_remove("RUSTC")
-            .env_remove("CARGO_BUILD_RUSTC");
-        Ok(cmd)
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
+/// Run a program of the private toolchain in `home`.
+fn private_command(home: &Path, program: &Path) -> Result<Command> {
+    let cargo = home.join("cargo");
+    let path = env::var_os("PATH").ok_or("missing PATH")?;
+    let mut cmd = Command::new(program);
+    cmd.env("CARGO_HOME", &cargo)
+        .env("RUSTUP_HOME", home.join("rustup"))
+        .env(
+            "PATH",
+            env::join_paths(
+                [cargo.join("bin")]
+                    .into_iter()
+                    .chain(env::split_paths(&path)),
+            )?,
+        )
+        .env("RUSTUP_DIST_SERVER", "https://static.rust-lang.org")
+        .env_remove("RUSTUP_TOOLCHAIN")
+        .env_remove("RUSTC")
+        .env_remove("CARGO_BUILD_RUSTC");
+    Ok(cmd)
 }
 
 // Read the trusted checkout's pins. The devbox image includes jq and sha256sum.
@@ -97,22 +84,21 @@ fn require_file(path: &Path) -> Result<()> {
     Err(format!("expected a regular staged file at {}", path.display()).into())
 }
 
-fn prepare(data: &Path, scratch: &Scratch) -> Result<Command> {
+fn prepare(data: &Path, home: &Path) -> Result<Command> {
     for channel in [RUST, CHARON_RUST] {
         let name = format!("channel-rust-{channel}.toml");
         check(&data.join(&name), &pin(&name)?)?;
     }
     // The export carries data files without executable bits. Verify the exact
     // private copy before granting execute permission.
-    let installer = scratch.0.join("rustup-init");
+    let installer = home.join("rustup-init");
     let source = data.join("rustup-init");
     require_file(&source)?;
     fs::copy(source, &installer)?;
     check(&installer, &pin("rustup-init")?)?;
     fs::set_permissions(&installer, fs::Permissions::from_mode(0o700))?;
     output::note(format_args!("Installing Rust {RUST} for release verification"));
-    let status = scratch
-        .command(&installer)?
+    let status = private_command(home, &installer)?
         .args([
             "-y",
             "--no-modify-path",
@@ -125,14 +111,13 @@ fn prepare(data: &Path, scratch: &Scratch) -> Result<Command> {
     if !status.success() {
         return Err(format!("pinned rustup-init exited with {status}").into());
     }
-    let status = scratch
-        .command(&scratch.0.join("cargo/bin/rustup"))?
+    let status = private_command(home, &home.join("cargo/bin/rustup"))?
         .args(["set", "auto-self-update", "disable"])
         .status()?;
     if !status.success() {
         return Err(format!("disabling rustup self-update failed with {status}").into());
     }
-    scratch.command(&scratch.0.join("cargo/bin/cargo"))
+    private_command(home, &home.join("cargo/bin/cargo"))
 }
 
 fn run() -> Result<ExitCode> {
@@ -142,8 +127,8 @@ fn run() -> Result<ExitCode> {
         None => Command::new("cargo"),
         Some(data) if data.is_empty() => return Err("empty DEVBOX_DATA_DIR".into()),
         Some(data) => {
-            scratch = Scratch::new()?;
-            prepare(Path::new(&data), &scratch)?
+            scratch = ScratchDir::new("release-rust")?;
+            prepare(Path::new(&data), scratch.path())?
         }
     };
     let status = cargo
@@ -187,13 +172,13 @@ mod tests {
 
     #[test]
     fn staged_digest_binds_the_actual_bytes() {
-        let scratch = Scratch::new().unwrap();
-        let input = scratch.0.join("input");
+        let scratch = ScratchDir::new("release-rust").unwrap();
+        let input = scratch.path().join("input");
         let sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
         assert!(check(&input, sha).is_err());
         fs::write(&input, b"abc").unwrap();
         check(&input, sha).unwrap();
-        let link = scratch.0.join("link");
+        let link = scratch.path().join("link");
         std::os::unix::fs::symlink(&input, &link).unwrap();
         assert!(check(&link, sha).is_err());
         fs::write(&input, b"abd").unwrap();
