@@ -15,8 +15,9 @@ qualification. A partial replay cannot authorize a release.
 ## Coordinate the pair
 
 The latest release is
-[0.9.7](https://github.com/turian/verifyzimtohrli/releases/tag/v0.9.7), which
-the [citation](../CITATION.cff) names with its release date. We check the
+[0.9.7](https://github.com/turian/verifyzimtohrli/releases/tag/v0.9.7). The
+[citation](../CITATION.cff) names 0.9.8, which we are preparing, and gains its
+date before the tag. We check the
 [split Python requirements and GPU declaration](candidate.md) independently
 in each archive. The installed loader probe remains bound to the supplied
 wheel digest. The [application recount](application.md) continues to require

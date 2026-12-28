@@ -21,7 +21,7 @@ struct Release {
     requires_python: [&'static str; 2],
 }
 
-const RELEASES: [Release; 8] = [
+const RELEASES: [Release; 9] = [
     Release {
         version: "0.9.0",
         uv_build: "0.13.8",
@@ -88,6 +88,16 @@ const RELEASES: [Release; 8] = [
         sdist: "torchzimtohrli-0.9.6.tar.gz",
         wheel: "torchzimtohrli-0.9.6-py3-none-any.whl",
         dist_info: "torchzimtohrli-0.9.6.dist-info",
+        require_optional_metrics: true,
+        torch_requirement: "torch>=2.4.0",
+        requires_python: ["<3.16,>=3.11", ">=3.11,<3.16"],
+    },
+    Release {
+        version: "0.9.7",
+        uv_build: "0.13.13",
+        sdist: "torchzimtohrli-0.9.7.tar.gz",
+        wheel: "torchzimtohrli-0.9.7-py3-none-any.whl",
+        dist_info: "torchzimtohrli-0.9.7.dist-info",
         require_optional_metrics: true,
         torch_requirement: "torch>=2.4.0",
         requires_python: ["<3.16,>=3.11", ">=3.11,<3.16"],
@@ -193,7 +203,7 @@ fn is_metrics_extra_requirement(req: &str) -> bool {
 fn split_torch(release: Release, metadata: &Metadata) -> bool {
     matches!(
         release.version,
-        "0.9.4" | "0.9.5" | "0.9.6" | env!("CARGO_PKG_VERSION")
+        "0.9.4" | "0.9.5" | "0.9.6" | "0.9.7" | env!("CARGO_PKG_VERSION")
     )
         && metadata.requires_dist
             == [
@@ -461,7 +471,7 @@ fn run() -> Result<Value, String> {
     // We open the archives of every release that must declare its kernels.
     let embedded = matches!(
         release.version,
-        "0.9.5" | "0.9.6" | env!("CARGO_PKG_VERSION")
+        "0.9.5" | "0.9.6" | "0.9.7" | env!("CARGO_PKG_VERSION")
     );
     let capabilities = embedded
         || (release.version == "0.9.4"
@@ -530,7 +540,7 @@ mod tests {
         assert_eq!(
             super::RELEASES.map(|release| release.version),
             [
-                "0.9.0", "0.9.1", "0.9.2", "0.9.3", "0.9.4", "0.9.5", "0.9.6", "0.9.7"
+                "0.9.0", "0.9.1", "0.9.2", "0.9.3", "0.9.4", "0.9.5", "0.9.6", "0.9.7", "0.9.8"
             ]
         );
     }
