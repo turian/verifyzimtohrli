@@ -82,7 +82,7 @@ fn sha256(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-/// Noise, a click that decays through silence, and one clip shorter than a frame.
+/// Noise, a click that decays through silence, one clip shorter than a frame and one of 13 frames.
 fn recipe() -> Recipe {
     let mut state = 1_u64;
     let mut noise = |lanes: usize, samples: usize| -> Waveforms {
@@ -97,8 +97,8 @@ fn recipe() -> Recipe {
     };
     let mut click = vec![vec![0.0; 3 * BLOCK]];
     click[0][100] = 0.5;
-    let (long, short) = (noise(3, 1500), noise(1, 200));
-    let cases = [long, click, short]
+    let (batch, short, long) = (noise(3, 1500), noise(1, 200), noise(1, 12 * BLOCK + 5));
+    let cases = [batch, click, short, long]
         .into_iter()
         .map(|target| Case { preds: louder(&target), target })
         .collect();
@@ -219,8 +219,9 @@ mod tests {
             difference(&recipe, &cases).unwrap()
         };
         assert_eq!(judge(|_| ()), None);
-        assert_eq!(judge(|pair| pair.auto.filterbank = 0), Some(UNUSED));
-        assert_eq!(judge(|pair| pair.auto.resonator = 0), Some(UNUSED));
+        // One call for the two clips of a pair is not enough.
+        assert_eq!(judge(|pair| pair.auto.filterbank = 1), Some(UNUSED));
+        assert_eq!(judge(|pair| pair.auto.resonator = 1), Some(UNUSED));
         assert_eq!(judge(|pair| pair.torch.resonator = 1), Some("backend=torch called the C loops"));
         assert_eq!(judge(|pair| pair.auto.energy_sha256 = vec!["b".repeat(64)]), Some(ENERGY));
         assert_eq!(judge(|pair| pair.auto.score_bits[0] += 1), Some("the scores differ"));

@@ -27,7 +27,8 @@ a new worker label or transfer 0.9.4 measurements to the candidate.
 We use the same version tag in both repositories. We link the two GitHub Releases in
 both directions and identify the tested bytes by SHA-256. The
 [PyPI workflow](https://github.com/turian/torchzimtohrli/blob/main/.github/workflows/publish.yml)
-requires the product tag, staged commit and Torch main to agree. We hold
+requires the product tag, staged commit and Torch main to agree. From 0.9.10 on
+we also run [`cpu-loops`](candidate.md) on the retained wheel before publication. We hold
 Torch main at the frozen revision through the download check. We keep one
 [freeze record](https://github.com/turian/torchzimtohrli/issues/25) for the
 product commit, manifest, sdist and wheel hashes. The

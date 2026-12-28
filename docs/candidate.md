@@ -98,13 +98,17 @@ From 0.9.10 on, both archives hold
 [the C loops that score on a CPU](https://github.com/turian/torchzimtohrli/issues/621): their loader
 `_cpu_loops.py`, their source `_cpu_loops.c` and one compiled file each for Linux on x86-64 and ARM,
 macOS on ARM and Windows on x86-64. We require all of them in the new candidate and none in an
-older release. We hash the compiled files inside each archive and require the digests in the
-manifest's `library_sha256`, and we compare the archived C source with the reviewed one. A digest shows
-that we received the file that the producer's CI built. It does not show what the file computes.
+older release from 0.9.5 on. The archives of 0.9.0 to 0.9.4 we only hash. We require each compiled file
+to sit beside the modules and to name its system and processor in its first bytes. We hash the files
+inside each archive and require the digests in the manifest's `library_sha256`, and we compare the
+archived C source with the reviewed one. The release reader relies on this check for the digests. A digest
+shows that we received the file that the producer's CI built. It does not show what the file computes.
 We test that separately with [`cpu-loops`](../src/bin/cpu-loops.rs). On an installed wheel it requires
 the same frame energies and scores, in every bit, from the C loops and from the PyTorch loops. It then
 rejects a wheel that skips the C loops, one with the wrong rounding and one with a feedback factor off by 2⁻²⁰.
-It covers the system it runs on.
+It covers the system it runs on. Before a release we run it on Linux with x86-64, and we do not cover the
+other three systems independently. For them we have the producer's own comparison, which its CI runs on the
+same compiled files. This program cannot run on Windows, because it looks for `bin/python`.
 
 We compare both declarations with the eleven fixed source files (twelve from 0.9.10 on), plus an empty
 regular `py.typed` marker when the manifest declares the optional `metrics`

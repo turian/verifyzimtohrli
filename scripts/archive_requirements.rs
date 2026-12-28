@@ -90,7 +90,26 @@ fn metadata(bytes: &[u8], version: &str) -> bool {
         && requirements == REQUIREMENTS
 }
 
+/// Whether the first bytes of a compiled file name the system in its file name.
+fn right_system(file: &str, bytes: &[u8]) -> bool {
+    let at = |offset: usize, expected: &[u8]| {
+        bytes.get(offset..).is_some_and(|rest| rest.starts_with(expected))
+    };
+    match file {
+        "_cpu_loops-linux-aarch64.bin" => at(0, b"\x7fELF") && at(18, &[0xb7, 0]),
+        "_cpu_loops-linux-x86_64.bin" => at(0, b"\x7fELF") && at(18, &[0x3e, 0]),
+        "_cpu_loops-macos-arm64.bin" => at(0, b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01"),
+        // Bytes 60 to 63 hold the offset of the PE header, which names the processor.
+        "_cpu_loops-windows-x86_64.bin" => {
+            let offset = bytes.get(60..64).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes);
+            at(0, b"MZ") && offset.is_some_and(|offset| at(offset as usize, b"PE\0\0\x64\x86"))
+        }
+        _ => true,
+    }
+}
+
 /// Return the SHA-256 digests of the C sample loops: their source and one compiled file per system.
+/// We name each by its path below the package, so a file in another folder has another name.
 pub(crate) fn check(
     raw: &[u8],
     wheel: bool,
@@ -110,13 +129,13 @@ pub(crate) fn check(
     };
     let manifest = format!("{modules}/gpu-capabilities.json");
     let loader = format!("{modules}/_cuda_fused.py");
-    let loops = format!("{modules}/_cpu_loops");
+    let package = format!("{modules}/");
     let mut compiled = BTreeMap::new();
     let mut saw_info = false;
     let mut declared = None;
     let mut required = None;
     let mut inspect = |name: &str, member: &mut dyn Read| {
-        let loops = name.starts_with(&loops) && !name.ends_with(".py");
+        let loops = name.contains("_cpu_loops") && !name.ends_with(".py");
         if name != info && name != manifest && name != loader && !loops {
             return Ok(());
         }
@@ -130,7 +149,10 @@ pub(crate) fn check(
             return Err(INVALID);
         }
         if loops {
-            let (_, file) = name.rsplit_once('/').ok_or(INVALID)?;
+            let file = name.strip_prefix(&package).unwrap_or(name);
+            if !right_system(file, &bytes) {
+                return Err("C loops compiled for another system");
+            }
             let digest = format!("{:x}", Sha256::digest(&bytes));
             if compiled.insert(file.to_owned(), digest).is_some() {
                 return Err(INVALID);

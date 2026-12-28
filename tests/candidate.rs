@@ -870,7 +870,7 @@ fn control_version(
 fn declare_loops(document: &mut Value) {
     let digests: BTreeMap<_, _> = candidate_archives::LOOPS[1..]
         .iter()
-        .map(|name| (*name, hash(name.as_bytes())))
+        .map(|name| (*name, hash(&candidate_archives::stand_in(name))))
         .collect();
     for (row, prefix) in document["artifacts"].as_array_mut().unwrap().iter_mut().zip(["src/", ""]) {
         row["module_sha256"]["_cpu_loops.py"] = json!(hash(b"_cpu_loops"));
@@ -947,20 +947,33 @@ fn candidate_requires_the_reviewed_c_loops_in_both_archives() {
     for (i, name) in names.iter().enumerate() {
         let original = fs::read(root.join(name)).unwrap();
         let good = candidate_archives::LOOPS.map(|file| (file, file));
-        let mut variants = vec![good[1..].to_vec(), good[..4].to_vec()];
-        for changed in [0, 1] {
+        let unexpected = "unexpected C loops in the archive";
+        let mut variants = vec![(good[1..].to_vec(), unexpected), (good[..4].to_vec(), unexpected)];
+        // Another source, another library for the right system, and one for another system.
+        for (changed, bytes, failure) in [
+            (0, "other", unexpected),
+            (1, "_cpu_loops-linux-aarch64.bin, changed", unexpected),
+            (1, good[2].1, "C loops compiled for another system"),
+            (3, "", "C loops compiled for another system"),
+        ] {
             let mut loops = good.to_vec();
-            loops[changed].1 = "other";
-            variants.push(loops);
+            loops[changed].1 = bytes;
+            variants.push((loops, failure));
         }
-        variants.push([&good[..], &[("_cpu_loops-other.bin", "other")]].concat());
-        for loops in variants {
+        // The loader looks only beside itself.
+        let mut moved = good.to_vec();
+        moved[2].0 = "_cpu_loops/_cpu_loops-linux-x86_64.bin";
+        variants.push((moved, unexpected));
+        for extra in ["_cpu_loops-other.bin", "other/_cpu_loops-linux-x86_64.bin"] {
+            variants.push(([&good[..], &[(extra, good[2].1)]].concat(), unexpected));
+        }
+        for (loops, failure) in variants {
             let mut wrong = current.clone();
             let loader = "__global__ void bank(";
             let pin = candidate_archives::write_with_loops(root, name, loader, &loops, |_, _| {});
             wrong["artifacts"][i]["sha256"] = json!(pin);
             // A changed source in the sdist shows when we compare the wheel with it.
-            run(&wrong, None, Some("unexpected C loops in the archive"));
+            run(&wrong, None, Some(failure));
         }
         fs::write(root.join(name), &original).unwrap();
         run(&current, Some(&source), None);
