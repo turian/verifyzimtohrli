@@ -921,7 +921,7 @@ fn sandbox_failure_messages_include_sandbox_name() {
 // Everything besides STAGE_FILES that can change this replay's verdict. ci.yml skips the
 // replay on a pull request that changes none of these files.
 #[cfg(test)]
-const OTHER_INPUTS: [&str; 19] = [
+const OTHER_INPUTS: [&str; 20] = [
     ".cargo",
     ":(glob)**/.gitattributes",
     ".github/stage-bubblewrap.rs",
@@ -936,6 +936,7 @@ const OTHER_INPUTS: [&str; 19] = [
     "scripts/check_axioms.rs",
     "scripts/check_kernels.rs",
     "scripts/check_statement.rs",
+    "scripts/lean_audit.rs",
     "scripts/scratch_dir.rs",
     "scripts/toolchains.rs",
     "scripts/verifier.rs",
@@ -950,7 +951,7 @@ const ADDABLE: [&str; 4] = [".cargo", ":(glob)**/.gitattributes", "build.rs", "r
 // The source modules a replay binary imports from our library are inputs too.
 #[test]
 fn replay_binaries_import_only_listed_modules() {
-    for source in [include_str!("check_statement.rs"), include_str!("check_axioms.rs"), include_str!("check_kernels.rs"), include_str!("toolchains.rs"), include_str!("../.github/stage-bubblewrap.rs")] {
+    for source in [include_str!("check_statement.rs"), include_str!("check_axioms.rs"), include_str!("lean_audit.rs"), include_str!("check_kernels.rs"), include_str!("toolchains.rs"), include_str!("../.github/stage-bubblewrap.rs")] {
         // Shared files import the library through scripts/verifier.rs.
         for library in ["verifyzimtohrli", "verifier"] {
             for rest in source.split(&format!("\nuse {library}::")).skip(1) {

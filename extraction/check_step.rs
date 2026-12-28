@@ -1,6 +1,6 @@
 //! Regenerate and run each translation against the same Lean model.
 
-use crate::{Result, check_axioms, controls, hash, output, run};
+use crate::{Result, check_axioms::lean_audit, controls, hash, output, run};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -128,7 +128,7 @@ fn messages(stdout: &str) -> serde_json::Result<Vec<Value>> {
 
 fn lean(source: &Path, out: &Path, expect: Expect) -> Result {
     println!("Checking {}", source.display());
-    let code = check_axioms::code_only(&fs::read_to_string(source)?)?;
+    let code = lean_audit::code_only(&fs::read_to_string(source)?)?;
     if controls::has_placeholder(&code) {
         return Err(format!("placeholder or extra assumption in {}", source.display()).into());
     }
@@ -139,7 +139,7 @@ fn lean(source: &Path, out: &Path, expect: Expect) -> Result {
     let strict = !matches!(expect, Expect::FailureIn(_));
     cmd.args(["--json", "-Dpp.fullNames=true"])
         .arg(format!("-DwarningAsError={strict}"))
-        .args(check_axioms::STRICT)
+        .args(lean_audit::STRICT)
         .arg(format!("--root={}", source.parent().unwrap().display()))
         .env("LEAN_PATH", env::join_paths(paths)?)
         .stderr(Stdio::inherit());
@@ -162,7 +162,7 @@ fn lean(source: &Path, out: &Path, expect: Expect) -> Result {
     match expect {
         Expect::Module => {}
         Expect::Proof(claims) => {
-            check_axioms::check(source, &messages, claims)?;
+            lean_audit::check(source, &messages, claims, &[])?;
             for message in messages {
                 println!("{}", message["data"].as_str().unwrap());
             }
@@ -266,7 +266,7 @@ mod tests {
     fn reject_unrelated_errors_even_alongside_a_real_proof_failure() {
         let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("extraction");
         let source = here.join("StepRefinement.lean");
-        let code = check_axioms::code_only(include_str!("StepRefinement.lean")).unwrap();
+        let code = lean_audit::code_only(include_str!("StepRefinement.lean")).unwrap();
         let line = code
             .lines()
             .position(|s| s.contains("have insideI"))
