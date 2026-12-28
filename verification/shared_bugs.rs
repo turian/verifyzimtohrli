@@ -11,7 +11,8 @@
 //! The published 0.9.5 wheel must show its known wrong derivatives. We saw all of them on PyTorch
 //! 2.14.1 and 2.16.0. On 2.8.0, 2.12.0 and 2.13.0 its Hessian of silence is not zero, so the claim
 //! fails there. The published 0.9.7 wheel must be right except that its metric accepts impossible sums, and that a copy or a `state_dict()`
-//! taken inside `functionalize` holds arbitrary totals. A later wheel must be right everywhere.
+//! taken inside `functionalize` holds arbitrary totals. A later wheel, such as the published 0.9.9,
+//! must be right everywhere.
 //! We then plant each mistake in the observation and require its rejection.
 //!
 //! Reference probe: not applicable, because the pinned Google Zimtohrli has no tracer, no
