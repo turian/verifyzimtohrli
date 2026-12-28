@@ -103,7 +103,7 @@ manifest's `library_sha256`, and we compare the archived C source with the revie
 that we received the file that the producer's CI built. It does not show what the file computes.
 We test that separately with [`cpu-loops`](../src/bin/cpu-loops.rs). On an installed wheel it requires
 the same frame energies and scores, in every bit, from the C loops and from the PyTorch loops. It then
-rejects a wheel that skips the C loops, one with the wrong rounding and one with swapped feedback factors.
+rejects a wheel that skips the C loops, one with the wrong rounding and one with a feedback factor off by 2⁻²⁰.
 It covers the system it runs on.
 
 We compare both declarations with the eleven fixed source files (twelve from 0.9.10 on), plus an empty

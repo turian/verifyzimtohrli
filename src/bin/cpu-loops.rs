@@ -28,8 +28,9 @@ const FAULTS: [(&str, &str, &str); 3] = [
     ("return _Loops(library.resonate, bank)", "return None", UNUSED),
     // The filterbank with the rounding that PyTorch does not use on this processor.
     ("if _matches_addcmul(muladd):", "if not _matches_addcmul(muladd):", ENERGY),
-    // The resonator with its two feedback factors swapped.
-    ("*feedback,", "*feedback[::-1],", ENERGY),
+    // The resonator with one feedback factor off by about a millionth. The scores of the inputs
+    // that we tried stayed the same, so we need the frame energies here.
+    ("*feedback,", "feedback[0] * (1 - 2**-20), feedback[1],", ENERGY),
 ];
 const UNUSED: &str = "auto did not call the C loops";
 const ENERGY: &str = "the frame energies differ";
