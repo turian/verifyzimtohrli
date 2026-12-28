@@ -1,7 +1,8 @@
 //! Check the candidate's embedded requirements and GPU declaration after
 //! authenticating each archive. The separate permissions check covers the
 //! full inventory and extraction rules. Never extract files here.
-use std::io::Read;
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeMap, io::Read};
 
 #[path = "archive_end.rs"]
 #[allow(dead_code)]
@@ -89,7 +90,31 @@ fn metadata(bytes: &[u8], version: &str) -> bool {
         && requirements == REQUIREMENTS
 }
 
-pub(crate) fn check(raw: &[u8], wheel: bool, version: &str) -> Result<(), &'static str> {
+/// Whether the first bytes of a compiled file name the system in its file name.
+fn right_system(file: &str, bytes: &[u8]) -> bool {
+    let at = |offset: usize, expected: &[u8]| {
+        bytes.get(offset..).is_some_and(|rest| rest.starts_with(expected))
+    };
+    match file {
+        "_cpu_loops-linux-aarch64.bin" => at(0, b"\x7fELF") && at(18, &[0xb7, 0]),
+        "_cpu_loops-linux-x86_64.bin" => at(0, b"\x7fELF") && at(18, &[0x3e, 0]),
+        "_cpu_loops-macos-arm64.bin" => at(0, b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01"),
+        // Bytes 60 to 63 hold the offset of the PE header, which names the processor.
+        "_cpu_loops-windows-x86_64.bin" => {
+            let offset = bytes.get(60..64).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes);
+            at(0, b"MZ") && offset.is_some_and(|offset| at(offset as usize, b"PE\0\0\x64\x86"))
+        }
+        _ => true,
+    }
+}
+
+/// Return the SHA-256 digests of the C sample loops: their source and one compiled file per system.
+/// We name each by its path below the package, so a file in another folder has another name.
+pub(crate) fn check(
+    raw: &[u8],
+    wheel: bool,
+    version: &str,
+) -> Result<BTreeMap<String, String>, &'static str> {
     let package = format!("torchzimtohrli-{version}");
     let (info, modules) = if wheel {
         (
@@ -104,11 +129,14 @@ pub(crate) fn check(raw: &[u8], wheel: bool, version: &str) -> Result<(), &'stat
     };
     let manifest = format!("{modules}/gpu-capabilities.json");
     let loader = format!("{modules}/_cuda_fused.py");
+    let package = format!("{modules}/");
+    let mut compiled = BTreeMap::new();
     let mut saw_info = false;
     let mut declared = None;
     let mut required = None;
     let mut inspect = |name: &str, member: &mut dyn Read| {
-        if name != info && name != manifest && name != loader {
+        let loops = name.contains("_cpu_loops") && !name.ends_with(".py");
+        if name != info && name != manifest && name != loader && !loops {
             return Ok(());
         }
         let mut bytes = Vec::new();
@@ -120,7 +148,17 @@ pub(crate) fn check(raw: &[u8], wheel: bool, version: &str) -> Result<(), &'stat
         {
             return Err(INVALID);
         }
-        if name == info {
+        if loops {
+            // The loader looks only in its own folder, so a file elsewhere would never run.
+            let file = name.strip_prefix(&package).ok_or("C loops outside the package")?;
+            if !right_system(file, &bytes) {
+                return Err("C loops compiled for another system");
+            }
+            let digest = format!("{:x}", Sha256::digest(&bytes));
+            if compiled.insert(file.to_owned(), digest).is_some() {
+                return Err(INVALID);
+            }
+        } else if name == info {
             if saw_info || !metadata(&bytes, version) {
                 return Err("incorrect embedded package requirements");
             }
@@ -158,5 +196,5 @@ pub(crate) fn check(raw: &[u8], wheel: bool, version: &str) -> Result<(), &'stat
     if declared != required {
         return Err("incorrect embedded GPU declaration");
     }
-    Ok(())
+    Ok(compiled)
 }

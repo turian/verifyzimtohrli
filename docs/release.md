@@ -27,7 +27,8 @@ a new worker label or transfer 0.9.4 measurements to the candidate.
 We use the same version tag in both repositories. We link the two GitHub Releases in
 both directions and identify the tested bytes by SHA-256. The
 [PyPI workflow](https://github.com/turian/torchzimtohrli/blob/main/.github/workflows/publish.yml)
-requires the product tag, staged commit and Torch main to agree. We hold
+requires the product tag, staged commit and Torch main to agree. From 0.9.10 on
+we also run [`cpu-loops`](candidate.md) on the retained wheel before publication. We hold
 Torch main at the frozen revision through the download check. We keep one
 [freeze record](https://github.com/turian/torchzimtohrli/issues/25) for the
 product commit, manifest, sdist and wheel hashes. The
@@ -262,7 +263,7 @@ cargo run --locked --offline --bin candidate -- --source-modules "$MODULE_DIR" \
   "$SDIST_SHA256" "$WHEEL_SHA256"
 ```
 
-We require `identity: MATCH` and `source_modules_checked: 11`. We retain
+We require `identity: MATCH` and `source_modules_checked: 12`. We retain
 the producer’s archive and installed-file checks for both formats and
 record exact tested dependency versions for each environment.
 We install that wheel outside both checkouts in
@@ -340,7 +341,7 @@ cargo run --locked --bin release -- --ref "$REF" --v20 "$DIR" "$WHEEL_SHA256" "$
 
 The reader gives BLOCKED 2 when `HEAD` differs from `$REF`, or when evidence is
 absent, mistyped or bound to other inputs. This includes a report without
-`source_modules_checked: 11`. A recorded failure in a reader exit, scaling or
+`source_modules_checked: 12`. A recorded failure in a reader exit, scaling or
 rank count, repeat flag, named check, loader probe or review verdict gives
 FAIL 1. The suite receipts are read first, as described below.
 

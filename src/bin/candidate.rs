@@ -21,7 +21,7 @@ struct Release {
     requires_python: [&'static str; 2],
 }
 
-const RELEASES: [Release; 9] = [
+const RELEASES: [Release; 10] = [
     Release {
         version: "0.9.0",
         uv_build: "0.13.8",
@@ -103,6 +103,16 @@ const RELEASES: [Release; 9] = [
         requires_python: ["<3.16,>=3.11", ">=3.11,<3.16"],
     },
     Release {
+        version: "0.9.9",
+        uv_build: "0.13.13",
+        sdist: "torchzimtohrli-0.9.9.tar.gz",
+        wheel: "torchzimtohrli-0.9.9-py3-none-any.whl",
+        dist_info: "torchzimtohrli-0.9.9.dist-info",
+        require_optional_metrics: true,
+        torch_requirement: "torch>=2.4.0",
+        requires_python: ["<3.16,>=3.11", ">=3.11,<3.16"],
+    },
+    Release {
         version: env!("CARGO_PKG_VERSION"),
         uv_build: "0.13.13",
         sdist: concat!("torchzimtohrli-", env!("CARGO_PKG_VERSION"), ".tar.gz"),
@@ -129,6 +139,15 @@ const MODULES: [&str; 11] = [
     "_resonator.py",
     "functional.py",
     "metric.py",
+];
+// From 0.9.10 on: the C sample loops, their loader and one compiled file per system.
+const LOOPS: &str = "_cpu_loops.py";
+const LOOPS_SOURCE: &str = "_cpu_loops.c";
+const LIBRARIES: [&str; 4] = [
+    "_cpu_loops-linux-aarch64.bin",
+    "_cpu_loops-linux-x86_64.bin",
+    "_cpu_loops-macos-arm64.bin",
+    "_cpu_loops-windows-x86_64.bin",
 ];
 const LICENSES: [&str; 2] = ["LICENSE", "THIRD_PARTY_NOTICES.md"];
 const PY_TYPED: &str = "py.typed";
@@ -159,6 +178,8 @@ struct Archive {
     filename: String,
     sha256: String,
     files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    library_sha256: Option<BTreeMap<String, String>>,
     module_sha256: BTreeMap<String, String>,
     metadata: Metadata,
     installed_tests: BTreeMap<String, u64>,
@@ -179,6 +200,16 @@ struct Metadata {
     requires_dist: Vec<String>,
     license: String,
     licenses_sha256: BTreeMap<String, String>,
+}
+
+/// The checked modules in sorted order.
+fn modules(compiled: bool) -> Vec<&'static str> {
+    let mut names = MODULES.to_vec();
+    if compiled {
+        names.push(LOOPS);
+        names.sort_unstable();
+    }
+    names
 }
 
 fn deserialize_present_extras<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
@@ -203,7 +234,7 @@ fn is_metrics_extra_requirement(req: &str) -> bool {
 fn split_torch(release: Release, metadata: &Metadata) -> bool {
     matches!(
         release.version,
-        "0.9.4" | "0.9.5" | "0.9.6" | "0.9.7" | env!("CARGO_PKG_VERSION")
+        "0.9.4" | "0.9.5" | "0.9.6" | "0.9.7" | "0.9.9" | env!("CARGO_PKG_VERSION")
     )
         && metadata.requires_dist
             == [
@@ -260,13 +291,24 @@ fn select_release(sdist: &Archive) -> Result<Release, String> {
         .ok_or_else(|| "unexpected archive name or order".into())
 }
 
-fn files(release: Release, wheel: bool, typed_marker: bool, capabilities: bool) -> Vec<String> {
+fn files(
+    release: Release,
+    wheel: bool,
+    typed_marker: bool,
+    capabilities: bool,
+    compiled: bool,
+) -> Vec<String> {
     let package = if wheel {
         "torchzimtohrli"
     } else {
         "src/torchzimtohrli"
     };
-    let mut files = MODULES.map(|name| format!("{package}/{name}")).to_vec();
+    let mut names = modules(compiled);
+    if compiled {
+        names.push(LOOPS_SOURCE);
+        names.extend(LIBRARIES);
+    }
+    let mut files: Vec<_> = names.iter().map(|name| format!("{package}/{name}")).collect();
     if typed_marker {
         files.push(format!("{package}/{PY_TYPED}"));
     }
@@ -299,6 +341,7 @@ fn validate(
     is_wheel: bool,
     pin: &str,
     capabilities: bool,
+    compiled: bool,
 ) -> Result<bool, String> {
     let name = if is_wheel {
         release.wheel
@@ -340,7 +383,7 @@ fn validate(
     {
         return Err(format!("{name}: unexpected release metadata"));
     }
-    let expected = files(release, is_wheel, optional_metrics, capabilities);
+    let expected = files(release, is_wheel, optional_metrics, capabilities, compiled);
     if expected != row.files {
         let i = expected
             .iter()
@@ -358,10 +401,17 @@ fn validate(
     {
         return Err(format!("{name}: missing installed test evidence"));
     }
+    if row.library_sha256.is_some() != compiled {
+        return Err(format!("{name}: invalid library digests"));
+    }
+    let libraries = row.library_sha256.iter().map(|digests| ("library", digests, LIBRARIES.to_vec()));
     for (kind, digests, names) in [
-        ("module", &row.module_sha256, MODULES.as_slice()),
-        ("license", &metadata.licenses_sha256, LICENSES.as_slice()),
-    ] {
+        ("module", &row.module_sha256, modules(compiled)),
+        ("license", &metadata.licenses_sha256, LICENSES.to_vec()),
+    ]
+    .into_iter()
+    .chain(libraries)
+    {
         if !digests.keys().map(String::as_str).eq(names.iter().copied())
             || digests.values().any(|d| !hex(d, 64))
         {
@@ -377,7 +427,9 @@ fn check_source(
     declarations: &BTreeMap<String, String>,
     typed_marker: bool,
     capabilities: bool,
+    loops_source: Option<&str>,
 ) -> Result<(), String> {
+    let modules = modules(loops_source.is_some());
     let dir = dir.components().as_path();
     let invalid = "expected the reviewed source module directory";
     if !dir.symlink_metadata().map_err(|_| invalid)?.is_dir() {
@@ -386,7 +438,8 @@ fn check_source(
     for entry in fs::read_dir(dir).map_err(|_| invalid)? {
         let name = entry.map_err(|_| invalid)?.file_name();
         let allowed = name.to_str().is_some_and(|n| {
-            MODULES.contains(&n)
+            modules.contains(&n)
+                || (loops_source.is_some() && n == LOOPS_SOURCE)
                 || (typed_marker && n == PY_TYPED)
                 || (capabilities && n == CAPABILITIES)
         });
@@ -394,9 +447,12 @@ fn check_source(
             return Err("unexpected source module inventory".into());
         }
     }
-    for name in MODULES {
+    for name in modules {
         let digest = declarations.get(name).ok_or("missing module digest")?;
         pinned(dir, name, digest)?;
+    }
+    if let Some(digest) = loops_source {
+        pinned(dir, LOOPS_SOURCE, digest)?;
     }
     if typed_marker {
         empty_marker(dir, PY_TYPED)?;
@@ -471,7 +527,7 @@ fn run() -> Result<Value, String> {
     // We open the archives of every release that must declare its kernels.
     let embedded = matches!(
         release.version,
-        "0.9.5" | "0.9.6" | "0.9.7" | env!("CARGO_PKG_VERSION")
+        "0.9.5" | "0.9.6" | "0.9.7" | "0.9.9" | env!("CARGO_PKG_VERSION")
     );
     let capabilities = embedded
         || (release.version == "0.9.4"
@@ -479,10 +535,13 @@ fn run() -> Result<Value, String> {
                 .files
                 .iter()
                 .any(|p| p == "torchzimtohrli/gpu-capabilities.json"));
-    let sdist_typed = validate(sdist, release, false, sdist_pin, capabilities)?;
-    let wheel_typed = validate(wheel, release, true, wheel_pin, capabilities)?;
+    // Only the new candidate has C loops. Leaving them out cannot select an older profile.
+    let compiled = release.version == env!("CARGO_PKG_VERSION");
+    let sdist_typed = validate(sdist, release, false, sdist_pin, capabilities, compiled)?;
+    let wheel_typed = validate(wheel, release, true, wheel_pin, capabilities, compiled)?;
     if sdist.metadata != wheel.metadata
         || sdist.module_sha256 != wheel.module_sha256
+        || sdist.library_sha256 != wheel.library_sha256
         || sdist_typed != wheel_typed
     {
         return Err("archive metadata or module digest disagreement".into());
@@ -490,14 +549,23 @@ fn run() -> Result<Value, String> {
     if sdist_pin == wheel_pin {
         return Err("wheel and source archive must have distinct digests".into());
     }
+    let mut loops_source: Option<String> = None;
     for (name, pin, wheel) in [
         (release.sdist, sdist_pin, false),
         (release.wheel, wheel_pin, true),
     ] {
         let bytes = pinned(root, name, pin)?;
         if embedded {
-            archive_requirements::check(&bytes, wheel, release.version)
+            let mut embedded = archive_requirements::check(&bytes, wheel, release.version)
                 .map_err(|error| format!("{name}: {error}"))?;
+            let source = embedded.remove(LOOPS_SOURCE);
+            if embedded != sdist.library_sha256.clone().unwrap_or_default()
+                || source.is_some() != compiled
+                || (wheel && source != loops_source)
+            {
+                return Err(format!("{name}: unexpected C loops in the archive"));
+            }
+            loops_source = source;
         }
     }
     let mut result = json!({
@@ -507,8 +575,14 @@ fn run() -> Result<Value, String> {
     });
     if let Some(dir) = source {
         // validate() has checked both complete maps and we already required equality.
-        check_source(dir, &sdist.module_sha256, sdist_typed, capabilities)?;
-        result["source_modules_checked"] = json!(MODULES.len());
+        check_source(
+            dir,
+            &sdist.module_sha256,
+            sdist_typed,
+            capabilities,
+            loops_source.as_deref(),
+        )?;
+        result["source_modules_checked"] = json!(sdist.module_sha256.len());
     }
     Ok(result)
 }
@@ -540,7 +614,7 @@ mod tests {
         assert_eq!(
             super::RELEASES.map(|release| release.version),
             [
-                "0.9.0", "0.9.1", "0.9.2", "0.9.3", "0.9.4", "0.9.5", "0.9.6", "0.9.7", "0.9.9"
+                "0.9.0", "0.9.1", "0.9.2", "0.9.3", "0.9.4", "0.9.5", "0.9.6", "0.9.7", "0.9.9", "0.9.10"
             ]
         );
     }

@@ -62,12 +62,23 @@ const FORWARD_ONLY: Profile = (
 );
 
 /// The candidate and the published releases that ship a GPU declaration.
-const VERSIONS: [&str; 4] = [env!("CARGO_PKG_VERSION"), "0.9.7", "0.9.6", "0.9.5"];
+const VERSIONS: [&str; 5] = [env!("CARGO_PKG_VERSION"), "0.9.9", "0.9.7", "0.9.6", "0.9.5"];
+
+/// The compiled sample loops and their source. Releases before 0.9.10 have none.
+const LOOPS: [&str; 6] = [
+    "_cpu_loops.py",
+    "_cpu_loops.c",
+    "_cpu_loops-linux-aarch64.bin",
+    "_cpu_loops-linux-x86_64.bin",
+    "_cpu_loops-macos-arm64.bin",
+    "_cpu_loops-windows-x86_64.bin",
+];
 
 fn inventory(version: &str) -> BTreeSet<String> {
+    let loops: &[&str] = if version == VERSIONS[0] { &LOOPS } else { &[] };
     let info = format!("{PACKAGE}-{version}.dist-info");
     let mut names = BTreeSet::new();
-    for name in MODULES.iter().copied().chain(["py.typed", FILE]) {
+    for name in MODULES.iter().chain(loops).copied().chain(["py.typed", FILE]) {
         names.insert(format!("{PACKAGE}/{name}"));
     }
     for name in [
@@ -179,6 +190,10 @@ fn inspect(mut wheel: Wheel, profile: Profile, version: &str) -> Result<(), &'st
             continue;
         };
         drop(file);
+        // CPU code, whose digest the candidate check compares with the manifest.
+        if name.ends_with(".bin") {
+            continue;
+        }
         let text = text(&mut wheel, i)?;
         match name {
             FILE if text != profile.0 => return Err("incorrect GPU capability manifest"),
@@ -299,6 +314,7 @@ fn only_the_candidate_and_declared_releases_pass_the_scan() {
         fixture(|files| {
             *files = std::mem::take(files)
                 .into_iter()
+                .filter(|(name, _)| version == current || !name.contains("_cpu_loops"))
                 .map(|(name, text)| {
                     if name.ends_with(only) {
                         (name.replace(current, version), text)
@@ -309,7 +325,7 @@ fn only_the_candidate_and_declared_releases_pass_the_scan() {
                 .collect();
         })
     };
-    for version in ["0.9.5", "0.9.6", "0.9.7"] {
+    for version in ["0.9.5", "0.9.6", "0.9.7", "0.9.9"] {
         check(&relabel(version, "")).unwrap();
     }
     // The error describes the release that the wheel names, not the candidate.
@@ -318,6 +334,7 @@ fn only_the_candidate_and_declared_releases_pass_the_scan() {
         let wheel = fixture(|files| {
             *files = std::mem::take(files)
                 .into_iter()
+                .filter(|(name, _)| version == current || !name.contains("_cpu_loops"))
                 .map(|(name, text)| (name.replace(current, version), text))
                 .collect();
             files.insert(format!("{PACKAGE}/_api.py"), "import cupy".into());
@@ -325,11 +342,23 @@ fn only_the_candidate_and_declared_releases_pass_the_scan() {
         assert_eq!(check(&wheel), Err("unexpected GPU loader surface"), "{version}");
         faulty += 1;
     }
-    assert_eq!(faulty, 4);
+    assert_eq!(faulty, 5);
     // An older release, the version we skipped and a wheel with files from two releases must fail.
     for wrong in [relabel("0.9.4", ""), relabel("0.9.8", ""), relabel("0.9.5", "/RECORD")] {
         assert_eq!(check(&wrong), Err("unexpected GPU wheel member"));
     }
+    // The candidate needs every compiled loop, and an older release may have none.
+    let missing = fixture(|files| {
+        files.remove(&format!("{PACKAGE}/{}", LOOPS[2]));
+    });
+    assert_eq!(check(&missing), Err("incomplete GPU wheel inventory"));
+    let older = fixture(|files| {
+        *files = std::mem::take(files)
+            .into_iter()
+            .map(|(name, text)| (name.replace(current, "0.9.9"), text))
+            .collect();
+    });
+    assert_eq!(check(&older), Err("unexpected GPU wheel member"));
 }
 
 /// Raising the crate version drops the outgoing release from `VERSIONS` unless we add it.
@@ -436,6 +465,7 @@ fn manifest_must_declare_the_repeat_kernel() {
         files.insert(similarity, sum.into());
         *files = std::mem::take(files)
             .into_iter()
+            .filter(|(name, _)| !name.contains("_cpu_loops"))
             .map(|(name, text)| (name.replace(VERSIONS[0], "0.9.6"), text))
             .collect();
     });

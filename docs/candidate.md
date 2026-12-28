@@ -8,7 +8,7 @@ SHA-256 digests for `uv.lock`, the sdist and the wheel. We use lowercase
 hexadecimal. A checksum supplied with a replacement archive cannot authorize
 a change to any of these values.
 
-We stage `manifest.json` alongside the matching `0.9.0`, `0.9.1`, `0.9.2`, `0.9.3`, `0.9.4`, `0.9.5`, `0.9.6`, `0.9.7` or `0.9.9` archives
+We stage `manifest.json` alongside the matching `0.9.0`, `0.9.1`, `0.9.2`, `0.9.3`, `0.9.4`, `0.9.5`, `0.9.6`, `0.9.7`, `0.9.9` or `0.9.10` archives
 (`torchzimtohrli-<version>.tar.gz` and
 `torchzimtohrli-<version>-py3-none-any.whl`) as regular files in a private,
 immutable directory outside both checkouts. We take `SOURCE_COMMIT` from
@@ -88,22 +88,38 @@ requirements, including the one without the GPU declaration. Neither
 rehearsal qualifies a later release.
 
 We require `uv-build==0.13.8` for 0.9.0 through 0.9.3,
-`uv-build==0.13.10` for 0.9.4 and 0.9.5, and `uv-build==0.13.13` for 0.9.6, 0.9.7 and 0.9.9. We check the Linux CPU
+`uv-build==0.13.10` for 0.9.4 and 0.9.5, and `uv-build==0.13.13` for 0.9.6, 0.9.7, 0.9.9 and 0.9.10. We check the Linux CPU
 build matrix, the exact file inventories including `_cuda_fused.py` and
 positive API, metric and WAV test counts for both formats. We require
 identical release metadata, module hashes and license hashes across formats.
 We then hash both archives at their fixed names.
 
-We compare both declarations with the eleven fixed source files, plus an empty
+From 0.9.10 on, both archives hold
+[the C loops that score on a CPU](https://github.com/turian/torchzimtohrli/issues/621): their loader
+`_cpu_loops.py`, their source `_cpu_loops.c` and one compiled file each for Linux on x86-64 and ARM,
+macOS on ARM and Windows on x86-64. We require all of them in the new candidate and none in an
+older release from 0.9.5 on. The archives of 0.9.0 to 0.9.4 we only hash. We require each compiled file
+to sit beside the modules and to name its system and processor in its first bytes. We hash the files
+inside each archive and require the digests in the manifest's `library_sha256`, and we compare the
+archived C source with the reviewed one. The release reader relies on this check for the digests. A digest
+shows that we received the file that the producer's CI built. It does not show what the file computes.
+We test that separately with [`cpu-loops`](../src/bin/cpu-loops.rs). On an installed wheel it requires
+the same frame energies and scores, in every bit, from the C loops and from the PyTorch loops. It then
+rejects a wheel that skips the C loops, one with the wrong rounding and one with a feedback factor off by 2⁻²⁰.
+It covers the system it runs on. Before a release we run it on Linux with x86-64 and AVX2, and we do not cover the
+other three systems independently. For them we have the producer's own comparison, which its CI runs on the
+same compiled files. This program cannot run on Windows, because it looks for `bin/python`.
+
+We compare both declarations with the eleven fixed source files (twelve from 0.9.10 on), plus an empty
 regular `py.typed` marker when the manifest declares the optional `metrics`
 profile. We reject missing or linked directories, unexpected entries, missing,
 linked or empty modules, and any absent, linked or non-empty `py.typed`
-marker. We require `source_modules_checked: 11` for release. The
+marker. We require `source_modules_checked: 12` for a new release. The
 historical six-argument mode omits this field and can accept two matching
 declarations of the same wrong digest.
 
 The [controls](../tests/candidate.rs) use opaque bytes for historical versions.
-For 0.9.5, 0.9.6, 0.9.7 and 0.9.9 we change one archive at a time, recalculate the archive and
+For 0.9.5, 0.9.6, 0.9.7, 0.9.9 and 0.9.10 we change one archive at a time, recalculate the archive and
 manifest digests and require rejection of altered headers and missing or
 changed GPU declarations. We then restore the original bytes.
 

@@ -224,7 +224,8 @@ fn absent_or_unbound_evidence_blocks_even_a_plausible_tie_failure() {
         ("/module", json!("checkout/torchzimtohrli/_alignment.py")),
         ("/device", json!("cuda")),
         ("/schema", json!("installed-tie-v0")),
-        ("/version", json!("0.9.10")),
+        ("/version", json!("0.9.11")),
+        ("/version", json!("0.9.10rc1")),
         ("/version", json!("0.9.9rc1")),
         ("/version", json!("0.9.8")),
         ("/version", json!("0.9.8rc1")),
@@ -321,9 +322,9 @@ fn installed_wheel_wrong_move_and_restoration() {
 }
 
 #[test]
-fn accepts_0_9_1_through_0_9_7_and_0_9_9_and_rejects_unlisted_versions() {
+fn accepts_0_9_1_through_0_9_7_and_0_9_9_and_0_9_10_and_rejects_unlisted_versions() {
     for version in [
-        "0.9.1", "0.9.2", "0.9.3", "0.9.4", "0.9.5", "0.9.6", "0.9.7", "0.9.9",
+        "0.9.1", "0.9.2", "0.9.3", "0.9.4", "0.9.5", "0.9.6", "0.9.7", "0.9.9", "0.9.10",
     ] {
         let mut original = observation();
         original["version"] = json!(version);
@@ -345,7 +346,7 @@ fn accepts_0_9_1_through_0_9_7_and_0_9_9_and_rejects_unlisted_versions() {
 
     let original = observation();
     for bad_version in [
-        "0.9.10", "0.9.9rc1", "0.9.8", "0.9.8rc1", "0.9.7rc1", "0.9.6rc1", "0.9.5rc1", "0.9.4rc1", "0.0.0", "0.9.3rc1", "0.9.2rc1", "0.9.1rc1", "",
+        "0.9.11", "0.9.10rc1", "0.9.9rc1", "0.9.8", "0.9.8rc1", "0.9.7rc1", "0.9.6rc1", "0.9.5rc1", "0.9.4rc1", "0.0.0", "0.9.3rc1", "0.9.2rc1", "0.9.1rc1", "",
     ] {
         let mut rejected = original.clone();
         rejected["version"] = json!(bad_version);

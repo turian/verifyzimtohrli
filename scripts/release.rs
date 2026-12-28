@@ -1049,7 +1049,7 @@ mod tests {
         }
         let mut report = json!({"archive":{"identity":"MATCH","commit":SOURCE,"manifest_sha256":dist,
             "sdist_sha256":manifest["artifacts"][0]["sha256"],"wheel_sha256":wheel,
-            "source_modules_checked":11},
+            "source_modules_checked":12},
             "pins":{"product":SOURCE,"verifier":REF,"observer":SOURCE,"wheel":wheel,
             "distribution":dist,"registration":registration,"manifest":policy["manifest_sha256"]},"devices":{}});
         for device in ["cpu", "cuda"] {
@@ -1163,8 +1163,8 @@ mod tests {
             assert_eq!(run(&mut altered, &report, wheel), expected, "{field}");
         }
         for (field, replacement) in [
-            ("/archive/source_modules_checked", json!(10)),
-            ("/archive/source_modules_checked", json!("11")),
+            ("/archive/source_modules_checked", json!(11)),
+            ("/archive/source_modules_checked", json!("12")),
             (
                 "/devices/cuda/captures/1/comparison/policy_sha256",
                 json!("0".repeat(64)),

@@ -86,7 +86,7 @@ pub(super) fn check(
         || identity["commit"] != pins["product"]
         || identity["wheel_sha256"] != wheel
         || identity["sdist_sha256"] != archives[0]["sha256"]
-        || identity["source_modules_checked"] != 11
+        || identity["source_modules_checked"] != 12
         || manifest["schema"] != "torchzimtohrli-distributions-v1"
         || !archives.as_array().is_some_and(|a| a.len() == 2)
     {
@@ -302,7 +302,7 @@ mod tests {
             "archive": {
                 "identity": "MATCH", "commit": SOURCE, "manifest_sha256": dist,
                 "sdist_sha256": manifest["artifacts"][0]["sha256"], "wheel_sha256": wheel,
-                "source_modules_checked": 11
+                "source_modules_checked": 12
             },
             "pins": {
                 "product": SOURCE, "verifier": REF, "observer": SOURCE, "wheel": wheel,
