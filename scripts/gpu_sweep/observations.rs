@@ -45,7 +45,6 @@ impl Index {
     }
 }
 
-/// Write the waveforms that one of our observers reads.
 /// The waveforms that a command writes, and the digest we pinned for them.
 pub(super) fn generated(command: &str) -> Option<(Vec<u8>, &'static str)> {
     match command {

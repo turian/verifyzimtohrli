@@ -296,8 +296,8 @@ fn docs_match_live_code_and_evidence_matrix_with_negative_controls() {
 
 /// What follows `mod` on a line that declares or opens a module.
 fn module(line: &str) -> Option<&str> {
-    let line = line.strip_prefix("pub(crate) ").or_else(|| line.strip_prefix("pub ")).unwrap_or(line);
-    line.strip_prefix("mod ")
+    let visible = ["pub(crate) ", "pub(super) ", "pub "].iter().find_map(|v| line.strip_prefix(v));
+    visible.unwrap_or(line).strip_prefix("mod ")
 }
 
 /// Drop the top-level test modules, declared or inline, and keep what follows them.
@@ -334,6 +334,9 @@ fn modules_declared_after_a_test_module_are_kept() {
     let text = "#[cfg(test)]\n#[path = \"x\"]\nmod t {\n    mod c;\n}\n#[path = \"y.rs\"]\n#[cfg(test)]\nmod u;\n\
         #[path = \"z.rs\"]\nmod b;\n";
     assert_eq!(without_test_modules(text), "#[path = \"z.rs\"]\nmod b;\n");
+    for visibility in ["", "pub ", "pub(crate) ", "pub(super) "] {
+        assert_eq!(module(&format!("{visibility}mod a;")), Some("a;"), "{visibility:?}");
+    }
 }
 
 /// Add `file` and every source it compiles in outside its test and Kani modules.
@@ -479,6 +482,17 @@ fn verify_path_filter(workflow: &str, programs: &[&str]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Only the development wheel is no published release. Every other claim must use its pins.
+#[test]
+fn one_pinned_claim_accepts_a_candidate_wheel() {
+    let steps = include_str!("../.github/workflows/pinned-claims.yml").split("      - name: ");
+    let candidates: Vec<_> = steps
+        .filter(|step| step.contains("--allow-candidate-pins"))
+        .filter_map(|step| step.lines().next())
+        .collect();
+    assert_eq!(candidates, ["Replay metric-state v2 on the installed development wheel"]);
 }
 
 #[test]

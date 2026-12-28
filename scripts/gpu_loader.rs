@@ -408,6 +408,7 @@ mod tests {
         }
         for (path, replacement) in [
             ("/gpu_name", json!("  ")),
+            ("/gpu_name", json!("\u{feff}")),
             ("/compute_capability", json!([8, 90])),
             ("/driver_version", json!([0, 0])),
             ("/nvrtc_version", json!([13])),
