@@ -16,7 +16,8 @@ qualification. A partial replay cannot authorize a release.
 
 The latest release is
 [0.9.9](https://github.com/turian/verifyzimtohrli/releases/tag/v0.9.9). The
-[citation](../CITATION.cff) names it with its release date. We skipped 0.9.8 so that this pair shares a version with
+[citation](../CITATION.cff) names 0.9.10, which we are preparing, with its
+planned release date. For 0.9.9 we skipped 0.9.8, so that this pair shared a version with
 torch2fmodel and verify2fmodel. We check the
 [split Python requirements and GPU declaration](candidate.md) independently
 in each archive. The installed loader probe remains bound to the supplied
