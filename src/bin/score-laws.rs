@@ -290,10 +290,10 @@ mod tests {
             .find_map(|line| line.trim().strip_prefix("run: ").filter(|run| run.contains("wheel-claims.mk")))
             .unwrap();
         let programs = [
-            ("score-laws", "laws"),
-            ("installed-gradient", "gradients"),
-            ("walk-paths", "paths"),
-            ("front-end-gradient", "fronts"),
+            ("score-laws", &["laws"][..]),
+            ("installed-gradient", &["gradients"]),
+            ("walk-paths", &["paths"]),
+            ("front-end-gradient", &["paths", "older"]),
         ];
         let root = env::temp_dir().join(format!("wheel-lanes-{}", std::process::id()));
         for broken in [None, Some(programs[0]), Some(programs[1]), Some(programs[2]), Some(programs[3])] {
@@ -323,9 +323,11 @@ mod tests {
                 .unwrap();
             let text = String::from_utf8_lossy(&output.stdout);
             assert_eq!(output.status.code(), Some(if broken.is_some() { 2 } else { 0 }), "{output:?}");
-            for (program, lane) in programs {
-                let passes = broken.is_none_or(|(_, failed)| failed != lane);
-                assert_eq!(text.contains(&format!("lane {lane} passed")), passes, "{broken:?} {text}");
+            for (program, lanes) in programs {
+                for lane in lanes {
+                    let passes = broken.is_none_or(|(_, failed)| !failed.contains(lane));
+                    assert_eq!(text.contains(&format!("lane {lane} passed")), passes, "{broken:?} {text}");
+                }
                 assert!(text.contains(&format!("/{program}\"")), "{broken:?} {text}");
             }
             fs::remove_dir_all(&root).unwrap();

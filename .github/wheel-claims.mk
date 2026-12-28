@@ -12,8 +12,8 @@ LIMIT := timeout 240
 INSTALL := uv pip install --no-deps --no-index --reinstall --python
 
 .DELETE_ON_ERROR:
-.PHONY: all laws gradients paths fronts
-all: laws gradients paths fronts
+.PHONY: all laws gradients paths older
+all: laws gradients paths older
 
 %/env/$(WHEEL):
 	mkdir -p "$(@D)"
@@ -36,20 +36,20 @@ gradients: gradients/env/$(WHEEL)
 	@echo "lane $@ passed"
 
 # Compare installed paths with the proved walk on 0.9.5 and on 0.9.9, and reject four wrong walks.
+# Then compare the hand-written front-end gradient of 0.9.9 with our own, and reject wrong ones planted in it.
 paths:
 	cp "published/$(KNOWN)" "published/$(WHEEL)" env/
 	$(INSTALL) env/bin/python "env/$(KNOWN)"
 	VIRTUAL_ENV="$(RUNNER_TEMP)/env" $(LIMIT) "$(BIN)/walk-paths" "$(PATH_TOOLS)" "$(KNOWN)"
 	$(INSTALL) env/bin/python "env/$(WHEEL)"
 	VIRTUAL_ENV="$(RUNNER_TEMP)/env" $(LIMIT) "$(BIN)/walk-paths" "$(PATH_TOOLS)" "$(WHEEL)"
+	VIRTUAL_ENV="$(RUNNER_TEMP)/env" $(LIMIT) "$(BIN)/front-end-gradient" "$(GITHUB_WORKSPACE)/front-end-observer/tools/verification" "$(WHEEL)"
 	rm "env/$(KNOWN)" "env/$(WHEEL)"
 	@echo "lane $@ passed"
 
-# Compare the hand-written front-end gradients of 0.9.9 and 0.9.7 with our own, reject wrong ones
-# planted in each, and require the known failures of 0.9.7.
-fronts: fronts/env/$(WHEEL)
-	VIRTUAL_ENV="$(RUNNER_TEMP)/fronts/env" RUNNER_TEMP="$(RUNNER_TEMP)/fronts" $(LIMIT) "$(BIN)/front-end-gradient" "$(GITHUB_WORKSPACE)/front-end-observer/tools/verification" "$(WHEEL)"
-	cp "published/$(OLDER)" fronts/env/
-	$(INSTALL) fronts/env/bin/python "fronts/env/$(OLDER)"
-	VIRTUAL_ENV="$(RUNNER_TEMP)/fronts/env" RUNNER_TEMP="$(RUNNER_TEMP)/fronts" $(LIMIT) "$(BIN)/front-end-gradient" "$(GITHUB_WORKSPACE)/front-end-observer/tools/verification" "$(OLDER)"
+# Do the same with the front-end gradient of 0.9.7, and require its two known failures.
+older: older/env/$(WHEEL)
+	cp "published/$(OLDER)" older/env/
+	$(INSTALL) older/env/bin/python "older/env/$(OLDER)"
+	VIRTUAL_ENV="$(RUNNER_TEMP)/older/env" RUNNER_TEMP="$(RUNNER_TEMP)/older" $(LIMIT) "$(BIN)/front-end-gradient" "$(GITHUB_WORKSPACE)/front-end-observer/tools/verification" "$(OLDER)"
 	@echo "lane $@ passed"

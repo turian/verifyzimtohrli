@@ -572,10 +572,11 @@ the GitHub source archive, unpack it on a fresh worker and repeat
 Git history, and four tests need a repository, so we first make one:
 
 ```sh
-git init -q . && git add -A -f &&
-  git -c user.name=check -c user.email=check@example.invalid commit -qm "Unpacked archive"
+git init -q . && git add -A -f && git -c user.name=archive -c user.email=archive@localhost commit -qm archive
 ```
 
+For v0.9.9, `cargo test --locked --workspace` then gave 890 passed, 0 failed and 17 ignored
+(`MEASURED`, [recorded with the release](https://github.com/turian/torchzimtohrli/issues/12)).
 We record those results separately from wheel qualification. We link the
 [product release procedure](https://github.com/turian/torchzimtohrli/blob/main/docs/release.md)
 and publish only material cleared for redistribution.
