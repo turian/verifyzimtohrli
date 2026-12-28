@@ -311,8 +311,8 @@ fn only_the_candidate_and_declared_releases_pass_the_scan() {
     for version in ["0.9.5", "0.9.6", "0.9.7"] {
         check(&relabel(version, "")).unwrap();
     }
-    // An older release and a wheel with files from two releases must fail.
-    for wrong in [relabel("0.9.4", ""), relabel("0.9.5", "/RECORD")] {
+    // An older release, the version we skipped and a wheel with files from two releases must fail.
+    for wrong in [relabel("0.9.4", ""), relabel("0.9.8", ""), relabel("0.9.5", "/RECORD")] {
         assert_eq!(check(&wrong), Err("unexpected GPU wheel member"));
     }
 }

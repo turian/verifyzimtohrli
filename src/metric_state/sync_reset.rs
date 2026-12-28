@@ -374,7 +374,7 @@ mod tests {
         assert!(judge_sums(ARCHIVED, FIXED_VERSION, FIXED_WHEEL, super::right(ARCHIVED)).is_ok());
         assert!(judge_sums(ARCHIVED, VERSION, WHEEL, wrong()).is_err());
         assert!(judge_sums(POSSIBLE, VERSION, WHEEL, super::wrong(ARCHIVED)).is_err());
-        let error = judge_sums(ARCHIVED, "0.9.8", FIXED_WHEEL, super::right(ARCHIVED)).unwrap_err();
+        let error = judge_sums(ARCHIVED, "0.9.9", FIXED_WHEEL, super::right(ARCHIVED)).unwrap_err();
         assert!(error.contains("sync-reset recipe"), "{error}");
         assert!(judge(VERSION, WHEEL, wrong()).unwrap().starts_with("KNOWN FAILURE"));
         let passed = judge(FIXED_VERSION, FIXED_WHEEL, right()).unwrap();
