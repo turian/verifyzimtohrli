@@ -154,14 +154,7 @@ fn check(buf: &str, files: &ProvenanceInput, policy: PinPolicy) -> Result<String
     if obs.python.is_empty() || obs.torch.is_empty() || obs.torchmetrics.is_empty() {
         return Err("missing runtime metadata".into());
     }
-    if files.observer_sha256.as_deref() != Some(OBSERVER)
-        || files.installation_helper_sha256.as_deref() != Some(HELPER)
-    {
-        return Err(format!("expected observer {OBSERVER} and verify_wheel.py {HELPER}"));
-    }
-    let Some(wheel) = files.wheel_sha256.as_deref() else {
-        return Err("name the installed wheel with --wheel".into());
-    };
+    let wheel = files.pinned_wheel(OBSERVER, HELPER)?;
     let seen = obs.torchzimtohrli_version.as_str();
     if !candidate && (seen, wheel) != accepted_release(seen, VERSION, WHEEL) {
         return Err(format!(

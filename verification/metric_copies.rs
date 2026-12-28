@@ -15,10 +15,9 @@
 //! Reference probe: not applicable, because the pinned Google Zimtohrli has no metric state and no transforms.
 
 use serde::{Deserialize, Serialize};
-use std::io::{self, Read, Write};
 use std::process::ExitCode;
 use verifyzimtohrli::claim_provenance::{
-    PinPolicy, ProvenanceInput, parse_check_args, resolve_cli_provenance, sha256_hex,
+    ClaimCli, PinPolicy, ProvenanceInput, sha256_hex,
 };
 use verifyzimtohrli::json::parse_record;
 
@@ -28,13 +27,11 @@ use copy_verdict::{Copied, recipe, result};
 
 type Result<T> = std::result::Result<T, String>;
 
-const PROGRAM: &str = "metric-copies-claims";
 /// The release whose wrong copies we measured. Leave it alone when a pin moves.
 const WRONG: (&str, &str) =
     ("0.9.7", "cbe9ffe0d3a02781f2e226022a6a08eaa4aa5f28831eb0162704c963d03f337d");
 const OBSERVER: &str = "bcddcca5abe4351c91ff3a9eb5777b02ca5af35fed1071f8093a2ff989f0e8c2";
 const HELPER: &str = "0011eb7a0c29f4412854b46dca8251e9a70db4630eb64307c509231c75f521a5";
-const MAX_OBSERVATION: u64 = 1 << 20;
 const SCHEMA: &str = "metric-copies-observation-v1";
 
 /// How our refusal starts.
@@ -52,20 +49,14 @@ struct Observation {
     copies: Vec<Copied>,
 }
 
-fn check(buf: &str, files: &ProvenanceInput, candidate: bool) -> Result<String> {
+fn check(buf: &str, files: &ProvenanceInput, policy: PinPolicy) -> Result<String> {
+    let candidate = policy == PinPolicy::CandidateFormat;
     let obs: Observation =
         parse_record(buf.as_bytes()).map_err(|e| format!("invalid copies observation: {e}"))?;
     if (obs.schema.as_str(), &obs.recipe_sha256) != (SCHEMA, &sha256_hex(&recipe())) {
         return Err(format!("expected {SCHEMA} and recipe {}", sha256_hex(&recipe())));
     }
-    if files.observer_sha256.as_deref() != Some(OBSERVER)
-        || files.installation_helper_sha256.as_deref() != Some(HELPER)
-    {
-        return Err(format!("expected observer {OBSERVER} and verify_wheel.py {HELPER}"));
-    }
-    let Some(wheel) = files.wheel_sha256.as_deref() else {
-        return Err("name the installed wheel with --wheel".into());
-    };
+    let wheel = files.pinned_wheel(OBSERVER, HELPER)?;
     let published = (obs.torchzimtohrli_version.as_str(), wheel) == WRONG;
     if candidate == (wheel == WRONG.1) || !(candidate || published) {
         return Err(format!(
@@ -79,36 +70,24 @@ fn check(buf: &str, files: &ProvenanceInput, candidate: bool) -> Result<String> 
     ))
 }
 
+const CLI: ClaimCli = ClaimCli {
+    program: "metric-copies-claims",
+    usage: "usage: metric-copies-claims inputs | check --wheel WHEEL --observer OBSERVER [--allow-candidate-pins] < observation",
+    failure: "FAIL ",
+    recipe,
+    check,
+    controls: None,
+};
+
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let outcome = match args[..] {
-        ["inputs"] => io::stdout().write_all(&recipe()).map_err(|e| e.to_string()),
-        ["check", ref rest @ ..] => parse_check_args(PROGRAM, rest).and_then(|opts| {
-            let files = resolve_cli_provenance(&opts)?;
-            let mut buf = String::new();
-            io::stdin()
-                .take(MAX_OBSERVATION)
-                .read_to_string(&mut buf)
-                .map_err(|e| e.to_string())?;
-            println!("{}", check(&buf, &files, opts.pin_policy == PinPolicy::CandidateFormat)?);
-            Ok(())
-        }),
-        _ => Err(format!("usage: {PROGRAM} inputs | check --wheel WHEEL --observer OBSERVER [--allow-candidate-pins] < observation")),
-    };
-    match outcome {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(reason) => {
-            eprintln!("FAIL {reason}");
-            ExitCode::FAILURE
-        }
-    }
+    CLI.main()
 }
 
 #[cfg(test)]
 mod tests {
     use super::copy_verdict::right;
     use super::*;
+    use PinPolicy::{CandidateFormat as CANDIDATE, PinnedRelease as PINNED};
 
     #[test]
     fn provenance_and_record_shape_are_checked() {
@@ -132,16 +111,16 @@ mod tests {
         let mut wrong = right(false);
         wrong[2].state.as_mut().unwrap().total = 0;
         let (old, new) = (record(WRONG.0, wrong.clone()), record("0.9.8", right(true)));
-        assert!(check(&old, &files(WRONG.1), false).unwrap().starts_with("KNOWN FAILURE: 1 of 2"));
-        assert!(check(&new, &files(HELPER), true).unwrap().starts_with("PASS"));
+        assert!(check(&old, &files(WRONG.1), PINNED).unwrap().starts_with("KNOWN FAILURE: 1 of 2"));
+        assert!(check(&new, &files(HELPER), CANDIDATE).unwrap().starts_with("PASS"));
         // Another wheel cannot use the known failure, and neither wheel can stand in for the other.
-        assert!(check(&record("0.9.8", wrong), &files(HELPER), true).unwrap_err().starts_with("slots in"));
-        for (text, wheel, candidate) in [(&old, HELPER, false), (&old, WRONG.1, true), (&new, WRONG.1, false)] {
-            assert!(check(text, &files(wheel), candidate).unwrap_err().starts_with("expected the published"));
+        assert!(check(&record("0.9.8", wrong), &files(HELPER), CANDIDATE).unwrap_err().starts_with("slots in"));
+        for (text, wheel, policy) in [(&old, HELPER, PINNED), (&old, WRONG.1, CANDIDATE), (&new, WRONG.1, PINNED)] {
+            assert!(check(text, &files(wheel), policy).unwrap_err().starts_with("expected the published"));
         }
         let other = ProvenanceInput { observer_sha256: Some(HELPER.into()), ..files(HELPER) };
-        assert!(check(&new, &other, true).unwrap_err().starts_with("expected observer"));
+        assert!(check(&new, &other, CANDIDATE).unwrap_err().starts_with("expected observer"));
         let repeated = new.replacen("\"total\":", "\"total\":9,\"total\":", 1);
-        assert!(check(&repeated, &files(HELPER), true).unwrap_err().starts_with("invalid"));
+        assert!(check(&repeated, &files(HELPER), CANDIDATE).unwrap_err().starts_with("invalid"));
     }
 }
