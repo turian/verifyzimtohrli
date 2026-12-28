@@ -239,7 +239,8 @@ pub(super) fn check(
 
 #[cfg(test)]
 mod tests {
-    use super::{super::Pass, *};
+    use super::super::Pass;
+    use super::*;
     use serde_json::json;
     use std::fs;
 
