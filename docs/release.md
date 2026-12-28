@@ -262,7 +262,7 @@ cargo run --locked --offline --bin candidate -- --source-modules "$MODULE_DIR" \
   "$SDIST_SHA256" "$WHEEL_SHA256"
 ```
 
-We require `identity: MATCH` and `source_modules_checked: 11`. We retain
+We require `identity: MATCH` and `source_modules_checked: 12`. We retain
 the producer’s archive and installed-file checks for both formats and
 record exact tested dependency versions for each environment.
 We install that wheel outside both checkouts in
@@ -340,7 +340,7 @@ cargo run --locked --bin release -- --ref "$REF" --v20 "$DIR" "$WHEEL_SHA256" "$
 
 The reader gives BLOCKED 2 when `HEAD` differs from `$REF`, or when evidence is
 absent, mistyped or bound to other inputs. This includes a report without
-`source_modules_checked: 11`. A recorded failure in a reader exit, scaling or
+`source_modules_checked: 12`. A recorded failure in a reader exit, scaling or
 rank count, repeat flag, named check, loader probe or review verdict gives
 FAIL 1. The suite receipts are read first, as described below.
 

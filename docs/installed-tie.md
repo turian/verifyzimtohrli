@@ -121,5 +121,5 @@ A fresh reinstall of the original archive is a separate check. A development
 build labelled 0.9.0 still requires independent release qualification.
 
 The [reader](../src/bin/tie.rs) accepts observations labelled `0.9.0` through
-`0.9.7` or `0.9.9` under one rule. It applies no per-version metadata profile and identifies
+`0.9.7`, `0.9.9` or `0.9.10` under one rule. It applies no per-version metadata profile and identifies
 the observed code by the alignment module's SHA-256.

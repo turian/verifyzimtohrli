@@ -29,7 +29,7 @@ const ARCHIVE_LIMITS: ArchiveLimits = ArchiveLimits {
 const MAX_INVENTORY_BYTES: u64 = 4 * 1024 * 1024;
 // torchzimtohrli releases whose archive names we accept. The last follows this
 // crate's version; a test pins the whole set so a version bump cannot drop one.
-const ACCEPTED_VERSIONS: [&str; 9] = [
+const ACCEPTED_VERSIONS: [&str; 10] = [
     "0.9.0",
     "0.9.1",
     "0.9.2",
@@ -38,6 +38,7 @@ const ACCEPTED_VERSIONS: [&str; 9] = [
     "0.9.5",
     "0.9.6",
     "0.9.7",
+    "0.9.9",
     env!("CARGO_PKG_VERSION"),
 ];
 
@@ -342,7 +343,7 @@ mod tests {
         assert_eq!(
             ACCEPTED_VERSIONS,
             [
-                "0.9.0", "0.9.1", "0.9.2", "0.9.3", "0.9.4", "0.9.5", "0.9.6", "0.9.7", "0.9.9"
+                "0.9.0", "0.9.1", "0.9.2", "0.9.3", "0.9.4", "0.9.5", "0.9.6", "0.9.7", "0.9.9", "0.9.10"
             ]
         );
         assert_eq!(

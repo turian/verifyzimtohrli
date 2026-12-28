@@ -1,7 +1,8 @@
 //! Check the candidate's embedded requirements and GPU declaration after
 //! authenticating each archive. The separate permissions check covers the
 //! full inventory and extraction rules. Never extract files here.
-use std::io::Read;
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeMap, io::Read};
 
 #[path = "archive_end.rs"]
 #[allow(dead_code)]
@@ -89,7 +90,12 @@ fn metadata(bytes: &[u8], version: &str) -> bool {
         && requirements == REQUIREMENTS
 }
 
-pub(crate) fn check(raw: &[u8], wheel: bool, version: &str) -> Result<(), &'static str> {
+/// Return the SHA-256 digests of the C sample loops: their source and one compiled file per system.
+pub(crate) fn check(
+    raw: &[u8],
+    wheel: bool,
+    version: &str,
+) -> Result<BTreeMap<String, String>, &'static str> {
     let package = format!("torchzimtohrli-{version}");
     let (info, modules) = if wheel {
         (
@@ -104,11 +110,14 @@ pub(crate) fn check(raw: &[u8], wheel: bool, version: &str) -> Result<(), &'stat
     };
     let manifest = format!("{modules}/gpu-capabilities.json");
     let loader = format!("{modules}/_cuda_fused.py");
+    let loops = format!("{modules}/_cpu_loops");
+    let mut compiled = BTreeMap::new();
     let mut saw_info = false;
     let mut declared = None;
     let mut required = None;
     let mut inspect = |name: &str, member: &mut dyn Read| {
-        if name != info && name != manifest && name != loader {
+        let loops = name.starts_with(&loops) && !name.ends_with(".py");
+        if name != info && name != manifest && name != loader && !loops {
             return Ok(());
         }
         let mut bytes = Vec::new();
@@ -120,7 +129,13 @@ pub(crate) fn check(raw: &[u8], wheel: bool, version: &str) -> Result<(), &'stat
         {
             return Err(INVALID);
         }
-        if name == info {
+        if loops {
+            let (_, file) = name.rsplit_once('/').ok_or(INVALID)?;
+            let digest = format!("{:x}", Sha256::digest(&bytes));
+            if compiled.insert(file.to_owned(), digest).is_some() {
+                return Err(INVALID);
+            }
+        } else if name == info {
             if saw_info || !metadata(&bytes, version) {
                 return Err("incorrect embedded package requirements");
             }
@@ -158,5 +173,5 @@ pub(crate) fn check(raw: &[u8], wheel: bool, version: &str) -> Result<(), &'stat
     if declared != required {
         return Err("incorrect embedded GPU declaration");
     }
-    Ok(())
+    Ok(compiled)
 }

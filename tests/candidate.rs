@@ -7,7 +7,7 @@ mod support;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
-use std::{fs, path::Path, process::Command};
+use std::{collections::BTreeMap, fs, path::Path, process::Command};
 use support::Scratch;
 
 const SOURCE: &str = "torchzimtohrli-0.9.0.tar.gz";
@@ -108,7 +108,7 @@ fn probe_versioned(
     failure: Option<&str>,
 ) -> Vec<u8> {
     let expected_pin = |name: &str| {
-        if ["0.9.5", "0.9.6", "0.9.7", "0.9.9"]
+        if ["0.9.5", "0.9.6", "0.9.7", "0.9.9", "0.9.10"]
             .iter()
             .any(|version| name.starts_with(&format!("torchzimtohrli-{version}")))
         {
@@ -161,7 +161,8 @@ fn probe_versioned(
         assert_eq!(report["wheel_sha256"], expected_pin(wheel_name));
         assert_eq!(report["sdist_sha256"], expected_pin(sdist_name));
         if source.is_some() {
-            assert_eq!(report["source_modules_checked"], 11);
+            let loops = sdist_name.starts_with("torchzimtohrli-0.9.10");
+            assert_eq!(report["source_modules_checked"], if loops { 12 } else { 11 });
         } else {
             assert!(report.get("source_modules_checked").is_none());
         }
@@ -857,7 +858,7 @@ fn control_version(
         "build": {"python": "3.13.18", "system": "Linux", "machine": "x86_64",
             "packages": {"torch": "2.14.1+cpu", "torchmetrics": "1.9.0",
                 "uv-build": match version {
-                    "0.9.6" | "0.9.7" | "0.9.9" => "0.13.13",
+                    "0.9.6" | "0.9.7" | "0.9.9" | "0.9.10" => "0.13.13",
                     "0.9.4" | "0.9.5" => "0.13.10",
                     _ => "0.13.8",
                 }}},
@@ -865,19 +866,121 @@ fn control_version(
     })
 }
 
+/// Add the C loops of the new candidate to a manifest.
+fn declare_loops(document: &mut Value) {
+    let digests: BTreeMap<_, _> = candidate_archives::LOOPS[1..]
+        .iter()
+        .map(|name| (*name, hash(name.as_bytes())))
+        .collect();
+    for (row, prefix) in document["artifacts"].as_array_mut().unwrap().iter_mut().zip(["src/", ""]) {
+        row["module_sha256"]["_cpu_loops.py"] = json!(hash(b"_cpu_loops"));
+        row["library_sha256"] = json!(digests);
+        let files = row["files"].as_array_mut().unwrap();
+        for name in candidate_archives::LOOPS.iter().chain(&["_cpu_loops.py"]) {
+            files.push(json!(format!("{prefix}torchzimtohrli/{name}")));
+        }
+        files.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+    }
+}
+
+#[test]
+fn candidate_requires_the_reviewed_c_loops_in_both_archives() {
+    let dir = Scratch::new();
+    let root = &dir.0;
+    let names = [
+        "torchzimtohrli-0.9.10.tar.gz",
+        "torchzimtohrli-0.9.10-py3-none-any.whl",
+    ];
+    let metrics = r#"torchmetrics>=1.9; extra == "metrics""#;
+    let mut current = control_version(root, "0.9.10", ">=3.11,<3.16", "torch>=2.4.0", metrics);
+    declare_loops(&mut current);
+    for (i, name) in names.iter().enumerate() {
+        let row = &mut current["artifacts"][i];
+        row["sha256"] = json!(candidate_archives::write(root, name, |_, _| {}));
+        row["metadata"]["requires_dist"] = json!([
+            r#"torch>=2.15; python_full_version >= "3.15""#,
+            r#"torch>=2.4.0; python_full_version < "3.15""#,
+            metrics,
+        ]);
+        let files = row["files"].as_array_mut().unwrap();
+        let prefix = if i == 0 { "src/" } else { "" };
+        files.push(json!(format!("{prefix}torchzimtohrli/gpu-capabilities.json")));
+        files.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+    }
+    let source = root.join("source");
+    fs::create_dir(&source).unwrap();
+    for module in MODULES.iter().chain(&["_cpu_loops"]) {
+        fs::write(source.join(format!("{module}.py")), module).unwrap();
+    }
+    fs::write(source.join("_cpu_loops.c"), "_cpu_loops.c").unwrap();
+    fs::write(source.join("py.typed"), "").unwrap();
+    // The archives' loader is a stand-in, so it needs only the four oldest kernels.
+    fs::write(
+        source.join("gpu-capabilities.json"),
+        include_str!("../scripts/gpu_sweep/manifest-four-kernels.json"),
+    )
+    .unwrap();
+    let run = |doc: &Value, reviewed: Option<&Path>, failure| {
+        probe_versioned(root, &save(root, doc), reviewed, names[0], names[1], failure)
+    };
+    run(&current, Some(&source), None);
+
+    // The reviewed C source must be the one in the archives.
+    fs::write(source.join("_cpu_loops.c"), "other").unwrap();
+    run(&current, Some(&source), Some("_cpu_loops.c: SHA-256 mismatch"));
+    fs::write(source.join("_cpu_loops.c"), "_cpu_loops.c").unwrap();
+
+    let library = candidate_archives::LOOPS[1];
+    let mut undeclared = current.clone();
+    let mut incomplete = current.clone();
+    for i in 0..2 {
+        undeclared["artifacts"][i].as_object_mut().unwrap().remove("library_sha256");
+        incomplete["artifacts"][i]["library_sha256"].as_object_mut().unwrap().remove(library);
+    }
+    run(&undeclared, None, Some("invalid library digests"));
+    run(&incomplete, None, Some("invalid library digests"));
+    let mut one_sided = current.clone();
+    one_sided["artifacts"][1]["library_sha256"][library] = json!(hash(b"other"));
+    run(&one_sided, None, Some("archive metadata or module digest disagreement"));
+
+    // Replace, drop or add one member and re-pin the archive. The manifest still claims the original.
+    for (i, name) in names.iter().enumerate() {
+        let original = fs::read(root.join(name)).unwrap();
+        let good = candidate_archives::LOOPS.map(|file| (file, file));
+        let mut variants = vec![good[1..].to_vec(), good[..4].to_vec()];
+        for changed in [0, 1] {
+            let mut loops = good.to_vec();
+            loops[changed].1 = "other";
+            variants.push(loops);
+        }
+        variants.push([&good[..], &[("_cpu_loops-other.bin", "other")]].concat());
+        for loops in variants {
+            let mut wrong = current.clone();
+            let loader = "__global__ void bank(";
+            let pin = candidate_archives::write_with_loops(root, name, loader, &loops, |_, _| {});
+            wrong["artifacts"][i]["sha256"] = json!(pin);
+            // A changed source in the sdist shows when we compare the wheel with it.
+            run(&wrong, None, Some("unexpected C loops in the archive"));
+        }
+        fs::write(root.join(name), &original).unwrap();
+        run(&current, Some(&source), None);
+    }
+}
+
 #[test]
 fn candidate_requires_both_floors_and_both_embedded_gpu_declarations() {
     let dir = Scratch::new();
     let root = &dir.0;
     let names = [
-        "torchzimtohrli-0.9.9.tar.gz",
-        "torchzimtohrli-0.9.9-py3-none-any.whl",
+        "torchzimtohrli-0.9.10.tar.gz",
+        "torchzimtohrli-0.9.10-py3-none-any.whl",
     ];
     let run = |doc: &Value, failure| {
         probe_versioned(root, &save(root, doc), None, names[0], names[1], failure)
     };
     let metrics = r#"torchmetrics>=1.9; extra == "metrics""#;
-    let mut current = control_version(root, "0.9.9", ">=3.11,<3.16", "torch>=2.4.0", metrics);
+    let mut current = control_version(root, "0.9.10", ">=3.11,<3.16", "torch>=2.4.0", metrics);
+    declare_loops(&mut current);
     let mut bytes = Vec::new();
     for (i, name) in names.iter().enumerate() {
         let row = &mut current["artifacts"][i];
@@ -929,7 +1032,7 @@ fn candidate_requires_both_floors_and_both_embedded_gpu_declarations() {
             ("2.4.0 ;", "2.3.0 ;"),
             ("< '3.15'", "<= '3.15'"),
             ("3.11,", "3.12,"),
-            ("Version: 0.9.9", "Version: 0.9.7"),
+            ("Version: 0.9.10", "Version: 0.9.9"),
             (
                 "Provides-Extra: metrics",
                 "Provides-Extra: metrics\nRequires-Dist: torch",
@@ -1036,13 +1139,15 @@ fn published_releases_keep_their_backend_split_torch_and_gpu_declaration() {
         "names = [\"trailing_sum\"]",
         include_str!("../scripts/gpu_sweep/manifest-eight-kernels.json"),
     );
-    // 0.9.7 declares the same nine kernels as the candidate.
-    keeps_its_profile(
-        "0.9.7",
-        "0.13.10",
-        "names = [\"trailing_sum\", \"repeat_sum\"]",
-        include_str!("../scripts/gpu_sweep/manifest.json"),
-    );
+    // 0.9.7 and 0.9.9 declare the same nine kernels as the candidate.
+    for version in ["0.9.7", "0.9.9"] {
+        keeps_its_profile(
+            version,
+            "0.13.10",
+            "names = [\"trailing_sum\", \"repeat_sum\"]",
+            include_str!("../scripts/gpu_sweep/manifest.json"),
+        );
+    }
 }
 
 /// The published archives declare the kernels that their own loader needs, and pass with
@@ -1083,6 +1188,10 @@ fn keeps_its_profile(version: &str, other_backend: &str, loader: &str, kernels: 
         files.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
     }
     run(&published, None);
+    // No published release has C loops.
+    let mut compiled = published.clone();
+    declare_loops(&mut compiled);
+    run(&compiled, Some("inventory mismatch"));
     run(&plain, Some("unexpected release metadata"));
     run(&undeclared, Some("inventory mismatch"));
     let mut wrong_backend = published.clone();
@@ -1095,7 +1204,7 @@ fn keeps_its_profile(version: &str, other_backend: &str, loader: &str, kernels: 
     for (i, name) in names.iter().enumerate() {
         let original = fs::read(root.join(name)).unwrap();
         let label = format!("Version: {version}");
-        for (from, to) in [("2.4.0 ;", "2.3.0 ;"), (&*label, "Version: 0.9.9")] {
+        for (from, to) in [("2.4.0 ;", "2.3.0 ;"), (&*label, "Version: 0.9.10")] {
             let mut wrong = published.clone();
             wrong["artifacts"][i]["sha256"] =
                 json!(write(name, &|info, _| *info = info.replace(from, to)));
@@ -1549,7 +1658,7 @@ fn accept_0_9_1_through_0_9_4_optional_metrics_and_reject_legacy_or_mixed_versio
 
     // Unlisted, prerelease, and sentinel versions must block.
     for bad_version in [
-        "0.9.10", "0.9.9rc1", "0.9.8", "0.9.8rc1", "0.9.7rc1", "0.9.6rc1", "0.9.5rc1", "0.9.4rc1", "0.9.3rc1", "0.9.2rc1", "0.0.0",
+        "0.9.11", "0.9.10rc1", "0.9.9rc1", "0.9.8", "0.9.8rc1", "0.9.7rc1", "0.9.6rc1", "0.9.5rc1", "0.9.4rc1", "0.9.3rc1", "0.9.2rc1", "0.0.0",
     ] {
         let unlisted = control_version(
             root,

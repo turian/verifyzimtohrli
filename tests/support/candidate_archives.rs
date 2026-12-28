@@ -14,10 +14,31 @@ pub fn write(
     write_with_loader(root, name, "__global__ void bank(", edit)
 }
 
+/// The C loops of the new candidate. Each file holds its own name.
+pub const LOOPS: [&str; 5] = [
+    "_cpu_loops.c",
+    "_cpu_loops-linux-aarch64.bin",
+    "_cpu_loops-linux-x86_64.bin",
+    "_cpu_loops-macos-arm64.bin",
+    "_cpu_loops-windows-x86_64.bin",
+];
+
 pub fn write_with_loader(
     root: &Path,
     name: &str,
     loader: &str,
+    edit: impl FnOnce(&mut String, &mut Option<String>),
+) -> String {
+    let current = name.starts_with(concat!("torchzimtohrli-", env!("CARGO_PKG_VERSION")));
+    let loops = LOOPS.map(|file| (file, file));
+    write_with_loops(root, name, loader, if current { &loops } else { &[] }, edit)
+}
+
+pub fn write_with_loops(
+    root: &Path,
+    name: &str,
+    loader: &str,
+    loops: &[(&str, &str)],
     edit: impl FnOnce(&mut String, &mut Option<String>),
 ) -> String {
     let version = name.strip_prefix("torchzimtohrli-").unwrap();
@@ -49,6 +70,10 @@ Provides-Extra: metrics
         zip.start_file("torchzimtohrli/_cuda_fused.py", options)
             .unwrap();
         zip.write_all(loader.as_bytes()).unwrap();
+        for (file, text) in loops {
+            zip.start_file(format!("torchzimtohrli/{file}"), options).unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
         if let Some(text) = gpu {
             zip.start_file("torchzimtohrli/gpu-capabilities.json", options)
                 .unwrap();
@@ -58,11 +83,15 @@ Provides-Extra: metrics
     } else {
         let gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         let mut tar = tar::Builder::new(gzip);
-        for (file, text) in [
-            ("PKG-INFO", Some(metadata)),
-            ("src/torchzimtohrli/gpu-capabilities.json", gpu),
-            ("src/torchzimtohrli/_cuda_fused.py", Some(loader.to_owned())),
-        ] {
+        let mut members = vec![
+            ("PKG-INFO".to_owned(), Some(metadata)),
+            ("src/torchzimtohrli/gpu-capabilities.json".to_owned(), gpu),
+            ("src/torchzimtohrli/_cuda_fused.py".to_owned(), Some(loader.to_owned())),
+        ];
+        for (file, text) in loops {
+            members.push((format!("src/torchzimtohrli/{file}"), Some((*text).to_owned())));
+        }
+        for (file, text) in members {
             if let Some(text) = text {
                 let mut header = tar::Header::new_gnu();
                 header.set_size(text.len() as u64);
