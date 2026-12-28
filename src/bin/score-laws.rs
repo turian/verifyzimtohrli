@@ -293,7 +293,7 @@ mod tests {
             ("score-laws", "laws"),
             ("installed-gradient", "gradients"),
             ("walk-paths", "paths"),
-            ("front-end-gradient", "paths"),
+            ("front-end-gradient", "fronts"),
         ];
         let root = env::temp_dir().join(format!("wheel-lanes-{}", std::process::id()));
         for broken in [None, Some(programs[0]), Some(programs[1]), Some(programs[2]), Some(programs[3])] {
@@ -326,8 +326,7 @@ mod tests {
             for (program, lane) in programs {
                 let passes = broken.is_none_or(|(_, failed)| failed != lane);
                 assert_eq!(text.contains(&format!("lane {lane} passed")), passes, "{broken:?} {text}");
-                let reached = broken != Some(("walk-paths", "paths")) || program != "front-end-gradient";
-                assert_eq!(text.contains(&format!("/{program}\"")), reached, "{broken:?} {text}");
+                assert!(text.contains(&format!("/{program}\"")), "{broken:?} {text}");
             }
             fs::remove_dir_all(&root).unwrap();
         }

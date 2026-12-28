@@ -492,7 +492,7 @@ jobs:
         env:
           OMP_NUM_THREADS: "1"
           MKL_NUM_THREADS: "1"
-        run: make -f "$GITHUB_WORKSPACE/verifier/.github/wheel-claims.mk" -k -j3 --output-sync=target
+        run: make -f "$GITHUB_WORKSPACE/verifier/.github/wheel-claims.mk" -k -j4 --output-sync=target
       - name: Require equal one-cell alignment costs on PyTorch 2.16.0 and reject the old code
         working-directory: ${{ runner.temp }}
         env:
