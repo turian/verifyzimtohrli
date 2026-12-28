@@ -149,7 +149,8 @@ pub(crate) fn check(
             return Err(INVALID);
         }
         if loops {
-            let file = name.strip_prefix(&package).unwrap_or(name);
+            // The loader looks only in its own folder, so a file elsewhere would never run.
+            let file = name.strip_prefix(&package).ok_or("C loops outside the package")?;
             if !right_system(file, &bytes) {
                 return Err("C loops compiled for another system");
             }

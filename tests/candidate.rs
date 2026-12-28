@@ -964,6 +964,11 @@ fn candidate_requires_the_reviewed_c_loops_in_both_archives() {
         let mut moved = good.to_vec();
         moved[2].0 = "_cpu_loops/_cpu_loops-linux-x86_64.bin";
         variants.push((moved, unexpected));
+        for (index, path) in [(0, "/_cpu_loops.c"), (2, "/_cpu_loops-linux-x86_64.bin")] {
+            let mut outside = good.to_vec();
+            outside[index].0 = path;
+            variants.push((outside, "C loops outside the package"));
+        }
         for extra in ["_cpu_loops-other.bin", "other/_cpu_loops-linux-x86_64.bin"] {
             variants.push(([&good[..], &[(extra, good[2].1)]].concat(), unexpected));
         }

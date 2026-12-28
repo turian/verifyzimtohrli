@@ -47,6 +47,7 @@ pub fn write_with_loader(
     write_with_loops(root, name, loader, if current { &loops } else { &[] }, edit)
 }
 
+/// `loops` names each file by its path below the package. A leading `/` puts it at the archive's root.
 pub fn write_with_loops(
     root: &Path,
     name: &str,
@@ -84,7 +85,11 @@ Provides-Extra: metrics
             .unwrap();
         zip.write_all(loader.as_bytes()).unwrap();
         for (file, text) in loops {
-            zip.start_file(format!("torchzimtohrli/{file}"), options).unwrap();
+            let path = match file.strip_prefix('/') {
+                Some(root) => root.to_owned(),
+                None => format!("torchzimtohrli/{file}"),
+            };
+            zip.start_file(path, options).unwrap();
             zip.write_all(&stand_in(text)).unwrap();
         }
         if let Some(text) = gpu {
@@ -102,19 +107,22 @@ Provides-Extra: metrics
             ("src/torchzimtohrli/_cuda_fused.py".to_owned(), Some(loader.as_bytes().to_vec())),
         ];
         for (file, text) in loops {
-            members.push((format!("src/torchzimtohrli/{file}"), Some(stand_in(text))));
+            let path = match file.starts_with('/') {
+                true => file.to_string(),
+                false => format!("src/torchzimtohrli/{file}"),
+            };
+            members.push((path, Some(stand_in(text))));
         }
         for (file, text) in members {
             if let Some(text) = text {
                 let mut header = tar::Header::new_gnu();
                 header.set_size(text.len() as u64);
                 header.set_mode(0o644);
-                tar.append_data(
-                    &mut header,
-                    format!("torchzimtohrli-{version}/{file}"),
-                    text.as_slice(),
-                )
-                .unwrap();
+                let path = match file.strip_prefix('/') {
+                    Some(root) => root.to_owned(),
+                    None => format!("torchzimtohrli-{version}/{file}"),
+                };
+                tar.append_data(&mut header, path, text.as_slice()).unwrap();
             }
         }
         tar.into_inner().unwrap().finish().unwrap()
