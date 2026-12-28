@@ -709,7 +709,7 @@ mod tests {
         let new = text(UNBOUNDED_SUM, Release::UnboundedSum);
         assert!(check(&old, &pinned(LOST_FORWARD.1), PinPolicy::PinnedRelease).unwrap().starts_with("KNOWN FAILURE"));
         assert!(check(&new, &pinned(UNBOUNDED_SUM.1), PinPolicy::PinnedRelease).unwrap().starts_with("PASS"));
-        let later = text(("0.9.8", ""), Release::Later);
+        let later = text(("0.9.9", ""), Release::Later);
         assert!(check(&later, &pinned(HELPER), PinPolicy::CandidateFormat).unwrap().starts_with("PASS every case"));
         assert!(check(&later, &pinned(HELPER), PinPolicy::PinnedRelease).unwrap_err().contains("not a published"));
         assert!(check(&later, &pinned(UNBOUNDED_SUM.1), PinPolicy::CandidateFormat).is_err());

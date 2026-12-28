@@ -62,7 +62,7 @@ const FORWARD_ONLY: Profile = (
 );
 
 /// The candidate and the published releases that ship a GPU declaration.
-const VERSIONS: [&str; 3] = [env!("CARGO_PKG_VERSION"), "0.9.6", "0.9.5"];
+const VERSIONS: [&str; 4] = [env!("CARGO_PKG_VERSION"), "0.9.7", "0.9.6", "0.9.5"];
 
 fn inventory(version: &str) -> BTreeSet<String> {
     let info = format!("{PACKAGE}-{version}.dist-info");
@@ -309,7 +309,7 @@ fn only_the_candidate_and_declared_releases_pass_the_scan() {
                 .collect();
         })
     };
-    for version in ["0.9.5", "0.9.6"] {
+    for version in ["0.9.5", "0.9.6", "0.9.7"] {
         check(&relabel(version, "")).unwrap();
     }
     // The error describes the release that the wheel names, not the candidate.
@@ -325,9 +325,9 @@ fn only_the_candidate_and_declared_releases_pass_the_scan() {
         assert_eq!(check(&wheel), Err("unexpected GPU loader surface"), "{version}");
         faulty += 1;
     }
-    assert_eq!(faulty, 3);
-    // An older release and a wheel with files from two releases must fail.
-    for wrong in [relabel("0.9.4", ""), relabel("0.9.5", "/RECORD")] {
+    assert_eq!(faulty, 4);
+    // An older release, the version we skipped and a wheel with files from two releases must fail.
+    for wrong in [relabel("0.9.4", ""), relabel("0.9.8", ""), relabel("0.9.5", "/RECORD")] {
         assert_eq!(check(&wrong), Err("unexpected GPU wheel member"));
     }
 }

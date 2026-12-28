@@ -302,7 +302,7 @@ mod tests {
         assert!(check(&mixed, &pinned(), PinPolicy::PinnedRelease).unwrap_err().starts_with("subclass merge:"));
         let candidate = ProvenanceInput { wheel_sha256: Some("0".repeat(64)), ..pinned() };
         for (states, version, accepted) in
-            [(ARCHIVED, "0.9.7", true), (ARCHIVED, "0.9.8", false), (POSSIBLE, "0.9.8", true)]
+            [(ARCHIVED, "0.9.7", true), (ARCHIVED, "0.9.9", false), (POSSIBLE, "0.9.9", true)]
         {
             let text = record_of(states, version, super::right(states));
             assert_eq!(check(&text, &candidate, PinPolicy::CandidateFormat).is_ok(), accepted, "{version}");

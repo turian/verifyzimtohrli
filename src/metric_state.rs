@@ -1025,7 +1025,7 @@ pub fn run_controls() -> Result<(usize, usize), String> {
 
     // A later release must refuse the sums of the first recipe, so it may not name that recipe.
     let mut later = archived.clone();
-    later["torchzimtohrli_version"] = json!("0.9.8");
+    later["torchzimtohrli_version"] = json!("0.9.9");
     expect_err(
         "archived_recipe_from_a_later_release",
         &later.to_string(),
@@ -1507,7 +1507,7 @@ pub fn run_controls() -> Result<(usize, usize), String> {
     // published release may not claim the bound.
     let bound = "Inconsistent incoming state: 'sum_distance' (1e+308) must be at most 1 per example, but 'total' is 1";
     let mut bounded = v2_baseline.clone();
-    bounded["torchzimtohrli_version"] = json!("0.9.8");
+    bounded["torchzimtohrli_version"] = json!("0.9.9");
     bounded["checked_accumulation"]["float64_sum_overflow"]["operation"] =
         json!({"rejected": true, "error_type": "ValueError", "error_message": bound});
     verify_metric_state_contract_v2_observation(

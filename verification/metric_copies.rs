@@ -110,11 +110,11 @@ mod tests {
         };
         let mut wrong = right(false);
         wrong[2].state.as_mut().unwrap().total = 0;
-        let (old, new) = (record(WRONG.0, wrong.clone()), record("0.9.8", right(true)));
+        let (old, new) = (record(WRONG.0, wrong.clone()), record("0.9.9", right(true)));
         assert!(check(&old, &files(WRONG.1), PINNED).unwrap().starts_with("KNOWN FAILURE: 1 of 2"));
         assert!(check(&new, &files(HELPER), CANDIDATE).unwrap().starts_with("PASS"));
         // Another wheel cannot use the known failure, and neither wheel can stand in for the other.
-        assert!(check(&record("0.9.8", wrong), &files(HELPER), CANDIDATE).unwrap_err().starts_with("slots in"));
+        assert!(check(&record("0.9.9", wrong), &files(HELPER), CANDIDATE).unwrap_err().starts_with("slots in"));
         for (text, wheel, policy) in [(&old, HELPER, PINNED), (&old, WRONG.1, CANDIDATE), (&new, WRONG.1, PINNED)] {
             assert!(check(text, &files(wheel), policy).unwrap_err().starts_with("expected the published"));
         }

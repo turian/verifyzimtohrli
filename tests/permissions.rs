@@ -1033,7 +1033,7 @@ fn wheel_extra_fields_zip64_and_end_records() {
 }
 
 #[test]
-fn accepts_0_9_1_through_0_9_7_distributions_and_rejects_unlisted_versions() {
+fn accepts_0_9_1_through_0_9_7_and_0_9_9_distributions_and_rejects_unlisted_versions() {
     let scratch = Scratch::new();
     let license = include_bytes!("../LICENSE").as_slice();
     let notice = include_bytes!("../THIRD_PARTY_NOTICES.md").as_slice();
@@ -1119,6 +1119,7 @@ fn accepts_0_9_1_through_0_9_7_distributions_and_rejects_unlisted_versions() {
         ("0.9.5", "0.9.4"),
         ("0.9.6", "0.9.5"),
         ("0.9.7", "0.9.6"),
+        ("0.9.9", "0.9.7"),
     ] {
         let wheel_prefix = format!("torchzimtohrli-{version}.dist-info/licenses/");
         let wheel_inventory = scratch.0.join(format!("wheel-inventory-{version}.json"));
@@ -1222,7 +1223,7 @@ fn accepts_0_9_1_through_0_9_7_distributions_and_rejects_unlisted_versions() {
 
     // Negative unlisted, prerelease, and sentinel wheel and sdist controls.
     for bad_version in [
-        "0.9.8", "0.9.7rc1", "0.9.6rc1", "0.9.5rc1", "0.9.4rc1", "0.9.3rc1", "0.9.2rc1", "0.0.0",
+        "0.9.10", "0.9.9rc1", "0.9.8", "0.9.8rc1", "0.9.7rc1", "0.9.6rc1", "0.9.5rc1", "0.9.4rc1", "0.9.3rc1", "0.9.2rc1", "0.0.0",
     ] {
         let bad_wheel = scratch
             .0

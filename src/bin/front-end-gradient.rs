@@ -919,11 +919,11 @@ mod tests {
         };
         let right = r#","derivative_of_backward":{"gradient":[2.0,-4.0]}"#;
         let raises = r#","derivative_of_backward":{"error":"RuntimeError"}"#;
-        assert!(judge("0.9.8", right, right));
+        assert!(judge("0.9.9", right, right));
         assert!(judge("0.9.7", raises, right));
         // The old error is not accepted from a later release, nor a repair from an old one.
-        assert!(!judge("0.9.8", raises, right));
-        assert!(!judge("0.9.8", right, raises));
+        assert!(!judge("0.9.9", raises, right));
+        assert!(!judge("0.9.9", right, raises));
         assert!(!judge("0.9.7", right, right));
         assert!(!judge("0.9.7", raises, raises));
         for wrong in [
@@ -933,8 +933,8 @@ mod tests {
             r#","derivative_of_backward":{"gradient":[2.0]}"#,
             r#","derivative_of_backward":{"error":"ValueError"}"#,
         ] {
-            assert!(!judge("0.9.8", wrong, right));
-            assert!(!judge("0.9.8", right, wrong));
+            assert!(!judge("0.9.9", wrong, right));
+            assert!(!judge("0.9.9", right, wrong));
             assert!(!judge("0.9.7", wrong, right));
         }
     }
@@ -986,21 +986,21 @@ mod tests {
         let right = || both(|g| g);
         let wrong = || both(|_| 1.0);
         let raises = |name: &str| [(); 2].map(|()| format!(r#","error":"{name}""#));
-        assert!(judge("0.9.8", right(), raises("CheckpointError")));
+        assert!(judge("0.9.9", right(), raises("CheckpointError")));
         assert!(judge("0.9.7", right(), wrong()));
         // A release may not keep the old failure, and an old one may not lose it.
-        assert!(!judge("0.9.8", right(), wrong()));
+        assert!(!judge("0.9.9", right(), wrong()));
         assert!(!judge("0.9.7", right(), raises("CheckpointError")));
         assert!(!judge("0.9.7", right(), right()));
-        assert!(!judge("0.9.8", right(), raises("RuntimeError")));
+        assert!(!judge("0.9.9", right(), raises("RuntimeError")));
         // One ramp alone must be refused too, and so must two.
         let [refused, _] = raises("CheckpointError");
-        assert!(!judge("0.9.8", right(), [gradient(1, |_| 1.0), refused.clone()]));
-        assert!(!judge("0.9.8", right(), [refused.clone(), gradient(2, |_| 1.0)]));
+        assert!(!judge("0.9.9", right(), [gradient(1, |_| 1.0), refused.clone()]));
+        assert!(!judge("0.9.9", right(), [refused.clone(), gradient(2, |_| 1.0)]));
         // Without the extra score the gradient must be right.
-        assert!(!judge("0.9.8", raises("CheckpointError"), raises("CheckpointError")));
-        assert!(!judge("0.9.8", both(|g| g + 1e-5), raises("CheckpointError")));
-        assert!(!judge("0.9.8", [refused, gradient(2, |g| g)], raises("CheckpointError")));
+        assert!(!judge("0.9.9", raises("CheckpointError"), raises("CheckpointError")));
+        assert!(!judge("0.9.9", both(|g| g + 1e-5), raises("CheckpointError")));
+        assert!(!judge("0.9.9", [refused, gradient(2, |g| g)], raises("CheckpointError")));
     }
 
     #[test]

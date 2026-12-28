@@ -1,7 +1,7 @@
 //! Recheck an independently reviewed decision against the retained private files.
 //! The external digest authenticates the review, including run IDs and conclusions.
 //! We do not infer those conclusions from raw scores or treat this as publication approval.
-use super::{Blocked, Error, Fail, Pass, Read, Result, Status, sha};
+use super::{Blocked, Error, Fail, Read, Result, Status, sha};
 use serde_json::Value;
 use std::path::Path;
 use verifyzimtohrli::{budgets, holdout::read_pinned, json::{is_blank, parse_unique_value}};
@@ -239,6 +239,7 @@ pub(super) fn check(
 
 #[cfg(test)]
 mod tests {
+    use super::super::Pass;
     use super::*;
     use serde_json::json;
     use std::fs;
