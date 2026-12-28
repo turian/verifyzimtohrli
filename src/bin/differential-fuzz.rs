@@ -283,6 +283,22 @@ impl Case {
         if self.surface == "spectra" { 1 } else { self.shapes[0][0] }
     }
 
+    /// Whether the shapes and strides are those of the kind that this input claims. Spectrograms have no such test.
+    fn fits_its_kind(&self) -> bool {
+        let [[lanes, samples], [_, estimate]] = self.shapes;
+        let (mono, equal) = (lanes == 1, samples == estimate);
+        let strided = self.contiguous == Some(false);
+        self.shapes[1][0] == lanes
+            && match self.surface.as_str() {
+                "short" => mono && equal && !strided && samples < HOP,
+                "boundary" => mono && equal && !strided && [HOP - 1, 0, 1].contains(&(samples % HOP)),
+                "unequal" => mono && !equal && !strided,
+                "channels" => !mono && equal && !strided,
+                "views" => equal && strided,
+                _ => false,
+            }
+    }
+
     fn size(&self) -> usize {
         self.shapes.iter().map(|[a, b]| a * b).sum()
     }
@@ -366,6 +382,9 @@ impl NearTie {
         } else if case.surface == "spectra" || !SURFACES.contains(&case.surface.as_str()) {
             // Both programs start from the same supplied spectrograms, so rounding explains nothing.
             "near ties are not excused here"
+        } else if !case.fits_its_kind() {
+            // Each kind has its own limit, so a wrong label would add room.
+            "its shapes or strides belong to another kind"
         } else if excuse.channels_sha256.len() != case.lanes()
             || !excuse.channels_sha256.iter().all(|text| lower_hex(text, 64))
         {
@@ -449,7 +468,7 @@ fn missing(cases: &[Case]) -> Vec<String> {
         }
     };
     let samples = |c: &Case| c.shapes[0][1];
-    need("only clips shorter than one frame in `short`", of("short").all(|c| samples(c) < HOP));
+    need("only clips shorter than one frame in `short`", of("short").all(Case::fits_its_kind));
     for (rest, what) in [(HOP - 1, "one sample below"), (0, "exactly"), (1, "one sample above")] {
         need(
             &format!("a length {what} a frame boundary, beyond the first"),
@@ -458,12 +477,12 @@ fn missing(cases: &[Case]) -> Vec<String> {
     }
     need("a longer reference", of("unequal").any(|c| c.shapes[0][1] > c.shapes[1][1]));
     need("a longer estimate", of("unequal").any(|c| c.shapes[0][1] < c.shapes[1][1]));
-    need("only unequal lengths in `unequal`", of("unequal").all(|c| c.shapes[0][1] != c.shapes[1][1]));
+    need("only unequal lengths in `unequal`", of("unequal").all(Case::fits_its_kind));
     need("more than two channels", of("channels").any(|c| c.shapes[0][0] > 2));
     for layout in LAYOUTS {
         need(&format!("the layout {layout}"), of("views").any(|c| c.recipe["layout"] == layout));
     }
-    need("only views that are not contiguous", of("views").all(|c| c.contiguous == Some(false)));
+    need("only views that are not contiguous", of("views").all(Case::fits_its_kind));
     need("an exact tie", of("spectra").any(|c| c.exact_tie == Some(true)));
     need(
         "a near tie between spectrograms of equal length",
@@ -514,13 +533,20 @@ fn describe_all(found: &BTreeMap<&str, Found>) -> String {
 }
 
 /// Judge every comparison that the search set aside, and limit how many inputs that may be.
+/// The limit counts the observer's channel hashes, so we also compare them with its sample hashes.
 fn check_near_ties(search: &Search) -> Result {
     let found = collect(search.near_ties.iter().map(|near| (&near.case, near.judge(&search.header.backends))));
     if !found.is_empty() {
         return Err(failed(format!("a near tie is not proven\n{}", describe_all(&found))));
     }
     let mut inputs: BTreeMap<&str, Vec<BTreeSet<&String>>> = BTreeMap::new();
+    let mut samples = BTreeMap::new();
     for near in &search.near_ties {
+        // A channel hash covers the length and every sample of both clips.
+        let seen = (&near.case.samples_sha256, near.case.shapes);
+        if *samples.entry(&near.excuse.channels_sha256).or_insert(seen) != seen {
+            return Err(failed(format!("{}: two near ties share their channel hashes but not their samples", near.case.surface)));
+        }
         let channels: BTreeSet<_> = near.excuse.channels_sha256.iter().collect();
         let known = inputs.entry(&near.case.surface).or_default();
         // Hypothesis may repeat an input, also with fewer channels.
@@ -687,7 +713,7 @@ mod tests {
             "surface": surface, "recipe": {"layout": LAYOUTS[index % 4], "seed": index},
             "shapes": shapes, "samples_sha256": [format!("{surface}{index}"), "b"],
             "google": rows, "torch": {BACKENDS[0]: rows, BACKENDS[1]: rows},
-            "contiguous": false, "exact_tie": true, "smallest_margin": 1e-9,
+            "contiguous": (surface == "views").then_some(false), "exact_tie": true, "smallest_margin": 1e-9,
             "public_refusal": {BACKENDS[0]: "RuntimeError", BACKENDS[1]: "RuntimeError"},
         })
     }
@@ -754,7 +780,7 @@ mod tests {
     #[test]
     fn each_mistake_in_a_near_tie_fails() {
         let nan = json!("7fc00000");
-        let changes: [(&str, Value, &str); 21] = [
+        let changes: [(&str, Value, &str); 22] = [
             ("/near_ties/1/google_from_our_spectrograms/path_sha256", json!("aa"), "another path from our"),
             ("/near_ties/1/google_from_our_spectrograms/path_length", json!(4), "another path from our"),
             ("/near_ties/1/google_from_our_spectrograms/score", row(0.251 + 2e-6)["score"].clone(), "another score"),
@@ -771,9 +797,10 @@ mod tests {
             ("/near_ties", json!([]), "another path, scores"),
             ("/near_ties", Value::Null, "readable proof"),
             // A near tie excuses nothing else.
-            ("/torch/cpu~1torch/1/score", json!("3e800100"), "channel 1"),
+            ("/torch/cpu~1torch/1", row(0.25 + 2e-6), "cpu/torch channel 1: 2.50002e-1, Google 2.5e-1"),
             ("/torch/cpu~1torch/1/path_sha256", json!("bb"), "channel 1: another path"),
             ("/torch/cpu~1torch/0/details_score", json!("3e800001"), "two public calls"),
+            ("/torch/cpu~1torch/1/details_score", json!("3e800001"), "two public calls"),
             ("/channels_sha256", json!([hash(1)]), "not identified"),
             ("/channels_sha256/0", json!("x"), "not identified"),
             ("/near_ties/1/google_from_our_spectrograms/score", nan.clone(), "withheld"),
@@ -786,9 +813,12 @@ mod tests {
             near["recipe"] = json!("RECIPE");
             assert_eq!(verdict(&all(), &[near.clone()]), "PASS");
             *near.pointer_mut(place).unwrap() = value;
-            let text = verdict(&all(), &[near]);
+            let text = verdict(&all(), std::slice::from_ref(&near));
             assert!(text.starts_with("FAIL ") && text.contains(why), "{place}: {text}");
             assert_eq!(text.contains("RECIPE"), !["withheld", "readable proof"].contains(&why), "{text}");
+            // A proven near tie before or after it hides nothing.
+            let [first, last] = [[near_tie("short", 7), near.clone()], [near, near_tie("short", 7)]];
+            assert_eq!([verdict(&all(), &first), verdict(&all(), &last)], [text.clone(), text]);
         }
         let mut twice = near_tie("channels", 7);
         let proof = twice["near_ties"][0].clone();
@@ -814,6 +844,7 @@ mod tests {
         }
         for side in 0..2 {
             again["shapes"][side][0] = json!(2);
+            again["samples_sha256"][side] = json!("fewer");
         }
         allowed.push(again);
         assert_eq!(verdict(&all(), &allowed), "PASS");
@@ -823,6 +854,63 @@ mod tests {
         for extra in [shares, near_tie("channels", 3)] {
             let text = verdict(&all(), &[allowed.clone(), vec![extra]].concat());
             assert_eq!(text, "FAIL channels: near ties on more than 3 distinct inputs");
+        }
+    }
+
+    #[test]
+    fn near_ties_that_share_channel_hashes_share_their_samples() {
+        let same = |place: Option<&str>| {
+            let mut near = near_tie("channels", 7);
+            if let Some(place) = place {
+                *near.pointer_mut(place).unwrap() = if place.contains("shapes") { json!([[3, 9], [3, 9]]) } else { json!("c") };
+            }
+            near
+        };
+        assert_eq!(verdict(&all(), &[same(None), same(None), same(None), same(None)]), "PASS");
+        for place in ["/samples_sha256/0", "/samples_sha256/1", "/shapes"] {
+            let text = verdict(&all(), &[same(None), same(None), same(Some(place))]);
+            assert_eq!(text, "FAIL channels: two near ties share their channel hashes but not their samples", "{place}");
+        }
+        // Many inputs under one hash would otherwise count as one.
+        let many: Vec<_> = (0..50)
+            .map(|index| {
+                let mut near = near_tie("short", index);
+                near["channels_sha256"] = json!([hash(1)]);
+                near
+            })
+            .collect();
+        assert!(verdict(&all(), &many).contains("not their samples"));
+    }
+
+    #[test]
+    fn a_near_tie_belongs_to_the_kind_that_it_claims() {
+        let kinds = &SURFACES[..5];
+        for kind in kinds {
+            for label in kinds {
+                let mut near = near_tie(kind, 7);
+                near["surface"] = json!(label);
+                let text = verdict(&all(), &[near]);
+                assert!(if kind == label { text == "PASS" } else { text.contains("another kind") }, "{kind} as {label}: {text}");
+            }
+        }
+        // One change each to an input that otherwise fits.
+        for (kind, place, value) in [
+            ("short", "/shapes", json!([[1, HOP], [1, HOP]])),
+            ("short", "/shapes", json!([[1, 8], [1, 9]])),
+            ("short", "/contiguous", json!(false)),
+            ("boundary", "/shapes", json!([[1, 2 * HOP + 2], [1, 2 * HOP + 2]])),
+            ("boundary", "/shapes", json!([[1, HOP], [1, HOP + 1]])),
+            ("boundary", "/contiguous", json!(false)),
+            ("unequal", "/shapes", json!([[1, 8], [1, 8]])),
+            ("unequal", "/shapes", json!([[1, 8], [2, 9]])),
+            ("unequal", "/contiguous", json!(false)),
+            ("channels", "/shapes", json!([[3, 8], [3, 9]])),
+            ("views", "/shapes", json!([[3, 8], [3, 9]])),
+            ("views", "/contiguous", json!(true)),
+        ] {
+            let mut near = near_tie(kind, 7);
+            *near.pointer_mut(place).unwrap() = value.clone();
+            assert!(verdict(&all(), &[near]).contains("another kind"), "{kind} {value}");
         }
     }
 
