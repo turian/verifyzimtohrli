@@ -21,6 +21,20 @@ mod tests {
     }
 
     #[test]
+    fn link_checker_uses_the_exact_commit_in_osv() {
+        let sha = "3d3c42e5aac5ba805825da76410c181273ba90b1";
+        let repo = "turian/verify2fmodel";
+        let mut inventory = crate::Inventory::default();
+        inventory.actions.insert(repo.into(), sha.into());
+        let (rows, queries) = crate::audit_queries(inventory, super::FOLLOWED_BY_COMMIT, |_| {
+            panic!("unexpected tag lookup")
+        })
+        .unwrap();
+        assert_eq!(rows, vec![("Git commit", repo.into(), sha.into())]);
+        assert_eq!(queries, vec![serde_json::json!({"commit": sha})]);
+    }
+
+    #[test]
     fn every_followed_action_is_in_use() {
         let mut inventory = crate::Inventory::default();
         inventory.workflow(include_str!("../.github/workflows/ci.yml")).unwrap();
