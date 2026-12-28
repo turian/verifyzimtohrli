@@ -495,6 +495,22 @@ fn one_pinned_claim_accepts_a_candidate_wheel() {
     assert_eq!(candidates, ["Replay metric-state v2 on the installed development wheel"]);
 }
 
+/// The claims, the archive reader and the workflow each record the published fix.
+#[test]
+fn every_record_of_the_published_fix_names_the_same_wheel() {
+    use verifyzimtohrli::claim_provenance::{FIXED_VERSION, FIXED_WHEEL};
+    let wheel = format!("torchzimtohrli-{FIXED_VERSION}-py3-none-any.whl");
+    for (record, line) in [
+        (include_str!("../scripts/check_permissions.rs"), format!("\n{FIXED_WHEEL}  {wheel}\n")),
+        (include_str!("../.github/workflows/pinned-claims.yml"), format!("'{FIXED_WHEEL}  {wheel}'")),
+        (include_str!("../.github/wheel-claims.mk"), format!("\nWHEEL := {wheel}\n")),
+        // The lane also passes on a release without the known failures, so we fix this one here.
+        (include_str!("../.github/wheel-claims.mk"), "\nOLDER := torchzimtohrli-0.9.7-py3-none-any.whl\n".into()),
+    ] {
+        assert!(record.contains(&line), "missing {line:?}");
+    }
+}
+
 #[test]
 fn path_filtered_workflows_run_when_their_programs_change() {
     // The workflow, programs it runs without naming them, and one source to drop.

@@ -325,7 +325,7 @@ const V2_RELEASE: ReleasePins = ReleasePins {
 const V2_FIXED: ReleasePins = ReleasePins {
     version: FIXED_VERSION,
     wheel: FIXED_WHEEL,
-    module: Some("2e0d7a4632afb71bcdb68384e62a2abad70176e8abc11f10051d9eab3aaabee3"),
+    module: Some("06d17b50ae2f2e2a10856c8f1967d834e93b796c259d94b85fcd02cd951c60bb"),
     helper: sync_reset::HELPER,
     ..V2_RELEASE
 };
@@ -2804,8 +2804,8 @@ mod tests {
         right["metric_module_sha256"] = json!(V2_FIXED.module);
         let passed = judge(&right, &pins(&V2_FIXED)).unwrap();
         assert!(!passed.contains("KNOWN FAILURE"), "{passed}");
-        assert!(passed.ends_with(&format!("on torchzimtohrli \"0.9.7\", wheel {FIXED_WHEEL}")), "{passed}");
-        // The pins of 0.9.4 do not vouch for 0.9.7, one by one or together.
+        assert!(passed.ends_with(&format!("on torchzimtohrli {FIXED_VERSION:?}, wheel {FIXED_WHEEL}")), "{passed}");
+        // The pins of 0.9.4 do not vouch for the published fix, one by one or together.
         let older = pins(&V2_RELEASE);
         for (label, cli) in [
             ("wheel_sha256", ProvenanceInput { wheel_sha256: older.wheel_sha256.clone(), ..pins(&V2_FIXED) }),

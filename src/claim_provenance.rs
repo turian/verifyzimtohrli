@@ -14,8 +14,8 @@ pub enum PinPolicy {
 
 /// The release whose known failures the claims pin, and the published release with every fix.
 const KNOWN_VERSION: &str = "0.9.5";
-pub const FIXED_VERSION: &str = "0.9.7";
-pub const FIXED_WHEEL: &str = "cbe9ffe0d3a02781f2e226022a6a08eaa4aa5f28831eb0162704c963d03f337d";
+pub const FIXED_VERSION: &str = "0.9.9";
+pub const FIXED_WHEEL: &str = "cdb29624c662ac855965aa4637c3a97806c1bd08f94a3136cf6ce3dc3f96185e";
 
 /// The version and wheel to require of an observation that names version `seen`. A claim
 /// that pins a known failure also accepts the published fix, and nothing else.
