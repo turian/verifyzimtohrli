@@ -1,5 +1,5 @@
 use super::super::{Status, gpu_loader};
-use super::{Blocked, Check, Coverage, Failed, Path, Value, emit};
+use super::{Blocked, Check, Coverage, Failed, Path, Value};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 pub(super) use verifyzimtohrli::json::parse_record;
@@ -46,26 +46,29 @@ impl Index {
 }
 
 /// Write the waveforms that one of our observers reads.
-pub(super) fn print_inputs(args: &[String]) -> Option<Check<()>> {
-    match args {
-        [name] if name == "quiet-band-inputs" => Some(emit(&quiet::waves(), quiet::INPUT)),
-        [name] if name == "repeated-gradient-inputs" => Some(emit(&repeat::pair(), repeat::INPUT)),
+/// The waveforms that a command writes, and the digest we pinned for them.
+pub(super) fn generated(command: &str) -> Option<(Vec<u8>, &'static str)> {
+    match command {
+        "quiet-band-inputs" => Some((quiet::waves(), quiet::INPUT)),
+        "repeated-gradient-inputs" => Some((repeat::pair(), repeat::INPUT)),
         _ => None,
     }
 }
 
-pub(super) fn replay(dir: &Path, index: &Index, coverage: &mut Coverage) -> Check<()> {
+pub(super) fn replay(dir: &Path, index: &Index, wheel: &[u8], coverage: &mut Coverage) -> Check<()> {
     let gradients = !gradient::EXEMPT.contains(&index.wheel_sha256.as_str());
-    replay_records(dir, index, gradients, coverage)
+    replay_records(dir, index, gradients, &gpu_loader::similarity_kernels(wheel), coverage)
 }
 
 /// Replay every record in the index. `gradients` says whether the wheel ships gradient
 /// kernels, and then each architecture must show that they ran, that gradients repeat
-/// and that scores work inside `torch.func` transforms.
+/// and that scores work inside `torch.func` transforms. `similarity` names the kernels that
+/// the wheel declares for its third module.
 fn replay_records(
     dir: &Path,
     index: &Index,
     gradients: bool,
+    similarity: &[&str],
     coverage: &mut Coverage,
 ) -> Check<()> {
     // Keep the original single-device example readable. It cannot cover the matrix.
@@ -113,7 +116,7 @@ fn replay_records(
                 .ok_or_else(|| Blocked(format!("missing {requested} quiet-band scores")))?;
             quiet::check(scores, requested)?;
         }
-        match gpu_loader::verify(raw.clone(), &index.wheel_sha256) {
+        match gpu_loader::verify(raw.clone(), &index.wheel_sha256, similarity) {
             Ok(Status::Pass) => {}
             Ok(Status::Fail) => return Err(Failed(format!("{requested} GPU loader check failed"))),
             _ => return Err(Blocked(format!("invalid {requested} GPU loader evidence"))),
@@ -164,6 +167,16 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn each_command_writes_the_inputs_that_we_pinned_for_it() {
+        for (command, pin) in
+            [("quiet-band-inputs", quiet::INPUT), ("repeated-gradient-inputs", repeat::INPUT)]
+        {
+            let (bytes, named) = generated(command).unwrap();
+            assert_eq!((digest(&bytes).as_str(), named), (pin, pin), "{command}");
+        }
+    }
+
+    #[test]
     fn seven_archived_quiet_band_runs_cover_the_matrix() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("verification/quiet-bands-0.9.5");
         let data = super::super::pinned(
@@ -173,7 +186,7 @@ mod tests {
         ).unwrap();
         let index: Index = serde_json::from_slice(&data).unwrap();
         let mut coverage = Coverage::new();
-        replay_records(&dir, &index, false, &mut coverage).unwrap();
+        replay_records(&dir, &index, false, &[], &mut coverage).unwrap();
         coverage.complete().unwrap();
         assert_eq!(coverage.seen.len(), 7);
     }
@@ -187,7 +200,7 @@ mod tests {
         );
         bundle.use_documented_index();
         let mut coverage = Coverage::new();
-        replay_records(&bundle.dir, &bundle.index, true, &mut coverage).unwrap();
+        replay_records(&bundle.dir, &bundle.index, true, &[], &mut coverage).unwrap();
         assert_eq!(coverage.warnings.len(), 1);
         assert!(matches!(coverage.complete(),Err(Blocked(reason)) if reason.contains("T4")));
     }
@@ -203,8 +216,10 @@ mod tests {
         bundle.index.wheel_sha256 = digest(wheel);
         bundle.index.observer_commit = Some(quiet::OBSERVER.into());
         bundle.index.gradient_observer_commit = Some(gradient::OBSERVER.into());
+        let similarity = gpu_loader::similarity_kernels(wheel);
         for cell in Coverage::new().policy.cells {
-            let mut raw = gpu_loader::fixture(&bundle.index.wheel_sha256);
+            let raw = gpu_loader::fixture(&bundle.index.wheel_sha256);
+            let mut raw = gpu_loader::with_similarity(raw, &similarity);
             raw["quiet_bands"] = quiet::fixture();
             raw["gpu_name"] = json!(cell.names[0]);
             raw["compute_capability"] = json!(
@@ -264,6 +279,35 @@ mod tests {
         );
         bundle.index.observer_commit = Some("f".repeat(40));
         assert!(matches!(run(&bundle.args()),Err(Blocked(s)) if s.contains("observer")));
+    }
+
+    /// The synthetic wheel declares both kernels of the similarity module, so every record
+    /// needs a third module that holds them.
+    #[test]
+    fn a_record_must_load_the_similarity_kernels_that_the_wheel_declares() {
+        let mut bundle = synthetic();
+        only_observations(&bundle).unwrap();
+        let original = bundle.index.attachment(&bundle.dir, "T4.json").unwrap();
+        assert_eq!(original["modules"][2]["names"], json!(["trailing_sum", "repeat_sum"]));
+        let mut missing = original.clone();
+        missing["modules"].as_array_mut().unwrap().pop();
+        let mut older = original.clone();
+        older["modules"][2]["names"] = json!(["trailing_sum"]);
+        for raw in [missing, older] {
+            bundle.add("T4.json", &serde_json::to_vec(&raw).unwrap());
+            let refused = Err(Blocked("invalid T4 GPU loader evidence".into()));
+            assert_eq!(only_observations(&bundle), refused);
+        }
+        // A binary of the third module must be native and belong to one architecture.
+        let mut raw = original.clone();
+        raw["modules"][2]["artifact_format"] = json!("ptx");
+        bundle.add("T4.json", &serde_json::to_vec(&raw).unwrap());
+        assert_eq!(only_observations(&bundle), Err(Failed("T4 missing native binary".into())));
+        let mut raw = original;
+        let other = bundle.index.attachment(&bundle.dir, "H200.json").unwrap();
+        raw["modules"][2]["sha256"] = other["modules"][2]["sha256"].clone();
+        bundle.add("T4.json", &serde_json::to_vec(&raw).unwrap());
+        assert!(matches!(only_observations(&bundle), Err(Blocked(s)) if s.contains("repeats a binary")));
     }
 
     #[test]
@@ -399,7 +443,8 @@ mod tests {
         assert!(gradient::EXEMPT.contains(&index.wheel_sha256.as_str()));
         let mut bundle = synthetic();
         let replayed = |bundle: &Bundle| {
-            replay_records(&bundle.dir, &bundle.index, false, &mut Coverage::new())
+            let similarity = ["trailing_sum", "repeat_sum"];
+            replay_records(&bundle.dir, &bundle.index, false, &similarity, &mut Coverage::new())
         };
         assert!(matches!(replayed(&bundle), Err(Blocked(s)) if s.contains("unexpected")));
         bundle.index.gradient_observer_commit = None;

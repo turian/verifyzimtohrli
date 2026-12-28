@@ -21,6 +21,7 @@ pub const TESTS_NOT_RUN: &[(&str, &str)] = &[
         "fuzz",
         "make fuzz runs its libFuzzer targets; their logic is an ordinary test",
     ),
+    ("extraction", "make extraction checks it with the Lean proof about it"),
     ("Lean checks", "they need Lean and Mathlib downloads"),
 ];
 
@@ -39,6 +40,8 @@ pub mod lake {
     pub const RENAMED_LIB: &str = "VerifyZimtohrli";
     pub const RENAMED_THEOREM: &str = "mutual_zero_substitution";
     pub const NAMESPACE: &str = "VerifyZimtohrli";
+    /// How many `#check` lines follow, so that losing one is a deliberate change.
+    pub const CONSUMER_CHECK_COUNT: usize = 2;
     /// What a consumer checks after it imports the first default target.
     pub const CONSUMER_CHECKS: &str = "\
 #check (VerifyZimtohrli.choose : Nat → Nat → Nat → VerifyZimtohrli.Move)

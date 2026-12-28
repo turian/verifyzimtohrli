@@ -101,6 +101,43 @@ fn empty_path_zero_and_missing_are_distinct() {
 }
 
 #[test]
+fn a_name_that_shows_nothing_is_missing_for_the_reader_and_the_schema() {
+    use serde_json::{Value, json};
+    // The reader's `is_blank` lists the same characters. JavaScript's `\s` holds U+FEFF but not
+    // U+0085, and Rust's white space the other way round, so the pattern names both.
+    let schema: Value = serde_json::from_str(include_str!("../schemas/bundle-v1.schema.json")).unwrap();
+    assert_eq!(schema["$defs"]["text"]["pattern"], r"[^\s\u0085\uFEFF]");
+
+    let mut original = serde_json::to_value(example()).unwrap();
+    let missing = &mut original["cases"][0]["trace"][3];
+    missing["authority"] = json!("unavailable");
+    missing["data"] = Value::Null;
+    missing["reason"] = json!("not observed");
+    let valid = |doc: &Value| serde_json::from_value::<Bundle>(doc.clone()).unwrap().validate().is_ok();
+    assert!(valid(&original));
+    for path in [
+        "/profile",
+        "/source_revision",
+        "/policy_id",
+        "/execution",
+        "/cases/0/id",
+        "/cases/0/fixture/recipe",
+        "/cases/0/trace/0/name",
+        "/cases/0/trace/0/data/axes/0",
+        "/cases/0/trace/3/reason",
+    ] {
+        for blank in ["", " ", "\u{85}", "\u{feff}", " \u{feff}\t"] {
+            let mut doc = original.clone();
+            *doc.pointer_mut(path).unwrap() = json!(blank);
+            assert!(!valid(&doc), "{path}: {blank:?}");
+        }
+        let mut doc = original.clone();
+        *doc.pointer_mut(path).unwrap() = json!("\u{feff}x");
+        assert!(valid(&doc), "{path}");
+    }
+}
+
+#[test]
 fn padding_and_malformed_layouts() {
     let mut b = example();
     let path = b.cases[0].trace[3].data.as_mut().unwrap();

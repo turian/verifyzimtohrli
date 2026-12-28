@@ -1,5 +1,5 @@
 //! Ordered comparison of a trusted, hash-pinned set of observations and a submission.
-use crate::json::parse_record;
+use crate::json::{is_blank, parse_record};
 use crate::schema::{Array, Authority, Bundle, Case, Dtype, Field};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -141,7 +141,7 @@ fn check_policy(policy: &Policy, expected: &Bundle) -> Result<(), String> {
     let mut seen = HashSet::new();
     for budget in &policy.budgets {
         if !seen.insert(&budget.field)
-            || budget.units.trim().is_empty()
+            || is_blank(&budget.units)
             || !Budget::valid_allowance(budget.absolute, budget.relative)
         {
             return Err(format!("invalid or duplicate budget for {}", budget.field));

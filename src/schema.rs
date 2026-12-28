@@ -1,5 +1,6 @@
 //! Portable observation records. Structural validity says nothing about
 //! agreement or coverage. The trusted comparison policy makes those decisions.
+use crate::json::is_blank;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -174,7 +175,7 @@ impl Array {
         let mut names = HashSet::new();
         let mut count = 1usize;
         for (i, name) in self.axes.iter().enumerate() {
-            if name.trim().is_empty() || !names.insert(name) {
+            if is_blank(name) || !names.insert(name) {
                 return Err(format!("missing or duplicate axis at {i}"));
             }
             if self.valid[i] > self.shape[i] {
@@ -227,7 +228,7 @@ impl Fixture {
         reference: &[f32],
         estimate: &[f32],
     ) -> Result<Self, String> {
-        if recipe.trim().is_empty() || reference.len() != estimate.len() {
+        if is_blank(&recipe) || reference.len() != estimate.len() {
             return Err("missing recipe or mismatched sample counts".into());
         }
         Ok(Self {
@@ -240,7 +241,7 @@ impl Fixture {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        if self.sample_rate != 48_000 || self.units != "normalized" || self.recipe.trim().is_empty() {
+        if self.sample_rate != 48_000 || self.units != "normalized" || is_blank(&self.recipe) {
             return Err("expected a recipe and normalized 48000 Hz samples".into());
         }
         self.reference.validate_waveform().map_err(|e| format!("reference: {e}"))?;
@@ -269,7 +270,7 @@ impl Field {
                 }
                 Ok(())
             }
-            (Unavailable | Failed | Skipped | Unsupported, None, Some(s)) if !s.trim().is_empty() => {
+            (Unavailable | Failed | Skipped | Unsupported, None, Some(s)) if !is_blank(s) => {
                 Ok(())
             }
             _ => Err("authority disagrees with data or reason".into()),
@@ -284,7 +285,7 @@ impl Bundle {
         }
         if [&self.profile, &self.source_revision, &self.policy_id, &self.execution]
             .iter()
-            .any(|s| s.trim().is_empty())
+            .any(|s| is_blank(s))
             || !lower_hex(&self.policy_sha256, 64)
             || !matches!(self.redistribution.as_str(), "private" | "restricted" | "cleared")
         {
@@ -295,13 +296,13 @@ impl Bundle {
         }
         let mut ids = HashSet::new();
         for case in &self.cases {
-            if case.id.trim().is_empty() || !ids.insert(&case.id) {
+            if is_blank(&case.id) || !ids.insert(&case.id) {
                 return Err(format!("empty or duplicate case id {:?}", case.id));
             }
             case.fixture.validate().map_err(|e| format!("{}: {e}", case.id))?;
             let mut names = HashSet::new();
             for field in case.trace.iter().chain(&case.result) {
-                if field.name.trim().is_empty() || !names.insert(&field.name) {
+                if is_blank(&field.name) || !names.insert(&field.name) {
                     return Err(format!("{}: empty or duplicate field {:?}", case.id, field.name));
                 }
                 field.validate().map_err(|e| format!("{} / {}: {e}", case.id, field.name))?;

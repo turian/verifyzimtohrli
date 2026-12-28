@@ -31,3 +31,46 @@ pub fn inputs(root: &Path) -> [(&'static str, PathBuf); 3] {
         ("/filter", root.join("fixtures/filter")),
     ]
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn archives_never_keep_their_recorded_owner() {
+        let cmd = unpack(Path::new("/in/google.tar.gz"), Path::new("/stage/source"));
+        let args: Vec<_> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
+        assert!(args.contains(&"--no-same-owner"), "{args:?}");
+    }
+
+    #[test]
+    fn an_archive_never_unpacks_over_an_earlier_one_inside_it() {
+        // Unpacking a folder after one inside it could replace what we just put there.
+        for (i, (name, target)) in ARCHIVES.iter().enumerate() {
+            for (earlier, inside) in &ARCHIVES[..i] {
+                assert!(!Path::new(inside).starts_with(target), "{earlier} before {name}");
+            }
+        }
+        assert!(ARCHIVES.iter().any(|(_, target)| *target == "source/third_party/highway"));
+    }
+
+    #[test]
+    fn the_builder_finds_every_file_it_reads_under_its_mounts() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let builder = [include_str!("build.rs"), include_str!("observe.py")].concat();
+        for (target, source) in inputs(root) {
+            // Read the names such as "/filter/trace.py" from the builder itself.
+            let quoted = format!("\"{target}");
+            let names: Vec<_> = builder
+                .split(quoted.as_str())
+                .skip(1)
+                .map(|rest| rest.split('"').next().unwrap().trim_start_matches('/'))
+                .collect();
+            assert!(!names.is_empty(), "the builder reads nothing under {target}");
+            for name in names {
+                let file = if name.is_empty() { source.clone() } else { source.join(name) };
+                assert!(file.exists(), "{target}/{name} is not at {}", file.display());
+            }
+        }
+    }
+}

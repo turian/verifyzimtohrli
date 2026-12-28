@@ -4,28 +4,23 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
 use std::{env, fs};
 use verifyzimtohrli::gradient::{
     DirectionalScore, Error, Observation, PROTOCOL_ID, RecordedSweep, STEPS, Verdict, owned_vjp,
     replay_probe, seeded_direction,
 };
-use verifyzimtohrli::json::parse_record;
 
-#[path = "../../verification/feed.rs"]
-mod feed;
-#[path = "../../verification/restore_report.rs"]
-mod restore_report;
 #[path = "../../verification/wheel_edit.rs"]
 mod wheel_edit;
-use feed::feed;
+#[path = "../../verification/wheel_replay.rs"]
+mod wheel_replay;
+use wheel_replay::Replay;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const VERSION: &str = "0.9.7";
 const WHEEL_PIN: &str = "cbe9ffe0d3a02781f2e226022a6a08eaa4aa5f28831eb0162704c963d03f337d";
 const OBSERVER_PIN: &str = "65ac8a814b09299653c005468f95df3b766aa6e33fb6120e70dc69a0d97a2047";
 const PROBE_PIN: &str = "e2cad592cf9c3b93ad4c03995dccd2337eaa2c88f0344f46c622dd454ece184d";
-const HELPER_PIN: &str = "171b29634c3c18ff128652cb959dbd2f632f5c622e054040701f0859f8940d9e";
 const BLOCK: usize = 564;
 const EXAMPLES: usize = 2;
 const CHANNELS: usize = 2;
@@ -453,56 +448,17 @@ fn check_leak(
     }
 }
 
-struct Replay {
-    wheel: PathBuf,
-    python: PathBuf,
-    observer: PathBuf,
-    helper: PathBuf,
-    raw: Vec<u8>,
-}
-
-impl Replay {
-    fn install(&self, wheel: &[u8]) -> Result<()> {
-        fs::write(&self.wheel, wheel)?;
-        let status = Command::new("uv")
-            .args(["pip", "install", "--no-cache", "--no-index", "--no-deps"])
-            .args(["--reinstall", "--python"])
-            .arg(&self.python)
-            .arg(&self.wheel)
-            .status()?;
-        if !status.success() {
-            return Err(format!("failed wheel installation {status}").into());
-        }
-        Ok(())
-    }
-
-    fn observe(&self, pin: &str) -> Result<Report> {
-        let output = feed(
-            Command::new(&self.python)
-                .arg("-IB")
-                .arg(&self.helper)
-                .arg(&self.observer)
-                .env("ZIMT_WHEEL_SHA256", pin)
-                .stdout(Stdio::piped()),
-            &self.raw,
-        )?;
-        if !output.status.success() {
-            return Err(format!("wheel provenance or observation failed {}", output.status).into());
-        }
-        let report: Report = parse_record(&output.stdout)?;
-        if report.input_sha256 != sha256(&self.raw) {
-            return Err("the observer read different inputs".into());
-        }
-        println!(
-            "wheel_sha256={pin} torch={} python={} machine={} dispatch={} settings={}",
-            report.torch, report.python, report.machine, report.cpu_dispatch, report.settings
-        );
-        println!(
-            "from the public call {:?}, recomputed from its operands {:?}",
-            report.observed, report.recomputed
-        );
-        Ok(report)
-    }
+fn observe(replay: &Replay, raw: &[u8], pin: &str) -> Result<Report> {
+    let report: Report = replay.observe(raw, pin, |report: &Report| &report.input_sha256)?;
+    println!(
+        "wheel_sha256={pin} torch={} python={} machine={} dispatch={} settings={}",
+        report.torch, report.python, report.machine, report.cpu_dispatch, report.settings
+    );
+    println!(
+        "from the public call {:?}, recomputed from its operands {:?}",
+        report.observed, report.recomputed
+    );
+    Ok(report)
 }
 
 fn main() -> Result<()> {
@@ -511,53 +467,44 @@ fn main() -> Result<()> {
             .nth(1)
             .ok_or("expected observer tools directory")?,
     );
-    let venv = PathBuf::from(env::var_os("VIRTUAL_ENV").ok_or("missing VIRTUAL_ENV")?);
-    let temp = PathBuf::from(env::var_os("RUNNER_TEMP").ok_or("missing RUNNER_TEMP")?);
-    if !temp.is_absolute() || venv != temp.join("env") || venv.is_symlink() {
-        return Err("requires the disposable runner venv".into());
-    }
     let cases = cases();
     let lanes = lanes();
-    let replay = Replay {
-        wheel: venv.join(format!("torchzimtohrli-{VERSION}-py3-none-any.whl")),
-        python: venv.join("bin/python"),
-        observer: tools.join("verification/observe_gradient.py"),
-        helper: tools.join("verification/verify_wheel.py"),
-        raw: recipe(&cases, &lanes),
-    };
-    let original = fs::read(&replay.wheel)?;
+    let raw = recipe(&cases, &lanes);
+    let replay = Replay::new(
+        &tools.join("verification"),
+        "observe_gradient.py",
+        OBSERVER_PIN,
+        &format!("torchzimtohrli-{VERSION}-py3-none-any.whl"),
+    )?;
+    let original = replay.wheel()?;
     if sha256(&original) != WHEEL_PIN
-        || sha256(&fs::read(&replay.observer)?) != OBSERVER_PIN
         || sha256(&fs::read(tools.join("probe_gradients.py"))?) != PROBE_PIN
-        || sha256(&fs::read(&replay.helper)?) != HELPER_PIN
     {
-        return Err("wheel, observer, probe or helper pin mismatch".into());
+        return Err("wheel or probe pin mismatch".into());
     }
-    let pristine = replay.observe(WHEEL_PIN)?;
+    let pristine = observe(&replay, &raw, WHEEL_PIN)?;
     check(&cases, &pristine)?;
     check_batch(&lanes, &pristine)?;
-    let controls = (|| -> Result<()> {
+    let controls = || -> Result<()> {
         for fault in &FAULTS {
             let wheel = wheel_edit::rewrite(&original, WHEEL_PIN, VERSION, fault.edit)?;
             replay.install(&wheel)?;
-            let faulty = replay.observe(&sha256(&wheel))?;
+            let faulty = observe(&replay, &raw, &sha256(&wheel))?;
             check_fault(&cases, &pristine, &faulty, fault)?;
             if fault.leaks {
                 check_leak(&lanes, &pristine, &faulty, fault)?;
             }
         }
         Ok(())
-    })();
-    // Always restore, even if a mutant failed to install or observe.
-    let restored = (|| -> Result<()> {
-        replay.install(&original)?;
-        let report = replay.observe(WHEEL_PIN)?;
+    };
+    let restored = || -> Result<()> {
+        let report = observe(&replay, &raw, WHEEL_PIN)?;
         check(&cases, &report)?;
         check_batch(&lanes, &report)?;
         println!("Restored the published wheel and reproduced its verdicts");
         Ok(())
-    })();
-    restore_report::join(controls, restored)
+    };
+    replay.restore_after(&original, controls, restored)
 }
 
 #[cfg(test)]
