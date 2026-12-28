@@ -576,7 +576,7 @@ git init -q . && git add -A -f && git -c user.name=archive -c user.email=archive
 ```
 
 For v0.9.9, `cargo test --locked --workspace` then gave 890 passed, 0 failed and 17 ignored
-(`MEASURED`, [recorded with the release](https://github.com/turian/torchzimtohrli/issues/12)).
+(`MEASURED`, [recorded with the release](https://github.com/turian/torchzimtohrli/issues/12#issuecomment-8153719243)).
 We record those results separately from wheel qualification. We link the
 [product release procedure](https://github.com/turian/torchzimtohrli/blob/main/docs/release.md)
 and publish only material cleared for redistribution.

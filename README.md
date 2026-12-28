@@ -162,7 +162,7 @@ aligns the recordings and check the tests used to validate it.
     whose mean distance exceeds 1.
   - If only the recomputation of a checkpoint runs an extra score, a gradient can be
     [silently wrong](docs/reference-bugs.md#torchzimtohrli-accepts-an-extra-score-in-a-checkpoints-recomputation).
-    0.9.9 catches most such programs, not all.
+    On PyTorch 2.12 or later, 0.9.9 catches most such programs, not all. On older PyTorch it catches none.
 
 **Release evidence.** We track release-wheel qualification, including
 [alignment](#one-float32-step-can-change-the-alignment) and [ODAQ compatibility](docs/odaq.md),

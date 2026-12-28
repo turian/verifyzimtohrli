@@ -381,7 +381,8 @@ the hand-written passes inside a checkpoint.
 We also checkpoint a public score followed by the sines of one or two ramps, whose gradient is
 their cosine. When the recomputation alone runs an extra score, its first saved tensors take the
 place of the ramps. 0.9.6 and 0.9.7 then [return a wrong gradient silently](reference-bugs.md#torchzimtohrli-accepts-an-extra-score-in-a-checkpoints-recomputation),
-and we require that known failure from them. Later releases must raise a `CheckpointError`. We
+and we require that known failure from them. Later releases must raise a `CheckpointError` on
+PyTorch 2.12 or later, which this replay needs, because on older PyTorch they check nothing. We
 remove their check from the installed wheel and require the wrong gradient to return. In every
 release the gradient must be right when both passes run the same operations.
 

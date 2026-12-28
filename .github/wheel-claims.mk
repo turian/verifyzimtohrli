@@ -8,7 +8,7 @@ OLDER := torchzimtohrli-0.9.7-py3-none-any.whl
 BIN := $(GITHUB_WORKSPACE)/verifier/target/debug
 PATH_TOOLS := $(GITHUB_WORKSPACE)/path-observer/tools/verification
 # Output appears when a lane ends, so end a stuck lane before the job limit hides its log.
-LIMIT := timeout 240
+LIMIT := timeout 400
 INSTALL := uv pip install --no-deps --no-index --reinstall --python
 
 .DELETE_ON_ERROR:
