@@ -16,7 +16,7 @@
     "cases": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/case"}}
   },
   "$defs": {
-    "text": {"type": "string", "pattern": "\\S"},
+    "text": {"type": "string", "pattern": "[^\\s\\u0085\\uFEFF]"},
     "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
     "lengths": {"type": "array", "items": {"type": "integer", "minimum": 0}},
     "array": {

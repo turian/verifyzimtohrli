@@ -4,24 +4,21 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
-use std::{env, fs};
-use verifyzimtohrli::json::{parse_unique_value, record_from_value};
+use std::env;
+use verifyzimtohrli::json::record_from_value;
 
-#[path = "../../verification/feed.rs"]
-mod feed;
 #[path = "../../verification/score_law_inputs.rs"]
 mod inputs;
 #[path = "../../verification/tied_pairs.rs"]
 mod tied_pairs;
 #[path = "../../verification/wheel_control.rs"]
 mod wheel_control;
-use feed::feed;
+#[path = "../../verification/wheel_replay.rs"]
+mod wheel_replay;
 use inputs::MARGIN;
 use tied_pairs::TIED_PAIRS;
 use wheel_control::Fault;
-#[path = "../../verification/restore_report.rs"]
-mod restore_report;
+use wheel_replay::Replay;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const VERSION: &str = "0.9.7";
@@ -33,7 +30,6 @@ const WHEEL_PIN: &str = "cbe9ffe0d3a02781f2e226022a6a08eaa4aa5f28831eb0162704c96
 const KNOWN_FAILURE: (&str, &str) =
     ("0.9.5", "1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645");
 const OBSERVER_PIN: &str = "2368083bd41f5423b9fcc18c4b20f65b4f2ca8efe862819fb70013beb0b668da";
-const HELPER_PIN: &str = "171b29634c3c18ff128652cb959dbd2f632f5c622e054040701f0859f8940d9e";
 
 fn sha256(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -209,52 +205,18 @@ fn check_ties(version: &str, scores: &mut Value) -> Result<()> {
     Ok(())
 }
 
-struct Replay {
+/// The published wheel under test.
+struct Published {
     version: &'static str,
     pin: &'static str,
-    wheel: PathBuf,
-    python: PathBuf,
-    observer: PathBuf,
-    helper: PathBuf,
+    replay: Replay,
 }
 
-impl Replay {
-    fn install(&self, bytes: &[u8]) -> Result<()> {
-        fs::write(&self.wheel, bytes)?;
-        let status = Command::new("uv")
-            .args([
-                "pip",
-                "install",
-                "--no-cache",
-                "--no-index",
-                "--no-deps",
-                "--reinstall",
-                "--python",
-            ])
-            .arg(&self.python)
-            .arg(&self.wheel)
-            .status()?;
-        if !status.success() {
-            return Err(format!("failed wheel installation {status}").into());
-        }
-        Ok(())
-    }
-
+impl Published {
     fn observe(&self, raw: &[u8], pin: &str) -> Result<Value> {
         println!("wheel_sha256={pin} input_sha256={}", sha256(raw));
-        let output = feed(
-            Command::new(&self.python)
-                .arg("-IB")
-                .arg(&self.helper)
-                .arg(&self.observer)
-                .env("ZIMT_WHEEL_SHA256", pin)
-                .stdout(Stdio::piped()),
-            raw,
-        )?;
-        if !output.status.success() {
-            return Err(format!("wheel provenance or observation failed {}", output.status).into());
-        }
-        Ok(parse_unique_value(&output.stdout)?)
+        self.replay
+            .observe(raw, pin, |report: &Value| report["input_sha256"].as_str().unwrap_or_default())
     }
 
     fn positive(&self) -> Result<Value> {
@@ -280,57 +242,44 @@ fn main() -> Result<()> {
         _ => return Err("usage: score-laws OBSERVER_DIR [known-failure]".into()),
     };
     let (version, pin) = if known_failure { KNOWN_FAILURE } else { (VERSION, WHEEL_PIN) };
-    let venv = PathBuf::from(env::var_os("VIRTUAL_ENV").ok_or("missing VIRTUAL_ENV")?);
-    let temp = PathBuf::from(env::var_os("RUNNER_TEMP").ok_or("missing RUNNER_TEMP")?);
-    if !temp.is_absolute() || venv != temp.join("env") || venv.is_symlink() {
-        return Err("requires the disposable runner venv".into());
+    let wheel = format!("torchzimtohrli-{version}-py3-none-any.whl");
+    let replay = Replay::new(&dir, "observe_score_laws.py", OBSERVER_PIN, &wheel)?;
+    let original = replay.wheel()?;
+    if sha256(&original) != pin {
+        return Err("wheel pin mismatch".into());
     }
-    let replay = Replay {
-        version,
-        pin,
-        wheel: venv.join(format!("torchzimtohrli-{version}-py3-none-any.whl")),
-        python: venv.join("bin/python"),
-        observer: dir.join("observe_score_laws.py"),
-        helper: dir.join("verify_wheel.py"),
-    };
-    let original = fs::read(&replay.wheel)?;
-    if sha256(&original) != pin
-        || sha256(&fs::read(&replay.observer)?) != OBSERVER_PIN
-        || sha256(&fs::read(&replay.helper)?) != HELPER_PIN
-    {
-        return Err("wheel, observer or helper pin mismatch".into());
-    }
-    println!("observer_sha256={OBSERVER_PIN} helper_sha256={HELPER_PIN}");
-    let pristine = replay.positive()?;
+    println!("observer_sha256={OBSERVER_PIN}");
+    let published = Published { version, pin, replay };
+    let pristine = published.positive()?;
     if known_failure {
         return Ok(());
     }
     let raw = recipe(false);
-    operations(&raw, &replay.observe(&raw, WHEEL_PIN)?)?;
-    let controls = (|| -> Result<()> {
+    operations(&raw, &published.observe(&raw, WHEEL_PIN)?)?;
+    let controls = || -> Result<()> {
         for fault in Fault::ALL {
             let bytes = wheel_control::mutate(&original, fault)?;
-            replay.install(&bytes)?;
-            let actual = replay.observe(&raw, &sha256(&bytes))?;
+            published.replay.install(&bytes)?;
+            let actual = published.observe(&raw, &sha256(&bytes))?;
             rejection(&raw, &actual, fault)?;
         }
         Ok(())
-    })();
-    // Always restore, even if a mutant failed to install or observe.
-    let restored = (|| -> Result<()> {
-        replay.install(&original)?;
-        if replay.positive()? != pristine {
+    };
+    let restored = || -> Result<()> {
+        if published.positive()? != pristine {
             return Err("restored scores differ from pristine".into());
         }
         println!("Restored the published wheel and reproduced all pristine scores");
         Ok(())
-    })();
-    restore_report::join(controls, restored)
+    };
+    published.replay.restore_after(&original, controls, restored)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use std::process::Command;
 
     // Run the workflow's own command with every program replaced by `true`, or one by `false`.
     #[test]

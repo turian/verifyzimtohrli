@@ -224,18 +224,12 @@ fn is_executable(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111) != 0)
 }
 
+const BWRAP_PROBE: &str = "--unshare-user --unshare-net --die-with-parent --new-session \
+    --cap-drop ALL --ro-bind / / -- /usr/bin/true";
+
 fn probe_bwrap(bwrap: &Path) -> Result<(), String> {
     let output = Command::new(bwrap)
-        .args([
-            "--unshare-user",
-            "--unshare-net",
-            "--die-with-parent",
-            "--ro-bind",
-            "/",
-            "/",
-            "--",
-            "/usr/bin/true",
-        ])
+        .args(BWRAP_PROBE.split_whitespace())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .output()
@@ -1933,6 +1927,9 @@ mod tests {
 
         // Bubblewrap probe refusal and non-fallthrough when COMPARATOR_BWRAP is explicitly set.
         // Avoid racing another test's fork while writing a new executable.
+        for option in ["--unshare-net ", "--new-session ", "--cap-drop ALL "] {
+            assert!(BWRAP_PROBE.contains(option), "{option}");
+        }
         let fake_fail = PathBuf::from("/usr/bin/false");
         let fake_pass = PathBuf::from("/usr/bin/true");
 

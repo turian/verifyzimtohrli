@@ -295,6 +295,17 @@ mod tests {
     }
 
     #[test]
+    fn only_a_writable_mount_can_be_written() {
+        let mounts = [("/stage", Path::new("/scratch"), true), ("/adapter", Path::new("/ours"), false)];
+        let cmd = sandbox(&mounts, &["/usr/bin/true"]);
+        let args: Vec<_> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
+        for mount in [["--bind", "/scratch", "/stage"], ["--ro-bind", "/ours", "/adapter"]] {
+            assert_eq!(args.windows(3).filter(|w| *w == mount).count(), 1, "{mount:?} {args:?}");
+        }
+        assert_eq!(args.iter().filter(|a| **a == "--bind").count(), 1);
+    }
+
+    #[test]
     fn missing_and_changed_inputs_are_blocked() {
         let scratch = ScratchDir::new("reference-inputs-test").unwrap();
         let wanted = [("a".to_owned(), "0".repeat(64))];

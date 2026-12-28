@@ -29,7 +29,12 @@ const DEFAULT_CASES: usize = 48;
 const TORCH_VERSION: &str = "2.14.1+cpu";
 /// Samples per perceptual frame at 48 kHz.
 const FRAME: usize = 564;
-const WHEEL: &str = "torchzimtohrli-0.9.5-py3-none-any.whl";
+/// The published wheel that we compare with Google, and its SHA-256. Change it only with a
+/// new run, because nothing else shows that this wheel agrees.
+const WHEEL: (&str, &str) = (
+    "torchzimtohrli-0.9.5-py3-none-any.whl",
+    "1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645",
+);
 const TORCH_WHEEL: &str = "torch-2.14.1+cpu-cp313-cp313-manylinux_2_28_x86_64.whl";
 const OBSERVER: &str = "observe_controls.py";
 /// Staged files beyond `pins.json`: (name in the directory, SHA-256).
@@ -43,7 +48,7 @@ const EXTRA_INPUTS: [(&str, &str); 5] = [
         "typing_extensions-4.16.0-py3-none-any.whl",
         "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8",
     ),
-    (WHEEL, "1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645"),
+    WHEEL,
     // tools/verification/observe_controls.py, the pin in scripts/run_controls.rs.
     (OBSERVER, "29779b9b75ac6d803832969a2e5c7c2188aae811c5701df30c4c4af0e6e32997"),
     GOOGLE_OBSERVER,
@@ -260,7 +265,7 @@ fn stage(root: &Path, inputs: &Path, all: &[(String, String)], scratch: &Path) -
     )?;
     let typing = "/stage/wheels/typing_extensions-4.16.0-py3-none-any.whl";
     let torch = format!("/stage/wheels/{TORCH_WHEEL}");
-    let wheel = format!("/stage/wheels/{WHEEL}");
+    let wheel = format!("/stage/wheels/{}", WHEEL.0);
     let install = [
         "/stage/torchenv/bin/python", "-I", "-m", "pip", "install", "--isolated", "--no-index",
         "--no-deps", "--no-cache-dir", typing, &torch, &wheel,
