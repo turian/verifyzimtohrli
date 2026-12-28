@@ -23,7 +23,7 @@ use wheel_replay::{Replay, version};
 
 pub(crate) type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const OBSERVER_PIN: &str = "011e6aa050ae0c04abdf2ffc4256c9b1f310dd2cf496bfc8b746d40592aeab92";
+const OBSERVER_PIN: &str = "f2702987b54d17abdecd3f75593fac6bbac0f90b5095ce5d5bf67d307478c73e";
 const BLOCK: usize = 564;
 const BANDS: usize = 128;
 /// The resonator's two feedback factors, rounded to binary32 as Google stores them.
@@ -380,6 +380,29 @@ struct Derivative {
 /// also records its own graph (`create_graph=True`).
 const RAISES_UNDER_JVP: [&str; 2] = ["0.9.6", "0.9.7"];
 
+/// Releases that return a wrong gradient silently when a checkpoint's recomputation runs an
+/// extra score.
+const SILENT_AFTER_EXTRA_SCORE: [&str; 2] = ["0.9.6", "0.9.7"];
+
+/// The gradient of the sines of some ramps that follow a checkpointed score.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AfterScore {
+    ramps: Vec<f64>,
+    #[serde(default)]
+    gradient: Option<Vec<f64>>,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExtraScore {
+    /// One ramp, then two.
+    same_passes: [AfterScore; 2],
+    extra_in_recomputation: [AfterScore; 2],
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Observed {
@@ -389,6 +412,9 @@ pub(crate) struct Observed {
     /// through `torch.func.jvp`. Only the CPU observer reports this.
     #[serde(default)]
     own_leaf: Option<Derivative>,
+    /// Only the CPU observer reports this.
+    #[serde(default)]
+    extra_score: Option<ExtraScore>,
 }
 
 #[derive(Deserialize)]
@@ -521,6 +547,55 @@ fn check_own_leaf(expected: &[Vec<f64>], report: &Report) -> Result<()> {
     }
     Ok(())
 }
+
+/// Require a refusal when a checkpoint runs an extra score only while it recomputes.
+///
+/// PyTorch pairs the saved tensors of the two passes by position, so the extra score's
+/// first tensors take the place of the ramps, which have the same shape. The gradient of
+/// a ramp's sine is its cosine. Without the extra score it must be right.
+fn check_extra_score(report: &Report, version: &str) -> Result<()> {
+    let silent = SILENT_AFTER_EXTRA_SCORE.contains(&version);
+    for case in &report.cases {
+        let seen = case.extra_score.as_ref().ok_or("no extra score observed")?;
+        for (terms, (same, extra)) in
+            (1..).zip(seen.same_passes.iter().zip(&seen.extra_in_recomputation))
+        {
+            let ramps: Vec<f64> = (0..32 * terms).map(|i| f64::from(i) / 64.0).collect();
+            if same.ramps != ramps || extra.ramps != ramps {
+                return Err("the observer used other ramps".into());
+            }
+            let cosines: Vec<f64> = ramps.iter().map(|x| x.cos()).collect();
+            let miss = |seen: &AfterScore| match (&seen.gradient, &seen.error) {
+                (Some(g), None) => error(&cosines, g).map(Some),
+                _ => Ok(None),
+            };
+            // One cosine in binary32 is off by at most a few units in the last place.
+            if !miss(same)?.is_some_and(|e| e <= 8.0 * ROUNDOFF) {
+                return Err("wrong gradient after a checkpointed score".into());
+            }
+            let expected = if silent {
+                miss(extra)?.is_some_and(|e| e > 0.1)
+            } else {
+                extra.gradient.is_none() && extra.error.as_deref() == Some("CheckpointError")
+            };
+            if !expected {
+                let rule = if silent { "the known wrong gradient" } else { "a CheckpointError" };
+                return Err(format!(
+                    "expected {rule} from {version} after an extra score in a recomputation"
+                )
+                .into());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Stop the package from looking for an extra score before the score saves anything.
+const EXTRA_SCORE_FAULT: (&str, &str, &str) = (
+    "torchzimtohrli/_api.py",
+    "            _refuse_extra_score(combined)\n",
+    "",
+);
 
 /// Make the package refuse the wrapped leaf in the recomputation only. Releases up to
 /// 0.9.7 record every checkpoint, so they have no such line.
@@ -698,6 +773,16 @@ fn main() -> Result<()> {
     check_derivative(&expected, &report, version)?;
     check_own_leaf(&expected, &report)?;
     println!("Gradient at a leaf made inside a checkpoint: right");
+    check_extra_score(&report, version)?;
+    let silent = SILENT_AFTER_EXTRA_SCORE.contains(&version);
+    println!(
+        "An extra score in a checkpoint's recomputation: {}",
+        if silent {
+            "silently wrong, a known failure of this release"
+        } else {
+            "refused"
+        }
+    );
     let controls = || -> Result<()> {
         for (fault, edit) in FAULTS {
             let wheel = wheel_edit::rewrite(&original, &pin, version, edit)?;
@@ -717,6 +802,18 @@ fn main() -> Result<()> {
                 return Err("accepted a checkpoint whose passes treat a leaf differently".into());
             }
             println!("Rejected a checkpoint whose two passes treat its own leaf differently");
+        }
+        if !silent {
+            let wheel = wheel_edit::rewrite(&original, &pin, version, EXTRA_SCORE_FAULT)?;
+            replay.install(&wheel)?;
+            let broken = observe(&replay, &raw, &sha256(&wheel))?;
+            accept(&expected, &broken)?;
+            // The planted wheel must fail as the releases do, not in some other way.
+            if check_extra_score(&broken, version).is_ok() {
+                return Err("accepted a missing refusal of an extra score".into());
+            }
+            check_extra_score(&broken, SILENT_AFTER_EXTRA_SCORE[0])?;
+            println!("Rejected a silently wrong gradient after an extra score");
         }
         Ok(())
     };
@@ -796,6 +893,7 @@ mod tests {
                 plain: route([2.0, -3.0]),
                 checkpointed: route([2.0, -2.0]),
                 own_leaf: None,
+                extra_score: None,
             }],
         };
         assert_eq!(
@@ -864,6 +962,48 @@ mod tests {
     }
 
     #[test]
+    fn an_extra_score_in_a_recomputation_must_be_refused() {
+        let ramps = |terms: u32| (0..32 * terms).map(|i| f64::from(i) / 64.0);
+        let record = |terms, outcome: &str| {
+            let ramps: Vec<f64> = ramps(terms).collect();
+            format!(r#"{{"ramps":{ramps:?}{outcome}}}"#)
+        };
+        let gradient = |terms, change: fn(f64) -> f64| {
+            let g: Vec<f64> = ramps(terms).map(|x| change(x.cos())).collect();
+            format!(r#","gradient":{g:?}"#)
+        };
+        let judge = |version: &str, same: [String; 2], extra: [String; 2]| {
+            let pair = |[one, two]: [String; 2]| format!("[{},{}]", record(1, &one), record(2, &two));
+            let route = r#"{"gradient":[],"nodes":[]}"#;
+            let report: Report = serde_json::from_str(&format!(
+                r#"{{"input_sha256":"","torch":"","device":"cpu","cases":[{{"plain":{route},"checkpointed":{route},"extra_score":{{"same_passes":{},"extra_in_recomputation":{}}}}}]}}"#,
+                pair(same), pair(extra)
+            ))
+            .unwrap();
+            check_extra_score(&report, version).is_ok()
+        };
+        let both = |change| [gradient(1, change), gradient(2, change)];
+        let right = || both(|g| g);
+        let wrong = || both(|_| 1.0);
+        let raises = |name: &str| [(); 2].map(|()| format!(r#","error":"{name}""#));
+        assert!(judge("0.9.8", right(), raises("CheckpointError")));
+        assert!(judge("0.9.7", right(), wrong()));
+        // A release may not keep the old failure, and an old one may not lose it.
+        assert!(!judge("0.9.8", right(), wrong()));
+        assert!(!judge("0.9.7", right(), raises("CheckpointError")));
+        assert!(!judge("0.9.7", right(), right()));
+        assert!(!judge("0.9.8", right(), raises("RuntimeError")));
+        // One ramp alone must be refused too, and so must two.
+        let [refused, _] = raises("CheckpointError");
+        assert!(!judge("0.9.8", right(), [gradient(1, |_| 1.0), refused.clone()]));
+        assert!(!judge("0.9.8", right(), [refused.clone(), gradient(2, |_| 1.0)]));
+        // Without the extra score the gradient must be right.
+        assert!(!judge("0.9.8", raises("CheckpointError"), raises("CheckpointError")));
+        assert!(!judge("0.9.8", both(|g| g + 1e-5), raises("CheckpointError")));
+        assert!(!judge("0.9.8", [refused, gradient(2, |g| g)], raises("CheckpointError")));
+    }
+
+    #[test]
     fn the_plain_route_must_use_both_hand_written_nodes() {
         let route = |nodes: &[&str]| Route {
             gradient: vec![1.0],
@@ -878,6 +1018,7 @@ mod tests {
                 plain: route(nodes),
                 checkpointed: route(&[]),
                 own_leaf: None,
+                extra_score: None,
             }],
         };
         let want = [vec![1.0]];
