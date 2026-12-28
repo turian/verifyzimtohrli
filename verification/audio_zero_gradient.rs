@@ -196,7 +196,7 @@ fn verify_provenance(
 }
 
 /// With `--allow-candidate-pins` we judge a source tree, which must be right. Without it
-/// we replay a published release: 0.9.5 must show its known failure and 0.9.7 must be right.
+/// we replay a published release: 0.9.5 must show its known failure and 0.9.9 must be right.
 pub(super) fn check(buf: &str, cli: &ProvenanceInput, policy: PinPolicy) -> Result<String, String> {
     let parsed = parse_unique_str(buf).map_err(|e| format!("invalid gradient observation: {e}"))?;
     let obs: Observation = record_from_value(parsed.clone())

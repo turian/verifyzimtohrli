@@ -162,8 +162,13 @@ of the next section, which this wheel fails.
 and the [reader we used](https://github.com/turian/verifyzimtohrli/commit/68345d5922c0a6c29f8a4c3335293da8824b1ed0).
 The largest gradient error was 0.25 of what we allow. That reader did not yet ask for the
 [record of `torch.func` transforms](#do-scores-work-inside-torchfunc-transforms), which this
-wheel fails. We did not archive the records of either
-wheel here. Our tests use synthetic ones.
+wheel fails.
+
+**The published 0.9.9 wheel passed the whole sweep on the same seven (`MEASURED`),**
+[with PyTorch 2.16.0+cu132](https://github.com/turian/torchzimtohrli/issues/12#issuecomment-8144551013)
+and the [reader we used](https://github.com/turian/verifyzimtohrli/commit/2480167c6aae12e433f6aa62c2c1e7df8d19e10c).
+The largest gradient error was 0.25 of what we allow. We did not archive the records of these
+three wheels here. Our tests use synthetic ones.
 
 ## Do identical gradient calls return identical bits?
 
@@ -198,7 +203,8 @@ call the most visited estimate frame had four visits, and no reference frame had
 16 calls on each GPU. A wheel built from torchzimtohrli
 [4fb7d4f](https://github.com/turian/torchzimtohrli/commit/4fb7d4fbb20bb2a364464191cdcb711b3dbdf35f)
 gave one. We archive the [four records](../verification/repeated-gradient). The published 0.9.7
-wheel then gave one result [on each of the seven required architectures](https://github.com/turian/torchzimtohrli/issues/229#issuecomment-8088785834).
+and 0.9.9 wheels then gave one result on each of the seven required architectures
+([0.9.7](https://github.com/turian/torchzimtohrli/issues/229#issuecomment-8088785834), [0.9.9](https://github.com/turian/torchzimtohrli/issues/12#issuecomment-8144551013)).
 
 We do not exempt the published 0.9.6 wheel, so its sweep fails. Our tests replay its two
 records and require that failure. We keep the known failure there, and not as a special case in
@@ -243,8 +249,9 @@ The [reader](../scripts/gpu_sweep/transform.rs) requires four things:
 `functionalize`. A wheel built from the commit above gave the ordinary score in all seven
 transforms, with no error in either outer gradient. Our tests replay these
 [four records](../verification/transformed-gradient) and reject planted mistakes, including a lost
-outer gradient. The other five required architectures are `UNMEASURED`. We do not exempt the
-published 0.9.7 wheel, so its sweep now fails.
+outer gradient. We do not exempt the published 0.9.7 wheel, so its sweep now fails. On the other
+five required architectures that wheel is `UNMEASURED`. The published 0.9.9 wheel
+[passed this part on all seven](https://github.com/turian/torchzimtohrli/issues/12#issuecomment-8144551013) (`MEASURED`).
 
 ## How to interpret a new result
 

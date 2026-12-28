@@ -321,11 +321,14 @@ const V2_RELEASE: ReleasePins = ReleasePins {
     helper: PINNED_INSTALLATION_HELPER_SHA256,
 };
 
+/// What a release that bounds the sum says about the overflow case.
+const REFUSED_SUM: &str = "Inconsistent incoming state: 'sum_distance' (1e+308) must be at most 1 per example, but 'total' is 1";
+
 /// The published release that keeps the states of a collection apart, read by the same observer.
 const V2_FIXED: ReleasePins = ReleasePins {
     version: FIXED_VERSION,
     wheel: FIXED_WHEEL,
-    module: Some("2e0d7a4632afb71bcdb68384e62a2abad70176e8abc11f10051d9eab3aaabee3"),
+    module: Some("06d17b50ae2f2e2a10856c8f1967d834e93b796c259d94b85fcd02cd951c60bb"),
     helper: sync_reset::HELPER,
     ..V2_RELEASE
 };
@@ -1504,12 +1507,11 @@ pub fn run_controls() -> Result<(usize, usize), String> {
 
     // A release that bounds the sum refuses the same merge as impossible. It may not reach
     // the overflow, refuse for another reason, accept the merge or change its totals. A
-    // published release may not claim the bound.
-    let bound = "Inconsistent incoming state: 'sum_distance' (1e+308) must be at most 1 per example, but 'total' is 1";
+    // release up to 0.9.7 may not claim the bound.
     let mut bounded = v2_baseline.clone();
     bounded["torchzimtohrli_version"] = json!("0.9.9");
     bounded["checked_accumulation"]["float64_sum_overflow"]["operation"] =
-        json!({"rejected": true, "error_type": "ValueError", "error_message": bound});
+        json!({"rejected": true, "error_type": "ValueError", "error_message": REFUSED_SUM});
     verify_metric_state_contract_v2_observation(
         &bounded.to_string(),
         &ProvenanceInput::default(),
@@ -2802,10 +2804,13 @@ mod tests {
         let mut right = synthetic_valid_contract_v2_observation();
         right["torchzimtohrli_version"] = json!(V2_FIXED.version);
         right["metric_module_sha256"] = json!(V2_FIXED.module);
+        // The fix refuses the impossible sum of the overflow case instead of overflowing.
+        right["checked_accumulation"]["float64_sum_overflow"]["operation"] =
+            json!({"rejected": true, "error_type": "ValueError", "error_message": REFUSED_SUM});
         let passed = judge(&right, &pins(&V2_FIXED)).unwrap();
         assert!(!passed.contains("KNOWN FAILURE"), "{passed}");
-        assert!(passed.ends_with(&format!("on torchzimtohrli \"0.9.7\", wheel {FIXED_WHEEL}")), "{passed}");
-        // The pins of 0.9.4 do not vouch for 0.9.7, one by one or together.
+        assert!(passed.ends_with(&format!("on torchzimtohrli {FIXED_VERSION:?}, wheel {FIXED_WHEEL}")), "{passed}");
+        // The pins of 0.9.4 do not vouch for the published fix, one by one or together.
         let older = pins(&V2_RELEASE);
         for (label, cli) in [
             ("wheel_sha256", ProvenanceInput { wheel_sha256: older.wheel_sha256.clone(), ..pins(&V2_FIXED) }),

@@ -15,9 +15,8 @@ qualification. A partial replay cannot authorize a release.
 ## Coordinate the pair
 
 The latest release is
-[0.9.7](https://github.com/turian/verifyzimtohrli/releases/tag/v0.9.7). The
-[citation](../CITATION.cff) names 0.9.9, which we are preparing, with its
-planned release date. We skipped 0.9.8 so that this pair shares a version with
+[0.9.9](https://github.com/turian/verifyzimtohrli/releases/tag/v0.9.9). The
+[citation](../CITATION.cff) names it with its release date. We skipped 0.9.8 so that this pair shares a version with
 torch2fmodel and verify2fmodel. We check the
 [split Python requirements and GPU declaration](candidate.md) independently
 in each archive. The installed loader probe remains bound to the supplied
@@ -569,7 +568,15 @@ same compiler without a restart. The generator checks 129 distinct input
 pairs and computes no scores. The Lake consumer
 checks that a separate project can import the model. We also download
 the GitHub source archive, unpack it on a fresh worker and repeat
-`cargo test --locked --workspace` and `lake build` there. We record those
-results separately from wheel qualification. We link the
+`cargo test --locked --workspace` and `lake build` there. The archive has no
+Git history, and four tests need a repository, so we first make one:
+
+```sh
+git init -q . && git add -A -f && git -c user.name=archive -c user.email=archive@localhost commit -qm archive
+```
+
+For v0.9.9, `cargo test --locked --workspace` then gave 890 passed, 0 failed and 17 ignored
+(`MEASURED`, [recorded with the release](https://github.com/turian/torchzimtohrli/issues/12#issuecomment-8153719243)).
+We record those results separately from wheel qualification. We link the
 [product release procedure](https://github.com/turian/torchzimtohrli/blob/main/docs/release.md)
 and publish only material cleared for redistribution.

@@ -2641,8 +2641,8 @@ mod tests {
         }
         let passed = judge(&fixed, FIXED_WHEEL, FIXED_INSTALLATION_HELPER_SHA256).unwrap();
         assert!(!passed.contains("KNOWN FAILURE"), "{passed}");
-        assert!(passed.ends_with(&format!("on torchzimtohrli \"0.9.7\", wheel {FIXED_WHEEL}")), "{passed}");
-        // The pins of 0.9.4 do not vouch for 0.9.7, nor the other way round.
+        assert!(passed.ends_with(&format!("on torchzimtohrli {FIXED_VERSION:?}, wheel {FIXED_WHEEL}")), "{passed}");
+        // The pins of 0.9.4 do not vouch for the published fix, nor the other way round.
         let helper = judge(&fixed, FIXED_WHEEL, PINNED_INSTALLATION_HELPER_SHA256).unwrap_err();
         assert!(helper.starts_with("installation helper sha256 mismatch"), "{helper}");
         for (mut obs, wheel) in [(fixed, PINNED_WHEEL_SHA256), (known, FIXED_WHEEL)] {

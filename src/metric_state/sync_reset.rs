@@ -371,10 +371,9 @@ mod tests {
         // Archived observations stay readable, and each recipe requires its own values.
         let known = judge_sums(ARCHIVED, VERSION, WHEEL, super::wrong(ARCHIVED)).unwrap();
         assert!(known.starts_with("KNOWN FAILURE"));
-        assert!(judge_sums(ARCHIVED, FIXED_VERSION, FIXED_WHEEL, super::right(ARCHIVED)).is_ok());
         assert!(judge_sums(ARCHIVED, VERSION, WHEEL, wrong()).is_err());
         assert!(judge_sums(POSSIBLE, VERSION, WHEEL, super::wrong(ARCHIVED)).is_err());
-        let error = judge_sums(ARCHIVED, "0.9.9", FIXED_WHEEL, super::right(ARCHIVED)).unwrap_err();
+        let error = judge_sums(ARCHIVED, FIXED_VERSION, FIXED_WHEEL, super::right(ARCHIVED)).unwrap_err();
         assert!(error.contains("sync-reset recipe"), "{error}");
         assert!(judge(VERSION, WHEEL, wrong()).unwrap().starts_with("KNOWN FAILURE"));
         let passed = judge(FIXED_VERSION, FIXED_WHEEL, right()).unwrap();
@@ -385,7 +384,9 @@ mod tests {
             let error = judge(version, wheel, right()).unwrap_err();
             assert!(error.starts_with("wheel_sha256 mismatch"), "{error}");
         }
-        let error = judge("0.9.6", FIXED_WHEEL, right()).unwrap_err();
-        assert!(error.starts_with("torchzimtohrli_version mismatch"), "{error}");
+        for version in ["0.9.6", "0.9.7"] {
+            let error = judge(version, FIXED_WHEEL, right()).unwrap_err();
+            assert!(error.starts_with("torchzimtohrli_version mismatch"), "{error}");
+        }
     }
 }

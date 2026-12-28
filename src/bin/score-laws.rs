@@ -5,6 +5,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::env;
+use verifyzimtohrli::claim_provenance::{FIXED_VERSION as VERSION, FIXED_WHEEL as WHEEL_PIN};
 use verifyzimtohrli::json::record_from_value;
 
 #[path = "../../verification/score_law_inputs.rs"]
@@ -21,11 +22,9 @@ use wheel_control::Fault;
 use wheel_replay::Replay;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const VERSION: &str = "0.9.7";
 /// CPU releases that round equal alignment costs differently by position.
 /// See "Equal alignment costs" in docs/reference-bugs.md. Never add a later release.
 const WRONG_TIES: [&str; 6] = ["0.9.0", "0.9.1", "0.9.2", "0.9.3", "0.9.4", "0.9.5"];
-const WHEEL_PIN: &str = "cbe9ffe0d3a02781f2e226022a6a08eaa4aa5f28831eb0162704c963d03f337d";
 /// The last release with those wrong paths. It must still show them.
 const KNOWN_FAILURE: (&str, &str) =
     ("0.9.5", "1b4cc61865e5de65ea94fbb9e30bcd59b490b74d6fca450879c63e992a492645");
@@ -291,10 +290,10 @@ mod tests {
             .find_map(|line| line.trim().strip_prefix("run: ").filter(|run| run.contains("wheel-claims.mk")))
             .unwrap();
         let programs = [
-            ("score-laws", "laws"),
-            ("installed-gradient", "gradients"),
-            ("walk-paths", "paths"),
-            ("front-end-gradient", "paths"),
+            ("score-laws", &["laws"][..]),
+            ("installed-gradient", &["gradients"]),
+            ("walk-paths", &["paths"]),
+            ("front-end-gradient", &["paths", "older"]),
         ];
         let root = env::temp_dir().join(format!("wheel-lanes-{}", std::process::id()));
         for broken in [None, Some(programs[0]), Some(programs[1]), Some(programs[2]), Some(programs[3])] {
@@ -304,7 +303,7 @@ mod tests {
                 fs::create_dir_all(dir).unwrap();
             }
             fs::write(root.join("verifier/.github/wheel-claims.mk"), include_str!("../../.github/wheel-claims.mk")).unwrap();
-            for version in [VERSION, KNOWN_FAILURE.0] {
+            for version in [VERSION, "0.9.7", KNOWN_FAILURE.0] {
                 fs::write(published.join(format!("torchzimtohrli-{version}-py3-none-any.whl")), "").unwrap();
             }
             symlink("/bin/true", bin.join("uv")).unwrap();
@@ -324,11 +323,12 @@ mod tests {
                 .unwrap();
             let text = String::from_utf8_lossy(&output.stdout);
             assert_eq!(output.status.code(), Some(if broken.is_some() { 2 } else { 0 }), "{output:?}");
-            for (program, lane) in programs {
-                let passes = broken.is_none_or(|(_, failed)| failed != lane);
-                assert_eq!(text.contains(&format!("lane {lane} passed")), passes, "{broken:?} {text}");
-                let reached = broken != Some(("walk-paths", "paths")) || program != "front-end-gradient";
-                assert_eq!(text.contains(&format!("/{program}\"")), reached, "{broken:?} {text}");
+            for (program, lanes) in programs {
+                for lane in lanes {
+                    let passes = broken.is_none_or(|(_, failed)| !failed.contains(lane));
+                    assert_eq!(text.contains(&format!("lane {lane} passed")), passes, "{broken:?} {text}");
+                }
+                assert!(text.contains(&format!("/{program}\"")), "{broken:?} {text}");
             }
             fs::remove_dir_all(&root).unwrap();
         }

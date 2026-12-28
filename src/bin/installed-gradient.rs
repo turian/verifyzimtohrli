@@ -5,6 +5,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::{env, fs};
+use verifyzimtohrli::claim_provenance::{FIXED_VERSION as VERSION, FIXED_WHEEL as WHEEL_PIN};
 use verifyzimtohrli::gradient::{
     DirectionalScore, Error, Observation, PROTOCOL_ID, RecordedSweep, STEPS, Verdict, owned_vjp,
     replay_probe, seeded_direction,
@@ -17,8 +18,6 @@ mod wheel_replay;
 use wheel_replay::Replay;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const VERSION: &str = "0.9.7";
-const WHEEL_PIN: &str = "cbe9ffe0d3a02781f2e226022a6a08eaa4aa5f28831eb0162704c963d03f337d";
 const OBSERVER_PIN: &str = "65ac8a814b09299653c005468f95df3b766aa6e33fb6120e70dc69a0d97a2047";
 const PROBE_PIN: &str = "e2cad592cf9c3b93ad4c03995dccd2337eaa2c88f0344f46c622dd454ece184d";
 const BLOCK: usize = 564;
