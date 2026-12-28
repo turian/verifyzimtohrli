@@ -568,7 +568,14 @@ same compiler without a restart. The generator checks 129 distinct input
 pairs and computes no scores. The Lake consumer
 checks that a separate project can import the model. We also download
 the GitHub source archive, unpack it on a fresh worker and repeat
-`cargo test --locked --workspace` and `lake build` there. We record those
-results separately from wheel qualification. We link the
+`cargo test --locked --workspace` and `lake build` there. The archive has no
+Git history, and four tests need a repository, so we first make one:
+
+```sh
+git init -q . && git add -A -f &&
+  git -c user.name=check -c user.email=check@example.invalid commit -qm "Unpacked archive"
+```
+
+We record those results separately from wheel qualification. We link the
 [product release procedure](https://github.com/turian/torchzimtohrli/blob/main/docs/release.md)
 and publish only material cleared for redistribution.
