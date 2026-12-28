@@ -137,10 +137,25 @@ make differential-fuzz TORCH=../torchzimtohrli OUT="$(mktemp -d)/search"
 The [observer](https://github.com/turian/torchzimtohrli/blob/main/tools/pyohrli_fuzz/shrink.py)
 scores each input with CPU PyTorch, the fused CUDA kernels and Google at `bca3c9cd`. When they
 differ, Hypothesis looks for a shorter input that still differs. We [read](../src/bin/differential-fuzz.rs)
-every saved comparison ourselves and fail if any alignment path differs or any score differs
-by more than `1e-6`. That threshold serves discovery and is not a release budget. On failure we
+every saved comparison ourselves and fail if any score differs by more than `1e-6` or any
+alignment path differs, except at a proven near tie. That threshold serves discovery and is not a release budget. On failure we
 print the first differing input and its shortened form. We name no input after a crash or a
 nonfinite score, because it may be security-relevant.
+
+At a near tie, two alignment steps cost almost the same, and rounding in the spectrograms decides
+which one wins. Neither path is wrong, but stopping there would hide a real difference behind it.
+The observer therefore sets such an input aside and searches on. It writes what it measured to the
+last line of the file. We do not take its word and accept another path only if
+
+- Google takes our path when it aligns our spectrograms, and its score is within `1e-6` of ours;
+- no value of our spectrograms differs from Google's by more than `0.001`;
+- Google repeats the result that we are explaining; and
+- nothing else differs, including the scores of the other channels.
+
+We print the number of near ties and fail on more than three distinct inputs of one kind.
+Supplied spectrograms get no such exception, because both programs start from the same values. We
+do not count an excused input among the 100 below. A mistake that moves our spectrograms by less
+than `0.001` can still pass as a near tie if the scores of all other inputs stay within `1e-6`.
 
 We block unless the search reached at least 100 distinct inputs of each kind: clips shorter than
 one frame, lengths at and beside a frame boundary, unequal lengths, several channels, views that

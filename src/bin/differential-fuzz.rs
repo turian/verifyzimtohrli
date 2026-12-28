@@ -4,7 +4,8 @@
 //! `mutate PACKAGE OUT` writes one changed copy of the scorer for each planted mistake.
 //! torchzimtohrli's `tools/pyohrli_fuzz/shrink.py` then searches the scorer and each copy.
 //! `check PACKAGE OBSERVATIONS cpu|cuda` recounts everything it saw. The observer reports
-//! scores and paths. The budget, the required inputs and the verdict are ours.
+//! scores and paths. The budget, the required inputs and the verdict are ours. So is the verdict
+//! on each near tie that the search set aside with a proof.
 //! Exit 0 is PASS, 1 is FAIL and 2 is BLOCKED.
 use serde::Deserialize;
 use serde_json::Value;
@@ -13,11 +14,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::{env, fs};
-use verifyzimtohrli::json::parse_record;
+use verifyzimtohrli::json::{parse_record, record_from_value};
 use verifyzimtohrli::schema::lower_hex;
 
 /// Discovery threshold, as in `scripts/reference_differential.rs`. Not a release budget.
 const BUDGET: f64 = 1e-6;
+/// How far rounding may move a value of our spectrograms from Google's. The values run from 6 to about 64.
+const SPECTROGRAM_BUDGET: f64 = 1e-3;
+/// Near ties on more distinct inputs of one surface suggest a mistake in our spectrograms.
+const MOST_NEAR_TIES: usize = 3;
 /// Fewer distinct inputs on any surface leave the search incomplete.
 const LEAST_INPUTS: usize = 100;
 const PINS: &str = include_str!("../../adapters/reference/pins.json");
@@ -181,6 +186,9 @@ struct Footer {
     complete: bool,
     cases: usize,
     worker_restarts: usize,
+    /// Older files have none.
+    #[serde(default)]
+    near_ties: Vec<Value>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -209,6 +217,24 @@ struct Case {
     smallest_margin: Option<f64>,
 }
 
+/// What Google returned when the observer checked another path. Rounding in the spectrograms explains
+/// it if Google takes our path from ours, and if ours hardly differ from Google's.
+#[derive(Clone, Debug, Deserialize)]
+struct Proof {
+    backend: String,
+    channel: usize,
+    google_again: Observed,
+    google_from_our_spectrograms: Observed,
+    spectrogram_difference: f64,
+}
+
+/// What a comparison holds beside its scores if the search set it aside.
+#[derive(Clone, Debug, Deserialize)]
+struct Excuse {
+    near_ties: Vec<Proof>,
+    channels_sha256: Vec<String>,
+}
+
 #[derive(Debug, PartialEq)]
 enum Finding {
     /// A finite difference, which we may describe.
@@ -219,6 +245,37 @@ enum Finding {
 
 fn word(text: &str) -> Option<f32> {
     lower_hex(text, 8).then(|| u32::from_str_radix(text, 16).ok().map(f32::from_bits)).flatten()
+}
+
+impl Observed {
+    fn path(&self) -> (usize, &str) {
+        (self.path_length, &self.path_sha256)
+    }
+}
+
+impl Proof {
+    /// Return why this does not prove that a near tie explains our path, or nothing.
+    fn fault(&self, ours: &Observed, google: &Observed) -> Option<Finding> {
+        let scores = [&self.google_from_our_spectrograms.score, &ours.score, &self.google_again.score];
+        let [Some(aligned), Some(score), Some(again)] = scores.map(|text| word(text)) else {
+            return Some(Finding::Difference("a score is not a binary32 word".into()));
+        };
+        if !(aligned.is_finite() && score.is_finite() && again.is_finite()) {
+            return Some(Finding::Withheld);
+        }
+        let why = if (self.google_again.path(), &self.google_again.score) != (google.path(), &google.score) {
+            "Google did not repeat its result"
+        } else if self.google_from_our_spectrograms.path() != ours.path() {
+            "Google takes another path from our spectrograms too"
+        } else if (f64::from(aligned) - f64::from(score)).abs() > BUDGET {
+            "Google gives another score from our spectrograms"
+        } else if !(0.0..=SPECTROGRAM_BUDGET).contains(&self.spectrogram_difference) {
+            "our spectrograms differ from Google's by more than rounding"
+        } else {
+            return None;
+        };
+        Some(Finding::Difference(why.into()))
+    }
 }
 
 impl Case {
@@ -232,7 +289,13 @@ impl Case {
 
     /// Return what is wrong with this comparison, or nothing.
     fn judge(&self, backends: &[String]) -> Option<Finding> {
+        self.judge_with(backends, &[])
+    }
+
+    /// Accept another path only where one of `proofs` explains it.
+    fn judge_with(&self, backends: &[String], proofs: &[Proof]) -> Option<Finding> {
         use Finding::{Difference, Withheld};
+        let mut used = 0;
         if self.error.is_some() {
             return Some(Withheld);
         }
@@ -251,12 +314,20 @@ impl Case {
                 if !x.is_finite() || !y.is_finite() {
                     return Some(Withheld);
                 }
-                if (got.path_length, &got.path_sha256) != (want.path_length, &want.path_sha256) {
-                    return Some(Difference(format!(
-                        "{backend} channel {lane}: another path, scores {x:e} and Google {y:e}"
-                    )));
-                }
-                if (f64::from(x) - f64::from(y)).abs() > BUDGET {
+                if got.path() != want.path() {
+                    let Some(proof) = proofs.iter().find(|p| p.backend == *backend && p.channel == lane) else {
+                        return Some(Difference(format!(
+                            "{backend} channel {lane}: another path, scores {x:e} and Google {y:e}"
+                        )));
+                    };
+                    match proof.fault(got, want) {
+                        Some(Difference(why)) => {
+                            return Some(Difference(format!("{backend} channel {lane}: {why}")));
+                        }
+                        Some(Withheld) => return Some(Withheld),
+                        None => used += 1,
+                    }
+                } else if (f64::from(x) - f64::from(y)).abs() > BUDGET {
                     return Some(Difference(format!("{backend} channel {lane}: {x:e}, Google {y:e}")));
                 }
                 if public && got.details_score.as_ref() != Some(&got.score) {
@@ -273,13 +344,43 @@ impl Case {
                 return Some(Difference("the public call accepted unequal lengths".into()));
             }
         }
-        None
+        (used != proofs.len()).then(|| Difference(format!("{} proofs for {used} other paths", proofs.len())))
+    }
+}
+
+/// A comparison that the search set aside, so it is not among the cases.
+struct NearTie {
+    case: Case,
+    excuse: Excuse,
+}
+
+impl NearTie {
+    /// Return why we do not accept this near tie, or nothing.
+    fn judge(&self, backends: &[String]) -> Option<Finding> {
+        let Self { case, excuse } = self;
+        if let Some(finding) = case.judge_with(backends, &excuse.near_ties) {
+            return Some(finding);
+        }
+        let why = if excuse.near_ties.is_empty() {
+            "set aside without a proof"
+        } else if case.surface == "spectra" || !SURFACES.contains(&case.surface.as_str()) {
+            // Both programs start from the same supplied spectrograms, so rounding explains nothing.
+            "near ties are not excused here"
+        } else if excuse.channels_sha256.len() != case.lanes()
+            || !excuse.channels_sha256.iter().all(|text| lower_hex(text, 64))
+        {
+            "the channels are not identified"
+        } else {
+            return None;
+        };
+        Some(Finding::Difference(why.into()))
     }
 }
 
 struct Search {
     header: Header,
     cases: Vec<Case>,
+    near_ties: Vec<NearTie>,
 }
 
 fn read_search(text: &str) -> Result<Search> {
@@ -299,7 +400,14 @@ fn read_search(text: &str) -> Result<Search> {
     if footer.worker_restarts > 0 && !worker_errors {
         return Err(failed("Google's program restarted without a recorded error. Investigate privately."));
     }
-    Ok(Search { header, cases })
+    let near_ties = footer
+        .near_ties
+        .into_iter()
+        .map(|value| Ok(NearTie { case: record_from_value(value.clone())?, excuse: record_from_value(value)? }))
+        .collect::<std::result::Result<Vec<_>, serde_json::Error>>()
+        // The error could quote the input.
+        .map_err(|_| failed("the search set a comparison aside without a readable proof"))?;
+    Ok(Search { header, cases, near_ties })
 }
 
 /// Both searches must have run the pinned reference on the expected backends and scorer.
@@ -368,9 +476,13 @@ fn missing(cases: &[Case]) -> Vec<String> {
 type Found<'a> = (&'a Case, &'a Case, Finding);
 
 fn differences(search: &Search) -> BTreeMap<&str, Found<'_>> {
+    collect(search.cases.iter().map(|case| (case, case.judge(&search.header.backends))))
+}
+
+fn collect<'a>(judged: impl Iterator<Item = (&'a Case, Option<Finding>)>) -> BTreeMap<&'a str, Found<'a>> {
     let mut found: BTreeMap<&str, Found<'_>> = BTreeMap::new();
-    for case in &search.cases {
-        let Some(finding) = case.judge(&search.header.backends) else {
+    for (case, finding) in judged {
+        let Some(finding) = finding else {
             continue;
         };
         // Hypothesis ends by running the shortened input again, so the last one is it.
@@ -397,12 +509,40 @@ fn describe(surface: &str, (first, last, why): &Found) -> String {
     }
 }
 
+fn describe_all(found: &BTreeMap<&str, Found>) -> String {
+    found.iter().map(|(surface, entry)| describe(surface, entry)).collect::<Vec<_>>().join("\n")
+}
+
+/// Judge every comparison that the search set aside, and limit how many inputs that may be.
+fn check_near_ties(search: &Search) -> Result {
+    let found = collect(search.near_ties.iter().map(|near| (&near.case, near.judge(&search.header.backends))));
+    if !found.is_empty() {
+        return Err(failed(format!("a near tie is not proven\n{}", describe_all(&found))));
+    }
+    let mut inputs: BTreeMap<&str, Vec<BTreeSet<&String>>> = BTreeMap::new();
+    for near in &search.near_ties {
+        let channels: BTreeSet<_> = near.excuse.channels_sha256.iter().collect();
+        let known = inputs.entry(&near.case.surface).or_default();
+        // Hypothesis may repeat an input, also with fewer channels.
+        if !known.iter().any(|input| channels.is_subset(input)) {
+            known.push(channels);
+        }
+        if known.len() > MOST_NEAR_TIES {
+            return Err(failed(format!(
+                "{}: near ties on more than {MOST_NEAR_TIES} distinct inputs",
+                near.case.surface
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn check_scorer(search: &Search) -> Result {
     let found = differences(search);
     if !found.is_empty() {
-        let lines: Vec<_> = found.iter().map(|(surface, entry)| describe(surface, entry)).collect();
-        return Err(failed(lines.join("\n")));
+        return Err(failed(describe_all(&found)));
     }
+    check_near_ties(search)?;
     let gaps = missing(&search.cases);
     if gaps.is_empty() { Ok(()) } else { Err(blocked(gaps.join("\n"))) }
 }
@@ -413,6 +553,7 @@ fn check_mistake(search: &Search, mistake: &Mistake) -> Result {
     if let Some((surface, entry)) = found.iter().find(|(_, entry)| matches!(entry.2, Finding::Withheld)) {
         return Err(failed(format!("planted mistake {}: {}", mistake.name, describe(surface, entry))));
     }
+    check_near_ties(search)?;
     for surface in mistake.seen {
         if !found.contains_key(surface) {
             return Err(failed(format!("the search missed the planted mistake {} in {surface}", mistake.name)));
@@ -436,6 +577,19 @@ fn check_mistake(search: &Search, mistake: &Mistake) -> Result {
     Ok(())
 }
 
+/// Count the scores and those identical to Google's, and return the largest difference.
+fn count<'a>(cases: impl Iterator<Item = &'a Case>) -> (usize, usize, f64) {
+    let (mut scores, mut exact, mut largest) = (0, 0, 0.0f64);
+    for (got, want) in cases.flat_map(|c| c.torch.values().flat_map(|rows| rows.iter().zip(&c.google))) {
+        if let (Some(x), Some(y)) = (word(&got.score), word(&want.score)) {
+            scores += 1;
+            exact += usize::from(got.score == want.score);
+            largest = largest.max((f64::from(x) - f64::from(y)).abs());
+        }
+    }
+    (scores, exact, largest)
+}
+
 fn check(package: &Path, observations: &Path, cuda: bool) -> Result {
     let files = read_package(package)?;
     let read = |name: &str| -> Result<Search> {
@@ -450,19 +604,13 @@ fn check(package: &Path, observations: &Path, cuda: bool) -> Result {
         "torchzimtohrli {} on {} with torch {}, Google {} built with {}, seed {}",
         header.scorer_commit, header.device, header.torch, header.google_commit, header.google_compiler, header.seed
     );
-    let mut largest = 0.0f64;
-    let (mut scores, mut exact) = (0usize, 0usize);
-    for (got, want) in search.cases.iter().flat_map(|c| c.torch.values().flat_map(|rows| rows.iter().zip(&c.google))) {
-        if let (Some(x), Some(y)) = (word(&got.score), word(&want.score)) {
-            scores += 1;
-            exact += usize::from(got.score == want.score);
-            largest = largest.max((f64::from(x) - f64::from(y)).abs());
-        }
-    }
+    let (scores, exact, largest) = count(search.cases.iter());
     println!(
         "{} inputs, {scores} scores, {exact} identical, largest difference {largest:e} (budget {BUDGET:e})",
         search.cases.len()
     );
+    let (_, _, largest) = count(search.near_ties.iter().map(|near| &near.case));
+    println!("{} near ties set aside, largest difference {largest:e}", search.near_ties.len());
     check_scorer(&search)?;
     for mistake in &MISTAKES {
         let planted = read(mistake.name)?;
@@ -549,15 +697,154 @@ mod tests {
     }
 
     fn search(cases: &[Value]) -> Search {
+        read(cases, json!({"complete": true, "cases": cases.len(), "worker_restarts": 0})).ok().unwrap()
+    }
+
+    fn read(cases: &[Value], footer: Value) -> Result<Search> {
         let header = json!({
             "schema": 1, "scorer_commit": "c", "scorer_sha256": "s", "torch": "t", "device": "d",
             "google_commit": "bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94",
             "highway_commit": "7fff3c667fb62475cdfb2b6c441452c8223c1a67",
             "google_compiler": "gcc-14.2.0 glibc-2.36", "backends": BACKENDS, "seed": 1,
         });
-        let footer = json!({"complete": true, "cases": cases.len(), "worker_restarts": 0});
         let lines: Vec<_> = [&header].into_iter().chain(cases).chain([&footer]).map(Value::to_string).collect();
-        read_search(&lines.join("\n")).ok().unwrap()
+        read_search(&lines.join("\n"))
+    }
+
+    fn hash(input: usize) -> String {
+        format!("{input:064x}")
+    }
+
+    /// A comparison that the search set aside. Our path differs from Google's on the first channel.
+    fn near_tie(surface: &str, index: usize) -> Value {
+        let mut near = case(surface, index);
+        let mut ours = row(0.251);
+        ours["path_sha256"] = json!("bb");
+        let mut proofs = Vec::new();
+        for backend in BACKENDS {
+            near["torch"][backend][0] = ours.clone();
+            proofs.push(json!({
+                "backend": backend, "channel": 0, "google_again": near["google"][0],
+                "google_from_our_spectrograms": ours, "spectrogram_difference": 5e-4,
+            }));
+        }
+        near["near_ties"] = json!(proofs);
+        let first = 100 * index + 1000 * SURFACES.iter().position(|s| *s == surface).unwrap_or(SURFACES.len());
+        near["channels_sha256"] = (0..near["google"].as_array().unwrap().len()).map(|c| hash(first + c)).collect();
+        near
+    }
+
+    fn verdict(cases: &[Value], near_ties: &[Value]) -> String {
+        let footer = json!({"complete": true, "cases": cases.len(), "worker_restarts": 0, "near_ties": near_ties});
+        message(read(cases, footer).and_then(|search| check_scorer(&search)))
+    }
+
+    #[test]
+    fn a_proven_near_tie_passes_on_every_waveform_surface() {
+        for surface in SURFACES {
+            let text = verdict(&all(), &[near_tie(surface, 7)]);
+            assert_eq!(text == "PASS", surface != "spectra", "{surface}: {text}");
+            // Beside the proof, it still fails among the cases, as it does in an older file.
+            let text = verdict(&[all(), vec![near_tie(surface, 7)]].concat(), &[]);
+            assert!(text.starts_with(&format!("FAIL {surface}: cpu/torch channel 0: another path")), "{text}");
+        }
+        assert!(verdict(&all(), &[near_tie("elsewhere", 7)]).contains("not excused here"));
+    }
+
+    #[test]
+    fn each_mistake_in_a_near_tie_fails() {
+        let nan = json!("7fc00000");
+        let changes: [(&str, Value, &str); 21] = [
+            ("/near_ties/1/google_from_our_spectrograms/path_sha256", json!("aa"), "another path from our"),
+            ("/near_ties/1/google_from_our_spectrograms/path_length", json!(4), "another path from our"),
+            ("/near_ties/1/google_from_our_spectrograms/score", row(0.251 + 2e-6)["score"].clone(), "another score"),
+            ("/near_ties/1/google_from_our_spectrograms/score", json!("1"), "binary32"),
+            ("/near_ties/1/google_again/path_sha256", json!("bb"), "repeat"),
+            ("/near_ties/1/google_again/score", json!("3e800001"), "repeat"),
+            ("/near_ties/1/spectrogram_difference", json!(1.1e-3), "more than rounding"),
+            ("/near_ties/1/spectrogram_difference", json!(-1.0), "more than rounding"),
+            ("/near_ties/1/spectrogram_difference", Value::Null, "readable proof"),
+            // Two proofs of one path, and none of the other.
+            ("/near_ties/1/backend", json!("cpu/torch"), "another path, scores"),
+            // This channel has Google's path.
+            ("/near_ties/1/channel", json!(1), "another path, scores"),
+            ("/near_ties", json!([]), "another path, scores"),
+            ("/near_ties", Value::Null, "readable proof"),
+            // A near tie excuses nothing else.
+            ("/torch/cpu~1torch/1/score", json!("3e800100"), "channel 1"),
+            ("/torch/cpu~1torch/1/path_sha256", json!("bb"), "channel 1: another path"),
+            ("/torch/cpu~1torch/0/details_score", json!("3e800001"), "two public calls"),
+            ("/channels_sha256", json!([hash(1)]), "not identified"),
+            ("/channels_sha256/0", json!("x"), "not identified"),
+            ("/near_ties/1/google_from_our_spectrograms/score", nan.clone(), "withheld"),
+            ("/near_ties/1/google_again/score", nan, "withheld"),
+            ("/error", json!("ProtocolError"), "withheld"),
+        ];
+        for (place, value, why) in changes {
+            let mut near = near_tie("channels", 7);
+            near["error"] = Value::Null;
+            near["recipe"] = json!("RECIPE");
+            assert_eq!(verdict(&all(), &[near.clone()]), "PASS");
+            *near.pointer_mut(place).unwrap() = value;
+            let text = verdict(&all(), &[near]);
+            assert!(text.starts_with("FAIL ") && text.contains(why), "{place}: {text}");
+            assert_eq!(text.contains("RECIPE"), !["withheld", "readable proof"].contains(&why), "{text}");
+        }
+        let mut twice = near_tie("channels", 7);
+        let proof = twice["near_ties"][0].clone();
+        twice["near_ties"].as_array_mut().unwrap().push(proof);
+        assert!(verdict(&all(), &[twice]).contains("3 proofs for 2 other paths"));
+        let mut none = case("channels", 7);
+        none["near_ties"] = json!([]);
+        none["channels_sha256"] = json!([hash(1), hash(2), hash(3)]);
+        assert!(verdict(&all(), &[none]).contains("without a proof"));
+        let mut accepted = near_tie("unequal", 7);
+        accepted["public_refusal"]["cpu/torch"] = Value::Null;
+        assert!(verdict(&all(), &[accepted]).contains("accepted unequal lengths"));
+    }
+
+    #[test]
+    fn near_ties_are_limited_to_three_inputs_of_each_kind() {
+        let near = |surface: &str, count| (0..count).map(|i| near_tie(surface, i)).collect::<Vec<_>>();
+        let mut allowed = [near("channels", 3), near("short", 3)].concat();
+        // The same input again, with fewer channels.
+        let mut again = near_tie("channels", 2);
+        for list in ["/google", "/torch/cpu~1torch", "/torch/cuda~1cuda_fused", "/channels_sha256"] {
+            again.pointer_mut(list).unwrap().as_array_mut().unwrap().truncate(2);
+        }
+        for side in 0..2 {
+            again["shapes"][side][0] = json!(2);
+        }
+        allowed.push(again);
+        assert_eq!(verdict(&all(), &allowed), "PASS");
+        // An input that shares only a channel is another one.
+        let mut shares = near_tie("channels", 2);
+        shares["channels_sha256"][2] = json!(hash(9999));
+        for extra in [shares, near_tie("channels", 3)] {
+            let text = verdict(&all(), &[allowed.clone(), vec![extra]].concat());
+            assert_eq!(text, "FAIL channels: near ties on more than 3 distinct inputs");
+        }
+    }
+
+    #[test]
+    fn a_near_tie_is_no_input_that_the_search_reached_and_finds_no_planted_mistake() {
+        let mut cases = all();
+        cases.remove(0);
+        assert!(verdict(&cases, &[near_tie("short", 0)]).starts_with("BLOCKED short: 99 distinct"));
+        let mut wrong = case("views", 90);
+        wrong["torch"]["cpu/torch"][0] = row(0.5);
+        let mut shortened = case("views", 7);
+        shortened["torch"]["cpu/torch"][0] = row(0.5);
+        let cases = [all(), vec![wrong, shortened]].concat();
+        let strides = MISTAKES.iter().find(|m| m.name == "strides").unwrap();
+        let run = |near: Value| {
+            let footer = json!({"complete": true, "cases": cases.len(), "worker_restarts": 0, "near_ties": [near]});
+            message(read(&cases, footer).and_then(|search| check_mistake(&search, strides)))
+        };
+        assert_eq!(run(near_tie("channels", 7)), "PASS");
+        let mut unproven = near_tie("views", 7);
+        unproven["near_ties"][0]["spectrogram_difference"] = json!(2e-3);
+        assert!(run(unproven).contains("not proven"));
     }
 
     fn message(result: Result) -> String {
