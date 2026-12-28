@@ -4,7 +4,8 @@ use super::{Fail, Pass, Read, Result, Status};
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use verifyzimtohrli::json::record_from_value;
+use std::io::{Cursor, Read as _};
+use verifyzimtohrli::json::{is_blank, parse_unique_value, record_from_value};
 
 pub(super) const OBSERVER: &str = "5a8a4be76c7bc45a12b2fd98e329900812f220d1";
 const SOURCE: &str = "8b28655dd5ee8973a712a254078c275322c7a50570e534bf6c0af496b9c71675";
@@ -114,7 +115,26 @@ fn valid_version(s: &str) -> bool {
             .all(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()))
 }
 
-pub(super) fn verify(raw: Value, wheel: &str) -> Result<Status> {
+/// The kernels of the similarity module that a wheel declares, in the order in which it
+/// compiles them. A wheel without a readable declaration declares none, and we refuse it
+/// elsewhere.
+pub(super) fn similarity_kernels(wheel: &[u8]) -> Vec<&'static str> {
+    let declaration = || -> Option<Value> {
+        let mut wheel = zip::ZipArchive::new(Cursor::new(wheel)).ok()?;
+        let member = wheel.by_name("torchzimtohrli/gpu-capabilities.json").ok()?;
+        let mut text = Vec::new();
+        member.take(4096).read_to_end(&mut text).ok()?;
+        parse_unique_value(&text).ok()
+    };
+    let declaration = declaration().unwrap_or_default();
+    ["trailing_sum", "repeat_sum"]
+        .into_iter()
+        .filter(|kernel| declaration["kernels"].as_array().is_some_and(|all| all.contains(&(*kernel).into())))
+        .collect()
+}
+
+/// `similarity` names the kernels of `similarity_kernels` for the same wheel.
+pub(super) fn verify(raw: Value, wheel: &str, similarity: &[&str]) -> Result<Status> {
     // An explicit negative observation differs from absent evidence.
     if raw["fused_executed"] == false || raw["fused_executed"] == 0 {
         return Ok(Fail);
@@ -135,7 +155,7 @@ pub(super) fn verify(raw: Value, wheel: &str) -> Result<Status> {
         ]
         .into_iter()
         .all(|s| valid_version(s))
-        || obs.gpu_name.trim().is_empty()
+        || is_blank(&obs.gpu_name)
         || obs.gpu_name.chars().any(char::is_control)
         || major == 0
         || minor > 9
@@ -151,18 +171,17 @@ pub(super) fn verify(raw: Value, wheel: &str) -> Result<Status> {
         return Ok(Fail);
     }
     // A wheel with the window-sum kernel loads it in a third module, later with the
-    // repeat kernel. The observer does not report their launches, so their presence
-    // shows only that they loaded.
-    let [frontend, walk, sum @ ..] = obs.modules.as_slice() else {
+    // repeat kernel. The record must hold that module exactly when the wheel declares it.
+    // The observer does not report their launches, so their presence shows only that they
+    // loaded.
+    let [frontend, walk, similar @ ..] = obs.modules.as_slice() else {
         return Err(Read("GPU loader modules"));
     };
     let digests: std::collections::BTreeSet<_> = obs.modules.iter().map(|m| &m.sha256).collect();
     if frontend.names != ["fir", "resonate", "bank"]
         || !(walk.names == ["walk"] || walk.names == ["walk", "local_grid"])
-        || sum.len() > 1
-        || sum
-            .iter()
-            .any(|m| !(m.names == ["trailing_sum"] || m.names == ["trailing_sum", "repeat_sum"]))
+        || similar.len() != usize::from(!similarity.is_empty())
+        || similar.iter().any(|m| m.names != similarity)
         || digests.iter().any(|d| !super::devbox_receipt::is_sha256(d))
         || digests.len() != obs.modules.len()
     {
@@ -215,7 +234,7 @@ pub(super) fn verify(raw: Value, wheel: &str) -> Result<Status> {
         return Ok(Fail);
     }
     eprintln!(
-        "MEASURED GPU loader probe {:?} device={} sm_{major}{minor} driver API {}.{} NVRTC {}.{} frontend={} walk={} explicit and auto fused calls synchronized. UNMEASURED other architectures, driver packages and loader combinations.",
+        "MEASURED GPU loader probe {:?} device={} sm_{major}{minor} driver API {}.{} NVRTC {}.{} frontend={} walk={} similarity={} explicit and auto fused calls synchronized. UNMEASURED other architectures, driver packages and loader combinations.",
         obs.gpu_name,
         obs.device,
         obs.driver_version[0],
@@ -223,7 +242,8 @@ pub(super) fn verify(raw: Value, wheel: &str) -> Result<Status> {
         obs.nvrtc_version[0],
         obs.nvrtc_version[1],
         frontend.artifact_format,
-        walk.artifact_format
+        walk.artifact_format,
+        similar.first().map_or("undeclared".into(), |m| format!("{} ({})", m.artifact_format, m.names.join(", ")))
     );
     Ok(Pass)
 }
@@ -236,6 +256,18 @@ pub(super) fn fixture(wheel: &str) -> Value {
         serde_json::from_slice(include_bytes!("../verification/gpu-loader-0.9.4-l4.json")).unwrap();
     v["wheel_sha256"] = Value::from(wheel);
     v
+}
+
+/// The same record with the third module that a wheel with these kernels loads.
+#[cfg(test)]
+pub(super) fn with_similarity(mut record: Value, kernels: &[&str]) -> Value {
+    if !kernels.is_empty() {
+        let mut module = record["modules"][1].clone();
+        module["names"] = kernels.into();
+        module["sha256"] = "a".repeat(64).into();
+        record["modules"].as_array_mut().unwrap().push(module);
+    }
+    record
 }
 
 #[cfg(test)]
@@ -259,7 +291,7 @@ mod tests {
         ] {
             assert_eq!(format!("{:x}", Sha256::digest(bytes)), digest);
             let observation = verifyzimtohrli::json::parse_unique_value(bytes).unwrap();
-            assert_eq!(verify(observation, WHEEL).unwrap(), Pass);
+            assert_eq!(verify(observation, WHEEL, &[]).unwrap(), Pass);
         }
     }
 
@@ -275,7 +307,7 @@ mod tests {
             v["merged"]["sum_distance"] = json!(a + d);
             v["mean"] = json!(f64::from(((a + d) / 3.0) as f32));
             let expected = if a <= 1.0 && d <= 1.0 { Pass } else { Fail };
-            assert_eq!(verify(v, WHEEL).unwrap(), expected, "{a} {d}");
+            assert_eq!(verify(v, WHEEL, &[]).unwrap(), expected, "{a} {d}");
         }
     }
 
@@ -283,43 +315,68 @@ mod tests {
     fn accept_the_walker_module_with_the_grid_kernel() {
         let mut v = fixture(WHEEL);
         v["modules"][1]["names"] = json!(["walk", "local_grid"]);
-        assert_eq!(verify(v, WHEEL).unwrap(), Pass);
+        assert_eq!(verify(v, WHEEL, &[]).unwrap(), Pass);
     }
 
     #[test]
-    fn accept_only_the_similarity_kernels_as_a_third_module() {
-        let mut v = fixture(WHEEL);
-        v["modules"][1]["names"] = json!(["walk", "local_grid"]);
-        let mut third = v["modules"][1].clone();
-        third["names"] = json!(["trailing_sum"]);
-        third["sha256"] = json!("a".repeat(64));
-        v["modules"].as_array_mut().unwrap().push(third.clone());
-        assert_eq!(verify(v.clone(), WHEEL).unwrap(), Pass);
-        v["modules"][2]["names"] = json!(["trailing_sum", "repeat_sum"]);
-        assert_eq!(verify(v.clone(), WHEEL).unwrap(), Pass);
-        for (path, replacement) in [
-            ("/modules/2/names", json!(["walk"])),
-            ("/modules/2/names", json!(["repeat_sum"])),
-            ("/modules/2/names", json!(["repeat_sum", "trailing_sum"])),
-            ("/modules/2/names", json!(["trailing_sum", "extra"])),
-            ("/modules/2/sha256", json!("bad")),
-            ("/modules/2/sha256", v["modules"][0]["sha256"].clone()),
-        ] {
-            let mut wrong = v.clone();
-            *wrong.pointer_mut(path).unwrap() = replacement;
-            assert!(verify(wrong, WHEEL).is_err(), "{path}");
+    fn the_third_module_must_hold_the_kernels_that_the_wheel_declares() {
+        let sum: &[&str] = &["trailing_sum"];
+        let both: &[&str] = &["trailing_sum", "repeat_sum"];
+        let without = fixture(WHEEL);
+        for declared in [sum, both] {
+            let v = with_similarity(without.clone(), declared);
+            assert_eq!(verify(v.clone(), WHEEL, declared).unwrap(), Pass);
+            // Neither a missing nor an undeclared module, nor the other declaration's.
+            assert!(verify(without.clone(), WHEEL, declared).is_err());
+            for other in [&[][..], sum, both] {
+                assert_eq!(verify(v.clone(), WHEEL, other).is_ok(), other == declared);
+            }
+            for (path, replacement) in [
+                ("/modules/2/names", json!(["walk"])),
+                ("/modules/2/names", json!([])),
+                ("/modules/2/names", json!(["repeat_sum"])),
+                ("/modules/2/names", json!(["repeat_sum", "trailing_sum"])),
+                ("/modules/2/names", json!(["trailing_sum", "extra"])),
+                ("/modules/2/sha256", json!("bad")),
+                ("/modules/2/sha256", v["modules"][0]["sha256"].clone()),
+            ] {
+                let mut wrong = v.clone();
+                *wrong.pointer_mut(path).unwrap() = replacement;
+                assert!(verify(wrong, WHEEL, declared).is_err(), "{path}");
+            }
+            for (path, replacement) in [
+                ("/modules/2/device", json!(0)),
+                ("/modules/2/artifact_format", json!("unknown")),
+            ] {
+                let mut wrong = v.clone();
+                *wrong.pointer_mut(path).unwrap() = replacement;
+                assert_eq!(verify(wrong, WHEEL, declared).unwrap(), Fail, "{path}");
+            }
+            let mut four = v;
+            let mut extra = four["modules"][2].clone();
+            extra["sha256"] = json!("b".repeat(64));
+            four["modules"].as_array_mut().unwrap().push(extra);
+            assert!(verify(four, WHEEL, declared).is_err());
         }
-        for (path, replacement) in [
-            ("/modules/2/device", json!(0)),
-            ("/modules/2/artifact_format", json!("unknown")),
+    }
+
+    #[test]
+    fn the_wheel_says_which_similarity_kernels_it_has() {
+        use crate::candidate_archives::write;
+        let dir = crate::support::Scratch::new();
+        let name = "torchzimtohrli-0.9.7-py3-none-any.whl";
+        for (declaration, expected) in [
+            (Some(include_str!("gpu_sweep/manifest.json")), &["trailing_sum", "repeat_sum"][..]),
+            (Some(include_str!("gpu_sweep/manifest-eight-kernels.json")), &["trailing_sum"]),
+            (Some(include_str!("gpu_sweep/manifest-seven-kernels.json")), &[]),
+            (Some("not JSON"), &[]),
+            (None, &[]),
         ] {
-            let mut wrong = v.clone();
-            *wrong.pointer_mut(path).unwrap() = replacement;
-            assert_eq!(verify(wrong, WHEEL).unwrap(), Fail, "{path}");
+            write(&dir.0, name, |_, gpu| *gpu = declaration.map(str::to_owned));
+            let wheel = std::fs::read(dir.0.join(name)).unwrap();
+            assert_eq!(similarity_kernels(&wheel), expected);
         }
-        third["sha256"] = json!("b".repeat(64));
-        v["modules"].as_array_mut().unwrap().push(third);
-        assert!(verify(v, WHEEL).is_err());
+        assert!(similarity_kernels(b"not a wheel").is_empty());
     }
 
     #[test]
@@ -347,10 +404,11 @@ mod tests {
         ] {
             let mut v = base.clone();
             v.as_object_mut().unwrap().remove(field);
-            assert!(verify(v, WHEEL).is_err(), "{field}");
+            assert!(verify(v, WHEEL, &[]).is_err(), "{field}");
         }
         for (path, replacement) in [
             ("/gpu_name", json!("  ")),
+            ("/gpu_name", json!("\u{feff}")),
             ("/compute_capability", json!([8, 90])),
             ("/driver_version", json!([0, 0])),
             ("/nvrtc_version", json!([13])),
@@ -364,7 +422,7 @@ mod tests {
         ] {
             let mut v = base.clone();
             *v.pointer_mut(path).unwrap() = replacement;
-            assert!(verify(v, WHEEL).is_err(), "{path}");
+            assert!(verify(v, WHEEL, &[]).is_err(), "{path}");
         }
         for (path, replacement) in [
             ("/modules/1/device", json!(0)),
@@ -387,7 +445,7 @@ mod tests {
         ] {
             let mut v = base.clone();
             *v.pointer_mut(path).unwrap() = replacement;
-            assert_eq!(verify(v, WHEEL).unwrap(), Fail, "{path}");
+            assert_eq!(verify(v, WHEEL, &[]).unwrap(), Fail, "{path}");
         }
     }
 }

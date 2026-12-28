@@ -1,5 +1,5 @@
 //! Shared validation for the full ODAQ study and raw channel distances.
-use crate::{compare::Budget, json::parse_record};
+use crate::{compare::Budget, json::{is_blank, parse_record}};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 
@@ -123,7 +123,7 @@ pub struct ScorePolicy {
 
 pub fn score_policy(raw: &[u8]) -> Result<ScorePolicy, &'static str> {
     let p: Policy = parse_record(raw).map_err(|_| "invalid score policy")?;
-    if p.version != 1 || p.id.trim().is_empty() {
+    if p.version != 1 || is_blank(&p.id) {
         return Err("invalid score policy version or ID");
     }
     let mut channel = None;

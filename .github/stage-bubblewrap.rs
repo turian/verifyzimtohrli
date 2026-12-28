@@ -4,7 +4,10 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+
+#[path = "../scripts/scratch_dir.rs"]
+mod scratch_dir;
+use scratch_dir::ScratchDir;
 
 const APT_ETC: &str = "/etc/apt";
 const DEV_NULL: &str = "/dev/null";
@@ -46,35 +49,9 @@ fn run(args: &[&str], input: Option<&str>) -> Result<(), ExitCode> {
     Ok(())
 }
 
-fn create_temp_dir(prefix: &str) -> io::Result<PathBuf> {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let base = env::temp_dir();
-    let pid = std::process::id();
-    for _ in 0..1000 {
-        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = base.join(format!("{prefix}-{pid}-{seq}"));
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        match builder.create(&path) {
-            Ok(()) => return Ok(path),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error),
-        }
-    }
-    Err(io::Error::new(
-        io::ErrorKind::AlreadyExists,
-        "unable to allocate unique temporary directory",
-    ))
-}
-
 /// Temporary APT source configuration restricted to signed Ubuntu sources.
 struct UbuntuAptSources {
-    temp_dir: PathBuf,
-    source_parts: PathBuf,
+    source_parts: ScratchDir,
     source_list: PathBuf,
 }
 
@@ -82,9 +59,12 @@ impl UbuntuAptSources {
     fn stage_from(etc_apt: &Path) -> io::Result<Self> {
         let ubuntu_src = etc_apt.join(SOURCES_LIST_D).join(UBUNTU_SOURCES);
         let legacy_list = etc_apt.join(SOURCES_LIST);
-        let has_ubuntu_sources = ubuntu_src.is_file();
         let has_legacy_list = legacy_list.is_file();
-        if !has_ubuntu_sources && !has_legacy_list {
+        let source_parts =
+            ScratchDir::new("stage-bubblewrap-apt").map_err(io::Error::other)?;
+        if ubuntu_src.is_file() {
+            fs::copy(&ubuntu_src, source_parts.path().join(UBUNTU_SOURCES))?;
+        } else if !has_legacy_list {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 format!(
@@ -93,30 +73,13 @@ impl UbuntuAptSources {
                 ),
             ));
         }
-
-        let temp_dir = create_temp_dir("stage-bubblewrap-apt")?;
-        let source_parts = temp_dir.join(SOURCES_LIST_D);
-        let stage_result = (|| -> io::Result<()> {
-            fs::create_dir(&source_parts)?;
-            if has_ubuntu_sources {
-                fs::copy(&ubuntu_src, source_parts.join(UBUNTU_SOURCES))?;
-            }
-            Ok(())
-        })();
-        if let Err(error) = stage_result {
-            let _ = fs::remove_dir_all(&temp_dir);
-            return Err(error);
-        }
-
-        let source_list = if has_legacy_list {
-            legacy_list
-        } else {
-            PathBuf::from(DEV_NULL)
-        };
         Ok(Self {
-            temp_dir,
             source_parts,
-            source_list,
+            source_list: if has_legacy_list {
+                legacy_list
+            } else {
+                PathBuf::from(DEV_NULL)
+            },
         })
     }
 
@@ -125,16 +88,10 @@ impl UbuntuAptSources {
             "-o".to_owned(),
             format!("Dir::Etc::sourcelist={}", self.source_list.display()),
             "-o".to_owned(),
-            format!("Dir::Etc::sourceparts={}", self.source_parts.display()),
+            format!("Dir::Etc::sourceparts={}", self.source_parts.path().display()),
             "-o".to_owned(),
             "APT::Get::List-Cleanup=0".to_owned(),
         ]
-    }
-}
-
-impl Drop for UbuntuAptSources {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.temp_dir);
     }
 }
 
@@ -222,6 +179,20 @@ fn stage(github_env: &std::ffi::OsStr) -> Result<(), ExitCode> {
         run(&["sudo", "apparmor_parser", "-r"], Some(PROFILE))?;
     }
     run(&[BWRAP, "--version"], None)?;
+    // Exercise the per-binary namespace grant with a read-only view before Lake.
+    run(
+        &[
+            BWRAP,
+            "--unshare-user",
+            "--unshare-pid",
+            "--ro-bind",
+            "/",
+            "/",
+            "--",
+            "/usr/bin/true",
+        ],
+        None,
+    )?;
     let mut file = OpenOptions::new()
         .create(true)
         .append(true)
@@ -260,20 +231,6 @@ fn main() -> io::Result<ExitCode> {
 mod tests {
     use super::*;
 
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(prefix: &str) -> Self {
-            Self(create_temp_dir(prefix).unwrap())
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
     #[test]
     fn piped_input_and_failure_status() {
         assert!(run(&["grep", "-Fxq", "  userns,"], Some(PROFILE)).is_ok());
@@ -285,10 +242,10 @@ mod tests {
 
     #[test]
     fn ubuntu_sources_exclude_third_party() {
-        let etc_apt = TempDir::new("stage-bubblewrap-etc");
-        let parts = etc_apt.0.join(SOURCES_LIST_D);
+        let etc_apt = ScratchDir::new("stage-bubblewrap-etc").unwrap();
+        let parts = etc_apt.path().join(SOURCES_LIST_D);
         fs::create_dir(&parts).unwrap();
-        let legacy = etc_apt.0.join(SOURCES_LIST);
+        let legacy = etc_apt.path().join(SOURCES_LIST);
         fs::write(
             &legacy,
             "# Ubuntu sources have moved to /etc/apt/sources.list.d/ubuntu.sources\n",
@@ -309,16 +266,16 @@ mod tests {
 
         let staged_root;
         {
-            let apt = UbuntuAptSources::stage_from(&etc_apt.0).unwrap();
-            staged_root = apt.temp_dir.clone();
-            let mut entries: Vec<_> = fs::read_dir(&apt.source_parts)
+            let apt = UbuntuAptSources::stage_from(etc_apt.path()).unwrap();
+            staged_root = apt.source_parts.path().to_owned();
+            let mut entries: Vec<_> = fs::read_dir(apt.source_parts.path())
                 .unwrap()
                 .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
                 .collect();
             entries.sort();
             assert_eq!(entries, vec![UBUNTU_SOURCES.to_owned()]);
             assert_eq!(
-                fs::read_to_string(apt.source_parts.join(UBUNTU_SOURCES)).unwrap(),
+                fs::read_to_string(apt.source_parts.path().join(UBUNTU_SOURCES)).unwrap(),
                 ubuntu_body
             );
             assert_eq!(
@@ -327,7 +284,7 @@ mod tests {
                     "-o".to_owned(),
                     format!("Dir::Etc::sourcelist={}", legacy.display()),
                     "-o".to_owned(),
-                    format!("Dir::Etc::sourceparts={}", apt.source_parts.display()),
+                    format!("Dir::Etc::sourceparts={}", apt.source_parts.path().display()),
                     "-o".to_owned(),
                     "APT::Get::List-Cleanup=0".to_owned(),
                 ]
@@ -338,8 +295,8 @@ mod tests {
 
     #[test]
     fn ubuntu_sources_without_legacy_sources_list() {
-        let etc_apt = TempDir::new("stage-bubblewrap-deb822");
-        let parts = etc_apt.0.join(SOURCES_LIST_D);
+        let etc_apt = ScratchDir::new("stage-bubblewrap-deb822").unwrap();
+        let parts = etc_apt.path().join(SOURCES_LIST_D);
         fs::create_dir(&parts).unwrap();
         fs::write(parts.join(UBUNTU_SOURCES), "Types: deb\n").unwrap();
         fs::write(
@@ -350,11 +307,11 @@ mod tests {
 
         let staged_root;
         {
-            let apt = UbuntuAptSources::stage_from(&etc_apt.0).unwrap();
-            staged_root = apt.temp_dir.clone();
+            let apt = UbuntuAptSources::stage_from(etc_apt.path()).unwrap();
+            staged_root = apt.source_parts.path().to_owned();
             assert_eq!(apt.source_list, Path::new(DEV_NULL));
-            assert!(apt.source_parts.join(UBUNTU_SOURCES).is_file());
-            assert!(!apt.source_parts.join("microsoft-prod.list").exists());
+            assert!(apt.source_parts.path().join(UBUNTU_SOURCES).is_file());
+            assert!(!apt.source_parts.path().join("microsoft-prod.list").exists());
             assert_eq!(apt.apt_args()[1], "Dir::Etc::sourcelist=/dev/null");
         }
         assert!(!staged_root.exists());
@@ -362,10 +319,10 @@ mod tests {
 
     #[test]
     fn legacy_sources_list_excludes_source_parts() {
-        let etc_apt = TempDir::new("stage-bubblewrap-legacy");
-        let parts = etc_apt.0.join(SOURCES_LIST_D);
+        let etc_apt = ScratchDir::new("stage-bubblewrap-legacy").unwrap();
+        let parts = etc_apt.path().join(SOURCES_LIST_D);
         fs::create_dir(&parts).unwrap();
-        let legacy = etc_apt.0.join(SOURCES_LIST);
+        let legacy = etc_apt.path().join(SOURCES_LIST);
         fs::write(&legacy, "deb http://archive.ubuntu.com/ubuntu noble main\n").unwrap();
         fs::write(
             parts.join("microsoft-prod.list"),
@@ -375,18 +332,18 @@ mod tests {
 
         let staged_root;
         {
-            let apt = UbuntuAptSources::stage_from(&etc_apt.0).unwrap();
-            staged_root = apt.temp_dir.clone();
+            let apt = UbuntuAptSources::stage_from(etc_apt.path()).unwrap();
+            staged_root = apt.source_parts.path().to_owned();
             assert_eq!(apt.source_list, legacy);
-            assert_eq!(fs::read_dir(&apt.source_parts).unwrap().count(), 0);
+            assert_eq!(fs::read_dir(apt.source_parts.path()).unwrap().count(), 0);
         }
         assert!(!staged_root.exists());
     }
 
     #[test]
     fn missing_ubuntu_sources_fails() {
-        let etc_apt = TempDir::new("stage-bubblewrap-empty");
-        let parts = etc_apt.0.join(SOURCES_LIST_D);
+        let etc_apt = ScratchDir::new("stage-bubblewrap-empty").unwrap();
+        let parts = etc_apt.path().join(SOURCES_LIST_D);
         fs::create_dir(&parts).unwrap();
         fs::write(
             parts.join("microsoft-prod.list"),
@@ -394,7 +351,7 @@ mod tests {
         )
         .unwrap();
 
-        let error = UbuntuAptSources::stage_from(&etc_apt.0).err().unwrap();
+        let error = UbuntuAptSources::stage_from(etc_apt.path()).err().unwrap();
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
     }
 }

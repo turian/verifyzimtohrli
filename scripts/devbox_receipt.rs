@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use verifyzimtohrli::json::parse_unique_value;
+use verifyzimtohrli::json::{is_blank, parse_unique_value};
 
 #[path = "receipt_dir.rs"]
 pub mod receipt_dir;
@@ -389,7 +389,7 @@ pub fn is_sha256(s: &str) -> bool {
 }
 
 pub fn valid_run_id(s: &str) -> bool {
-    !s.is_empty()
+    !is_blank(s)
         && s.len() <= 256
         && s.trim() == s
         && !s.chars().any(|c| c.is_whitespace() || c.is_control())
@@ -410,7 +410,7 @@ fn valid_duration_value(value: &Value) -> Option<f64> {
 
 fn non_empty_text(value: &Value) -> Option<&str> {
     let text = value.as_str()?;
-    (!text.is_empty() && text.trim() == text && !text.chars().any(char::is_control))
+    (!is_blank(text) && text.trim() == text && !text.chars().any(char::is_control))
         .then_some(text)
 }
 

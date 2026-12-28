@@ -1,10 +1,10 @@
 //! Recheck an independently reviewed decision against the retained private files.
 //! The external digest authenticates the review, including run IDs and conclusions.
 //! We do not infer those conclusions from raw scores or treat this as publication approval.
-use super::{Blocked, Error, Fail, Pass, Read, Result, Status, sha};
+use super::{Blocked, Error, Fail, Read, Result, Status, sha};
 use serde_json::Value;
 use std::path::Path;
-use verifyzimtohrli::{budgets, holdout::read_pinned, json::parse_unique_value};
+use verifyzimtohrli::{budgets, holdout::read_pinned, json::{is_blank, parse_unique_value}};
 
 fn parse_unique(bytes: &[u8], name: &str) -> Result<Value> {
     parse_unique_value(bytes).map_err(|_| missing(name))
@@ -93,11 +93,15 @@ pub(super) fn check(
         return Err(missing("freeze"));
     }
     let version = env!("CARGO_PKG_VERSION");
+    let mut similarity = vec![];
     for (i, suffix) in [".tar.gz", "-py3-none-any.whl"].iter().enumerate() {
         let name = format!("torchzimtohrli-{version}{suffix}");
         let name = name.as_str();
         let bytes = file(name)?;
         super::archive_requirements::check(&bytes, i == 1, version).map_err(missing)?;
+        if i == 1 {
+            similarity = super::gpu_loader::similarity_kernels(&bytes);
+        }
         if archives[i]["filename"] != name
             || archives[i]["sha256"] != hash(name)?
             || (i == 1 && hash(name)? != wheel)
@@ -115,7 +119,7 @@ pub(super) fn check(
     if review["gpu_loader_observer"] != super::gpu_loader::OBSERVER {
         return Err(missing("GPU loader observer revision"));
     }
-    let mut result = super::gpu_loader::verify(json("gpu-loader.json")?, wheel)?;
+    let mut result = super::gpu_loader::verify(json("gpu-loader.json")?, wheel, &similarity)?;
     let mut seen = std::collections::HashSet::new();
     for (device, expected) in [("cpu", policy.cpu), ("cuda", policy.cuda)] {
         let run = &report["devices"][device];
@@ -129,7 +133,7 @@ pub(super) fn check(
                 .all(|key| env[key].as_str().is_some_and(|s| !s.is_empty()))
             || !run["sandbox"]
                 .as_str()
-                .is_some_and(|s| !s.trim().is_empty())
+                .is_some_and(|s| !is_blank(s))
             || !first["pid"].is_u64()
             || !second["pid"].is_u64()
             || first["pid"] == second["pid"]
@@ -213,7 +217,7 @@ pub(super) fn check(
         "cuda-timing",
     ] {
         let item = &review["checks"][role];
-        if !item["run"].as_str().is_some_and(|s| !s.trim().is_empty()) {
+        if !item["run"].as_str().is_some_and(|s| !is_blank(s)) {
             return Err(missing(role));
         }
         file(role)?;
@@ -235,7 +239,7 @@ pub(super) fn check(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::Pass, *};
     use serde_json::json;
     use std::fs;
 

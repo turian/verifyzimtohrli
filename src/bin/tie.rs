@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use std::{env, fs, process::ExitCode};
 use verifyzimtohrli::{
     alignment::{Position, align, nsim},
-    json::parse_record,
+    json::{is_blank, parse_record},
 };
 
 const ACCEPTED_VERSIONS: [&str; 9] = [
@@ -137,8 +137,8 @@ fn run() -> Result<(ExitCode, Value), &'static str> {
     if obs.schema != "installed-tie-v1"
         || !ACCEPTED_VERSIONS.contains(&obs.version.as_str())
         || obs.device != "cpu"
-        || obs.python.trim().is_empty()
-        || obs.torch.trim().is_empty()
+        || is_blank(&obs.python)
+        || is_blank(&obs.torch)
         || obs.module != "torchzimtohrli/_alignment.py"
         || pin.to_str() != Some(obs.module_sha256.as_str())
         || obs.module_sha256.len() != 64

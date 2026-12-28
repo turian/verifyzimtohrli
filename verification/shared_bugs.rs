@@ -20,10 +20,10 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::process::ExitCode;
 use verifyzimtohrli::claim_provenance::{
-    PinPolicy, ProvenanceInput, parse_check_args, read_observation, resolve_cli_provenance,
-    sha256_hex,
+    ClaimCli, PinPolicy, ProvenanceInput, sha256_hex,
 };
 use verifyzimtohrli::json::parse_record;
 
@@ -534,8 +534,9 @@ fn plant(release: Release, results: &Results) -> Result<usize> {
     Ok(rejected)
 }
 
-/// `candidate` allows a wheel other than the two published ones. It must be right everywhere.
-fn check(buf: &str, files: &ProvenanceInput, candidate: bool) -> Result<String> {
+/// `CandidateFormat` allows a wheel other than the two published ones. It must be right everywhere.
+fn check(buf: &str, files: &ProvenanceInput, policy: PinPolicy) -> Result<String> {
+    let candidate = policy == PinPolicy::CandidateFormat;
     let obs: Observation =
         parse_record(buf.as_bytes()).map_err(|e| format!("invalid observation: {e}"))?;
     let wheel = files.wheel_sha256.as_deref().ok_or("name the installed wheel with --wheel")?;
@@ -580,32 +581,23 @@ fn check(buf: &str, files: &ProvenanceInput, candidate: bool) -> Result<String> 
     ))
 }
 
-fn run(args: &[&str]) -> Result<String> {
-    let text = |release| String::from_utf8(recipe(release)).map_err(|e| e.to_string());
-    match args {
-        ["inputs"] => text(Release::Later),
-        ["inputs", "0.9.5"] => text(Release::LostForward),
-        ["check", rest @ ..] => {
-            let opts = parse_check_args(PROGRAM, rest)?;
-            let files = resolve_cli_provenance(&opts)?;
-            let buf = read_observation(std::io::stdin())?;
-            check(&buf, &files, opts.pin_policy == PinPolicy::CandidateFormat)
-                .map(|message| message + "\n")
-        }
-        _ => Err(format!("usage: {PROGRAM} <inputs [0.9.5]|check>")),
-    }
-}
+const CLI: ClaimCli = ClaimCli {
+    program: PROGRAM,
+    usage: "usage: shared-bugs-claims <inputs [0.9.5]|check>",
+    failure: "FAIL ",
+    recipe: || recipe(Release::Later),
+    check,
+    controls: None,
+};
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    match run(&args) {
-        Ok(output) => {
-            print!("{output}");
-            ExitCode::SUCCESS
-        }
-        Err(message) => {
-            eprintln!("FAIL {message}");
+    if !std::env::args().skip(1).eq(["inputs", LOST_FORWARD.0]) {
+        return CLI.main();
+    }
+    match std::io::stdout().write_all(&recipe(Release::LostForward)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("FAIL {error}");
             ExitCode::FAILURE
         }
     }
@@ -715,20 +707,20 @@ mod tests {
         };
         let old = text(LOST_FORWARD, Release::LostForward);
         let new = text(UNBOUNDED_SUM, Release::UnboundedSum);
-        assert!(check(&old, &pinned(LOST_FORWARD.1), false).unwrap().starts_with("KNOWN FAILURE"));
-        assert!(check(&new, &pinned(UNBOUNDED_SUM.1), false).unwrap().starts_with("PASS"));
+        assert!(check(&old, &pinned(LOST_FORWARD.1), PinPolicy::PinnedRelease).unwrap().starts_with("KNOWN FAILURE"));
+        assert!(check(&new, &pinned(UNBOUNDED_SUM.1), PinPolicy::PinnedRelease).unwrap().starts_with("PASS"));
         let later = text(("0.9.9", ""), Release::Later);
-        assert!(check(&later, &pinned(HELPER), true).unwrap().starts_with("PASS every case"));
-        assert!(check(&later, &pinned(HELPER), false).unwrap_err().contains("not a published"));
-        assert!(check(&later, &pinned(UNBOUNDED_SUM.1), true).is_err());
+        assert!(check(&later, &pinned(HELPER), PinPolicy::CandidateFormat).unwrap().starts_with("PASS every case"));
+        assert!(check(&later, &pinned(HELPER), PinPolicy::PinnedRelease).unwrap_err().contains("not a published"));
+        assert!(check(&later, &pinned(UNBOUNDED_SUM.1), PinPolicy::CandidateFormat).is_err());
         for files in [
             ProvenanceInput { wheel_sha256: None, ..pinned(UNBOUNDED_SUM.1) },
             ProvenanceInput { observer_sha256: Some(HELPER.into()), ..pinned(UNBOUNDED_SUM.1) },
             ProvenanceInput { installation_helper_sha256: None, ..pinned(UNBOUNDED_SUM.1) },
         ] {
-            assert!(check(&new, &files, false).is_err());
+            assert!(check(&new, &files, PinPolicy::PinnedRelease).is_err());
         }
         let repeated = new.replacen("\"total\":", "\"total\":\"0\",\"total\":", 1);
-        assert!(check(&repeated, &pinned(UNBOUNDED_SUM.1), false).unwrap_err().starts_with("invalid"));
+        assert!(check(&repeated, &pinned(UNBOUNDED_SUM.1), PinPolicy::PinnedRelease).unwrap_err().starts_with("invalid"));
     }
 }

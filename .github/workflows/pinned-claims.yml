@@ -470,7 +470,7 @@ jobs:
           helper="$GITHUB_WORKSPACE/gradient-observer/tools/verification/verify_wheel.py" &&
           claims="$GITHUB_WORKSPACE/verifier/target/debug/metric-state-claims" &&
           env/bin/python -IB "$helper" "$observer" < metric-v2-recipe.json |
-          "$claims" check --allow-candidate-pins --wheel "$wheel" --observer "$observer" --installation-helper "$helper"
+          "$claims" check --wheel "$wheel" --observer "$observer" --installation-helper "$helper"
       - name: Require forward mode inside forward mode on the published 0.9.7 wheel
         working-directory: ${{ runner.temp }}
         env:
@@ -484,7 +484,7 @@ jobs:
           claims="$GITHUB_WORKSPACE/verifier/target/debug/autograd-edges-claims" &&
           "$claims" inputs |
           env/bin/python -IB "$helper" "$observer" |
-          "$claims" check --allow-candidate-pins --wheel "$wheel" --observer "$observer" --installation-helper "$helper"
+          "$claims" check --wheel "$wheel" --observer "$observer" --installation-helper "$helper"
       - name: Replay the score laws, gradients and paths of installed wheels, and reject every planted fault
         working-directory: ${{ runner.temp }}
         env:

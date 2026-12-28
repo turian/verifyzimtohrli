@@ -1108,6 +1108,7 @@ fn keeps_its_profile(version: &str, other_backend: &str, loader: &str, kernels: 
         for (declared, reason) in [
             (None, "missing embedded release evidence"),
             (Some(other), "incorrect embedded GPU declaration"),
+            (Some("{}"), "incorrect embedded GPU declaration"),
         ] {
             let mut wrong = published.clone();
             wrong["artifacts"][i]["sha256"] =

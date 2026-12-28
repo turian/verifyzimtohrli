@@ -5,7 +5,8 @@ contains a fixture, trace and result. The envelope version applies to all four
 records. We can recover every sample and state word from the document alone.
 The [schema](../schemas/bundle-v1.schema.json) checks structure. We also apply
 the cross-field and digest checks in [the Rust validator](../src/schema.rs)
-by deserializing a `Bundle` and calling `validate()`. These checks establish
+by deserializing a `Bundle` and calling `validate()`. Both refuse a name that is
+empty or holds only white space, and both count U+0085 and U+FEFF as white space. These checks establish
 well-formedness. The comparison policy decides which observations to require
 and how to compare them.
 

@@ -11,6 +11,7 @@ on:
       - src/claim_provenance.rs
       - src/json.rs
       - src/schema.rs
+      - verification/copy_verdict.rs
       - verification/metric_copies.rs
       - verification/metric_subclass_merge.rs
       - verification/selective_checkpoint_metric.rs

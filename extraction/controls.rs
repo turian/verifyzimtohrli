@@ -1,6 +1,6 @@
 //! Mutations and failure witnesses for the extracted walk.
 
-use crate::check_axioms::is_keyword;
+use crate::check_axioms::lean_audit::is_keyword;
 use std::ops::Range;
 
 fn replace_once(text: &str, old: &str, new: &str) -> Result<String, String> {

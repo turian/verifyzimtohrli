@@ -1,7 +1,7 @@
 //! Offline checks for an independently frozen corpus and unpacked private artifacts.
 //! We validate bytes and declared permissions, not the truth of a rights decision.
 
-use crate::json::parse_record;
+use crate::json::{is_blank, parse_record};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -41,7 +41,7 @@ fn digest(s: &str) -> bool {
 }
 
 fn present(s: &str) -> bool {
-    !s.is_empty() && s.trim() == s
+    !is_blank(s) && s.trim() == s
 }
 
 #[derive(Deserialize)]

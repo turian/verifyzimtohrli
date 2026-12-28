@@ -123,30 +123,39 @@ fn source(
     Ok(())
 }
 
-/// The manifest must declare exactly the kernels that the source defines.
-pub(crate) fn check(bytes: &[u8]) -> Result<(), &'static str> {
-    let current = inspect(bytes, CURRENT, VERSIONS[0]);
-    if current.is_err()
-        && VERSIONS.into_iter().any(|version| {
-            [
-                CURRENT,
-                WITHOUT_REPEAT,
-                WITHOUT_SUM,
-                WITHOUT_GRID,
-                FORWARD_ONLY,
-            ]
-            .into_iter()
-            .any(|profile| inspect(bytes, profile, version).is_ok())
-        })
-    {
-        return Ok(());
+const PROFILES: [Profile; 5] = [CURRENT, WITHOUT_REPEAT, WITHOUT_SUM, WITHOUT_GRID, FORWARD_ONLY];
+const INVALID: &str = "invalid GPU wheel";
+type Wheel<'a> = ZipArchive<Cursor<&'a [u8]>>;
+
+fn text(wheel: &mut Wheel, index: usize) -> Result<String, &'static str> {
+    const LIMIT: u64 = 1 << 20;
+    let mut file = wheel.by_index(index).map_err(|_| INVALID)?;
+    let (size, mut text) = (file.size(), String::new());
+    let read = file.by_ref().take(LIMIT + 1).read_to_string(&mut text).map_err(|_| INVALID)?;
+    if size > LIMIT || read as u64 != size {
+        return Err(INVALID);
     }
-    current
+    Ok(text)
 }
 
-fn inspect(bytes: &[u8], profile: Profile, version: &str) -> Result<(), &'static str> {
-    let invalid = "invalid GPU wheel";
-    let mut wheel = ZipArchive::new(Cursor::new(bytes)).map_err(|_| invalid)?;
+/// The manifest must declare exactly the kernels that the source defines. We hold a wheel to
+/// the release and the manifest that it names itself, so an error describes that release.
+pub(crate) fn check(bytes: &[u8]) -> Result<(), &'static str> {
+    let mut wheel = ZipArchive::new(Cursor::new(bytes)).map_err(|_| INVALID)?;
+    let version = VERSIONS
+        .into_iter()
+        .find(|version| wheel.index_for_name(&format!("{PACKAGE}-{version}.dist-info/METADATA")).is_some())
+        .unwrap_or(VERSIONS[0]);
+    let manifest = match wheel.index_for_name(&format!("{PACKAGE}/{FILE}")) {
+        Some(index) => text(&mut wheel, index)?,
+        None => String::new(),
+    };
+    let profile = PROFILES.into_iter().find(|profile| profile.0 == manifest).unwrap_or(CURRENT);
+    inspect(wheel, profile, version)
+}
+
+fn inspect(mut wheel: Wheel, profile: Profile, version: &str) -> Result<(), &'static str> {
+    let invalid = INVALID;
     if wheel.has_duplicate_names() || wheel.offset() != 0 || !wheel.comment().is_empty() {
         return Err(invalid);
     }
@@ -154,7 +163,7 @@ fn inspect(bytes: &[u8], profile: Profile, version: &str) -> Result<(), &'static
     let prefix = format!("{PACKAGE}/");
     let info = format!("{PACKAGE}-{version}.dist-info/");
     for i in 0..wheel.len() {
-        let mut file = wheel.by_index(i).map_err(|_| invalid)?;
+        let file = wheel.by_index(i).map_err(|_| invalid)?;
         let path = file.name().map_err(|_| invalid)?.into_owned();
         let kind = file.unix_mode().unwrap_or(0) & 0o170000;
         if file.is_dir()
@@ -169,19 +178,8 @@ fn inspect(bytes: &[u8], profile: Profile, version: &str) -> Result<(), &'static
         let Some(name) = path.strip_prefix(&prefix) else {
             continue;
         };
-        let size = file.size();
-        let mut text = String::new();
-        const LIMIT: u64 = 1 << 20;
-        if size > LIMIT
-            || file
-                .by_ref()
-                .take(LIMIT + 1)
-                .read_to_string(&mut text)
-                .map_err(|_| invalid)? as u64
-                != size
-        {
-            return Err(invalid);
-        }
+        drop(file);
+        let text = text(&mut wheel, i)?;
         match name {
             FILE if text != profile.0 => return Err("incorrect GPU capability manifest"),
             "py.typed" if !text.is_empty() => return Err("invalid PEP 561 marker"),
@@ -194,6 +192,9 @@ fn inspect(bytes: &[u8], profile: Profile, version: &str) -> Result<(), &'static
     }
     Ok(())
 }
+
+#[cfg(test)]
+const SIMILARITY: &str = "__global__ void trailing_sum( __global__ void repeat_sum(";
 
 #[cfg(test)]
 pub(crate) fn fixture(
@@ -212,7 +213,7 @@ pub(crate) fn fixture(
                  __global__ void resonate_adjoint( __global__ void bank_adjoint( \
                  nvrtcCompileProgram("
             }
-            "_nsim.py" => "__global__ void trailing_sum( __global__ void repeat_sum(",
+            "_nsim.py" => SIMILARITY,
             _ => "# fixture",
         };
         files.insert(name, text.to_string());
@@ -272,7 +273,7 @@ fn manifest_must_declare_the_gradient_kernels() {
     let understated = fixture(|files| {
         files.insert(manifest.clone(), FORWARD_ONLY.0.into());
     });
-    assert_eq!(check(&understated), Err("incorrect GPU capability manifest"));
+    assert_eq!(check(&understated), Err("undeclared CUDA kernel"));
     // Gradient kernels declared but not shipped.
     let overstated = fixture(|files| {
         files.insert(loader.clone(), forward.into());
@@ -311,6 +312,20 @@ fn only_the_candidate_and_declared_releases_pass_the_scan() {
     for version in ["0.9.5", "0.9.6", "0.9.7"] {
         check(&relabel(version, "")).unwrap();
     }
+    // The error describes the release that the wheel names, not the candidate.
+    let mut faulty = 0;
+    for version in VERSIONS {
+        let wheel = fixture(|files| {
+            *files = std::mem::take(files)
+                .into_iter()
+                .map(|(name, text)| (name.replace(current, version), text))
+                .collect();
+            files.insert(format!("{PACKAGE}/_api.py"), "import cupy".into());
+        });
+        assert_eq!(check(&wheel), Err("unexpected GPU loader surface"), "{version}");
+        faulty += 1;
+    }
+    assert_eq!(faulty, 4);
     // An older release, the version we skipped and a wheel with files from two releases must fail.
     for wrong in [relabel("0.9.4", ""), relabel("0.9.8", ""), relabel("0.9.5", "/RECORD")] {
         assert_eq!(check(&wrong), Err("unexpected GPU wheel member"));
@@ -351,7 +366,7 @@ fn manifest_must_declare_the_grid_kernel() {
     let understated = fixture(|files| {
         files.insert(manifest.clone(), WITHOUT_GRID.0.into());
     });
-    assert_eq!(check(&understated), Err("incorrect GPU capability manifest"));
+    assert_eq!(check(&understated), Err("undeclared CUDA kernel"));
     // The grid kernel declared but not shipped.
     let overstated = fixture(|files| {
         files.insert(alignment.clone(), "__global__ void walk(".into());
@@ -374,17 +389,19 @@ fn manifest_must_declare_the_sum_kernel() {
     let understated = fixture(|files| {
         files.insert(manifest.clone(), WITHOUT_SUM.0.into());
     });
-    assert_eq!(check(&understated), Err("incorrect GPU capability manifest"));
+    assert_eq!(check(&understated), Err("undeclared CUDA kernel"));
     // The sum kernel declared but not shipped, or shipped in another module.
-    for elsewhere in ["_api.py", "_perceptual.py"] {
+    // We read the modules in name order, so we meet the second one after `_nsim.py`. There the
+    // similarity module keeps its kernels, and only the extra one can be at fault.
+    for (elsewhere, kept) in [("_api.py", "# fixture"), ("_perceptual.py", SIMILARITY)] {
         let moved = fixture(|files| {
-            files.insert(similarity.clone(), "# fixture".into());
+            files.insert(similarity.clone(), kept.into());
             files.insert(
                 format!("{PACKAGE}/{elsewhere}"),
                 "__global__ void trailing_sum(".into(),
             );
         });
-        assert!(check(&moved).is_err(), "{elsewhere}");
+        assert_eq!(check(&moved), Err("undeclared CUDA kernel"), "{elsewhere}");
     }
     let overstated = fixture(|files| {
         files.insert(similarity.clone(), "# fixture".into());
@@ -407,7 +424,7 @@ fn manifest_must_declare_the_repeat_kernel() {
     let understated = fixture(|files| {
         files.insert(manifest.clone(), WITHOUT_REPEAT.0.into());
     });
-    assert_eq!(check(&understated), Err("incorrect GPU capability manifest"));
+    assert_eq!(check(&understated), Err("undeclared CUDA kernel"));
     // The repeat kernel declared but not shipped.
     let overstated = fixture(|files| {
         files.insert(similarity.clone(), sum.into());
