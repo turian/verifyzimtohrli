@@ -8,7 +8,10 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
+import warnings
 import wave
 from pathlib import Path
 from unittest.mock import patch
@@ -198,6 +201,98 @@ class Study(unittest.TestCase):
             self.assertEqual((root / (stage.digest(expected) + ".f32le")).read_bytes(), expected)
             pcm = stage.planar(wav.getvalue())
             self.assertEqual((root / (stage.digest(pcm) + ".f32le")).read_bytes(), pcm)
+
+    @patch.object(stage, "NOTICES", NOTICE_PINS)
+    def test_recordings_decoded_at_once_give_the_same_stage_or_stop(self):
+        # We replace the decoder, so that recordings finish out of order or fail on purpose.
+        rows = {f"trial{t}_test/case{c}.wav": (1, c) for t in range(6) for c in range(7)}
+        names = [f"trial{t}_test/{n}.wav" for t in range(6)
+                 for n in ("reference", *(f"case{c}" for c in range(7)))]
+        banner = (b"ffmpeg version example\nlibavcodec 1\nlibavformat 1\nlibavutil 1\n"
+                  b"libswresample 1\n")
+        found = (Path("ffmpeg"), stage.build_record("a" * 64, banner))
+        started, together, lock = [], [0, 0], threading.Lock()
+
+        def run(root, workers, fail=None, archived=names):
+            started.clear()
+            together[:] = 0, 0
+
+            def decode(wav, work, _binary):
+                name = wav.decode()
+                with lock:
+                    started.append(name)
+                    together[0] += 1
+                    together[1] = max(together)
+                self.assertEqual(list(work.iterdir()), [])
+                time.sleep(0.002 * (len(name) + 7 * names.index(name)) % 0.011)
+                with lock:
+                    together[0] -= 1
+                if name == fail:
+                    raise ValueError("strict WAV decode rejected ODAQ audio")
+                # case5 holds the same audio in every trial.
+                level = 0 if "case5" in name else 1 + names.index(name)
+                return struct.pack("<4f", 0, level / 64, 0, -level / 64)
+
+            with (
+                ZipFile(io.BytesIO(), "w") as archive, warnings.catch_warnings(),
+                patch.object(stage, "decoder", return_value=found),
+                patch.object(stage, "decode", decode),
+                patch.object(stage, "decode_workers", return_value=workers),
+            ):
+                warnings.simplefilter("ignore")  # ZipFile warns about the planted repeat.
+                for name, data in NOTICES.items():
+                    archive.writestr("ODAQ/" + name, data)
+                for name in archived:
+                    archive.writestr(stage.ROOT + name, name)
+                stage.stage(archive, rows, root)
+
+        def contents(root):
+            return {path.name: path.read_bytes() for path in root.iterdir()}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            single, several = Path(tmp) / "single", Path(tmp) / "several"
+            run(single, 1)
+            self.assertEqual((started, together[1]), (names, 1))
+            run(several, 8)
+            self.assertEqual(sorted(started), sorted(names))
+            self.assertGreater(together[1], 1)
+            self.assertEqual(contents(several), contents(single))
+            self.assertEqual(len(contents(single)), 4 + 48 - 5)
+
+            for at, workers in ((0, 4), (20, 4), (47, 4), (20, 1)):
+                root = Path(tmp) / f"failed-{at}-{workers}"
+                with self.assertRaisesRegex(ValueError, "^strict WAV decode rejected ODAQ audio$"):
+                    run(root, workers, fail=names[at])
+                self.assertFalse((root / "manifest.json").exists())
+                # Recordings that had not started when the error came never start.
+                self.assertLess(len(started), min(at + 3 * workers + 1, 49))
+            for label, archived in (
+                ("missing", names[:9] + names[10:]),
+                ("repeated", [*names, names[9]]),
+            ):
+                root = Path(tmp) / label
+                with self.assertRaisesRegex(ValueError, "^missing or repeated ODAQ recording$"):
+                    run(root, 4, archived=archived)
+                self.assertEqual((started, (root / "manifest.json").exists()), ([], False))
+
+    def test_decode_workers_respect_the_limits_of_a_container(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(os, "sched_getaffinity", return_value=range(12), create=True),
+            patch.object(os, "sysconf", return_value=2**20),
+        ):
+            root = Path(tmp)
+            self.assertEqual(stage.decode_workers(root), 12)
+            for cpus, memory, workers in (
+                ("max 100000", "max", 12), ("300000 100000", "max", 3), ("50000 100000", "max", 1),
+                ("800000 100000", str(5 * stage.WORKER_BYTES), 5), ("max 100000", "4096", 1),
+            ):
+                (root / "cpu.max").write_text(cpus + "\n")
+                (root / "memory.max").write_text(memory + "\n")
+                self.assertEqual(stage.decode_workers(root), workers, (cpus, memory))
+            with patch.object(os, "sched_getaffinity", return_value=range(99), create=True):
+                (root / "memory.max").unlink()
+                self.assertEqual(stage.decode_workers(root), stage.MAX_WORKERS)
 
     def test_decode_rejects_corrupt_wavs_before_ffmpeg(self):
         # Build a clean stereo 48 kHz PCM16 WAV and corrupt copies covering all

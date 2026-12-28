@@ -118,6 +118,11 @@ staging and `pin=` lines above with:
 pin=$(python3 -I adapters/odaq/stage.py "$DATA/ODAQ.zip" "$DATA/ODAQ_v1_BSU.zip" "$OUT/odaq" --decoder-sha256 "$decoder")
 ```
 
+We decode several recordings at once, each with its own FFmpeg processes. We use the CPUs and the
+memory that the worker may use, with 512 MiB for each recording and at most 16 at a time. The number
+changes neither the manifest nor a waveform. A missing, repeated or rejected recording stops the
+import before we write a manifest.
+
 ## Hosted decoder controls
 
 In [hosted CI](../.github/workflows/reference.yml) we install the

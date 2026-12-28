@@ -15,6 +15,8 @@ import wave
 import xml.etree.ElementTree as ET
 from array import array
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -38,6 +40,11 @@ STRICT_FFMPEG_FLAGS = [
     "-nostdin",
     "-hide_banner",
 ]
+
+
+# We decode at most this many recordings at once, and allow this much memory for each.
+MAX_WORKERS = 16
+WORKER_BYTES = 512 * 1024**2
 
 
 def digest(data):
@@ -267,6 +274,23 @@ def decode(wav, work, binary):
     return planar(decoded.read_bytes())
 
 
+def decode_workers(cgroup=Path("/sys/fs/cgroup")):
+    """How many recordings to decode at once with the CPUs and the memory that we may use."""
+    affinity = getattr(os, "sched_getaffinity", None)
+    limits = [
+        MAX_WORKERS,
+        len(affinity(0)) if affinity else os.cpu_count() or 1,
+        os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // WORKER_BYTES,
+    ]
+    # A container sees its own limits here. Outside one the files are absent.
+    with suppress(OSError, ValueError):
+        quota, period = (cgroup / "cpu.max").read_text().split()
+        limits.append(int(quota) // int(period))
+    with suppress(OSError, ValueError):
+        limits.append(int((cgroup / "memory.max").read_text()) // WORKER_BYTES)
+    return max(1, min(limits))
+
+
 def stage(audio, totals, out, decoder_pin=None):
     binary, build = decoder()
     if decoder_pin is None:
@@ -279,32 +303,47 @@ def stage(audio, totals, out, decoder_pin=None):
     with (out / "_detailed_license.csv").open(encoding="utf-8-sig", newline="") as f:
         terms = {r[0]: r[5] for r in csv.reader(f, delimiter=";") if r and r[0].endswith(".wav")}
 
-    pairs = []
-    files = {}
+    # Every recording once, in the order in which the trials first name it.
+    names = list(dict.fromkeys(
+        name for key in totals for name in (key.split("/")[0] + "/reference.wav", key)
+    ))
+    members = list(audio.namelist())
+    if any(members.count(ROOT + name) != 1 for name in names):
+        raise ValueError("missing or repeated ODAQ recording")
     with tempfile.TemporaryDirectory(dir=out) as tmp:
-        for key, (count, total) in totals.items():
-            trial, _ = key.split("/")
-            ref = trial + "/reference.wav"
-            original = trial.split("_", 1)[1] + ".wav"
-            for name in (ref, key):
-                if name in files:
-                    continue
-                wav = audio.read(ROOT + name)
-                pcm = decode(wav, Path(tmp), binary)
+
+        def prepare(name):
+            wav = audio.read(ROOT + name)
+            with tempfile.TemporaryDirectory(dir=tmp) as work:
+                pcm = decode(wav, Path(work), binary)
                 sha = digest(pcm)
-                (out / (sha + ".f32le")).write_bytes(pcm)
-                files[name] = (digest(wav), sha, len(pcm) // 8)
-            wav_a, a, samples = files[ref]
-            wav_b, b, size = files[key]
-            if samples != size:
-                raise ValueError("unmatched ODAQ durations")
-            pairs.append({
-                "id": key, "original": original, "license": terms[original],
-                "reference_wav_sha256": wav_a, "estimate_wav_sha256": wav_b,
-                "reference_sha256": a, "estimate_sha256": b,
-                "channels": 2, "samples_per_channel": samples,
-                "ratings": count, "mos": total / count,
-            })
+                # Two names can hold the same audio, so we move a complete file into place.
+                part = Path(work) / "pcm"
+                part.write_bytes(pcm)
+                part.replace(out / (sha + ".f32le"))
+            return digest(wav), sha, len(pcm) // 8
+
+        # Each thread waits for its own FFmpeg and WAV guard processes. The first error
+        # cancels the recordings that have not started and leaves this block.
+        with ThreadPoolExecutor(decode_workers()) as pool:
+            files = dict(zip(names, pool.map(prepare, names), strict=True))
+
+    pairs = []
+    for key, (count, total) in totals.items():
+        trial, _ = key.split("/")
+        ref = trial + "/reference.wav"
+        original = trial.split("_", 1)[1] + ".wav"
+        wav_a, a, samples = files[ref]
+        wav_b, b, size = files[key]
+        if samples != size:
+            raise ValueError("unmatched ODAQ durations")
+        pairs.append({
+            "id": key, "original": original, "license": terms[original],
+            "reference_wav_sha256": wav_a, "estimate_wav_sha256": wav_b,
+            "reference_sha256": a, "estimate_sha256": b,
+            "channels": 2, "samples_per_channel": samples,
+            "ratings": count, "mos": total / count,
+        })
 
     manifest = {
         "version": "odaq-v1-bsu", "sample_rate": 48000, "pairs": pairs,
