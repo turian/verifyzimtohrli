@@ -13,7 +13,6 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sha2::{Digest, Sha256};
 use std::process::ExitCode;
 use verifyzimtohrli::claim_provenance::{
     ClaimCli, PinPolicy, ProvenanceInput, sha256_hex,
