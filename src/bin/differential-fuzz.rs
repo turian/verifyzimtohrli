@@ -769,7 +769,11 @@ mod tests {
     fn a_proven_near_tie_passes_on_every_waveform_surface() {
         for surface in SURFACES {
             let text = verdict(&all(), &[near_tie(surface, 7)]);
-            assert_eq!(text == "PASS", surface != "spectra", "{surface}: {text}");
+            if surface == "spectra" {
+                assert!(text.contains("not excused here"), "{text}");
+            } else {
+                assert_eq!(text, "PASS", "{surface}");
+            }
             // Beside the proof, it still fails among the cases, as it does in an older file.
             let text = verdict(&[all(), vec![near_tie(surface, 7)]].concat(), &[]);
             assert!(text.starts_with(&format!("FAIL {surface}: cpu/torch channel 0: another path")), "{text}");
