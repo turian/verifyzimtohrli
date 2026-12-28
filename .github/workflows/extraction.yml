@@ -23,6 +23,7 @@ on:
       - src/json.rs
       - VerifyZimtohrli.lean
       - scripts/check_axioms.rs
+      - scripts/lean_audit.rs
       - scripts/check_lake.rs
       - scripts/product.rs
       - scripts/scratch_dir.rs
