@@ -128,7 +128,7 @@ jobs:
           rustc --version --verbose | grep -Fx "release: $rust"
       - name: Build the pinned claims and score replay
         working-directory: verifier
-        run: cargo build --locked --bin autograd-edges-claims --bin metric-state-claims --bin jit-trace-claims --bin score-laws --bin installed-gradient --bin walk-paths --bin front-end-gradient --bin negated-cotangent
+        run: cargo build --locked --bin autograd-edges-claims --bin metric-state-claims --bin jit-trace-claims --bin score-laws --bin installed-gradient --bin walk-paths --bin front-end-gradient --bin cpu-loops --bin negated-cotangent
       - name: Run planted negative controls for both claim binaries
         working-directory: verifier
         run: >-
