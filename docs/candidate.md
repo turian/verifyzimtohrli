@@ -106,7 +106,8 @@ shows that we received the file that the producer's CI built. It does not show w
 We test that separately with [`cpu-loops`](../src/bin/cpu-loops.rs). On an installed wheel it requires
 the same frame energies and scores, in every bit, from the C loops and from the PyTorch loops. It then
 rejects a wheel that skips the C loops, one with the wrong rounding and one with a feedback factor off by 2⁻²⁰.
-It covers the system it runs on. Before a release we run it on Linux with x86-64 and AVX2, and we do not cover the
+It covers the system it runs on. [pinned-claims.yml](../.github/workflows/pinned-claims.yml) runs it on the published 0.9.10
+wheel, on Linux with x86-64. Before a release we run it on Linux with x86-64 and AVX2, and we do not cover the
 other three systems independently. For them we have the producer's own comparison, which its CI runs on the
 same compiled files. This program cannot run on Windows, because it looks for `bin/python`.
 

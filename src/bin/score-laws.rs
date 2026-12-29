@@ -280,7 +280,7 @@ mod tests {
     use std::fs;
     use std::process::Command;
 
-    // Run the workflow's own command with every program replaced by `true`, or one by `false`.
+    // Run the workflow's own command with every program that it builds replaced by `true`, or one by `false`.
     #[test]
     fn a_failing_lane_fails_the_step_and_stops_no_other_lane() {
         use std::os::unix::fs::symlink;
@@ -289,14 +289,17 @@ mod tests {
             .lines()
             .find_map(|line| line.trim().strip_prefix("run: ").filter(|run| run.contains("wheel-claims.mk")))
             .unwrap();
+        let build = workflow.lines().find_map(|line| line.trim().strip_prefix("run: cargo build ")).unwrap();
+        let built: Vec<_> = build.split("--bin ").skip(1).map(str::trim).collect();
         let programs = [
             ("score-laws", &["laws"][..]),
             ("installed-gradient", &["gradients"]),
             ("walk-paths", &["paths"]),
             ("front-end-gradient", &["paths", "older"]),
+            ("cpu-loops", &["loops"]),
         ];
         let root = env::temp_dir().join(format!("wheel-lanes-{}", std::process::id()));
-        for broken in [None, Some(programs[0]), Some(programs[1]), Some(programs[2]), Some(programs[3])] {
+        for broken in std::iter::once(None).chain(programs.map(Some)) {
             let bin = root.join("verifier/target/debug");
             let published = root.join("temp/published");
             for dir in [&bin, &root.join("verifier/.github"), &root.join("observers"), &root.join("temp/env"), &published] {
@@ -307,7 +310,7 @@ mod tests {
                 fs::write(published.join(format!("torchzimtohrli-{version}-py3-none-any.whl")), "").unwrap();
             }
             symlink("/bin/true", bin.join("uv")).unwrap();
-            for (program, _) in programs {
+            for &program in &built {
                 let fails = broken.is_some_and(|(name, _)| name == program);
                 symlink(if fails { "/bin/false" } else { "/bin/true" }, bin.join(program)).unwrap();
             }

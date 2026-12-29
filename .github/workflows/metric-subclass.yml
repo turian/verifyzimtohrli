@@ -206,16 +206,16 @@ jobs:
           "$claims" inputs |
           env/bin/python -IB "$helper" "$observer" |
           "$claims" check --wheel env/torchzimtohrli-0.9.7-py3-none-any.whl --observer "$observer" --installation-helper "$helper"
-      - name: Require the metric under a selective checkpoint on the published 0.9.9 wheel
+      - name: Require the metric under a selective checkpoint on the published 0.9.10 wheel
         working-directory: ${{ runner.temp }}
         env:
           VIRTUAL_ENV: ${{ runner.temp }}/env
           OMP_NUM_THREADS: "1"
         run: >-
           set -o pipefail &&
-          wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.9-py3-none-any.whl" &&
-          curl --proto '=https' --proto-redir '=https' -fsS --retry 7 --retry-max-time 180 -o "$wheel" https://files.pythonhosted.org/packages/b6/82/36e87af0508fe425638a0fce4e975efe73eba6044e8beb083ed5ac99f59a/torchzimtohrli-0.9.9-py3-none-any.whl &&
-          export ZIMT_WHEEL_SHA256=cdb29624c662ac855965aa4637c3a97806c1bd08f94a3136cf6ce3dc3f96185e &&
+          wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.10-py3-none-any.whl" &&
+          curl --proto '=https' --proto-redir '=https' -fsS --retry 7 --retry-max-time 180 -o "$wheel" https://files.pythonhosted.org/packages/7c/5e/36b76e46cd8f7bf1b771e75c30b54507671a7456adda584dbc98eace9086/torchzimtohrli-0.9.10-py3-none-any.whl &&
+          export ZIMT_WHEEL_SHA256=ddfa1795d84531a0887aa6d72ebb44aa0a369d5dfce6f0ebc6bc343328ccd9c5 &&
           echo "$ZIMT_WHEEL_SHA256  $wheel" | sha256sum --strict --check &&
           uv pip install --python env/bin/python --no-deps --no-index --reinstall "$wheel" &&
           observer="$GITHUB_WORKSPACE/checkpoint-observer/tools/verification/observe_selective_checkpoint_metric.py" &&
@@ -224,11 +224,11 @@ jobs:
           "$claims" inputs |
           env/bin/python -IB "$helper" "$observer" |
           "$claims" check --allow-candidate-pins --wheel "$wheel" --observer "$observer" --installation-helper "$helper"
-      - name: Require the subclass merge on the published 0.9.9 wheel
+      - name: Require the subclass merge on the published 0.9.10 wheel
         working-directory: ${{ runner.temp }}
         env:
           VIRTUAL_ENV: ${{ runner.temp }}/env
-          ZIMT_WHEEL_SHA256: cdb29624c662ac855965aa4637c3a97806c1bd08f94a3136cf6ce3dc3f96185e
+          ZIMT_WHEEL_SHA256: ddfa1795d84531a0887aa6d72ebb44aa0a369d5dfce6f0ebc6bc343328ccd9c5
           OMP_NUM_THREADS: "1"
         run: >-
           set -o pipefail &&
@@ -236,12 +236,12 @@ jobs:
           claims="$GITHUB_WORKSPACE/verifier/target/debug/metric-subclass-claims" &&
           "$claims" inputs |
           env/bin/python -IB "$GITHUB_WORKSPACE/observers/tools/verification/verify_wheel.py" "$observer" |
-          "$claims" check --wheel env/torchzimtohrli-0.9.9-py3-none-any.whl --observer "$observer"
-      - name: Require none of torch2fmodel's mistakes in the published 0.9.9 wheel
+          "$claims" check --wheel env/torchzimtohrli-0.9.10-py3-none-any.whl --observer "$observer"
+      - name: Require none of torch2fmodel's mistakes in the published 0.9.10 wheel
         working-directory: ${{ runner.temp }}
         env:
           VIRTUAL_ENV: ${{ runner.temp }}/env
-          ZIMT_WHEEL_SHA256: cdb29624c662ac855965aa4637c3a97806c1bd08f94a3136cf6ce3dc3f96185e
+          ZIMT_WHEEL_SHA256: ddfa1795d84531a0887aa6d72ebb44aa0a369d5dfce6f0ebc6bc343328ccd9c5
           OMP_NUM_THREADS: "1"
         run: >-
           set -o pipefail &&
@@ -250,12 +250,12 @@ jobs:
           claims="$GITHUB_WORKSPACE/verifier/target/debug/shared-bugs-claims" &&
           "$claims" inputs |
           env/bin/python -IB "$helper" "$observer" |
-          "$claims" check --allow-candidate-pins --wheel env/torchzimtohrli-0.9.9-py3-none-any.whl --observer "$observer" --installation-helper "$helper"
-      - name: Require right copies of unusual metric subclasses on the published 0.9.9 wheel
+          "$claims" check --allow-candidate-pins --wheel env/torchzimtohrli-0.9.10-py3-none-any.whl --observer "$observer" --installation-helper "$helper"
+      - name: Require right copies of unusual metric subclasses on the published 0.9.10 wheel
         working-directory: ${{ runner.temp }}
         env:
           VIRTUAL_ENV: ${{ runner.temp }}/env
-          ZIMT_WHEEL_SHA256: cdb29624c662ac855965aa4637c3a97806c1bd08f94a3136cf6ce3dc3f96185e
+          ZIMT_WHEEL_SHA256: ddfa1795d84531a0887aa6d72ebb44aa0a369d5dfce6f0ebc6bc343328ccd9c5
           OMP_NUM_THREADS: "1"
         run: >-
           set -o pipefail &&
@@ -264,4 +264,4 @@ jobs:
           claims="$GITHUB_WORKSPACE/verifier/target/debug/metric-copies-claims" &&
           "$claims" inputs |
           env/bin/python -IB "$helper" "$observer" |
-          "$claims" check --allow-candidate-pins --wheel env/torchzimtohrli-0.9.9-py3-none-any.whl --observer "$observer" --installation-helper "$helper"
+          "$claims" check --allow-candidate-pins --wheel env/torchzimtohrli-0.9.10-py3-none-any.whl --observer "$observer" --installation-helper "$helper"

@@ -8,6 +8,7 @@ on:
       - src/bin/walk-paths.rs
       - src/bin/front-end-gradient.rs
       - src/bin/negated-cotangent.rs
+      - src/bin/cpu-loops.rs
       - src/alignment_step.rs
       - src/alignment.rs
       - src/gradient.rs
@@ -127,7 +128,7 @@ jobs:
           rustc --version --verbose | grep -Fx "release: $rust"
       - name: Build the pinned claims and score replay
         working-directory: verifier
-        run: cargo build --locked --bin autograd-edges-claims --bin metric-state-claims --bin jit-trace-claims --bin score-laws --bin installed-gradient --bin walk-paths --bin front-end-gradient --bin negated-cotangent
+        run: cargo build --locked --bin autograd-edges-claims --bin metric-state-claims --bin jit-trace-claims --bin score-laws --bin installed-gradient --bin walk-paths --bin front-end-gradient --bin cpu-loops --bin negated-cotangent
       - name: Run planted negative controls for both claim binaries
         working-directory: verifier
         run: >-
@@ -211,6 +212,19 @@ jobs:
       # The observer's own commit has a later helper than the one our programs pin.
       - name: Put the pinned installation helper beside the front-end gradient observer
         run: cp path-observer/tools/verification/verify_wheel.py front-end-observer/tools/verification/
+      - name: Get the separately pinned observer of the compiled CPU loops
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/torchzimtohrli
+          ref: 7bc48678d1cc6e35bfbd0fc3744efa8ca21a5b2e
+          path: loops-observer
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tools/verification/observe_cpu_loops.py
+          persist-credentials: false
+      # Its commit has a later helper too.
+      - name: Put the pinned installation helper beside the observer of the compiled CPU loops
+        run: cp path-observer/tools/verification/verify_wheel.py loops-observer/tools/verification/
       - name: Get the separately pinned negated-cotangent observer and installation helper
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -387,107 +401,107 @@ jobs:
           "$claims" inputs --contract dist-sync |
           env/bin/python -IB "$helper" "$observer" |
           "$claims" check --wheel "$wheel" --observer "$observer" --installation-helper "$helper"
-      - name: Keep the 0.9.5 wheel and fetch and verify the published 0.9.7 and 0.9.9 wheels
+      - name: Keep the 0.9.5 wheel and fetch and verify the published 0.9.7 and 0.9.10 wheels
         working-directory: ${{ runner.temp }}
         run: >-
           mkdir published &&
           mv env/torchzimtohrli-0.9.5-py3-none-any.whl published/ &&
           cd published &&
           curl --proto '=https' -fsS --retry 7 --retry-max-time 180 -o torchzimtohrli-0.9.7-py3-none-any.whl https://files.pythonhosted.org/packages/58/a1/2f7ecafc57cad25cbc4079b5f06b0499077a6086aef06cf8def89f3e3676/torchzimtohrli-0.9.7-py3-none-any.whl &&
-          curl --proto '=https' -fsS --retry 7 --retry-max-time 180 -o torchzimtohrli-0.9.9-py3-none-any.whl https://files.pythonhosted.org/packages/b6/82/36e87af0508fe425638a0fce4e975efe73eba6044e8beb083ed5ac99f59a/torchzimtohrli-0.9.9-py3-none-any.whl &&
+          curl --proto '=https' -fsS --retry 7 --retry-max-time 180 -o torchzimtohrli-0.9.10-py3-none-any.whl https://files.pythonhosted.org/packages/7c/5e/36b76e46cd8f7bf1b771e75c30b54507671a7456adda584dbc98eace9086/torchzimtohrli-0.9.10-py3-none-any.whl &&
           printf '%s\n'
           'cbe9ffe0d3a02781f2e226022a6a08eaa4aa5f28831eb0162704c963d03f337d  torchzimtohrli-0.9.7-py3-none-any.whl'
-          'cdb29624c662ac855965aa4637c3a97806c1bd08f94a3136cf6ce3dc3f96185e  torchzimtohrli-0.9.9-py3-none-any.whl' |
+          'ddfa1795d84531a0887aa6d72ebb44aa0a369d5dfce6f0ebc6bc343328ccd9c5  torchzimtohrli-0.9.10-py3-none-any.whl' |
           sha256sum --strict --check
-      - name: Install the published 0.9.9 wheel
+      - name: Install the published 0.9.10 wheel
         working-directory: ${{ runner.temp }}
         run: >-
-          cp published/torchzimtohrli-0.9.9-py3-none-any.whl env/ &&
-          uv pip install --python env/bin/python --no-deps --no-index --reinstall env/torchzimtohrli-0.9.9-py3-none-any.whl
-      - name: Require a manual sync and an interrupted reset on the published 0.9.9 wheel
+          cp published/torchzimtohrli-0.9.10-py3-none-any.whl env/ &&
+          uv pip install --python env/bin/python --no-deps --no-index --reinstall env/torchzimtohrli-0.9.10-py3-none-any.whl
+      - name: Require a manual sync and an interrupted reset on the published 0.9.10 wheel
         working-directory: ${{ runner.temp }}
         env:
           VIRTUAL_ENV: ${{ runner.temp }}/env
-          ZIMT_WHEEL_SHA256: cdb29624c662ac855965aa4637c3a97806c1bd08f94a3136cf6ce3dc3f96185e
+          ZIMT_WHEEL_SHA256: ddfa1795d84531a0887aa6d72ebb44aa0a369d5dfce6f0ebc6bc343328ccd9c5
         run: >-
           set -o pipefail &&
-          wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.9-py3-none-any.whl" &&
+          wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.10-py3-none-any.whl" &&
           observer="$GITHUB_WORKSPACE/sync-observer/tools/verification/observe_metric_sync_reset.py" &&
           helper="$GITHUB_WORKSPACE/gradient-observer/tools/verification/verify_wheel.py" &&
           claims="$GITHUB_WORKSPACE/verifier/target/debug/metric-state-claims" &&
           "$claims" inputs --contract sync-reset |
           env/bin/python -IB "$helper" "$observer" |
           "$claims" check --wheel "$wheel" --observer "$observer" --installation-helper "$helper"
-      - name: Require plain metric state after torch.func transforms on the published 0.9.9 wheel
+      - name: Require plain metric state after torch.func transforms on the published 0.9.10 wheel
         working-directory: ${{ runner.temp }}
         env:
           VIRTUAL_ENV: ${{ runner.temp }}/env
-          ZIMT_WHEEL_SHA256: cdb29624c662ac855965aa4637c3a97806c1bd08f94a3136cf6ce3dc3f96185e
+          ZIMT_WHEEL_SHA256: ddfa1795d84531a0887aa6d72ebb44aa0a369d5dfce6f0ebc6bc343328ccd9c5
         run: >-
           set -o pipefail &&
-          wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.9-py3-none-any.whl" &&
+          wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.10-py3-none-any.whl" &&
           observer="$GITHUB_WORKSPACE/transforms-observer/tools/verification/observe_metric_transforms.py" &&
           helper="$GITHUB_WORKSPACE/gradient-observer/tools/verification/verify_wheel.py" &&
           claims="$GITHUB_WORKSPACE/verifier/target/debug/metric-state-claims" &&
           "$claims" inputs --contract transforms |
           env/bin/python -IB "$helper" "$observer" |
           "$claims" check --wheel "$wheel" --observer "$observer" --installation-helper "$helper"
-      - name: Require a refusal to trace on the published 0.9.9 wheel
+      - name: Require a refusal to trace on the published 0.9.10 wheel
         working-directory: ${{ runner.temp }}
         env:
           VIRTUAL_ENV: ${{ runner.temp }}/env
-          ZIMT_WHEEL_SHA256: cdb29624c662ac855965aa4637c3a97806c1bd08f94a3136cf6ce3dc3f96185e
+          ZIMT_WHEEL_SHA256: ddfa1795d84531a0887aa6d72ebb44aa0a369d5dfce6f0ebc6bc343328ccd9c5
         run: >-
           set -o pipefail &&
-          wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.9-py3-none-any.whl" &&
+          wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.10-py3-none-any.whl" &&
           observer="$GITHUB_WORKSPACE/trace-observer/tools/verification/observe_jit_trace.py" &&
           helper="$GITHUB_WORKSPACE/gradient-observer/tools/verification/verify_wheel.py" &&
           claims="$GITHUB_WORKSPACE/verifier/target/debug/jit-trace-claims" &&
           "$claims" inputs |
           env/bin/python -IB "$helper" "$observer" |
           "$claims" check --wheel "$wheel" --observer "$observer" --installation-helper "$helper"
-      - name: Require a refusal after a batch rejected on one of two ranks on the published 0.9.9 wheel
+      - name: Require a refusal after a batch rejected on one of two ranks on the published 0.9.10 wheel
         working-directory: ${{ runner.temp }}
         env:
           VIRTUAL_ENV: ${{ runner.temp }}/env
-          ZIMT_WHEEL_SHA256: cdb29624c662ac855965aa4637c3a97806c1bd08f94a3136cf6ce3dc3f96185e
+          ZIMT_WHEEL_SHA256: ddfa1795d84531a0887aa6d72ebb44aa0a369d5dfce6f0ebc6bc343328ccd9c5
         run: >-
           set -o pipefail &&
-          wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.9-py3-none-any.whl" &&
+          wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.10-py3-none-any.whl" &&
           observer="$GITHUB_WORKSPACE/dist-observer/tools/verification/observe_metric_dist_sync.py" &&
           helper="$GITHUB_WORKSPACE/gradient-observer/tools/verification/verify_wheel.py" &&
           claims="$GITHUB_WORKSPACE/verifier/target/debug/metric-state-claims" &&
           "$claims" inputs --contract dist-sync |
           env/bin/python -IB "$helper" "$observer" |
           "$claims" check --wheel "$wheel" --observer "$observer" --installation-helper "$helper"
-      - name: Require separate states in a metric collection on the published 0.9.9 wheel
+      - name: Require separate states in a metric collection on the published 0.9.10 wheel
         working-directory: ${{ runner.temp }}
         env:
           VIRTUAL_ENV: ${{ runner.temp }}/env
-          ZIMT_WHEEL_SHA256: cdb29624c662ac855965aa4637c3a97806c1bd08f94a3136cf6ce3dc3f96185e
+          ZIMT_WHEEL_SHA256: ddfa1795d84531a0887aa6d72ebb44aa0a369d5dfce6f0ebc6bc343328ccd9c5
         run: >-
           set -o pipefail &&
-          wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.9-py3-none-any.whl" &&
+          wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.10-py3-none-any.whl" &&
           observer="$GITHUB_WORKSPACE/metric-observer/tools/observe_metric_state_v2.py" &&
           helper="$GITHUB_WORKSPACE/gradient-observer/tools/verification/verify_wheel.py" &&
           claims="$GITHUB_WORKSPACE/verifier/target/debug/metric-state-claims" &&
           env/bin/python -IB "$helper" "$observer" < metric-v2-recipe.json |
           "$claims" check --wheel "$wheel" --observer "$observer" --installation-helper "$helper"
-      - name: Require forward mode inside forward mode on the published 0.9.9 wheel
+      - name: Require forward mode inside forward mode on the published 0.9.10 wheel
         working-directory: ${{ runner.temp }}
         env:
           VIRTUAL_ENV: ${{ runner.temp }}/env
-          ZIMT_WHEEL_SHA256: cdb29624c662ac855965aa4637c3a97806c1bd08f94a3136cf6ce3dc3f96185e
+          ZIMT_WHEEL_SHA256: ddfa1795d84531a0887aa6d72ebb44aa0a369d5dfce6f0ebc6bc343328ccd9c5
         run: >-
           set -o pipefail &&
-          wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.9-py3-none-any.whl" &&
+          wheel="$VIRTUAL_ENV/torchzimtohrli-0.9.10-py3-none-any.whl" &&
           observer="$GITHUB_WORKSPACE/edge-observer/tools/autograd_edges.py" &&
           helper="$GITHUB_WORKSPACE/gradient-observer/tools/verification/verify_wheel.py" &&
           claims="$GITHUB_WORKSPACE/verifier/target/debug/autograd-edges-claims" &&
           "$claims" inputs |
           env/bin/python -IB "$helper" "$observer" |
           "$claims" check --wheel "$wheel" --observer "$observer" --installation-helper "$helper"
-      - name: Replay the score laws, gradients and paths of installed wheels, and reject every planted fault
+      - name: Replay the score laws, gradients, paths and C loops of installed wheels, and reject every planted fault
         working-directory: ${{ runner.temp }}
         env:
           OMP_NUM_THREADS: "1"
@@ -505,9 +519,9 @@ jobs:
           echo "fc57e4c0ab24a187090e631e778c9519cdd3ed2ebf8950444e3daa8648ee2595  tie/$TORCH_WHEEL" | sha256sum --strict --check &&
           (cd "$GITHUB_WORKSPACE/observers" && UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/tie/env" uv sync --locked --no-default-groups --no-install-project --python 3.13.18) &&
           uv pip install --python tie/env/bin/python --no-deps --no-index --reinstall "tie/$TORCH_WHEEL" &&
-          cp published/torchzimtohrli-0.9.9-py3-none-any.whl tie/env/ &&
-          uv pip install --python tie/env/bin/python --no-deps --no-index tie/env/torchzimtohrli-0.9.9-py3-none-any.whl &&
-          VIRTUAL_ENV="$RUNNER_TEMP/tie/env" RUNNER_TEMP="$RUNNER_TEMP/tie" "$GITHUB_WORKSPACE/verifier/target/debug/walk-paths" "$GITHUB_WORKSPACE/path-observer/tools/verification" torchzimtohrli-0.9.9-py3-none-any.whl one-cell &&
+          cp published/torchzimtohrli-0.9.10-py3-none-any.whl tie/env/ &&
+          uv pip install --python tie/env/bin/python --no-deps --no-index tie/env/torchzimtohrli-0.9.10-py3-none-any.whl &&
+          VIRTUAL_ENV="$RUNNER_TEMP/tie/env" RUNNER_TEMP="$RUNNER_TEMP/tie" "$GITHUB_WORKSPACE/verifier/target/debug/walk-paths" "$GITHUB_WORKSPACE/path-observer/tools/verification" torchzimtohrli-0.9.10-py3-none-any.whl one-cell &&
           rm -r tie
       - name: Check the memory the CUDA adjoint hands its kernels, and reject the removed fix
         working-directory: ${{ runner.temp }}
@@ -516,7 +530,7 @@ jobs:
           OMP_NUM_THREADS: "1"
           MKL_NUM_THREADS: "1"
         run: >-
-          wheel=torchzimtohrli-0.9.9-py3-none-any.whl &&
+          wheel=torchzimtohrli-0.9.10-py3-none-any.whl &&
           cp "published/$wheel" env/ &&
           uv pip install --python env/bin/python --no-deps --no-index --reinstall "env/$wheel" &&
           "$GITHUB_WORKSPACE/verifier/target/debug/negated-cotangent" "$GITHUB_WORKSPACE/cotangent-observer/tools/verification" "$wheel" &&
