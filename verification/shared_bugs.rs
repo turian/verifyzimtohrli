@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::process::ExitCode;
 use verifyzimtohrli::claim_provenance::{
-    ClaimCli, PinPolicy, ProvenanceInput, sha256_hex,
+    ClaimCli, FIXED_VERSION, FIXED_WHEEL, PinPolicy, ProvenanceInput, sha256_hex,
 };
 use verifyzimtohrli::json::parse_record;
 
@@ -544,7 +544,10 @@ fn check(buf: &str, files: &ProvenanceInput, policy: PinPolicy) -> Result<String
     let release = match (obs.torchzimtohrli_version.as_str(), wheel) {
         LOST_FORWARD => Release::LostForward,
         UNBOUNDED_SUM => Release::UnboundedSum,
-        (_, sha) if candidate && sha != LOST_FORWARD.1 && sha != UNBOUNDED_SUM.1 => Release::Later,
+        (FIXED_VERSION, FIXED_WHEEL) if !candidate => Release::Later,
+        (_, sha) if candidate && ![LOST_FORWARD.1, UNBOUNDED_SUM.1, FIXED_WHEEL].contains(&sha) => {
+            Release::Later
+        }
         (version, sha) => {
             return Err(format!(
                 "wheel {sha} of version {version} is not a published one; use --allow-candidate-pins for a later wheel"
@@ -714,6 +717,18 @@ mod tests {
         assert!(check(&later, &pinned(HELPER), PinPolicy::CandidateFormat).unwrap().starts_with("PASS every case"));
         assert!(check(&later, &pinned(HELPER), PinPolicy::PinnedRelease).unwrap_err().contains("not a published"));
         assert!(check(&later, &pinned(UNBOUNDED_SUM.1), PinPolicy::CandidateFormat).is_err());
+        // The published fix must be right everywhere, without the flag that a candidate needs.
+        let fixed = |release| text((FIXED_VERSION, ""), release);
+        let right = fixed(Release::Later);
+        assert!(check(&right, &pinned(FIXED_WHEEL), PinPolicy::PinnedRelease).unwrap().starts_with("PASS every case"));
+        assert!(check(&fixed(Release::UnboundedSum), &pinned(FIXED_WHEEL), PinPolicy::PinnedRelease).is_err());
+        for (text, wheel, policy) in [
+            (&right, FIXED_WHEEL, PinPolicy::CandidateFormat),
+            (&right, UNBOUNDED_SUM.1, PinPolicy::PinnedRelease),
+            (&new, FIXED_WHEEL, PinPolicy::PinnedRelease),
+        ] {
+            assert!(check(text, &pinned(wheel), policy).unwrap_err().contains("not a published"));
+        }
         for files in [
             ProvenanceInput { wheel_sha256: None, ..pinned(UNBOUNDED_SUM.1) },
             ProvenanceInput { observer_sha256: Some(HELPER.into()), ..pinned(UNBOUNDED_SUM.1) },

@@ -487,12 +487,19 @@ fn verify_path_filter(workflow: &str, programs: &[&str]) -> Result<(), String> {
 /// Only the development wheel is no published release. Every other claim must use its pins.
 #[test]
 fn one_pinned_claim_accepts_a_candidate_wheel() {
-    let steps = include_str!("../.github/workflows/pinned-claims.yml").split("      - name: ");
-    let candidates: Vec<_> = steps
-        .filter(|step| step.contains("--allow-candidate-pins"))
-        .filter_map(|step| step.lines().next())
-        .collect();
-    assert_eq!(candidates, ["Replay metric-state v2 on the installed development wheel"]);
+    let candidates: Vec<_> = [
+        include_str!("../.github/workflows/pinned-claims.yml"),
+        include_str!("../.github/workflows/metric-subclass.yml"),
+    ]
+    .into_iter()
+    .flat_map(|workflow| workflow.split("      - name: "))
+    .filter(|step| step.contains("--allow-candidate-pins"))
+    .collect();
+    let [step] = candidates.as_slice() else { panic!("{} steps use it", candidates.len()) };
+    assert!(step.starts_with("Replay metric-state v2 on the installed development wheel\n"));
+    // A published wheel in this step must lose the flag. We never published this one.
+    let wheel = "b5cdb3c190ce92b862e80304873b87e57db26aab5642aa54bdc445f1f5fbbe44";
+    assert!(step.contains(&format!("ZIMT_WHEEL_SHA256: {wheel}\n")));
 }
 
 /// The claims, the archive reader and the workflow each record the published fix.

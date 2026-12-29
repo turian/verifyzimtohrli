@@ -5,8 +5,8 @@
 //!
 //! The observer in the torchzimtohrli repository runs each case with and without a
 //! checkpoint and reports both, with no verdict. The published 0.9.5 wheel must fail each
-//! case as we measured. A candidate wheel must match the run without a checkpoint in every
-//! case, and must then fail with each planted mistake.
+//! case as we measured. The published fix, and a candidate wheel, must match the run without
+//! a checkpoint in every case, and must then fail with each planted mistake.
 //!
 //! Reference probe: not applicable, because the pinned Google Zimtohrli has no stateful
 //! metric and no gradient.
@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::process::ExitCode;
 use verifyzimtohrli::claim_provenance::{
-    ClaimCli, PinPolicy, ProvenanceInput, sha256_hex,
+    ClaimCli, FIXED_VERSION, FIXED_WHEEL, PinPolicy, ProvenanceInput, accepted_release, sha256_hex,
 };
 use verifyzimtohrli::json::parse_record;
 
@@ -249,23 +249,25 @@ fn check(buf: &str, files: &ProvenanceInput, policy: PinPolicy) -> Result<String
         return Err("missing runtime metadata".into());
     }
     let wheel = files.pinned_wheel(OBSERVER, HELPER)?;
-    if !candidate && (wheel != WHEEL || obs.torchzimtohrli_version != VERSION) {
+    let seen = obs.torchzimtohrli_version.as_str();
+    if !candidate && (seen, wheel) != accepted_release(seen, VERSION, WHEEL) {
         return Err(format!(
-            "expected the published torchzimtohrli {VERSION} wheel {WHEEL}; use --allow-candidate-pins for another"
+            "expected the published torchzimtohrli {VERSION} wheel {WHEEL} or {FIXED_VERSION} wheel {FIXED_WHEEL}; use --allow-candidate-pins for another"
         ));
     }
-    if candidate && wheel == WHEEL {
+    if candidate && [WHEEL, FIXED_WHEEL].contains(&wheel) {
         return Err("the published wheel is not a candidate".into());
     }
-    verdict(!candidate, &obs.results)?;
-    let result = if candidate {
+    let known_wrong = !candidate && seen == VERSION;
+    verdict(known_wrong, &obs.results)?;
+    let result = if known_wrong {
+        format!("KNOWN FAILURE: selective checkpointing breaks all {} cases", CASES.len())
+    } else {
         format!(
             "PASS all {} cases match the run without a checkpoint, {} planted mistakes rejected",
             CASES.len(),
             plant(&obs.results)?
         )
-    } else {
-        format!("KNOWN FAILURE: selective checkpointing breaks all {} cases", CASES.len())
     };
     Ok(format!(
         "{result}\non torchzimtohrli {}, wheel {wheel}, observer {OBSERVER}, recipe {sha}, Python {}, torch {}, torchmetrics {}",
@@ -357,16 +359,19 @@ mod tests {
 
     #[test]
     fn provenance_and_record_shape_are_checked() {
-        let text = serde_json::to_string(&Observation {
-            schema: SCHEMA.into(),
-            recipe_sha256: sha256_hex(&recipe()),
-            python: "3".into(),
-            torch: "2".into(),
-            torchmetrics: "1".into(),
-            torchzimtohrli_version: VERSION.into(),
-            results: published(),
-        })
-        .unwrap();
+        let record = |version: &str, results| {
+            serde_json::to_string(&Observation {
+                schema: SCHEMA.into(),
+                recipe_sha256: sha256_hex(&recipe()),
+                python: "3".into(),
+                torch: "2".into(),
+                torchmetrics: "1".into(),
+                torchzimtohrli_version: version.into(),
+                results,
+            })
+            .unwrap()
+        };
+        let text = record(VERSION, published());
         let pinned = || ProvenanceInput {
             wheel_sha256: Some(WHEEL.into()),
             observer_sha256: Some(OBSERVER.into()),
@@ -382,6 +387,15 @@ mod tests {
             assert!(check(&text, &files, PinPolicy::PinnedRelease).is_err());
         }
         assert!(check(&text, &pinned(), PinPolicy::CandidateFormat).unwrap_err().contains("not a candidate"));
+        // The published fix must be right, and neither release may stand in for the other.
+        let fix = ProvenanceInput { wheel_sha256: Some(FIXED_WHEEL.into()), ..pinned() };
+        let fixed = record(FIXED_VERSION, right());
+        assert!(check(&fixed, &fix, PinPolicy::PinnedRelease).unwrap().starts_with("PASS all"));
+        assert!(check(&record(FIXED_VERSION, published()), &fix, PinPolicy::PinnedRelease).is_err());
+        assert!(check(&fixed, &fix, PinPolicy::CandidateFormat).unwrap_err().contains("not a candidate"));
+        for (text, files) in [(&fixed, pinned()), (&text, fix)] {
+            assert!(check(text, &files, PinPolicy::PinnedRelease).unwrap_err().starts_with("expected the published"));
+        }
         let repeated = text.replacen("\"total\":", "\"total\":9,\"total\":", 1);
         assert!(check(&repeated, &pinned(), PinPolicy::PinnedRelease).unwrap_err().starts_with("invalid"));
     }
