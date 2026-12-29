@@ -735,11 +735,22 @@ impl Ours {
     }
 }
 
+/// Judge a release with the known failures only on request, so that a lane which must show them
+/// cannot run on a release without them.
+fn check_mode(version: &str, known_failure: bool) -> Result<()> {
+    let known = [RAISES_UNDER_JVP, SILENT_AFTER_EXTRA_SCORE].map(|r| r.contains(&version));
+    if known == [known_failure; 2] {
+        return Ok(());
+    }
+    let has = if known_failure { "lacks the known failures" } else { "needs known-failure" };
+    Err(format!("{version} {has}").into())
+}
+
 fn main() -> Result<()> {
     let ours = Ours::new()?;
     let args: Vec<_> = env::args().skip(1).collect();
     let args: Vec<_> = args.iter().map(String::as_str).collect();
-    let (dir, name) = match args.as_slice() {
+    let (dir, name, known_failure) = match args.as_slice() {
         // Write the inputs, or judge a report from a machine without this program.
         ["inputs"] => {
             println!("{}", String::from_utf8(ours.raw)?);
@@ -755,11 +766,13 @@ fn main() -> Result<()> {
             }
             return ours.accept(&report);
         }
-        [dir, name] => (*dir, *name),
-        _ => return Err("usage: front-end-gradient OBSERVER_DIR WHEEL_NAME".into()),
+        [dir, name] => (*dir, *name, false),
+        [dir, name, "known-failure"] => (*dir, *name, true),
+        _ => return Err("usage: front-end-gradient OBSERVER_DIR WHEEL_NAME [known-failure]".into()),
     };
     let Ours { raw, expected, .. } = ours;
     let version = version(name).ok_or("unexpected wheel name")?;
+    check_mode(version, known_failure)?;
     let replay = Replay::new(
         Path::new(dir),
         "observe_front_end_gradient.py",
@@ -901,6 +914,15 @@ mod tests {
             worst_error(&want, &report).unwrap(),
             [0.25 / allowed(2), 0.5 / allowed(2)]
         );
+    }
+
+    #[test]
+    fn a_lane_for_the_known_failures_accepts_only_releases_that_have_them() {
+        for (version, known) in [("0.9.6", true), ("0.9.7", true), ("0.9.9", false), ("0.9.10", false)] {
+            for asked in [true, false] {
+                assert_eq!(check_mode(version, asked).is_ok(), known == asked, "{version} {asked}");
+            }
+        }
     }
 
     #[test]

@@ -511,8 +511,6 @@ fn every_record_of_the_published_fix_names_the_same_wheel() {
         (include_str!("../scripts/check_permissions.rs"), format!("\n{FIXED_WHEEL}  {wheel}\n")),
         (include_str!("../.github/workflows/pinned-claims.yml"), format!("'{FIXED_WHEEL}  {wheel}'")),
         (include_str!("../.github/wheel-claims.mk"), format!("\nWHEEL := {wheel}\n")),
-        // The lane also passes on a release without the known failures, so we fix this one here.
-        (include_str!("../.github/wheel-claims.mk"), "\nOLDER := torchzimtohrli-0.9.7-py3-none-any.whl\n".into()),
     ] {
         assert!(record.contains(&line), "missing {line:?}");
     }

@@ -334,6 +334,9 @@ mod tests {
                 }
                 assert!(text.contains(&format!("/{program}\"")), "{broken:?} {text}");
             }
+            // The lane `paths` checks the walk first, and `older` checks only its gradient.
+            let gradients = if broken.is_some_and(|(name, _)| name == "walk-paths") { 1 } else { 2 };
+            assert_eq!(text.matches("/front-end-gradient\"").count(), gradients, "{broken:?} {text}");
             fs::remove_dir_all(&root).unwrap();
         }
     }
