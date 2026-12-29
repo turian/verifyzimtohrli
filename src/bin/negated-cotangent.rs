@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::env;
 use std::path::Path;
+use verifyzimtohrli::hex::to_hex;
 
 #[path = "../../verification/wheel_edit.rs"]
 mod wheel_edit;
@@ -58,7 +59,7 @@ struct Report {
 }
 
 fn sha256(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    to_hex(Sha256::digest(bytes))
 }
 
 /// Distinct nonzero values, exact in binary32, so a lost sign or a moved element shows.

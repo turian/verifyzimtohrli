@@ -15,6 +15,7 @@ use std::env;
 use std::path::Path;
 use verifyzimtohrli::alignment::{Alignment, Position, align};
 use verifyzimtohrli::gradient::seeded_direction;
+use verifyzimtohrli::hex::to_hex;
 
 #[path = "../../verification/wheel_edit.rs"]
 mod wheel_edit;
@@ -35,7 +36,7 @@ const UNEVEN_WHEELS: [&str; 1] =
 const CLEAR_MARGIN: f64 = 1e-9;
 
 fn sha256(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    to_hex(Sha256::digest(bytes))
 }
 
 #[derive(Serialize)]

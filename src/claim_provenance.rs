@@ -1,4 +1,5 @@
 //! Common file hashing, argument validation and pin checks for paired claim replays.
+use crate::hex::to_hex;
 use sha2::{Digest, Sha256};
 use std::fmt;
 use std::fs;
@@ -89,7 +90,7 @@ pub fn is_lower_hex_64(s: &str) -> bool {
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    to_hex(Sha256::digest(bytes))
 }
 
 fn sha256_file(path: &Path) -> Result<String, String> {

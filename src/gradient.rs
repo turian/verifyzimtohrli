@@ -2,6 +2,7 @@
 //! scope of these diagnostic thresholds and the trace producer's obligations.
 
 use crate::alignment::valid_path;
+use crate::hex::to_hex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::cmp::Ordering;
@@ -721,7 +722,7 @@ fn sample_digest(x: &[f32]) -> String {
     for v in x {
         digest.update(v.to_le_bytes());
     }
-    format!("{:x}", digest.finalize())
+    to_hex(digest.finalize())
 }
 
 fn peak_amplitude(x: &[f32]) -> f32 {

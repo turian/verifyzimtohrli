@@ -7,13 +7,14 @@ use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Output};
+use verifyzimtohrli::hex::to_hex;
 use verifyzimtohrli::json::parse_unique_value;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const WHEEL: &str = "torchzimtohrli-0.9.0-py3-none-any.whl";
 
 fn digest(path: impl AsRef<Path>) -> Result<String> {
-    Ok(format!("{:x}", Sha256::digest(fs::read(path)?)))
+    Ok(to_hex(Sha256::digest(fs::read(path)?)))
 }
 
 fn private(path: &Path) -> Result<File> {

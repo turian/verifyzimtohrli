@@ -2,6 +2,7 @@
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use verifyzimtohrli::compare::{Report, Verdict, compare};
+use verifyzimtohrli::hex::to_hex;
 use verifyzimtohrli::odaq::{Manifest, score_policy, valid_distance};
 use verifyzimtohrli::schema::{Array, Authority, Bundle, Dtype};
 
@@ -10,7 +11,7 @@ const POLICY: &[u8] = include_bytes!("../fixtures/comparison/policy.json");
 const PIN: &str = include_str!("../fixtures/comparison/expected.sha256");
 
 fn sha(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    to_hex(Sha256::digest(bytes))
 }
 
 fn bundle() -> Bundle {

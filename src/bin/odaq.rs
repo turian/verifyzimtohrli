@@ -10,6 +10,7 @@ use std::{collections::HashMap, env, fs, path::Path, process::ExitCode};
 use verifyzimtohrli::{
     budgets::{self, RegisteredPolicy},
     compare::Budget,
+    hex::to_hex,
     holdout::read_pinned,
     json::{parse_record, parse_unique_value},
     odaq::{Manifest, TRIALS, VERSION, checked_google_rank_key, valid_distance, validate_manifest},
@@ -458,7 +459,7 @@ fn run() -> Result<Value, String> {
                 || session != json!({
                     "schema":"installed-odaq-v1", "qualification":"UNMEASURED",
                     "manifest_sha256":pin, "wheel_sha256":wheel, "device":device,
-                    "channels":420, "predictions_sha256":format!("{:x}", Sha256::digest(&torch_bytes)),
+                    "channels":420, "predictions_sha256":to_hex(Sha256::digest(&torch_bytes)),
                 })
             {
                 return Err("installed replay mismatch".into());

@@ -22,6 +22,7 @@
 //! `logf` and Highway's `Pow` are two rarer causes. See `docs/budgets.md`.
 
 use sha2::{Digest, Sha256};
+use verifyzimtohrli::hex::to_hex;
 
 // Pinned 32-tap FIR kernels from google/zimtohrli@bca3c9cd cpp/zimt/zimtohrli.h:335-368.
 const RESO_KERNEL: [f32; 32] = [
@@ -289,7 +290,7 @@ fn sha256_f32_le(values: &[f32]) -> String {
     for &v in values {
         hasher.update(v.to_le_bytes());
     }
-    format!("{:x}", hasher.finalize())
+    to_hex(hasher.finalize())
 }
 
 fn verify_trig_digests(

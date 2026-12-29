@@ -30,6 +30,7 @@ use crate::claim_provenance::{
     PinPolicy, ProvenanceInput, ReleasePins, accepted_release, accepts_impossible_sums,
     is_lower_hex_64, named_recipe, sha256_hex,
 };
+use crate::hex::to_hex;
 use crate::json::parse_unique_str;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -150,7 +151,7 @@ pub fn sha256_f32_le(samples: &[f32]) -> String {
     for &sample in samples {
         hasher.update(sample.to_le_bytes());
     }
-    format!("{:x}", hasher.finalize())
+    to_hex(hasher.finalize())
 }
 
 fn is_lower_hex_16(value: &str) -> bool {

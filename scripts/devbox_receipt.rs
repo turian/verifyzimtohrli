@@ -5,6 +5,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use verifyzimtohrli::hex::to_hex;
 use verifyzimtohrli::json::{is_blank, parse_unique_value};
 
 #[path = "receipt_dir.rs"]
@@ -265,7 +266,7 @@ impl RepoPins {
         }
 
         Ok(Self {
-            archive_manifest_sha256: format!("{:x}", Sha256::digest(archive_manifest.as_bytes())),
+            archive_manifest_sha256: to_hex(Sha256::digest(archive_manifest.as_bytes())),
             rust_channel,
             lean_version: ext.lean.version,
             lean_archive_sha256: ext.lean.linux_x86_64_sha256,
@@ -665,7 +666,7 @@ pub fn write_receipt(
 ) -> std::result::Result<(PathBuf, PathBuf, String), String> {
     let value = build_receipt_value(input)?;
     let canonical = format!("{value}\n");
-    let digest = format!("{:x}", Sha256::digest(canonical.as_bytes()));
+    let digest = to_hex(Sha256::digest(canonical.as_bytes()));
     fs::create_dir_all(out_dir).map_err(|e| format!("create {}: {e}", out_dir.display()))?;
     let json_path = out_dir.join(RECEIPT_FILE);
     let sha_path = out_dir.join(SIDECAR_FILE);
@@ -780,7 +781,7 @@ fn inspect_receipt_core(
     let Some(sidecar_digest) = parse_sidecar(&raw_sha, &file_name) else {
         return InspectionOutcome::Blocked("malformed devbox receipt SHA-256 sidecar".into());
     };
-    let actual_sha256 = format!("{:x}", Sha256::digest(&raw_json));
+    let actual_sha256 = to_hex(Sha256::digest(&raw_json));
     if actual_sha256 != sidecar_digest {
         return InspectionOutcome::Blocked(
             "devbox receipt SHA-256 mismatch against sidecar".into(),

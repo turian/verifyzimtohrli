@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 use std::{env, fs, process::ExitCode};
 use verifyzimtohrli::{
     alignment::{Position, align, nsim},
+    hex::to_hex,
     json::{is_blank, parse_record},
 };
 
@@ -69,7 +70,7 @@ fn digest<'a>(samples: impl Iterator<Item = &'a f32>) -> String {
     for sample in samples {
         sha.update(sample.to_le_bytes());
     }
-    format!("{:x}", sha.finalize())
+    to_hex(sha.finalize())
 }
 
 fn predict(case: &str, last: f32) -> Result<Row, &'static str> {
@@ -214,7 +215,7 @@ fn run() -> Result<(ExitCode, Value), &'static str> {
     report["public_distance"] = json!(wave.public_distance);
     report["diagnostic_distance"] = json!(wave.diagnostic_distance);
     report["module_sha256"] = json!(obs.module_sha256);
-    report["observation_sha256"] = json!(format!("{:x}", Sha256::digest(&raw)));
+    report["observation_sha256"] = json!(to_hex(Sha256::digest(&raw)));
     Ok((status, report))
 }
 

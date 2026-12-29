@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Number, Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, env, fs, io::Write, path::Path, process::ExitCode};
+use verifyzimtohrli::hex::to_hex;
 use verifyzimtohrli::holdout::read_pinned;
 use verifyzimtohrli::json::parse_unique_str;
 use verifyzimtohrli::odaq::valid_distance;
@@ -292,7 +293,7 @@ fn run() -> Check<Value> {
     let scores = |path: &std::ffi::OsStr| -> Check<(Vec<Row>, String)> {
         let bytes = fs::read(path).map_err(|_| "unreadable scores")?;
         let rows = lines::<Row>(&bytes, "invalid score JSONL")?;
-        Ok((rows, format!("{:x}", Sha256::digest(&bytes))))
+        Ok((rows, to_hex(Sha256::digest(&bytes))))
     };
     let (native, native_hash) = scores(native_scores)?;
     let (torch, torch_hash) = scores(torch_scores)?;

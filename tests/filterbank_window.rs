@@ -9,6 +9,7 @@
 //! https://github.com/turian/torchzimtohrli/pull/297.
 
 use sha2::{Digest, Sha256};
+use verifyzimtohrli::hex::to_hex;
 
 const BLOCK: usize = 564;
 const SLOPE: f32 = 8.0246040186567118_f32;
@@ -50,7 +51,7 @@ fn sha256_f32_le(values: &[f32]) -> String {
     for &value in values {
         hasher.update(value.to_le_bytes());
     }
-    format!("{:x}", hasher.finalize())
+    to_hex(hasher.finalize())
 }
 
 fn verify_window_digests(weight: &[f32; BLOCK], complement: &[f32; BLOCK]) -> Result<(), String> {

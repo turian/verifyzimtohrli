@@ -13,6 +13,7 @@ use support::Scratch;
 use verifyzimtohrli::{
     claim_provenance::{PinPolicy, ProvenanceInput},
     compare::{Verdict, compare},
+    hex::to_hex,
     holdout::check_bundle,
     metric_state::{sync_reset_recipe, verify_observation_dispatch},
     odaq::score_policy,
@@ -26,7 +27,7 @@ const SUMMARY: &str = include_str!("../adapters/reference/characterization-summa
 const JIT_REFUSED: &str = include_str!("../verification/jit-trace-refused.json");
 
 fn sha(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    to_hex(Sha256::digest(bytes))
 }
 
 fn objects(value: &Value, at: String, found: &mut Vec<String>) {

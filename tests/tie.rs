@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{fs, process::Command};
 use support::Scratch;
+use verifyzimtohrli::hex::to_hex;
 
 const PIN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -65,7 +66,7 @@ fn check_module(input: &[u8], module: &str, code: i32, verdict: &str) -> Value {
         assert_eq!(report["module_sha256"], module);
         assert_eq!(
             report["observation_sha256"],
-            format!("{:x}", Sha256::digest(input))
+            to_hex(Sha256::digest(input))
         );
     }
     report
@@ -255,7 +256,7 @@ fn installed_wheel_wrong_move_and_restoration() {
     // Pin the public log excerpt separately from the Rust model's predictions.
     let data = include_str!("../fixtures/installed-tie.jsonl");
     assert_eq!(
-        format!("{:x}", Sha256::digest(data.as_bytes())),
+        to_hex(Sha256::digest(data.as_bytes())),
         "967607b99d34224e638ad11ad50e9ebb1d7f955c4e653907de1a9f4d2753f6c4"
     );
     let records: Vec<Value> = data

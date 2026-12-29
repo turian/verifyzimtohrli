@@ -7,6 +7,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 use support::Scratch;
+use verifyzimtohrli::hex::to_hex;
 use verifyzimtohrli::holdout::{
     Counts, DevelopmentCounts, Multiplicity, Shortfall, check_bundle, check_stage, read_pinned,
     shortfall,
@@ -15,7 +16,7 @@ use verifyzimtohrli::holdout::{
 const ODAQ_ARCHIVE: &str = "ef9004e2bce5876c6c8b1f44e211d9d9f9400fb736b17ddc7a649b40a50cd025";
 
 fn sha(data: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(data))
+    to_hex(Sha256::digest(data))
 }
 
 fn stage(root: &Path, words: &[f32]) -> String {

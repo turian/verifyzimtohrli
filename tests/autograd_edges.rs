@@ -175,7 +175,8 @@ fn check_cli_rejects_tampered_installation_helper_and_missing_provenance() {
     let ag_recipe_out = Command::new(AUTOGRAD_BIN).arg("inputs").output().unwrap();
     let ag_recipe_sha = {
         use sha2::{Digest, Sha256};
-        format!("{:x}", Sha256::digest(&ag_recipe_out.stdout))
+        use verifyzimtohrli::hex::to_hex;
+        to_hex(Sha256::digest(&ag_recipe_out.stdout))
     };
     let ag_obs = format!(
         r#"{{"schema":"autograd-edges-observation-v1","recipe_sha256":"{ag_recipe_sha}","python":"3.13.18","torch":"2.14.1+cpu","torchzimtohrli_version":"0.9.4","results":[]}}"#

@@ -5,6 +5,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::io::{Cursor, Read as _};
+use verifyzimtohrli::hex::to_hex;
 use verifyzimtohrli::json::{is_blank, parse_unique_value, record_from_value};
 
 pub(super) const OBSERVER: &str = "5a8a4be76c7bc45a12b2fd98e329900812f220d1";
@@ -104,7 +105,7 @@ fn inputs() -> [String; 2] {
         };
         preds.update(pred.to_le_bytes());
     }
-    [preds, target].map(|h| format!("{:x}", h.finalize()))
+    [preds, target].map(|h| to_hex(h.finalize()))
 }
 
 fn valid_version(s: &str) -> bool {
@@ -289,7 +290,7 @@ mod tests {
                 "370280cc469ce21546b3fd680e73455953dd200912f78c80f03d07b50bf69c05",
             ),
         ] {
-            assert_eq!(format!("{:x}", Sha256::digest(bytes)), digest);
+            assert_eq!(to_hex(Sha256::digest(bytes)), digest);
             let observation = verifyzimtohrli::json::parse_unique_value(bytes).unwrap();
             assert_eq!(verify(observation, WHEEL, &[]).unwrap(), Pass);
         }

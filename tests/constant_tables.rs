@@ -34,6 +34,7 @@
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use verifyzimtohrli::hex::to_hex;
 #[path = "support/gpu_capture.rs"]
 mod gpu_capture;
 use gpu_capture::{GpuInfo, ReceiptPins};
@@ -184,7 +185,7 @@ fn sha256_f32_le(values: &[f32]) -> String {
     for &v in values {
         hasher.update(v.to_le_bytes());
     }
-    format!("{:x}", hasher.finalize())
+    to_hex(hasher.finalize())
 }
 
 fn sha256_f64_le(values: &[f64]) -> String {
@@ -192,7 +193,7 @@ fn sha256_f64_le(values: &[f64]) -> String {
     for &v in values {
         hasher.update(v.to_le_bytes());
     }
-    format!("{:x}", hasher.finalize())
+    to_hex(hasher.finalize())
 }
 
 fn compute_noise_floor_f32() -> Vec<f32> {

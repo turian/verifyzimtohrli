@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{fs, process::Command};
 use support::Scratch;
+use verifyzimtohrli::hex::to_hex;
 
 fn dummy_receipts(path: &std::path::Path) -> (Value, Value) {
     use native_repeat as adapter;
@@ -108,7 +109,7 @@ fn cli_requires_bound_repeat_and_frozen_inputs_before_reporting_scores() {
     let inventory = include_bytes!("../fixtures/synthetic/v1.json");
     let pins = include_bytes!("../adapters/reference/pins.json");
     let google = "570a4b78aec9c0845194a13c75705f237cf953e69531d3c2b7e9f1d15e0974be";
-    let sha = |b: &[u8]| format!("{:x}", Sha256::digest(b));
+    let sha = |b: &[u8]| to_hex(Sha256::digest(b));
     let mut rows = Vec::new();
     let cases = native_repeat::inventory("fixtures/synthetic/v1.json").unwrap();
     let pairs = verifyzimtohrli::synthetic::generate().unwrap();
@@ -323,7 +324,7 @@ fn cli_requires_bound_repeat_and_frozen_inputs_before_reporting_scores() {
 fn check_replay_rejects_repeated_keys_in_match_and_session() {
     let scratch = Scratch::new();
     let root = &scratch.0;
-    let sha = |b: &[u8]| format!("{:x}", Sha256::digest(b));
+    let sha = |b: &[u8]| to_hex(Sha256::digest(b));
     let verifier = "1".repeat(40);
     let wheel = "2".repeat(64);
     let archive = json!({
@@ -506,7 +507,7 @@ fn challenge_batch_order(root: &std::path::Path, mut cpu: Value, order: &Value) 
 fn challenge_replay_distinct_receipts(native: &[u8], repeat: &Value, cpu: &Value, order: &Value) {
     let scratch = Scratch::new();
     let root = &scratch.0;
-    let sha = |b: &[u8]| format!("{:x}", Sha256::digest(b));
+    let sha = |b: &[u8]| to_hex(Sha256::digest(b));
     let verifier = "a".repeat(40);
     let wheel = "3".repeat(64);
     let archive = json!({

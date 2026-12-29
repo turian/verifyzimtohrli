@@ -1,5 +1,6 @@
 //! Validate both device decisions and keep the exact policies we authenticated.
 use crate::{
+    hex::to_hex,
     holdout::read_pinned,
     json::{is_blank, parse_record},
     odaq::{ScorePolicy, score_policy, validate_manifest},
@@ -197,7 +198,7 @@ pub fn check(dir: &Path, pin: &str) -> Result<CheckedRegistration, &'static str>
     let pins = include_bytes!("../adapters/reference/pins.json");
     if r.schema != "forward-budgets-v1"
         || r.profile != "google_latest"
-        || r.pins_sha256 != format!("{:x}", Sha256::digest(pins))
+        || r.pins_sha256 != to_hex(Sha256::digest(pins))
     {
         return Err("wrong schema, Google profile or reference build");
     }

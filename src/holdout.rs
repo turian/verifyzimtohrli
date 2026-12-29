@@ -1,7 +1,10 @@
 //! Offline checks for an independently frozen corpus and unpacked private artifacts.
 //! We validate bytes and declared permissions, not the truth of a rights decision.
 
-use crate::json::{is_blank, parse_record};
+use crate::{
+    hex::to_hex,
+    json::{is_blank, parse_record},
+};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -18,7 +21,7 @@ const EXPOSED_ARCHIVES: [&str; 3] = [
 ];
 
 fn check_hash(hash: sha2::digest::Output<Sha256>, expected: &str) -> Result<(), String> {
-    let actual = format!("{hash:x}");
+    let actual = to_hex(hash);
     if actual != expected {
         return Err(format!(
             "SHA-256 mismatch: expected {expected}, got {actual}"

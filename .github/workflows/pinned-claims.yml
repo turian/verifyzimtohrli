@@ -29,6 +29,7 @@ on:
       - rust-toolchain.toml
       - src/lib.rs
       - src/claim_provenance.rs
+      - src/hex.rs
       - src/json.rs
       - src/metric_state.rs
       - src/metric_state/sync_reset.rs

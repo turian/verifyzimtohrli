@@ -4,12 +4,13 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{fs, process::Command};
 use support::Scratch;
+use verifyzimtohrli::hex::to_hex;
 
 #[test]
 fn cli_receipts_subcommand_accepts_matching_bundle_and_blocks_mismatches() {
     let dir = Scratch::new();
     let root = &dir.0;
-    let sha = |b: &[u8]| format!("{:x}", Sha256::digest(b));
+    let sha = |b: &[u8]| to_hex(Sha256::digest(b));
     let files = [
         ("first.json", b"first".as_slice()),
         ("second.json", b"second".as_slice()),

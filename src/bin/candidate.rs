@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, env, fs, path::Path, process::ExitCode};
+use verifyzimtohrli::hex::to_hex;
 
 #[derive(Clone, Copy)]
 struct Release {
@@ -260,7 +261,7 @@ fn pinned(root: &Path, name: &'static str, pin: &str) -> Result<Vec<u8>, String>
         return Err(format!("{name}: expected a regular nonempty file"));
     }
     let bytes = fs::read(path).map_err(|_| format!("{name}: cannot read file"))?;
-    if format!("{:x}", Sha256::digest(&bytes)) != pin {
+    if to_hex(Sha256::digest(&bytes)) != pin {
         return Err(format!("{name}: SHA-256 mismatch"));
     }
     Ok(bytes)
@@ -464,7 +465,7 @@ fn check_source(
         pinned(
             dir,
             CAPABILITIES,
-            &format!("{:x}", Sha256::digest(manifest)),
+            &to_hex(Sha256::digest(manifest)),
         )?;
     }
     Ok(())

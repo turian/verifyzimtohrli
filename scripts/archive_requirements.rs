@@ -3,6 +3,7 @@
 //! full inventory and extraction rules. Never extract files here.
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, io::Read};
+use verifyzimtohrli::hex::to_hex;
 
 #[path = "archive_end.rs"]
 #[allow(dead_code)]
@@ -154,7 +155,7 @@ pub(crate) fn check(
             if !right_system(file, &bytes) {
                 return Err("C loops compiled for another system");
             }
-            let digest = format!("{:x}", Sha256::digest(&bytes));
+            let digest = to_hex(Sha256::digest(&bytes));
             if compiled.insert(file.to_owned(), digest).is_some() {
                 return Err(INVALID);
             }

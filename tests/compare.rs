@@ -4,6 +4,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::process::Command;
 use verifyzimtohrli::compare::{Budget, compare, Report, Verdict};
+use verifyzimtohrli::hex::to_hex;
 use verifyzimtohrli::schema::{Authority, Bundle};
 
 const EXPECTED: &[u8] = include_bytes!("../fixtures/comparison/expected.json");
@@ -135,10 +136,10 @@ fn zero_tolerance_matches_exact_mode_on_signed_zero() {
     };
     let judge = |policy: &[u8], expected_word: &str, actual_word: &str| {
         let mut expected: Bundle = serde_json::from_slice(EXPECTED).unwrap();
-        expected.policy_sha256 = format!("{:x}", Sha256::digest(policy));
+        expected.policy_sha256 = to_hex(Sha256::digest(policy));
         set_distance(&mut expected, expected_word);
         let expected_bytes = serde_json::to_vec(&expected).unwrap();
-        let pin = format!("{:x}", Sha256::digest(&expected_bytes));
+        let pin = to_hex(Sha256::digest(&expected_bytes));
         set_distance(&mut expected, actual_word);
         let actual_bytes = serde_json::to_vec(&expected).unwrap();
         compare(&pin, &expected_bytes, policy, &actual_bytes, false)
@@ -201,10 +202,10 @@ fn negative_zero_budget_is_blocked_and_never_leaks_negative_zero_allowed_error()
     };
     let judge = |policy: &[u8], expected_val: f64, actual_val: f64| {
         let mut expected: Bundle = serde_json::from_slice(EXPECTED).unwrap();
-        expected.policy_sha256 = format!("{:x}", Sha256::digest(policy));
+        expected.policy_sha256 = to_hex(Sha256::digest(policy));
         set_distance(&mut expected, expected_val);
         let expected_bytes = serde_json::to_vec(&expected).unwrap();
-        let pin = format!("{:x}", Sha256::digest(&expected_bytes));
+        let pin = to_hex(Sha256::digest(&expected_bytes));
         set_distance(&mut expected, actual_val);
         let actual_bytes = serde_json::to_vec(&expected).unwrap();
         compare(&pin, &expected_bytes, policy, &actual_bytes, false)
@@ -251,9 +252,9 @@ fn duplicate_unitless_and_nonfinite_budgets_are_blocked() {
         let policy =
             format!(r#"{{"version":1,"id":"analytical-grid-v1","budgets":[{rules}]}}"#).into_bytes();
         let mut expected: Bundle = serde_json::from_slice(EXPECTED).unwrap();
-        expected.policy_sha256 = format!("{:x}", Sha256::digest(&policy));
+        expected.policy_sha256 = to_hex(Sha256::digest(&policy));
         let bytes = serde_json::to_vec(&expected).unwrap();
-        let pin = format!("{:x}", Sha256::digest(&bytes));
+        let pin = to_hex(Sha256::digest(&bytes));
         compare(&pin, &bytes, &policy, &bytes, false)
     };
     let good = rule("synthetic units", "0.0");
@@ -280,7 +281,7 @@ fn compare_absolute_and_relative_boundaries_including_zero() {
         };
         set(&mut expected, reference);
         let bytes = serde_json::to_vec(&expected).unwrap();
-        let pin = format!("{:x}", Sha256::digest(&bytes));
+        let pin = to_hex(Sha256::digest(&bytes));
         let boundary = reference + 1.0 / 1024.0 + reference / 512.0;
         for (bits, verdict) in [
             (boundary.to_bits() - 1, Verdict::Pass),
@@ -303,7 +304,7 @@ fn a_matching_prediction_or_empty_reference_cannot_pass() {
     expected.cases[0].trace.clear();
     expected.cases[0].result.clear();
     let bytes = serde_json::to_vec(&expected).unwrap();
-    let pin = format!("{:x}", Sha256::digest(&bytes));
+    let pin = to_hex(Sha256::digest(&bytes));
     let report = compare(&pin, &bytes, POLICY, &bytes, false);
     assert_eq!(report.verdict, Verdict::Blocked);
     assert!(report.detail.contains("no required observations"));
@@ -313,9 +314,9 @@ fn a_matching_prediction_or_empty_reference_cannot_pass() {
 fn a_wrong_policy_version_or_id_is_blocked_on_its_own() {
     let judge = |policy: &[u8]| {
         let mut expected: Bundle = serde_json::from_slice(EXPECTED).unwrap();
-        expected.policy_sha256 = format!("{:x}", Sha256::digest(policy));
+        expected.policy_sha256 = to_hex(Sha256::digest(policy));
         let bytes = serde_json::to_vec(&expected).unwrap();
-        let pin = format!("{:x}", Sha256::digest(&bytes));
+        let pin = to_hex(Sha256::digest(&bytes));
         compare(&pin, &bytes, policy, &bytes, false)
     };
     let policy: Value = serde_json::from_slice(POLICY).unwrap();
@@ -333,9 +334,9 @@ fn a_wrong_policy_version_or_id_is_blocked_on_its_own() {
 fn a_policy_cannot_relax_discrete_paths() {
     let policy = String::from_utf8(POLICY.to_vec()).unwrap().replace("distance", "path");
     let mut expected: Bundle = serde_json::from_slice(EXPECTED).unwrap();
-    expected.policy_sha256 = format!("{:x}", Sha256::digest(policy.as_bytes()));
+    expected.policy_sha256 = to_hex(Sha256::digest(policy.as_bytes()));
     let bytes = serde_json::to_vec(&expected).unwrap();
-    let pin = format!("{:x}", Sha256::digest(&bytes));
+    let pin = to_hex(Sha256::digest(&bytes));
     let report = compare(&pin, &bytes, policy.as_bytes(), &bytes, false);
     assert_eq!(report.verdict, Verdict::Blocked);
     assert!(report.detail.contains("exact integer"));
@@ -361,7 +362,7 @@ fn a_failed_reference_blocks_before_judging_the_submission() {
     path.data = None;
     path.reason = Some("observer failed".into());
     let bytes = serde_json::to_vec(&bundle).unwrap();
-    let pin = format!("{:x}", Sha256::digest(&bytes));
+    let pin = to_hex(Sha256::digest(&bytes));
     for explore in [false, true] {
         for actual in [EXPECTED, b"{}".as_slice()] {
             let report = compare(&pin, &bytes, POLICY, actual, explore);
@@ -382,7 +383,7 @@ fn a_failed_reference_blocks_before_judging_the_submission() {
 #[test]
 fn cli_attributes_a_malformed_bundle_to_the_correct_side() {
     // The policy is valid JSON but cannot be decoded as a bundle.
-    let policy_pin = format!("{:x}", Sha256::digest(POLICY));
+    let policy_pin = to_hex(Sha256::digest(POLICY));
     for (pin, expected, submitted, code, verdict, side) in [
         (policy_pin.as_str(), "policy.json", "expected.json", 2, "BLOCKED", "expected bundle"),
         (PIN.trim(), "expected.json", "policy.json", 1, "FAIL", "submission"),
@@ -408,7 +409,7 @@ fn first_difference_preserves_later_gaps_and_failed_controls() {
     second.id = "second".into();
     expected.cases.push(second);
     let bytes = serde_json::to_vec(&expected).unwrap();
-    let pin = format!("{:x}", Sha256::digest(&bytes));
+    let pin = to_hex(Sha256::digest(&bytes));
     let mut actual = expected.clone();
     let run = |b: &Bundle, explore| {
         compare(&pin, &bytes, POLICY, &serde_json::to_vec(b).unwrap(), explore)
@@ -488,7 +489,7 @@ fn extra_channel_path_step_has_no_reference_operand_or_margin() {
     trace[1].name = "channel.1.path".into();
     trace[2].name = "channel.1.path_margin".into();
     let expected = serde_json::to_vec(&b).unwrap();
-    let pin = format!("{:x}", Sha256::digest(&expected));
+    let pin = to_hex(Sha256::digest(&expected));
     let path = b.cases[0].trace[1].data.as_mut().unwrap();
     path.shape[0] = 4;
     path.valid[0] = 4;
@@ -717,7 +718,7 @@ fn staged_cli_preserves_negative_frame_coordinates() {
     let array = reference.cases[0].trace[feature].data.as_mut().unwrap();
     array.origin = vec![-4, 7];
     let bytes = serde_json::to_vec(&reference).unwrap();
-    let pin = format!("{:x}", Sha256::digest(&bytes));
+    let pin = to_hex(Sha256::digest(&bytes));
     fs::write(scratch.0.join("expected.json"), bytes).unwrap();
     fs::write(
         scratch.0.join("policy.json"),

@@ -7,6 +7,7 @@ use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use verifyzimtohrli::hex::to_hex;
 use verifyzimtohrli::json::parse_unique_value;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -15,7 +16,7 @@ const WHEEL: &str = "torchzimtohrli-0.9.0-py3-none-any.whl";
 const MANIFEST: &str = "manifest.json";
 
 fn digest(path: impl AsRef<Path>) -> Result<String> {
-    Ok(format!("{:x}", Sha256::digest(fs::read(path)?)))
+    Ok(to_hex(Sha256::digest(fs::read(path)?)))
 }
 
 fn private(path: &Path) -> Result<File> {
@@ -201,7 +202,7 @@ fn main() -> Result<()> {
     private(&temp.join("match.json"))?.write_all(&matched)?;
     for file in ["LICENSE", "THIRD_PARTY_NOTICES.md"] {
         let notice = fs::read(reviewed.join(file))?;
-        let sha = format!("{:x}", Sha256::digest(&notice));
+        let sha = to_hex(Sha256::digest(&notice));
         if output(
             Command::new("tar")
                 .arg("-xzOf")

@@ -168,7 +168,7 @@ pub(super) fn check(root: &Value, cli: &ProvenanceInput, pin_policy: PinPolicy) 
     }
     let obs: Observation = Observation::deserialize(root)
         .map_err(|e| format!("invalid dist-sync observation: {e}"))?;
-    let sha = format!("{:x}", Sha256::digest(recipe()));
+    let sha = to_hex(Sha256::digest(recipe()));
     if obs.schema != OBSERVATION || obs.recipe_sha256 != sha {
         return Err(format!("expected {OBSERVATION} and dist-sync recipe {sha}"));
     }

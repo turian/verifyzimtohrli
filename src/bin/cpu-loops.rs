@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::env;
 use std::path::Path;
+use verifyzimtohrli::hex::to_hex;
 
 #[path = "../../verification/wheel_edit.rs"]
 mod wheel_edit;
@@ -79,7 +80,7 @@ struct Report {
 }
 
 fn sha256(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    to_hex(Sha256::digest(bytes))
 }
 
 /// Noise, a click that decays through silence, one clip shorter than a frame and one of 13 frames.

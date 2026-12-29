@@ -9,6 +9,7 @@ on:
       - rust-toolchain.toml
       - src/lib.rs
       - src/claim_provenance.rs
+      - src/hex.rs
       - src/json.rs
       - src/schema.rs
       - verification/copy_verdict.rs

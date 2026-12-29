@@ -4,6 +4,7 @@ use super::super::{BANDS, PERCEPTUAL_GAIN, compute_noise_floor_f32, sha256_f32_l
 use super::{FIR_CASES, Pair, evidence, trace};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use verifyzimtohrli::hex::to_hex;
 
 #[derive(Deserialize)]
 pub(super) struct Receipt {
@@ -38,7 +39,7 @@ struct Tail {
 pub(super) fn receipt() -> Receipt {
     let bytes = include_bytes!("frontend-operands.json");
     assert_eq!(
-        format!("{:x}", Sha256::digest(bytes)),
+        to_hex(Sha256::digest(bytes)),
         "5c8932607d8ba7d6046bbb2e96ba0abab04e1da5a87871afd47e2ea75912f48e"
     );
     serde_json::from_slice(bytes).unwrap()
@@ -176,7 +177,7 @@ fn count(rows: &[Vec<f32>; 6]) -> usize {
 fn matching_three_frontend_choices_restores_every_structure_cell() {
     let data = include_bytes!("../fixtures/filter/frontend-operands.f32le");
     assert_eq!(
-        format!("{:x}", Sha256::digest(data)),
+        to_hex(Sha256::digest(data)),
         "0398fa378531734c15e775c8fad7b57077343567232f332d07fc047701e23717"
     );
     let values = data

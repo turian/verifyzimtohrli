@@ -7,7 +7,7 @@ use std::io::Write;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::process::ExitCode;
-use verifyzimtohrli::{json::parse_unique_value, odaq::valid_distance};
+use verifyzimtohrli::{hex::to_hex, json::parse_unique_value, odaq::valid_distance};
 
 type Check<T> = Result<T, Box<dyn std::error::Error>>;
 const HERE: &str = "adapters/reference";
@@ -30,7 +30,7 @@ pub(crate) fn baseline_scores() -> Value {
 }
 
 fn sha(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    to_hex(Sha256::digest(bytes))
 }
 
 fn require(condition: bool, label: &str) -> Check<()> {

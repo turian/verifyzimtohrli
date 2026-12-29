@@ -10,6 +10,7 @@ use verifyzimtohrli::gradient::{
     DirectionalScore, Error, Observation, PROTOCOL_ID, RecordedSweep, STEPS, Verdict, owned_vjp,
     replay_probe, seeded_direction,
 };
+use verifyzimtohrli::hex::to_hex;
 
 #[path = "../../verification/wheel_edit.rs"]
 mod wheel_edit;
@@ -31,7 +32,7 @@ const LANE_TOLERANCE: f64 = 1.0 / 4096.0;
 const DISTANCE_TOLERANCE: f64 = 1.0 / 65536.0;
 
 fn sha256(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    to_hex(Sha256::digest(bytes))
 }
 
 fn bytes(x: &[f32]) -> Vec<u8> {

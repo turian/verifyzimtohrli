@@ -1,5 +1,6 @@
 use sha2::{Digest, Sha256};
 use std::process::Command;
+use verifyzimtohrli::hex::to_hex;
 use verifyzimtohrli::schema::{Authority, Bundle, Dtype, Fixture};
 
 fn example() -> Bundle {
@@ -58,7 +59,7 @@ fn portable_invalid_submissions() {
         ("duplicate", "duplicate case id", "33197092338ddf2ee06f7071567dff408d5900e64092efaacb2f8db70458156b"),
     ] {
         let wire = encode(&["-fault", fault]);
-        assert_eq!(format!("{:x}", Sha256::digest(&wire)), pin, "{fault}");
+        assert_eq!(to_hex(Sha256::digest(&wire)), pin, "{fault}");
         let bundle: Bundle = serde_json::from_slice(&wire).unwrap();
         let error = bundle.validate().unwrap_err();
         assert!(error.contains(diagnostic), "{fault}: {error}");
@@ -194,7 +195,7 @@ fn incompatible_wire_formats_require_explicit_migration() {
     let reject = |doc: Value, cause: &str| {
         let wire = serde_json::to_vec(&doc).unwrap();
         // Pin the incompatible reference itself so a stale digest cannot mask the error.
-        let new_pin = format!("{:x}", Sha256::digest(&wire));
+        let new_pin = to_hex(Sha256::digest(&wire));
         for (report, verdict) in [
             (compare(pin, original, policy, &wire, false), Verdict::Fail),
             (compare(&new_pin, &wire, policy, original, false), Verdict::Blocked),

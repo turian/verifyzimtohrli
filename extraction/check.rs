@@ -13,6 +13,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use verifyzimtohrli::hex::to_hex;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -35,7 +36,7 @@ fn output(command: &mut Command) -> Result<String> {
 }
 
 fn hash(path: &Path) -> Result<String> {
-    let digest = format!("{:x}", Sha256::digest(fs::read(path)?));
+    let digest = to_hex(Sha256::digest(fs::read(path)?));
     println!("{digest}  {}", path.display());
     Ok(digest)
 }

@@ -7,6 +7,7 @@ use serde_json::{Number, Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, env, fs, path::Path, process::ExitCode, sync::OnceLock};
 use verifyzimtohrli::{
+    hex::to_hex,
     json::{UniqueValue, deserialize_unique_value, parse_record, parse_unique_value},
     odaq::valid_distance,
     releases::{PINNED_RELEASES, PinnedRelease},
@@ -38,7 +39,7 @@ const VERSION: &str = "synthetic-scores-v1";
 type Check<T> = Result<T, &'static str>;
 
 fn sha(data: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(data))
+    to_hex(Sha256::digest(data))
 }
 
 fn hex_lower(s: &str, size: usize) -> bool {
@@ -246,7 +247,7 @@ fn expected_channels() -> Check<&'static [ExpectedChannel]> {
                                     .to_le_bytes(),
                             );
                         }
-                        Ok(format!("{:x}", hash.finalize()))
+                        Ok(to_hex(hash.finalize()))
                     };
                     out.push((
                         pair.id.clone(),
@@ -1371,7 +1372,7 @@ mod tests {
                 let noise = ((x >> 16) as i32 - 32768) as f32 / 65536.0;
                 quarter.update((noise * 0.25).to_le_bytes());
             }
-            let quarter = format!("{:x}", quarter.finalize());
+            let quarter = to_hex(quarter.finalize());
             let channels = match id.rsplit_once('-').unwrap().0 {
                 "dual" => [(&center, &half), (&center, &half)],
                 "exchange" => [(&center, &a), (&a, &center)],

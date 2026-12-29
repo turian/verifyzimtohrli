@@ -28,6 +28,7 @@ use std::path::{Path, PathBuf};
 use std::process::{self, Command, ExitCode, ExitStatus, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use scratch_dir::ScratchDir;
+use verifyzimtohrli::hex::to_hex;
 use verifyzimtohrli::json::parse_unique_value;
 
 const USAGE: &str = "usage: release_verify [--out-dir DIR] [--run-id ID]";
@@ -139,7 +140,7 @@ fn now_utc() -> Result<String, String> {
 
 fn file_sha256(path: &Path) -> Result<String, String> {
     let bytes = fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
-    Ok(format!("{:x}", Sha256::digest(&bytes)))
+    Ok(to_hex(Sha256::digest(&bytes)))
 }
 
 fn check_cpu_profile(receipt: &[u8]) -> Result<(), StepFailure> {
@@ -1917,7 +1918,7 @@ mod tests {
         let tmp = support::Scratch::new();
         let artifact = tmp.0.join("aeneas.tar.gz");
         fs::write(&artifact, b"pinned-archive-bytes").unwrap();
-        let expected_digest = format!("{:x}", Sha256::digest(b"pinned-archive-bytes"));
+        let expected_digest = to_hex(Sha256::digest(b"pinned-archive-bytes"));
         assert_eq!(
             verify_file_digest(&artifact, &expected_digest, "aeneas archive").unwrap(),
             expected_digest

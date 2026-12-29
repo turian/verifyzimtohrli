@@ -2,6 +2,7 @@
 use sha2::{Digest, Sha256};
 use verifyzimtohrli::alignment::{Alignment, Position, align, from_costs, nsim, valid_path};
 use verifyzimtohrli::compare::{Verdict, compare};
+use verifyzimtohrli::hex::to_hex;
 use verifyzimtohrli::schema::{Array, Authority, Bundle, Case, Dtype, Field, Fixture};
 
 const POLICY: &[u8] = br#"{"version":1,"id":"exact-1","budgets":[]}"#;
@@ -82,7 +83,7 @@ fn bundle(trace: Vec<Field>, channels: [f64; 2], rms: f64) -> Vec<u8> {
         profile: "stage-controls".into(),
         source_revision: "bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94".into(),
         policy_id: "exact-1".into(),
-        policy_sha256: format!("{:x}", Sha256::digest(POLICY)),
+        policy_sha256: to_hex(Sha256::digest(POLICY)),
         execution: "Rust scalar probes v3 on supplied operands".into(),
         redistribution: "private".into(),
         cases: vec![case],
@@ -281,7 +282,7 @@ fn each_substitution_changes_the_predicted_operand_and_restores() {
         [0.125, 0.875],
         0.625,
     );
-    let pin = format!("{:x}", Sha256::digest(&expected));
+    let pin = to_hex(Sha256::digest(&expected));
     let run = |fault| compare(&pin, &expected, POLICY, &execute(fault), false);
     for (fault, name, index, before, after) in [
         (NoDiscount, "diagonal", vec![], DISCOUNT, 1.),

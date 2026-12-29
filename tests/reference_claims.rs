@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
+use verifyzimtohrli::hex::to_hex;
 use verifyzimtohrli::reference_claims::{
     FMA_CANARY_CONTRACTED_BITS, FMA_CANARY_UNCONTRACTED_BITS, GuardedOutcome, check_pin_summary,
     evaluate_fma_canary, run_guarded, run_guarded_with_output_limit, validate_reference_pair,
@@ -25,7 +26,7 @@ const PROFILE_REFERENCE_RS: &str = include_str!("../scripts/profile_reference.rs
 fn pin_keyed_summary_matches_pins_json_and_rejects_stale_bumps() {
     let checked = check_pin_summary(PINS_BYTES, SUMMARY_BYTES)
         .expect("committed characterization-summary.json must match adapters/reference/pins.json");
-    assert_eq!(checked.pins_sha256, format!("{:x}", Sha256::digest(PINS_BYTES)));
+    assert_eq!(checked.pins_sha256, to_hex(Sha256::digest(PINS_BYTES)));
     assert_eq!(checked.lanes.cross_isa_and_fma.finite_pairs_without_traps, 95);
     assert_eq!(checked.lanes.cross_isa_and_fma.fpe_traps_on_remaining_finite_pairs, 0);
     assert_eq!(checked.lanes.sanitizer_fuzz.guarded_domain_executions, 303_878);
@@ -46,7 +47,7 @@ fn pin_keyed_summary_matches_pins_json_and_rejects_stale_bumps() {
     mutated_pins["cxxflags"] = json!("-O3 -march=haswell -ffp-contract=fast -DHWY_COMPILE_ONLY_STATIC");
     let mutated_pins_bytes = serde_json::to_vec(&mutated_pins).unwrap();
     let mut forged_summary: Value = serde_json::from_slice(SUMMARY_BYTES).unwrap();
-    forged_summary["pins_sha256"] = json!(format!("{:x}", Sha256::digest(&mutated_pins_bytes)));
+    forged_summary["pins_sha256"] = json!(to_hex(Sha256::digest(&mutated_pins_bytes)));
     let forged_bytes = serde_json::to_vec(&forged_summary).unwrap();
     assert_eq!(
         check_pin_summary(&mutated_pins_bytes, &forged_bytes).unwrap_err(),
@@ -73,7 +74,7 @@ fn pin_keyed_summary_matches_pins_json_and_rejects_stale_bumps() {
         let pins_bytes = serde_json::to_vec(&pins).unwrap();
         let mut summary: Value = serde_json::from_slice(SUMMARY_BYTES).unwrap();
         summary["cxxflags"] = pins["cxxflags"].clone();
-        summary["pins_sha256"] = json!(format!("{:x}", Sha256::digest(&pins_bytes)));
+        summary["pins_sha256"] = json!(to_hex(Sha256::digest(&pins_bytes)));
         assert_eq!(
             check_pin_summary(&pins_bytes, &serde_json::to_vec(&summary).unwrap()).err(),
             Some("pins.json cxxflags differ from the reviewed static SSE2 / no-FMA flags"),

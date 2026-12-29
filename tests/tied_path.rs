@@ -9,6 +9,7 @@
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use verifyzimtohrli::alignment::{Alignment, Position, from_costs, nsim};
+use verifyzimtohrli::hex::to_hex;
 
 #[path = "../verification/tied_pairs.rs"]
 mod tied_pairs;
@@ -192,7 +193,7 @@ fn equal_costs_follow_googles_path_and_score() {
         // The installed-wheel check scores these waveforms.
         for (wave, expected) in pair.waves().iter().zip(&case.waveform_sha256) {
             let bytes: Vec<u8> = wave.iter().flat_map(|x| x.to_le_bytes()).collect();
-            assert_eq!(&format!("{:x}", Sha256::digest(bytes)), expected, "{}", case.name);
+            assert_eq!(&to_hex(Sha256::digest(bytes)), expected, "{}", case.name);
         }
         let google = score(&case.google_distance_bits);
         assert_eq!(f64::from(google), pair.google);
