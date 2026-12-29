@@ -1132,7 +1132,9 @@ c3b1c1d9df28a2ab262cfee6f01cf940282624ca615b073e8a16a1cab74789bb  torchzimtohrli
 cbe9ffe0d3a02781f2e226022a6a08eaa4aa5f28831eb0162704c963d03f337d  torchzimtohrli-0.9.7-py3-none-any.whl
 e7448cdc256da75b9e0d8746c4b9a5eeb7db6e8ccbce02ba0f8aa6a3af5469c1  torchzimtohrli-0.9.7.tar.gz
 cdb29624c662ac855965aa4637c3a97806c1bd08f94a3136cf6ce3dc3f96185e  torchzimtohrli-0.9.9-py3-none-any.whl
-276383b2124b716f619b105c3cb24a72e786c785ba06f3d2b7c69fbc90d3d25b  torchzimtohrli-0.9.9.tar.gz";
+276383b2124b716f619b105c3cb24a72e786c785ba06f3d2b7c69fbc90d3d25b  torchzimtohrli-0.9.9.tar.gz
+ddfa1795d84531a0887aa6d72ebb44aa0a369d5dfce6f0ebc6bc343328ccd9c5  torchzimtohrli-0.9.10-py3-none-any.whl
+400a99c1c9949ac967cae8386b94cf635fab97e6be8c7783f1e1202ab4bd9e06  torchzimtohrli-0.9.10.tar.gz";
 
     // candidate.yml downloads these files. Rejecting one would block a release.
     #[test]

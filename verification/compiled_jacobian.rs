@@ -1,6 +1,6 @@
 //! Compiled Jacobians over the score, which PyTorch before 2.12 can return as zeros.
 //! torchzimtohrli 0.9.5 passes the zeros on. A later release must raise an error there instead.
-//! We replay the published 0.9.5 and 0.9.9 wheels.
+//! We replay the published 0.9.5 and 0.9.10 wheels.
 //! See "PyTorch returns zero for a compiled Jacobian over torchzimtohrli" in docs/reference-bugs.md.
 use super::{F64Obs, named};
 use serde::{Deserialize, Serialize};

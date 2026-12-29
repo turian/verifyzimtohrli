@@ -8,7 +8,7 @@ these checks measures listener preference or training effectiveness.
 We use the [gradient verification](https://github.com/turian/verifyzimtohrli/issues/8) protocol
 `directional-f32-v4` in [the Rust probe](../src/gradient.rs). The thresholds
 below govern the analytic controls and developmental probes. We now [check
-the published 0.9.9 wheel](#checking-an-installed-wheel) on CPU in three
+the published 0.9.10 wheel](#checking-an-installed-wheel) on CPU in three
 directions. We have no calibrated release thresholds or qualified devices yet.
 Before confirmation we need the [native observations](https://github.com/turian/verifyzimtohrli/issues/7)
 and [repeatability measurements](https://github.com/turian/verifyzimtohrli/issues/17).
@@ -291,7 +291,7 @@ wheel itself.
 
 ## Checking an installed wheel
 
-We ask whether the gradient from the published torchzimtohrli 0.9.9 wheel
+We ask whether the gradient from the published torchzimtohrli 0.9.10 wheel
 predicts what its own score does. [Our program](../src/bin/installed-gradient.rs)
 generates the waveforms and all nine perturbations. [A pinned observer](https://github.com/turian/torchzimtohrli/blob/232435c20ac2c2aab345fc89f094a8f8d990cef6/tools/verification/observe_gradient.py)
 returns the gradient, scores and alignment path from public calls. It
@@ -362,7 +362,7 @@ exact frames and a third partial frame, and they carry filter state across frame
 drive sample and every band of every frame. We run the gradient once in ordinary
 reverse mode, where we require the hand-written graph nodes, and once under a
 non-reentrant checkpoint that stands alone. In 0.9.7 that checkpoint uses PyTorch's recorded
-graph. In 0.9.9 it uses the hand-written passes on PyTorch 2.12 or later. The output names the one that ran.
+graph. From 0.9.9 it uses the hand-written passes on PyTorch 2.12 or later. The output names the one that ran.
 
 We also differentiate the backward pass itself, with `create_graph=True` and `torch.func.jvp` in a
 common factor of the weights. It is linear in that factor, so the derivative must equal the same
@@ -395,10 +395,10 @@ number. The factor $\sqrt{128}$ covers bands whose values cancel while their err
 not. This is a statistical estimate, not a worst-case bound, so we would first examine the arithmetic
 after a result just above it. A uniform error of 0.05% fails.
 
-In [pinned-claims.yml](../.github/workflows/pinned-claims.yml) we check the published 0.9.9
+In [pinned-claims.yml](../.github/workflows/pinned-claims.yml) we check the published 0.9.10
 and 0.9.7 wheels and plant five mistakes in the backward passes of each. One drops
 the state carried to the previous sample, one flips the sign of the part from the energies, one reads
-the previous frame's weights, one reads the window weight of the neighboring sample, and one skips a decay. In 0.9.9 we
+the previous frame's weights, one reads the window weight of the neighboring sample, and one skips a decay. In 0.9.10 we
 also plant the two checkpoint mistakes above. Each must fail, and the restored wheel must pass.
 
 The published 0.9.5 has no hand-written pass, so we do not run this check on it. The published
