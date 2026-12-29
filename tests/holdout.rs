@@ -909,6 +909,11 @@ fn require_provider_evidence_and_both_originals() {
         );
         fs::write(file, bytes).unwrap();
     }
+    // `str::trim` keeps a byte order mark, which nobody can see.
+    let mut unnamed = grants.clone();
+    unnamed[0]["reference"]["credit"] = json!("\u{feff}");
+    let error = check(&dir.0, &plan, &unnamed).unwrap_err();
+    assert!(error.contains("invalid or duplicate grant"), "{error}");
     let mut bad = plan.clone();
     bad["version"] = json!("real-v1");
     assert!(

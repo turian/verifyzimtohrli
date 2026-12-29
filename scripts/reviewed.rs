@@ -395,9 +395,18 @@ mod tests {
 
         // Restore clean files and verify that three pushes bind review["extraction"].
         assert_eq!(write(dir, "manifest.json", &manifest), dist);
+        // First, a name that nobody can see is no name. `str::trim` keeps a byte order mark.
+        let mut unnamed = report.clone();
+        unnamed["devices"]["cpu"]["sandbox"] = json!("\u{feff}");
+        rev = review.clone();
+        rev["files"]["odaq-private.json"] = json!(write(dir, "odaq-private.json", &unnamed));
+        assert!(matches!(run(&rev, &pushes), Err(Read("exact-wheel"))));
         let report_pin = write(dir, "odaq-private.json", &report);
         review["files"]["odaq-private.json"] = json!(report_pin);
         assert_eq!(run(&review, &pushes).unwrap(), Pass);
+        rev = review.clone();
+        rev["checks"]["controls"]["run"] = json!("\u{feff}");
+        assert!(matches!(run(&rev, &pushes), Err(Read("exact-wheel"))));
 
         let three = vec![url(11), url(12), url(13)];
         assert!(matches!(run(&review, &three), Err(Read("exact-wheel"))));

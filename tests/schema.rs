@@ -168,11 +168,11 @@ fn a_rank_mismatch_is_rejected_before_coordinates_are_paired() {
     original.validate().unwrap();
     // The comparison pairs axis names with coordinates, so no list may be short or long.
     let changes: [fn(&mut verifyzimtohrli::schema::Array); 6] = [
-        |a| drop(a.axes.pop()),
+        |a| { a.axes.pop(); },
         |a| a.axes.push("extra".into()),
-        |a| drop(a.origin.pop()),
+        |a| { a.origin.pop(); },
         |a| a.origin.push(0),
-        |a| drop(a.valid.pop()),
+        |a| { a.valid.pop(); },
         |a| a.valid.push(1),
     ];
     for change in changes {

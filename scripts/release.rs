@@ -2487,6 +2487,8 @@ mod tests {
             ("/sandbox/binary", json!("bwrap")),
             ("/sandbox/mode", json!("direct")),
             ("/sandbox/sha256", json!("not-a-digest")),
+            // `str::trim` keeps a byte order mark, which nobody can see.
+            ("/environment/arch", json!("\u{feff}")),
         ] {
             let mut changed = valid_devbox_receipt(REF, &pins);
             *changed.pointer_mut(path).unwrap() = value;
@@ -2499,6 +2501,7 @@ mod tests {
                 checked.detail
             );
         }
+        assert!(devbox_receipt::valid_run_id(RUN_ID) && !devbox_receipt::valid_run_id("\u{feff}"));
     }
 
     #[test]

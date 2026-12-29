@@ -869,6 +869,13 @@ mod tests {
         let ok = score_policy(&policy_bytes("0.0", "0.0")).unwrap();
         assert_eq!(ok.channel.absolute.to_bits(), 0x0000_0000_0000_0000);
         assert_eq!(ok.channel.relative.to_bits(), 0x0000_0000_0000_0000);
+        // `str::trim` keeps a byte order mark, which nobody can see.
+        let unnamed = String::from_utf8(policy_bytes("0.0", "0.0")).unwrap();
+        let unnamed = unnamed.replace(r#""id":"p""#, "\"id\":\"\u{feff}\"");
+        assert_eq!(
+            score_policy(unnamed.as_bytes()).err(),
+            Some("invalid score policy version or ID")
+        );
         for (abs, rel) in [
             ("-0.0", "-0.0"),
             ("-0.0", "0.0"),

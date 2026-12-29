@@ -262,6 +262,8 @@ fn duplicate_unitless_and_nonfinite_budgets_are_blocked() {
     for (rules, detail) in [
         (format!("{good},{}", rule("synthetic units", "1.0")), "invalid or duplicate budget"),
         (rule(" ", "0.0"), "invalid or duplicate budget"),
+        // `str::trim` keeps a byte order mark, which nobody can see.
+        (rule("\u{feff}", "0.0"), "invalid or duplicate budget"),
         (rule("synthetic units", "1e999"), "policy: number out of range"),
     ] {
         let report = judge(&rules);
