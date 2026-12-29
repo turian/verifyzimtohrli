@@ -99,7 +99,8 @@ From 0.9.10 on, both archives hold
 `_cpu_loops.py`, their source `_cpu_loops.c` and one compiled file each for Linux on x86-64 and ARM,
 macOS on ARM and Windows on x86-64. We require all of them in the new candidate and none in an
 older release from 0.9.5 on. The archives of 0.9.0 to 0.9.4 we only hash. We require each compiled file
-to sit beside the modules and to name its system and processor in its first bytes. We hash the files
+to sit beside the modules, to name its system and processor in its first bytes, and to reach the end that
+its headers give, which a file cut short does not. We hash the files
 inside each archive and require the digests in the manifest's `library_sha256`, and we compare the
 archived C source with the reviewed one. The release reader relies on this check for the digests. A digest
 shows that we received the file that the producer's CI built. It does not show what the file computes.

@@ -254,10 +254,19 @@ fn wheel_controls() {
         files.insert(manifest, CURRENT.0.replace("custom", "base"));
     });
     assert_eq!(check(&changed), Err("incorrect GPU capability manifest"));
-    let extra = fixture(|files| {
-        files.insert(format!("{PACKAGE}/extra.cubin"), "binary".into());
-    });
-    assert_eq!(check(&extra), Err("unexpected GPU wheel member"));
+    for name in ["extra.cubin", "extra.bin", "_cpu_loops-other.bin"] {
+        let extra = fixture(|files| {
+            files.insert(format!("{PACKAGE}/{name}"), "binary".into());
+        });
+        assert_eq!(check(&extra), Err("unexpected GPU wheel member"), "{name}");
+    }
+    // We read the text of the C loops and of their loader too.
+    for name in &LOOPS[..2] {
+        let cuda = fixture(|files| {
+            files.insert(format!("{PACKAGE}/{name}"), "__global__ void extra(".into());
+        });
+        assert_eq!(check(&cuda), Err("undeclared CUDA kernel"), "{name}");
+    }
     for code in [
         "__global__ void extra(",
         "import triton",

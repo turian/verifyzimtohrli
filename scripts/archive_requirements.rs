@@ -102,11 +102,40 @@ fn right_system(file: &str, bytes: &[u8]) -> bool {
         "_cpu_loops-macos-arm64.bin" => at(0, b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01"),
         // Bytes 60 to 63 hold the offset of the PE header, which names the processor.
         "_cpu_loops-windows-x86_64.bin" => {
-            let offset = bytes.get(60..64).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes);
+            let offset = archive_end::u32_le(bytes, 60);
             at(0, b"MZ") && offset.is_some_and(|offset| at(offset as usize, b"PE\0\0\x64\x86"))
         }
         _ => true,
     }
+}
+
+/// The length that a compiled file's own headers give it. Linkers put the ELF section table, the
+/// last PE section and the Mach-O link data at the end, so a file cut short is shorter than this.
+fn stated_length(bytes: &[u8]) -> Option<u64> {
+    use archive_end::{u16_le, u32_le, u64_le};
+    let mut length = 0;
+    if bytes.starts_with(b"\x7fELF") {
+        let table = u64::from(u16_le(bytes, 58)?) * u64::from(u16_le(bytes, 60)?);
+        length = u64_le(bytes, 40)?.checked_add(table)?;
+    } else if bytes.starts_with(b"MZ") {
+        let header = u32_le(bytes, 60)? as usize;
+        let table = header + 24 + usize::from(u16_le(bytes, header + 20)?);
+        for section in 0..usize::from(u16_le(bytes, header + 6)?) {
+            let field = |offset| u32_le(bytes, table + 40 * section + offset).map(u64::from);
+            length = length.max(field(16)? + field(20)?);
+        }
+    } else {
+        let mut command = 32;
+        for _ in 0..u32_le(bytes, 16)? {
+            // LC_SEGMENT_64 gives the offset and the size of one part of the file.
+            if u32_le(bytes, command)? == 0x19 {
+                let end = u64_le(bytes, command + 40)?.checked_add(u64_le(bytes, command + 48)?)?;
+                length = length.max(end);
+            }
+            command += u32_le(bytes, command + 4).filter(|&size| size >= 8)? as usize;
+        }
+    }
+    Some(length)
 }
 
 /// Return the SHA-256 digests of the C sample loops: their source and one compiled file per system.
@@ -155,10 +184,13 @@ pub(crate) fn check(
             if !right_system(file, &bytes) {
                 return Err("C loops compiled for another system");
             }
-            let digest = to_hex(Sha256::digest(&bytes));
-            if compiled.insert(file.to_owned(), digest).is_some() {
-                return Err(INVALID);
+            let length = bytes.len() as u64;
+            if file.ends_with(".bin") && stated_length(&bytes).is_none_or(|stated| stated > length) {
+                return Err("C loops cut short");
             }
+            let digest = to_hex(Sha256::digest(&bytes));
+            // Both archive readers have refused a second member of the same name.
+            compiled.insert(file.to_owned(), digest);
         } else if name == info {
             if saw_info || !metadata(&bytes, version) {
                 return Err("incorrect embedded package requirements");
