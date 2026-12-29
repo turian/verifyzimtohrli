@@ -638,14 +638,17 @@ fn py_typed_marker_absent_nonempty_and_unexpected_path_controls() {
     write_source_dir(&legacy_source, None);
     let legacy_pin = save(root, &legacy);
     probe(root, &legacy_pin, Some(&legacy_source), None);
-    fs::write(legacy_source.join("py.typed"), b"").unwrap();
-    probe(
-        root,
-        &legacy_pin,
-        Some(&legacy_source),
-        Some("unexpected source module inventory"),
-    );
-    fs::remove_file(legacy_source.join("py.typed")).unwrap();
+    // The C source belongs only to the new candidate.
+    for extra in ["py.typed", "_cpu_loops.c"] {
+        fs::write(legacy_source.join(extra), b"").unwrap();
+        probe(
+            root,
+            &legacy_pin,
+            Some(&legacy_source),
+            Some("unexpected source module inventory"),
+        );
+        fs::remove_file(legacy_source.join(extra)).unwrap();
+    }
     for (index, marker, expected_name) in [
         (0, "src/torchzimtohrli/py.typed", SOURCE),
         (1, "torchzimtohrli/py.typed", WHEEL),
@@ -950,12 +953,20 @@ fn candidate_requires_the_reviewed_c_loops_in_both_archives() {
         let good = candidate_archives::LOOPS.map(|file| (file, file));
         let unexpected = "unexpected C loops in the archive";
         let mut variants = vec![(good[1..].to_vec(), unexpected), (good[..4].to_vec(), unexpected)];
-        // Another source, another library for the right system, and one for another system.
+        // Another source, another library for the right system, one for another system or for
+        // none, and one that lost its last byte.
         for (changed, bytes, failure) in [
             (0, "other", unexpected),
             (1, "_cpu_loops-linux-aarch64.bin, changed", unexpected),
             (1, good[2].1, "C loops compiled for another system"),
+            (2, good[1].1, "C loops compiled for another system"),
             (3, "", "C loops compiled for another system"),
+            (4, "", "C loops compiled for another system"),
+            (4, good[2].1, "C loops compiled for another system"),
+            (1, "_cpu_loops-linux-aarch64.bin, cut short", "C loops cut short"),
+            (2, "_cpu_loops-linux-x86_64.bin, cut short", "C loops cut short"),
+            (3, "_cpu_loops-macos-arm64.bin, cut short", "C loops cut short"),
+            (4, "_cpu_loops-windows-x86_64.bin, cut short", "C loops cut short"),
         ] {
             let mut loops = good.to_vec();
             loops[changed].1 = bytes;
@@ -984,6 +995,15 @@ fn candidate_requires_the_reviewed_c_loops_in_both_archives() {
         fs::write(root.join(name), &original).unwrap();
         run(&current, Some(&source), None);
     }
+
+    // Archives that agree with each other but both lack the C source.
+    let without: Vec<_> = candidate_archives::LOOPS[1..].iter().map(|file| (*file, *file)).collect();
+    for (row, name) in current["artifacts"].as_array_mut().unwrap().iter_mut().zip(names) {
+        let loader = "__global__ void bank(";
+        let pin = candidate_archives::write_with_loops(root, name, loader, &without, |_, _| {});
+        row["sha256"] = json!(pin);
+    }
+    run(&current, None, Some("unexpected C loops in the archive"));
 }
 
 #[test]

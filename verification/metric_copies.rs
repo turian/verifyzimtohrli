@@ -17,7 +17,7 @@
 use serde::{Deserialize, Serialize};
 use std::process::ExitCode;
 use verifyzimtohrli::claim_provenance::{
-    ClaimCli, PinPolicy, ProvenanceInput, sha256_hex,
+    ClaimCli, FIXED_VERSION, FIXED_WHEEL, PinPolicy, ProvenanceInput, sha256_hex,
 };
 use verifyzimtohrli::json::parse_record;
 
@@ -57,16 +57,18 @@ fn check(buf: &str, files: &ProvenanceInput, policy: PinPolicy) -> Result<String
         return Err(format!("expected {SCHEMA} and recipe {}", sha256_hex(&recipe())));
     }
     let wheel = files.pinned_wheel(OBSERVER, HELPER)?;
-    let published = (obs.torchzimtohrli_version.as_str(), wheel) == WRONG;
-    if candidate == (wheel == WRONG.1) || !(candidate || published) {
+    let seen = (obs.torchzimtohrli_version.as_str(), wheel);
+    let wrong = seen == WRONG;
+    let published = wrong || seen == (FIXED_VERSION, FIXED_WHEEL);
+    if candidate == [WRONG.1, FIXED_WHEEL].contains(&wheel) || !(candidate || published) {
         return Err(format!(
-            "expected the published torchzimtohrli {} wheel {}, or another wheel with --allow-candidate-pins",
+            "expected the published torchzimtohrli {} wheel {} or {FIXED_VERSION} wheel {FIXED_WHEEL}, or another wheel with --allow-candidate-pins",
             WRONG.0, WRONG.1
         ));
     }
     Ok(format!(
         "{}\non torchzimtohrli {}, wheel {wheel}, observer {OBSERVER}, Python {}, torch {}, torchmetrics {}",
-        result(published, &obs.copies)?, obs.torchzimtohrli_version, obs.python, obs.torch, obs.torchmetrics
+        result(wrong, &obs.copies)?, obs.torchzimtohrli_version, obs.python, obs.torch, obs.torchmetrics
     ))
 }
 
@@ -113,6 +115,16 @@ mod tests {
         let (old, new) = (record(WRONG.0, wrong.clone()), record("0.9.9", right(true)));
         assert!(check(&old, &files(WRONG.1), PINNED).unwrap().starts_with("KNOWN FAILURE: 1 of 2"));
         assert!(check(&new, &files(HELPER), CANDIDATE).unwrap().starts_with("PASS"));
+        // The published fix must be right without the flag that a candidate needs.
+        let fixed = record(FIXED_VERSION, right(true));
+        assert!(check(&fixed, &files(FIXED_WHEEL), PINNED).unwrap().starts_with("PASS"));
+        let still_wrong = record(FIXED_VERSION, wrong.clone());
+        assert!(check(&still_wrong, &files(FIXED_WHEEL), PINNED).unwrap_err().starts_with("slots in"));
+        for (text, wheel, policy) in [
+            (&fixed, FIXED_WHEEL, CANDIDATE), (&fixed, WRONG.1, PINNED), (&old, FIXED_WHEEL, PINNED),
+        ] {
+            assert!(check(text, &files(wheel), policy).unwrap_err().starts_with("expected the published"));
+        }
         // Another wheel cannot use the known failure, and neither wheel can stand in for the other.
         assert!(check(&record("0.9.9", wrong), &files(HELPER), CANDIDATE).unwrap_err().starts_with("slots in"));
         for (text, wheel, policy) in [(&old, HELPER, PINNED), (&old, WRONG.1, CANDIDATE), (&new, WRONG.1, PINNED)] {

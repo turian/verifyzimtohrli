@@ -876,6 +876,12 @@ mod tests {
             let text = verdict(&all(), &[same(None), same(None), same(Some(place))]);
             assert_eq!(text, "FAIL channels: two near ties share their channel hashes but not their samples", "{place}");
         }
+        // Inputs of two kinds may not share a hash either.
+        let mut near = [near_tie("short", 7), near_tie("boundary", 7)];
+        for near in &mut near {
+            near["channels_sha256"] = json!([hash(1)]);
+        }
+        assert!(verdict(&all(), &near).contains("not their samples"));
         // Many inputs under one hash would otherwise count as one.
         let many: Vec<_> = (0..50)
             .map(|index| {
@@ -897,6 +903,17 @@ mod tests {
                 let text = verdict(&all(), &[near]);
                 assert!(if kind == label { text == "PASS" } else { text.contains("another kind") }, "{kind} as {label}: {text}");
             }
+        }
+        // Three channels of a length that fits the label.
+        for (label, shapes) in [
+            ("short", json!([[3, 8], [3, 8]])),
+            ("boundary", json!([[3, HOP], [3, HOP]])),
+            ("unequal", json!([[3, 8], [3, 9]])),
+        ] {
+            let mut near = near_tie("channels", 7);
+            near["surface"] = json!(label);
+            near["shapes"] = shapes;
+            assert!(verdict(&all(), &[near]).contains("another kind"), "{label}");
         }
         // One change each to an input that otherwise fits.
         for (kind, place, value) in [
@@ -1002,6 +1019,16 @@ mod tests {
         for surface in SURFACES {
             let cases: Vec<_> = all().into_iter().filter(|c| c["surface"] != surface).collect();
             assert!(message(check_scorer(&search(&cases))).starts_with("BLOCKED"), "{surface}");
+        }
+        // One agreeing input of another kind among the right ones.
+        for (kind, label, gap) in [
+            ("boundary", "short", "only clips shorter than one frame"),
+            ("short", "unequal", "only unequal lengths"),
+        ] {
+            let mut other = case(kind, 7);
+            other["surface"] = json!(label);
+            let text = message(check_scorer(&search(&[all(), vec![other]].concat())));
+            assert!(text.starts_with("BLOCKED") && text.contains(gap), "{text}");
         }
         for (place, value, gap) in [
             ("contiguous", json!(true), "not contiguous"),

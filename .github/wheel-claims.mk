@@ -51,7 +51,7 @@ paths:
 older: older/env/$(WHEEL)
 	cp "published/$(OLDER)" older/env/
 	$(INSTALL) older/env/bin/python "older/env/$(OLDER)"
-	VIRTUAL_ENV="$(RUNNER_TEMP)/older/env" RUNNER_TEMP="$(RUNNER_TEMP)/older" $(LIMIT) "$(BIN)/front-end-gradient" "$(GITHUB_WORKSPACE)/front-end-observer/tools/verification" "$(OLDER)"
+	VIRTUAL_ENV="$(RUNNER_TEMP)/older/env" RUNNER_TEMP="$(RUNNER_TEMP)/older" $(LIMIT) "$(BIN)/front-end-gradient" "$(GITHUB_WORKSPACE)/front-end-observer/tools/verification" "$(OLDER)" known-failure
 	@echo "lane $@ passed"
 
 # Compare the C loops of 0.9.10 with its PyTorch loops, bit by bit, and reject three planted mistakes.

@@ -224,6 +224,9 @@ fn absent_or_unbound_evidence_blocks_even_a_plausible_tie_failure() {
         ("/module_sha256", json!("a".repeat(64))),
         ("/module", json!("checkout/torchzimtohrli/_alignment.py")),
         ("/device", json!("cuda")),
+        // `str::trim` keeps a byte order mark, which nobody can see.
+        ("/python", json!("\u{feff}")),
+        ("/torch", json!("\u{feff}")),
         ("/schema", json!("installed-tie-v0")),
         ("/version", json!("0.9.11")),
         ("/version", json!("0.9.10rc1")),

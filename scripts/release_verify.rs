@@ -19,7 +19,7 @@ use devbox_receipt::{
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::env;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -228,9 +228,14 @@ fn is_executable(path: &Path) -> bool {
 const BWRAP_PROBE: &str = "--unshare-user --unshare-net --die-with-parent --new-session \
     --cap-drop ALL --ro-bind / / -- /usr/bin/true";
 
+fn probe_command(bwrap: &Path) -> Command {
+    let mut probe = Command::new(bwrap);
+    probe.args(BWRAP_PROBE.split_whitespace());
+    probe
+}
+
 fn probe_bwrap(bwrap: &Path) -> Result<(), String> {
-    let output = Command::new(bwrap)
-        .args(BWRAP_PROBE.split_whitespace())
+    let output = probe_command(bwrap)
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .output()
@@ -728,7 +733,34 @@ fn extraction_only(scratch: &Path) -> ExitCode {
     }
 }
 
+/// Name a missing tool before the phases, where it would count as a failure. `./context` reads its
+/// pins with jq, and the ODAQ importer calls `hashlib.file_digest`, which Python 3.11 added. Only a
+/// run without staged archives starts containers.
+fn check_host_tools(path: &OsStr, containers: bool) -> Result<(), String> {
+    let mut tools: Vec<(&str, &[&str], &str)> = vec![
+        ("jq", &["--version"], "jq"),
+        (
+            "python3",
+            &["-I", "-c", "import sys; sys.exit(sys.version_info < (3, 11))"],
+            "Python 3.11 or newer as python3",
+        ),
+    ];
+    if containers {
+        tools.push(("docker", &["version"], "a running Docker, needed without DEVBOX_DATA_DIR"));
+    }
+    for (tool, args, need) in tools {
+        let mut probe = Command::new(tool);
+        probe.env("PATH", path).args(args).stdout(Stdio::null()).stderr(Stdio::null());
+        if !probe.status().is_ok_and(|status| status.success()) {
+            return Err(format!("missing {need}"));
+        }
+    }
+    Ok(())
+}
+
 fn run_setup(scratch: &Path, pins: &RepoPins) -> Result<StagedEnv, String> {
+    let path = env::var_os("PATH").unwrap_or_default();
+    check_host_tools(&path, env::var_os("DEVBOX_DATA_DIR").is_none())?;
     let rustc = first_line(Command::new("rustc").arg("--version"), "rustc")?;
     let cargo = first_line(Command::new("cargo").arg("--version"), "cargo")?;
     verify_rust_toolchain(&rustc, &cargo, pins)?;
@@ -1834,6 +1866,28 @@ mod tests {
     }
 
     #[test]
+    fn setup_names_a_host_tool_that_is_missing_or_too_old() {
+        let dir = support::Scratch::new();
+        let link = |tool: &str, to: &str| std::os::unix::fs::symlink(to, dir.0.join(tool)).unwrap();
+        for tool in ["jq", "python3", "docker"] {
+            link(tool, "/usr/bin/true");
+        }
+        let check = |containers| check_host_tools(dir.0.as_os_str(), containers);
+        assert_eq!(check(true), Ok(()));
+        for (tool, need) in [("jq", "missing jq"), ("python3", "3.11"), ("docker", "Docker")] {
+            fs::remove_file(dir.0.join(tool)).unwrap();
+            let error = check(true).unwrap_err();
+            assert!(error.contains(need), "{error}");
+            assert_eq!(check(false).is_ok(), tool == "docker", "{tool}");
+            // An older Python, or a Docker client without its server, exits with an error.
+            link(tool, "/usr/bin/false");
+            assert_eq!(check(true), Err(error));
+            fs::remove_file(dir.0.join(tool)).unwrap();
+            link(tool, "/usr/bin/true");
+        }
+    }
+
+    #[test]
     fn setup_checks_charon_pin_toolchains_digests_and_bwrap_refusal() {
         let pins = fixture_pins();
 
@@ -1931,6 +1985,8 @@ mod tests {
         for option in ["--unshare-net ", "--new-session ", "--cap-drop ALL "] {
             assert!(BWRAP_PROBE.contains(option), "{option}");
         }
+        let probe = probe_command(Path::new("bwrap"));
+        assert!(probe.get_args().eq(BWRAP_PROBE.split_whitespace()));
         let fake_fail = PathBuf::from("/usr/bin/false");
         let fake_pass = PathBuf::from("/usr/bin/true");
 

@@ -224,7 +224,7 @@ jobs:
           claims="$GITHUB_WORKSPACE/verifier/target/debug/selective-checkpoint-metric-claims" &&
           "$claims" inputs |
           env/bin/python -IB "$helper" "$observer" |
-          "$claims" check --allow-candidate-pins --wheel "$wheel" --observer "$observer" --installation-helper "$helper"
+          "$claims" check --wheel "$wheel" --observer "$observer" --installation-helper "$helper"
       - name: Require the subclass merge on the published 0.9.10 wheel
         working-directory: ${{ runner.temp }}
         env:
@@ -251,7 +251,7 @@ jobs:
           claims="$GITHUB_WORKSPACE/verifier/target/debug/shared-bugs-claims" &&
           "$claims" inputs |
           env/bin/python -IB "$helper" "$observer" |
-          "$claims" check --allow-candidate-pins --wheel env/torchzimtohrli-0.9.10-py3-none-any.whl --observer "$observer" --installation-helper "$helper"
+          "$claims" check --wheel env/torchzimtohrli-0.9.10-py3-none-any.whl --observer "$observer" --installation-helper "$helper"
       - name: Require right copies of unusual metric subclasses on the published 0.9.10 wheel
         working-directory: ${{ runner.temp }}
         env:
@@ -265,4 +265,4 @@ jobs:
           claims="$GITHUB_WORKSPACE/verifier/target/debug/metric-copies-claims" &&
           "$claims" inputs |
           env/bin/python -IB "$helper" "$observer" |
-          "$claims" check --allow-candidate-pins --wheel env/torchzimtohrli-0.9.10-py3-none-any.whl --observer "$observer" --installation-helper "$helper"
+          "$claims" check --wheel env/torchzimtohrli-0.9.10-py3-none-any.whl --observer "$observer" --installation-helper "$helper"

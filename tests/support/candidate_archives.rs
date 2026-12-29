@@ -24,17 +24,42 @@ pub const LOOPS: [&str; 5] = [
     "_cpu_loops-windows-x86_64.bin",
 ];
 
-/// The bytes of a stand-in file. A text that starts with a compiled file's name gets its header.
+/// The bytes of a stand-in file. A text that starts with a compiled file's name gets its header,
+/// which also says where the text ends. A text that ends with "cut short" loses its last byte.
 pub fn stand_in(text: &str) -> Vec<u8> {
-    let elf = |processor| [&b"\x7fELF"[..], &[0; 14], &[processor, 0]].concat();
-    let header = match LOOPS.iter().position(|file| text.starts_with(file)) {
+    let header = |size: usize, fields: &[(usize, &[u8])]| {
+        let mut bytes = vec![0; size];
+        for (at, field) in fields {
+            bytes[*at..at + field.len()].copy_from_slice(field);
+        }
+        bytes
+    };
+    let length = &(text.len() as u32).to_le_bytes();
+    // The text stands for a table of one section.
+    let elf = |processor| {
+        header(64, &[
+            (0, b"\x7fELF"), (18, &[processor, 0]), (40, &[64]), (58, &length[..2]), (60, &[1]),
+        ])
+    };
+    let mut bytes = match LOOPS.iter().position(|file| text.starts_with(file)) {
         Some(1) => elf(0xb7),
         Some(2) => elf(0x3e),
-        Some(3) => b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01".to_vec(),
-        Some(4) => [&b"MZ"[..], &[0; 58], &[64, 0, 0, 0], b"PE\0\0\x64\x86"].concat(),
+        // One load command of 72 bytes, for a segment that follows it.
+        Some(3) => header(104, &[
+            (0, b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01"), (16, &[1]),
+            (32, &[0x19]), (36, &[72]), (72, &[104]), (80, length),
+        ]),
+        // One section after the headers.
+        Some(4) => header(128, &[
+            (0, b"MZ"), (60, &[64]), (64, b"PE\0\0\x64\x86"), (70, &[1]), (104, length), (108, &[128]),
+        ]),
         _ => vec![],
     };
-    [&header[..], text.as_bytes()].concat()
+    bytes.extend(text.as_bytes());
+    if text.ends_with("cut short") {
+        bytes.pop();
+    }
+    bytes
 }
 
 pub fn write_with_loader(

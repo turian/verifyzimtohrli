@@ -40,8 +40,18 @@ class Study(unittest.TestCase):
 
         rows = stage.ratings([trial("a", 0), trial("a", 80), trial("b", 10), trial("a", 40)])
         self.assertEqual(rows, {"a/LP35.wav": [3, 120], "b/LP35.wav": [1, 10]})
-        with self.assertRaises(ValueError):
-            stage.ratings([trial("a", "nan")])
+        for vote in ("nan", "-1", "101"):
+            with self.assertRaises(ValueError):
+                stage.ratings([trial("a", vote)])
+
+        with ZipFile(io.BytesIO(), "w") as audio, ZipFile(io.BytesIO(), "w") as bsu:
+            audio.writestr("a.xml", trial("a", 40))
+            bsu.writestr("b.xml", trial("a", 80))
+            bsu.writestr("b.txt", "not a study")
+            with self.assertRaisesRegex(ValueError, "rating sums changed"):
+                stage.inventory(audio, bsu)
+            with patch.object(stage, "TOTALS", stage.digest(b'{"a/LP35.wav":[2,120.0]}')):
+                self.assertEqual(stage.inventory(audio, bsu), {"a/LP35.wav": [2, 120]})
 
     def test_signed_channel_order(self):
         buf = io.BytesIO()
@@ -205,17 +215,24 @@ class Study(unittest.TestCase):
     @patch.object(stage, "NOTICES", NOTICE_PINS)
     def test_recordings_decoded_at_once_give_the_same_stage_or_stop(self):
         # We replace the decoder, so that recordings finish out of order or fail on purpose.
-        rows = {f"trial{t}_test/case{c}.wav": (1, c) for t in range(6) for c in range(7)}
+        rows = {f"trial{t}_test/case{c}.wav": (2, c) for t in range(6) for c in range(7)}
         names = [f"trial{t}_test/{n}.wav" for t in range(6)
                  for n in ("reference", *(f"case{c}" for c in range(7)))]
         banner = (b"ffmpeg version example\nlibavcodec 1\nlibavformat 1\nlibavutil 1\n"
                   b"libswresample 1\n")
-        found = (Path("ffmpeg"), stage.build_record("a" * 64, banner))
+        found, other = ((Path("ffmpeg"), stage.build_record(sha * 64, banner)) for sha in "ab")
         started, together, lock = [], [0, 0], threading.Lock()
+        shutdown = stage.ThreadPoolExecutor.shutdown
 
-        def run(root, workers, fail=None, archived=names):
+        def run(root, workers, fail=None, archived=names, long=None, damaged=None, after=found):
             started.clear()
             together[:] = 0, 0
+            stopping = threading.Event()
+
+            def stop(pool, *args, **kwargs):
+                # The import has cancelled what had not started, or waits for all of it.
+                stopping.set()
+                shutdown(pool, *args, **kwargs)
 
             def decode(wav, work, _binary):
                 name = wav.decode()
@@ -225,17 +242,23 @@ class Study(unittest.TestCase):
                     together[1] = max(together)
                 self.assertEqual(list(work.iterdir()), [])
                 time.sleep(0.002 * (len(name) + 7 * names.index(name)) % 0.011)
+                # After a failure, hold each worker until the import stops. Then the number of
+                # recordings that start does not depend on how busy the machine is.
+                if fail and names.index(name) > names.index(fail) and not stopping.wait(10):
+                    stopping.set()
                 with lock:
                     together[0] -= 1
                 if name == fail:
                     raise ValueError("strict WAV decode rejected ODAQ audio")
                 # case5 holds the same audio in every trial.
                 level = 0 if "case5" in name else 1 + names.index(name)
-                return struct.pack("<4f", 0, level / 64, 0, -level / 64)
+                pcm = struct.pack("<4f", 0, level / 64, 0, -level / 64)
+                return pcm * 2 if name == long else pcm
 
             with (
-                ZipFile(io.BytesIO(), "w") as archive, warnings.catch_warnings(),
-                patch.object(stage, "decoder", return_value=found),
+                io.BytesIO() as raw, ZipFile(raw, "w") as archive, warnings.catch_warnings(),
+                patch.object(stage.ThreadPoolExecutor, "shutdown", stop),
+                patch.object(stage, "decoder", side_effect=[found, after]),
                 patch.object(stage, "decode", decode),
                 patch.object(stage, "decode_workers", return_value=workers),
             ):
@@ -244,6 +267,10 @@ class Study(unittest.TestCase):
                     archive.writestr("ODAQ/" + name, data)
                 for name in archived:
                     archive.writestr(stage.ROOT + name, name)
+                if damaged:
+                    # The name comes first in its header, then as its content.
+                    at = raw.getvalue().index((damaged * 2).encode()) + len(damaged)
+                    raw.getbuffer()[at] ^= 1
                 stage.stage(archive, rows, root)
 
         def contents(root):
@@ -258,14 +285,39 @@ class Study(unittest.TestCase):
             self.assertGreater(together[1], 1)
             self.assertEqual(contents(several), contents(single))
             self.assertEqual(len(contents(single)), 4 + 48 - 5)
+            self.assertEqual(single.stat().st_mode & 0o777, 0o700)
+            manifest = json.loads((single / "manifest.json").read_bytes())
+            self.assertEqual(
+                [manifest[key] for key in ("version", "sample_rate", "odaq_sha256", "bsu_sha256")],
+                ["odaq-v1-bsu", 48000, stage.ODAQ, stage.BSU],
+            )
+            # The second pair: the recordings 0 and 2, and two people whose votes add up to 1.
+            reference, estimate = (struct.pack("<4f", 0, n / 64, 0, -n / 64) for n in (1, 3))
+            self.assertEqual(manifest["pairs"][1], {
+                "id": names[2], "original": "test.wav", "license": "generated",
+                "reference_wav_sha256": stage.digest(names[0].encode()),
+                "estimate_wav_sha256": stage.digest(names[2].encode()),
+                "reference_sha256": stage.digest(reference),
+                "estimate_sha256": stage.digest(estimate),
+                "channels": 2, "samples_per_channel": 2, "ratings": 2, "mos": 0.5,
+            })
 
             for at, workers in ((0, 4), (20, 4), (47, 4), (20, 1)):
                 root = Path(tmp) / f"failed-{at}-{workers}"
                 with self.assertRaisesRegex(ValueError, "^strict WAV decode rejected ODAQ audio$"):
                     run(root, workers, fail=names[at])
                 self.assertFalse((root / "manifest.json").exists())
-                # Recordings that had not started when the error came never start.
-                self.assertLess(len(started), min(at + 3 * workers + 1, 49))
+                # After the error each worker can start one more recording, and no other starts.
+                self.assertLessEqual(len(started), at + 1 + workers)
+            for label, change, message in (
+                ("long", {"long": names[9]}, "^unmatched ODAQ durations$"),
+                # The decoder changed while we worked.
+                ("replaced", {"after": other}, "^ODAQ decoder SHA-256 mismatch$"),
+                # The private log must not name the recording.
+                ("damaged", {"damaged": names[9]}, "^damaged ODAQ recording in the archive$"),
+            ):
+                with self.assertRaisesRegex(ValueError, message):
+                    run(Path(tmp) / label, 4, **change)
             for label, archived in (
                 ("missing", names[:9] + names[10:]),
                 ("repeated", [*names, names[9]]),
@@ -293,6 +345,9 @@ class Study(unittest.TestCase):
             with patch.object(os, "sched_getaffinity", return_value=range(99), create=True):
                 (root / "memory.max").unlink()
                 self.assertEqual(stage.decode_workers(root), stage.MAX_WORKERS)
+            # The machine's own memory counts too: 2**30 bytes here.
+            with patch.object(os, "sysconf", return_value=2**15):
+                self.assertEqual(stage.decode_workers(root), 2**30 // stage.WORKER_BYTES)
 
     def test_decode_rejects_corrupt_wavs_before_ffmpeg(self):
         # Build a clean stereo 48 kHz PCM16 WAV and corrupt copies covering all
@@ -391,6 +446,13 @@ class Study(unittest.TestCase):
             stage.run_strict_ffmpeg(["ffmpeg"])
         self.assertEqual(stdout_buf.getvalue(), "")
         self.assertEqual(stderr_buf.getvalue(), "unexpected")
+
+        failed = subprocess.CompletedProcess(["ffmpeg"], 1, stdout=b"", stderr=b"")
+        with (
+            patch.object(subprocess, "run", return_value=failed),
+            self.assertRaises(subprocess.CalledProcessError),
+        ):
+            stage.run_strict_ffmpeg(["ffmpeg"])
 
     @patch.object(stage, "NOTICES", NOTICE_PINS)
     def test_verify_receipt_rejects_non_finite_out_of_range_and_truncated_f32le(self):
