@@ -148,7 +148,8 @@ heavy Rust, Lean, extraction and native builds never run on a laptop. On a
 Linux devbox or approved Linux worker, `make release-verify` takes these steps.
 
 1. It requires a clean checkout.
-2. It runs an explicit setup phase. Setup verifies active `rustc`/`cargo`
+2. It runs an explicit setup phase. Setup requires `jq`, Python 3.11 or newer and, without
+   `DEVBOX_DATA_DIR`, a running Docker. It verifies active `rustc`/`cargo`
    against `rust-toolchain.toml`, builds binaries offline, probes Bubblewrap
    and hashes its binary before any Lean check, and stages the pinned Lean/Lake
    toolchain. It also stages the pinned CFF 1.2.0 schema and `jsonschema-cli 0.61.2`,
