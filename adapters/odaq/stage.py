@@ -18,7 +18,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from pathlib import Path
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
 
 # https://zenodo.org/records/10405774 and https://zenodo.org/records/13377284
 ODAQ = "ef9004e2bce5876c6c8b1f44e211d9d9f9400fb736b17ddc7a649b40a50cd025"
@@ -313,7 +313,10 @@ def stage(audio, totals, out, decoder_pin=None):
     with tempfile.TemporaryDirectory(dir=out) as tmp:
 
         def prepare(name):
-            wav = audio.read(ROOT + name)
+            try:
+                wav = audio.read(ROOT + name)
+            except BadZipFile:  # Its message names the recording.
+                raise ValueError("damaged ODAQ recording in the archive") from None
             with tempfile.TemporaryDirectory(dir=tmp) as work:
                 pcm = decode(wav, Path(work), binary)
                 sha = digest(pcm)
