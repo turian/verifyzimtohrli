@@ -328,14 +328,15 @@ fn prefix_variances() -> [[f32; 128]; 2] {
 #[test]
 fn original_receipts_bind_the_prefix_counts_and_stage_a_deficit() {
     use sha2::{Digest, Sha256};
+    use verifyzimtohrli::hex::to_hex;
     let supplied = include_bytes!("../fixtures/alignment/nsim/probe_417_results.json");
     let coordinate = include_bytes!("../fixtures/alignment/nsim/probe_417_coord_results.json");
     assert_eq!(
-        format!("{:x}", Sha256::digest(supplied)),
+        to_hex(Sha256::digest(supplied)),
         "d5873211f382356c3325d608d28c725bf9d8fd8d49ed0a1d698808ddb4a08249"
     );
     assert_eq!(
-        format!("{:x}", Sha256::digest(coordinate)),
+        to_hex(Sha256::digest(coordinate)),
         "2b3c2687d5fc4153ede723b9160346513b8e3d4c5a3b80a520d63313d3976761"
     );
     let probe: serde_json::Value = serde_json::from_slice(supplied).unwrap();

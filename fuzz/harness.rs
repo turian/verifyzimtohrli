@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use verifyzimtohrli::{
     compare::{Verdict, compare},
+    hex::to_hex,
     reference_claims::check_pin_summary,
 };
 
@@ -30,7 +31,7 @@ const PINS: &str = include_str!("../adapters/reference/pins.json");
 const SUMMARY: &str = include_str!("../adapters/reference/characterization-summary.json");
 
 fn sha(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    to_hex(Sha256::digest(bytes))
 }
 
 /// Turn fuzzer bytes into a document near `seed`, so that mutants get past the parser.
@@ -128,7 +129,7 @@ fn replace_word(text: &[u8]) -> Option<String> {
                 let bits = u64::from_str_radix(word.as_str()?, 16).ok()?;
                 hash.update(&bits.to_le_bytes()[..width]);
             }
-            data["sha256"] = Value::from(format!("{:x}", hash.finalize()));
+            data["sha256"] = Value::from(to_hex(hash.finalize()));
             return Some(bundle.to_string());
         }
     }

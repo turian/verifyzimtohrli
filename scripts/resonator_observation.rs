@@ -2,6 +2,7 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use verifyzimtohrli::hex::to_hex;
 use verifyzimtohrli::json::parse_record;
 
 const SAMPLES: usize = 565;
@@ -96,7 +97,7 @@ impl Native {
             return Err("native trace fields or cases".into());
         }
         let native = Self {
-            sha256: format!("{:x}", Sha256::digest(raw)),
+            sha256: to_hex(Sha256::digest(raw)),
             trace,
         };
         for (lane, (case, (id, index, gain))) in native.trace.cases.iter().zip(CASES).enumerate() {
@@ -227,8 +228,8 @@ impl Native {
             "carry": carry.total, "carry_different": carry.different,
             "carry_max_abs": carry.max_abs,
         });
-        let digest = Sha256::digest(&export);
-        let text = format!("{PASS}\nCPU_FRAME_ENERGY {summary}\nCPU_ENERGY_SHA256 {digest:x}\n");
+        let digest = to_hex(Sha256::digest(&export));
+        let text = format!("{PASS}\nCPU_FRAME_ENERGY {summary}\nCPU_ENERGY_SHA256 {digest}\n");
         Ok((text, export))
     }
 }
@@ -391,7 +392,7 @@ mod tests {
         };
         let (text, export) = run(&observed).unwrap();
         assert_eq!(text.lines().count(), 3);
-        assert!(text.ends_with(&format!("{:x}\n", Sha256::digest(&export))));
+        assert!(text.ends_with(&format!("{}\n", to_hex(Sha256::digest(&export)))));
         assert_eq!(summary(&text)["frames"], 1280);
         assert_eq!(summary(&text)["carry_different"], 0);
 

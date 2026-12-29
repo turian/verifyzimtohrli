@@ -1,6 +1,7 @@
 //! A fixed scalar study of Resonator::Update. See docs/resonator-stability.md.
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use verifyzimtohrli::hex::to_hex;
 
 const A: f32 = f32::from_bits(0x3f78_5e2d);
 const B: f32 = f32::from_bits(0xbcb4_fca2);
@@ -57,7 +58,7 @@ fn input_bound(taps: [u32; 32]) -> Value {
     json!({
         "taps": taps.len(),
         "first_tap_word": format!("{:08x}", taps[0]),
-        "taps_sha256": format!("{:x}", hash.finalize()),
+        "taps_sha256": to_hex(hash.finalize()),
         "bound_numerator": numerator,
         "bound_denominator": SCALE,
     })
@@ -139,8 +140,8 @@ fn replay(id: &str, a: f32, inputs: &[f32]) -> Value {
     }
     json!({
         "id": id, "samples": inputs.len(), "a_word": format!("{:08x}", a.to_bits()),
-        "u_sha256": format!("{:x}", input_hash.finalize()),
-        "xy_sha256": format!("{:x}", state_hash.finalize()),
+        "u_sha256": to_hex(input_hash.finalize()),
+        "xy_sha256": to_hex(state_hash.finalize()),
         "final_xy": words([x, y]), "first_rounded_difference": first,
         "max_abs_xy": max_abs, "worst_sample_xy": worst_sample,
     })

@@ -3,6 +3,7 @@ use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use verifyzimtohrli::alignment::{Position, align, nsim};
+use verifyzimtohrli::hex::to_hex;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -29,7 +30,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "format": "alignment-witness/1",
         "authority": "predicted",
         "source_revision": "bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94",
-        "input_sha256": format!("{:x}", Sha256::digest(bytes)),
+        "input_sha256": to_hex(Sha256::digest(bytes)),
         "alignment": trace,
         "forward_nsim": forward,
         "reverse_path": case.reverse,

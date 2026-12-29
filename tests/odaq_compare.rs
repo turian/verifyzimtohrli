@@ -15,9 +15,10 @@ use std::{
     process::{Command, Output},
 };
 use support::Scratch;
+use verifyzimtohrli::hex::to_hex;
 
 fn hash(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    to_hex(Sha256::digest(bytes))
 }
 
 fn estimate_id(i: usize) -> usize {

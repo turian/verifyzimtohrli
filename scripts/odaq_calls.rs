@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, fs, path::Path};
 use verifyzimtohrli::{
+    hex::to_hex,
     json::{parse_record, parse_unique_value},
     odaq::{Manifest, Pair, VERSION, valid_distance, validate_manifest},
 };
@@ -73,7 +74,7 @@ pub fn restore(
     wheel: &str,
     device: &str,
 ) -> Result<(Vec<u8>, Vec<u8>), Box<dyn std::error::Error>> {
-    let sha = |raw: &[u8]| format!("{:x}", Sha256::digest(raw));
+    let sha = |raw: &[u8]| to_hex(Sha256::digest(raw));
     let read = |name: &str| fs::read(root.join(name)).map_err(|_| "missing private ODAQ evidence");
     let manifest = read("odaq/manifest.json")?;
     let blind = read("blind-input/manifest.json")?;
@@ -127,7 +128,7 @@ fn verify(raw: &[u8], scores: &[u8], calls: &[u8]) -> Result<(), &'static str> {
     let scores: Predictions =
         parse_record(scores).map_err(|_| "invalid ODAQ predictions")?;
     if scores.version != VERSION
-        || scores.manifest_sha256 != format!("{:x}", Sha256::digest(raw))
+        || scores.manifest_sha256 != to_hex(Sha256::digest(raw))
         || scores.profile != "torch"
         || !matches!(scores.device.as_str(), "cpu" | "cuda")
         || scores.rows.len() != manifest.pairs.len()
@@ -203,7 +204,7 @@ mod tests {
             for value in channels {
                 hash.update(value.to_le_bytes().repeat(samples));
             }
-            format!("{:x}", hash.finalize())
+            to_hex(hash.finalize())
         };
         let pairs: Vec<_> = (0..210)
             .map(|i| {
@@ -230,7 +231,7 @@ mod tests {
             })
             .collect();
         let scores = json!({
-            "version": VERSION, "manifest_sha256": format!("{:x}", Sha256::digest(&raw)),
+            "version": VERSION, "manifest_sha256": to_hex(Sha256::digest(&raw)),
             "profile": "torch", "device": "cpu", "rows": rows
         });
         // First duration has 203 rows (14 full calls and a tail), second has seven.
@@ -386,7 +387,7 @@ mod tests {
             "answers": "private"
         }))
         .unwrap();
-        let pin = format!("{:x}", Sha256::digest(&raw_manifest));
+        let pin = to_hex(Sha256::digest(&raw_manifest));
         fs::write(root.join("odaq/manifest.json"), &raw_manifest).unwrap();
 
         let study: Manifest = serde_json::from_slice(&raw_manifest).unwrap();
@@ -396,7 +397,7 @@ mod tests {
         // Stage consistently bound blind artifacts for any candidate blind-input/manifest.json
         // so that only the independent blind-manifest projection check can reject tampering.
         let run_restore = |blind_bytes: &[u8]| {
-            let blind_pin = format!("{:x}", Sha256::digest(blind_bytes));
+            let blind_pin = to_hex(Sha256::digest(blind_bytes));
             fs::write(root.join("blind-input/manifest.json"), blind_bytes).unwrap();
             let parsed: Value = serde_json::from_slice(blind_bytes).unwrap();
             let blind_pairs = parsed["pairs"].as_array().unwrap();
@@ -433,7 +434,7 @@ mod tests {
                 "wheel_sha256": wheel,
                 "device": "cpu",
                 "channels": 420,
-                "predictions_sha256": format!("{:x}", Sha256::digest(&pending))
+                "predictions_sha256": to_hex(Sha256::digest(&pending))
             }))
             .unwrap();
             fs::write(root.join("torch.pending"), &pending).unwrap();

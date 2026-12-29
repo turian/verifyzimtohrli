@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::env;
 use verifyzimtohrli::claim_provenance::{FIXED_VERSION as VERSION, FIXED_WHEEL as WHEEL_PIN};
+use verifyzimtohrli::hex::to_hex;
 use verifyzimtohrli::json::record_from_value;
 
 #[path = "../../verification/score_law_inputs.rs"]
@@ -31,7 +32,7 @@ const KNOWN_FAILURE: (&str, &str) =
 const OBSERVER_PIN: &str = "2368083bd41f5423b9fcc18c4b20f65b4f2ca8efe862819fb70013beb0b668da";
 
 fn sha256(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    to_hex(Sha256::digest(bytes))
 }
 
 fn recipe(full: bool) -> Vec<u8> {

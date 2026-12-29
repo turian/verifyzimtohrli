@@ -151,7 +151,7 @@ pub(super) fn check(root: &Value, cli: &ProvenanceInput, pin_policy: PinPolicy) 
     }
     let obs: Observation = record_from_value(root.clone())
         .map_err(|e| format!("invalid transforms observation: {e}"))?;
-    let sha = format!("{:x}", Sha256::digest(recipe()));
+    let sha = to_hex(Sha256::digest(recipe()));
     if obs.schema != OBSERVATION || obs.recipe_sha256 != sha {
         return Err(format!("expected {OBSERVATION} and transforms recipe {sha}"));
     }

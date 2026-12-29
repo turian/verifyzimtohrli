@@ -573,12 +573,13 @@ fn file_replay_checks_bytes_and_recomputes_the_verdict() {
 #[test]
 fn nonfinite_operands_never_reach_a_directional_verdict() {
     use sha2::{Digest, Sha256};
+    use verifyzimtohrli::hex::to_hex;
     let digest = |x: &[f32]| {
         let mut hash = Sha256::new();
         for v in x {
             hash.update(v.to_le_bytes());
         }
-        format!("{:x}", hash.finalize())
+        to_hex(hash.finalize())
     };
     fn run(r: &[f32], x: &[f32], d: &[f32], g: &[f32], s: &RecordedSweep) -> Result<Verdict, Error> {
         replay_probe(r, x, d, g, true, s).map(|probe| probe.verdict)
@@ -786,6 +787,7 @@ fn exponent_separated_displacement_preserves_exact_projected_changes() {
 #[test]
 fn nonpeak_nan_is_rejected_even_when_the_updated_digest_matches() {
     use sha2::{Digest, Sha256};
+    use verifyzimtohrli::hex::to_hex;
 
     let mut update = descent(&X, &G, analytic).unwrap();
     assert!(update.decreased());
@@ -797,7 +799,7 @@ fn nonpeak_nan_is_rejected_even_when_the_updated_digest_matches() {
         update.end_peak
     );
     let bytes: Vec<_> = update.estimate.iter().flat_map(|x| x.to_le_bytes()).collect();
-    update.updated_sha256 = format!("{:x}", Sha256::digest(bytes));
+    update.updated_sha256 = to_hex(Sha256::digest(bytes));
     assert_ne!(update.updated_sha256, digest);
     assert!(!update.decreased());
     update.estimate[0] = original;

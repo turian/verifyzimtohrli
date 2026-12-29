@@ -934,6 +934,7 @@ mod tests {
     use sha2::{Digest, Sha256};
     use std::fs;
     use std::io::{Cursor, Write};
+    use verifyzimtohrli::hex::to_hex;
     use zip::{ZipWriter, write::SimpleFileOptions};
 
     const REF: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -1149,7 +1150,7 @@ mod tests {
         // The same review object in other bytes, pinned as written.
         let pretty = serde_json::to_vec_pretty(&review).unwrap();
         fs::write(dir.join("review.json"), &pretty).unwrap();
-        let pin = format!("{:x}", Sha256::digest(&pretty));
+        let pin = to_hex(Sha256::digest(&pretty));
         assert_eq!(read_at(REF, wheel, &pin), 2, "noncanonical review");
 
         for (field, replacement, expected) in [
@@ -1844,14 +1845,14 @@ mod tests {
             let reviewed = serde_json::to_vec(&list).unwrap();
             fs::write(&inventory, &reviewed).unwrap();
             let raw = zip.finish().unwrap().into_inner();
-            let pin = format!("{:x}", Sha256::digest(&raw));
+            let pin = to_hex(Sha256::digest(&raw));
             fs::write(&archive, raw).unwrap();
             let result = Command::new("target/debug/check_permissions")
                 .arg("target/debug/holdout")
                 .arg(&archive)
                 .arg(pin)
                 .arg(&inventory)
-                .arg(format!("{:x}", Sha256::digest(&reviewed)))
+                .arg(to_hex(Sha256::digest(&reviewed)))
                 .output()
                 .unwrap();
             assert!(result.status.success(), "{result:?}");
@@ -1939,7 +1940,7 @@ mod tests {
     }
 
     fn write_devbox_raw(dir: &Path, raw_json: &[u8]) -> String {
-        let digest = format!("{:x}", Sha256::digest(raw_json));
+        let digest = to_hex(Sha256::digest(raw_json));
         fs::write(dir.join(devbox_receipt::RECEIPT_FILE), raw_json).unwrap();
         fs::write(
             dir.join(devbox_receipt::SIDECAR_FILE),

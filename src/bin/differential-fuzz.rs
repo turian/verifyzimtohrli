@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::{env, fs};
+use verifyzimtohrli::hex::to_hex;
 use verifyzimtohrli::json::{parse_record, record_from_value};
 use verifyzimtohrli::schema::lower_hex;
 
@@ -126,7 +127,7 @@ fn package_sha256(files: &Package) -> String {
             digest.update(part);
         }
     }
-    format!("{:x}", digest.finalize())
+    to_hex(digest.finalize())
 }
 
 fn mutate(files: &Package, mistake: &Mistake) -> Result<Package> {

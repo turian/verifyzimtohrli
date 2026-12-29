@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 use std::{env, fs};
 use verifyzimtohrli::gradient::seeded_direction;
+use verifyzimtohrli::hex::to_hex;
 use verifyzimtohrli::json::parse_record;
 
 #[path = "../../verification/filter_tables.rs"]
@@ -51,7 +52,7 @@ fn allowed(samples: usize) -> f64 {
 }
 
 fn sha256(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    to_hex(Sha256::digest(bytes))
 }
 
 /// The filter constants, each rounded to binary32 where the C++ rounds it.

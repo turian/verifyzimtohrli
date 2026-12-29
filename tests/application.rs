@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{fs, process::Command};
 use support::Scratch;
+use verifyzimtohrli::hex::to_hex;
 
 const CHALLENGE: &str = "zimtohrli_challenge_era";
 const GOOGLE: &str = "zimtohrli_google_latest";
@@ -50,7 +51,7 @@ fn jsonl(rows: &[Value]) -> String {
 fn recount_worker_blocks_in_manifest_order_and_preserve_unequal_channels() {
     let scratch = Scratch::new();
     let root = &scratch.0;
-    let digest = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+    let digest = |bytes: &[u8]| to_hex(Sha256::digest(bytes));
     // Two samples outside, with the peak in the last one.
     let outside = stereo(-1.25, 1.5);
     fs::write(root.join("a.wav"), STEREO).unwrap();

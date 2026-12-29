@@ -11,6 +11,7 @@ use std::io::{self, Read};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
+use verifyzimtohrli::hex::to_hex;
 
 #[derive(Clone, Copy, Debug)]
 struct ArchiveLimits {
@@ -52,7 +53,7 @@ fn pinned_with_limit(path: &Path, pin: &OsStr, max_bytes: u64) -> Result<Vec<u8>
     }
     let file = File::open(path).map_err(|_| UNREADABLE)?;
     let bytes = read_bounded(file, max_bytes, "input exceeds size limit")?;
-    if pin != OsStr::new(&format!("{:x}", Sha256::digest(&bytes))) {
+    if pin != OsStr::new(&to_hex(Sha256::digest(&bytes))) {
         return Err("input digest mismatch");
     }
     Ok(bytes)
@@ -621,7 +622,7 @@ mod tests {
         let path = dir.0.join("input.bin");
         let payload = vec![b'a'; 128];
         fs::write(&path, &payload).unwrap();
-        let pin = format!("{:x}", Sha256::digest(&payload));
+        let pin = to_hex(Sha256::digest(&payload));
 
         // Exact cap succeeds; single-byte lower cap fails closed before hashing.
         assert_eq!(
@@ -1144,7 +1145,7 @@ ddfa1795d84531a0887aa6d72ebb44aa0a369d5dfce6f0ebc6bc343328ccd9c5  torchzimtohrli
         for line in PUBLISHED.lines() {
             let (pin, name) = line.split_once("  ").unwrap();
             let raw = fs::read(dir.join(name)).unwrap();
-            assert_eq!(format!("{:x}", Sha256::digest(&raw)), pin, "{name}");
+            assert_eq!(to_hex(Sha256::digest(&raw)), pin, "{name}");
             let wheel = name.ends_with(".whl");
             let listed: Vec<String> = if wheel {
                 let archive = ZipArchive::new(Cursor::new(&raw)).unwrap();

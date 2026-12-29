@@ -6,14 +6,14 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 use std::{env, fs};
-use verifyzimtohrli::{holdout::read_pinned, json::parse_unique_value};
+use verifyzimtohrli::{hex::to_hex, holdout::read_pinned, json::parse_unique_value};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const EXT: &str = "_pyohrli.cpython-313-x86_64-linux-gnu.so";
 const PINS: &[u8] = include_bytes!("../../adapters/reference/pins.json");
 
 fn sha(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    to_hex(Sha256::digest(bytes))
 }
 
 // The native and study adapters check the linked object, source, decoder and PCM.

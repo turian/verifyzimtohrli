@@ -5,6 +5,7 @@
 //! printed digits and the exchange of permuted channels. Then we list, for every two
 //! interfaces, the fixtures whose results tell them apart.
 
+use crate::hex::to_hex;
 use crate::schema::lower_hex;
 use crate::synthetic::{self, Pair};
 use serde::{Deserialize, Serialize};
@@ -100,7 +101,7 @@ pub struct Record {
 }
 
 pub fn pins_sha256() -> String {
-    format!("{:x}", Sha256::digest(PINS))
+    to_hex(Sha256::digest(PINS))
 }
 
 /// The pair's channels as (reference, estimate).

@@ -1,5 +1,6 @@
 //! Portable observation records. Structural validity says nothing about
 //! agreement or coverage. The trusted comparison policy makes those decisions.
+use crate::hex::to_hex;
 use crate::json::is_blank;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -133,7 +134,7 @@ impl Array {
         for i in 0..self.words.len() {
             hash.update(&self.bits(i)?.to_le_bytes()[..width]);
         }
-        Ok(format!("{:x}", hash.finalize()))
+        Ok(to_hex(hash.finalize()))
     }
 
     /// For producers only. Consumers must validate the supplied digest.

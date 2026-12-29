@@ -4,11 +4,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs::{self, File};
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use verifyzimtohrli::hex::to_hex;
 
 #[path = "../adapters/reference/bubblewrap.rs"]
 mod bubblewrap;
@@ -45,9 +47,17 @@ pub fn blocked(reason: impl Into<String>) -> Stop {
 }
 
 pub fn hash_file(path: &Path) -> std::io::Result<String> {
+    let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
-    std::io::copy(&mut File::open(path)?, &mut hasher)?;
-    Ok(format!("{:x}", hasher.finalize()))
+    let mut block = [0; 64 * 1024];
+    loop {
+        match file.read(&mut block) {
+            Ok(0) => return Ok(to_hex(hasher.finalize())),
+            Ok(n) => hasher.update(&block[..n]),
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 /// The downloads of `pins.json` as (name in the directory, SHA-256).
@@ -316,5 +326,15 @@ mod tests {
         assert!(message(check_inputs(scratch.path(), &wanted)).starts_with("missing input a"));
         fs::write(scratch.path().join("a"), b"changed").unwrap();
         assert!(message(check_inputs(scratch.path(), &wanted)).contains("expected 000"));
+    }
+
+    /// We read a file in blocks of 64 KiB, so this one needs a second, shorter block.
+    #[test]
+    fn an_input_longer_than_one_block_is_accepted() {
+        let scratch = ScratchDir::new("reference-inputs-long").unwrap();
+        let bytes: Vec<u8> = (0..70_000_u32).map(|i| (i % 251) as u8).collect();
+        fs::write(scratch.path().join("a"), &bytes).unwrap();
+        let wanted = [("a".to_owned(), to_hex(Sha256::digest(&bytes)))];
+        assert!(check_inputs(scratch.path(), &wanted).is_ok());
     }
 }

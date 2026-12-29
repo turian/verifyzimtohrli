@@ -2,6 +2,7 @@
 //! these files, so we recheck them just before mounting them.
 use sha2::{Digest, Sha256};
 use std::{fs, io, path::Path};
+use verifyzimtohrli::hex::to_hex;
 
 /// The ODAQ scorer script and its SHA-256, from the `input-observers` checkout that
 /// `reference.yml` pins independently of the wheel producer.
@@ -17,7 +18,7 @@ pub fn check_file(path: &Path, pin: Option<&str>) -> io::Result<()> {
         return Err(io::Error::other("is not a plain file at its listed path"));
     }
     if let Some(pin) = pin
-        && format!("{:x}", Sha256::digest(fs::read(path)?)) != pin
+        && to_hex(Sha256::digest(fs::read(path)?)) != pin
     {
         return Err(io::Error::other("differs from its pinned revision"));
     }

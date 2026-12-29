@@ -5,6 +5,7 @@ use std::{
     io::{Cursor, Write},
     path::Path,
 };
+use verifyzimtohrli::hex::to_hex;
 
 pub fn write(
     root: &Path,
@@ -128,5 +129,5 @@ Provides-Extra: metrics
         tar.into_inner().unwrap().finish().unwrap()
     };
     std::fs::write(root.join(name), &bytes).unwrap();
-    format!("{:x}", Sha256::digest(bytes))
+    to_hex(Sha256::digest(bytes))
 }

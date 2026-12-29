@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::{collections::BTreeMap, fs, path::Path, process::Command};
 use support::Scratch;
+use verifyzimtohrli::hex::to_hex;
 
 const SOURCE: &str = "torchzimtohrli-0.9.0.tar.gz";
 const WHEEL: &str = "torchzimtohrli-0.9.0-py3-none-any.whl";
@@ -29,7 +30,7 @@ const MODULES: [&str; 11] = [
 ];
 
 fn hash(data: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(data))
+    to_hex(Sha256::digest(data))
 }
 
 fn control(dir: &Path) -> Value {

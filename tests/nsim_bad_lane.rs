@@ -16,6 +16,7 @@
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use verifyzimtohrli::hex::to_hex;
 use verifyzimtohrli::json::parse_unique_str;
 
 const RECIPE: &str = include_str!("../fixtures/nsim-bad-lane/recipe.json");
@@ -46,7 +47,7 @@ fn numbers(block: &Value) -> Result<Vec<f64>, String> {
 
 fn check(raw: &str, nsim_sha256: &str) -> Result<(), String> {
     let seen = parse_unique_str(raw).map_err(|e| e.to_string())?;
-    if seen["input_sha256"] != format!("{:x}", Sha256::digest(RECIPE)) {
+    if seen["input_sha256"] != to_hex(Sha256::digest(RECIPE)) {
         return Err("observation of another recipe".into());
     }
     if seen["nsim_sha256"] != nsim_sha256 {

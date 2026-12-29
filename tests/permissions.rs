@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 use std::io::{Cursor, Write};
 use std::{fs, path::Path, process::Command};
 use support::Scratch;
+use verifyzimtohrli::hex::to_hex;
 use zip::{
     ZipArchive, ZipWriter,
     write::{FullFileOptions, SimpleFileOptions},
@@ -495,7 +496,7 @@ fn private_archives_require_unique_regular_members_and_reviewed_notice_bytes() {
             file["path"] = json!(format!("{prefix}{}", file["path"].as_str().unwrap()));
         }
         let reviewed = serde_json::to_vec(&list).unwrap();
-        let inventory_pin = format!("{:x}", Sha256::digest(&reviewed));
+        let inventory_pin = to_hex(Sha256::digest(&reviewed));
         fs::write(&inventory, &reviewed).unwrap();
         let pack = |fault: &str| pack_archive(&archive, fault);
         let probe = |checker: &str, path: &Path, pin: &str, error: Option<&str>| {
@@ -526,7 +527,7 @@ fn private_archives_require_unique_regular_members_and_reviewed_notice_bytes() {
         };
         pack("original");
         let original = fs::read(&archive).unwrap();
-        let pin = format!("{:x}", Sha256::digest(&original));
+        let pin = to_hex(Sha256::digest(&original));
         let baseline = || probe(CHECKER, &archive, &pin, None);
         baseline();
         // A zero exit with the Rust check disabled gives no positive evidence.
@@ -560,7 +561,7 @@ fn private_archives_require_unique_regular_members_and_reviewed_notice_bytes() {
         fs::write(&archive, &original).unwrap();
         baseline();
         fs::write(&archive, damaged).unwrap();
-        let damaged_pin = format!("{:x}", Sha256::digest(damaged));
+        let damaged_pin = to_hex(Sha256::digest(damaged));
         probe(
             CHECKER,
             &archive,
@@ -573,7 +574,7 @@ fn private_archives_require_unique_regular_members_and_reviewed_notice_bytes() {
         let reject = |fault: &str, reason: &str| {
             pack(fault);
             // Re-pin each changed archive so the membership check must run.
-            let changed_pin = format!("{:x}", Sha256::digest(fs::read(&archive).unwrap()));
+            let changed_pin = to_hex(Sha256::digest(fs::read(&archive).unwrap()));
             probe(CHECKER, &archive, &changed_pin, Some(reason));
             fs::write(&archive, &original).unwrap();
             baseline();
@@ -615,7 +616,7 @@ fn private_archives_require_unique_regular_members_and_reviewed_notice_bytes() {
         } else {
             // An archive too short for a gzip header is refused, not indexed.
             fs::write(&archive, b"").unwrap();
-            let empty = format!("{:x}", Sha256::digest(b""));
+            let empty = to_hex(Sha256::digest(b""));
             probe(CHECKER, &archive, &empty, Some("unreadable archive or inventory"));
             reject("concat-gzip", "trailing tar data");
             reject("trailing-tar", "trailing tar data");
@@ -644,12 +645,12 @@ fn wheel_extra_fields_zip64_and_end_records() {
         file["path"] = json!(format!("{prefix}{}", file["path"].as_str().unwrap()));
     }
     let reviewed = serde_json::to_vec(&list).unwrap();
-    let inventory_pin = format!("{:x}", Sha256::digest(&reviewed));
+    let inventory_pin = to_hex(Sha256::digest(&reviewed));
     fs::write(&inventory, &reviewed).unwrap();
 
     let run = |bytes: &[u8], expected_err: Option<&str>| {
         fs::write(&archive, bytes).unwrap();
-        let pin = format!("{:x}", Sha256::digest(bytes));
+        let pin = to_hex(Sha256::digest(bytes));
         let output = Command::new(env!("CARGO_BIN_EXE_check_permissions"))
             .arg(CHECKER)
             .arg(&archive)
@@ -1085,7 +1086,7 @@ fn accepts_0_9_1_through_0_9_7_and_0_9_9_and_0_9_10_distributions_and_rejects_un
         serde_json::from_str(include_str!("../rights/notices.json")).unwrap();
     sdist_list["destination"] = json!("sdist");
     let sdist_reviewed = serde_json::to_vec(&sdist_list).unwrap();
-    let sdist_inv_pin = format!("{:x}", Sha256::digest(&sdist_reviewed));
+    let sdist_inv_pin = to_hex(Sha256::digest(&sdist_reviewed));
     fs::write(&sdist_inventory, &sdist_reviewed).unwrap();
 
     let build_sdist = |prefix: &str| -> Vec<u8> {
@@ -1131,7 +1132,7 @@ fn accepts_0_9_1_through_0_9_7_and_0_9_9_and_0_9_10_distributions_and_rejects_un
             file["path"] = json!(format!("{wheel_prefix}{}", file["path"].as_str().unwrap()));
         }
         let wheel_reviewed = serde_json::to_vec(&wheel_list).unwrap();
-        let wheel_inv_pin = format!("{:x}", Sha256::digest(&wheel_reviewed));
+        let wheel_inv_pin = to_hex(Sha256::digest(&wheel_reviewed));
         fs::write(&wheel_inventory, &wheel_reviewed).unwrap();
 
         let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
@@ -1143,7 +1144,7 @@ fn accepts_0_9_1_through_0_9_7_and_0_9_9_and_0_9_10_distributions_and_rejects_un
             zip.write_all(data).unwrap();
         }
         let wheel_bytes = zip.finish().unwrap().into_inner();
-        let wheel_pin = format!("{:x}", Sha256::digest(&wheel_bytes));
+        let wheel_pin = to_hex(Sha256::digest(&wheel_bytes));
         let wheel = scratch
             .0
             .join(format!("torchzimtohrli-{version}-py3-none-any.whl"));
@@ -1157,7 +1158,7 @@ fn accepts_0_9_1_through_0_9_7_and_0_9_9_and_0_9_10_distributions_and_rejects_un
         );
 
         let sdist_bytes = build_sdist(&format!("torchzimtohrli-{version}/"));
-        let sdist_pin = format!("{:x}", Sha256::digest(&sdist_bytes));
+        let sdist_pin = to_hex(Sha256::digest(&sdist_bytes));
         let sdist = scratch.0.join(format!("torchzimtohrli-{version}.tar.gz"));
         fs::write(&sdist, &sdist_bytes).unwrap();
         run(
@@ -1169,7 +1170,7 @@ fn accepts_0_9_1_through_0_9_7_and_0_9_9_and_0_9_10_distributions_and_rejects_un
         );
 
         let wrong_prefix_bytes = build_sdist(&format!("torchzimtohrli-{prior_version}/"));
-        let wrong_prefix_pin = format!("{:x}", Sha256::digest(&wrong_prefix_bytes));
+        let wrong_prefix_pin = to_hex(Sha256::digest(&wrong_prefix_bytes));
         fs::write(&sdist, &wrong_prefix_bytes).unwrap();
         run(
             &sdist,

@@ -500,6 +500,7 @@ mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
     use std::os::unix::fs::{PermissionsExt, symlink};
+    use verifyzimtohrli::hex::to_hex;
 
     fn pack(streams: &[&[u8]]) -> Vec<u8> {
         let mut out = Vec::new();
@@ -587,7 +588,7 @@ mod tests {
         let dir = support::Scratch::new();
         let observer = dir.0.canonicalize()?.join("observe.py");
         fs::write(&observer, b"pinned")?;
-        let pin = format!("{:x}", Sha256::digest(b"pinned"));
+        let pin = to_hex(Sha256::digest(b"pinned"));
         let allowed = [(observer.clone(), Some(pin.as_str()))];
         let check = || check_mounts(&[(observer.clone(), "/observe.py")], &allowed);
         check()?;

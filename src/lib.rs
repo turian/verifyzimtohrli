@@ -7,6 +7,7 @@ pub mod budgets;
 pub mod claim_provenance;
 pub mod compare;
 pub mod gradient;
+pub mod hex;
 pub mod holdout;
 pub mod json;
 pub mod metric_state;

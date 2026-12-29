@@ -5,6 +5,7 @@ use sha2::{Digest, Sha256};
 use std::{env, fs, path::Path, process::ExitCode};
 use verifyzimtohrli::{
     gradient::{Observation, RecordedSweep, Verdict, replay_probe},
+    hex::to_hex,
     json::parse_record,
 };
 
@@ -102,7 +103,7 @@ fn run() -> Result<ExitCode, String> {
         json!({
             "scope": "development", "protocol": probe.protocol, "verdict": probe.verdict,
             "require_signal": true, "execution_identity_verified": false,
-            "sweep_sha256": format!("{:x}", Sha256::digest(&bytes)),
+            "sweep_sha256": to_hex(Sha256::digest(&bytes)),
             "reference_sha256": sweep.reference_sha256,
             "estimate_sha256": sweep.rows[0].estimate_sha256,
             "direction_sha256": sweep.direction_sha256, "gradient_sha256": sweep.gradient_sha256,

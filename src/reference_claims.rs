@@ -4,6 +4,7 @@
 #[path = "../verification/guarded_child.rs"]
 mod guarded_child;
 
+use crate::hex::to_hex;
 use crate::json::parse_record;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -219,7 +220,7 @@ pub fn check_pin_summary(
         return Err("summary issue link must be a GitHub issue URL");
     }
 
-    let actual_pins_sha = format!("{:x}", Sha256::digest(pins_bytes));
+    let actual_pins_sha = to_hex(Sha256::digest(pins_bytes));
     if summary.pins_sha256 != actual_pins_sha {
         return Err(
             "pins.json SHA-256 mismatch: re-run pin-bump reference lanes and update summary",

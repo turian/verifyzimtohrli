@@ -17,6 +17,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, ExitCode, Stdio};
 use verifyzimtohrli::{
+    hex::to_hex,
     json::{parse_record, parse_unique_str, parse_unique_value},
     odaq::Manifest,
 };
@@ -93,7 +94,7 @@ fn python(root: &Path, staged: Option<&Path>) -> Result {
 }
 
 fn digest(path: &Path) -> Result<String> {
-    Ok(format!("{:x}", Sha256::digest(fs::read(path)?)))
+    Ok(to_hex(Sha256::digest(fs::read(path)?)))
 }
 
 // Recompute the four digests independently of the replay writer.
@@ -144,7 +145,7 @@ fn silent(cmd: &mut Command, root: &Path) -> Result {
 fn inputs(root: &Path, pin: &str) -> Result<String> {
     let stage = root.join("odaq");
     let raw = fs::read(stage.join("manifest.json"))?;
-    if format!("{:x}", Sha256::digest(&raw)) != pin {
+    if to_hex(Sha256::digest(&raw)) != pin {
         return Err("wrong ODAQ manifest pin".into());
     }
     let study: Manifest = parse_record(&raw)?;
@@ -161,7 +162,7 @@ fn inputs(root: &Path, pin: &str) -> Result<String> {
                     return Err("expected regular ODAQ PCM".into());
                 }
                 let pcm = fs::read(source)?;
-                if format!("{:x}", Sha256::digest(&pcm)) != *hash {
+                if to_hex(Sha256::digest(&pcm)) != *hash {
                     return Err("wrong ODAQ PCM digest".into());
                 }
                 wav::validate_f32le_pcm_bytes(&pcm, 2, pair.samples_per_channel)
@@ -171,7 +172,7 @@ fn inputs(root: &Path, pin: &str) -> Result<String> {
         }
     }
     private(&dir.join("manifest.json"))?.write_all(&blind)?;
-    Ok(format!("{:x}", Sha256::digest(&blind)))
+    Ok(to_hex(Sha256::digest(&blind)))
 }
 
 fn pinned_image(image: &str) -> bool {
@@ -557,7 +558,7 @@ mod tests {
             let stage = root.join("odaq");
             fs::create_dir(&stage)?;
             let pcm = [0u8; 8];
-            let hash = format!("{:x}", Sha256::digest(pcm));
+            let hash = to_hex(Sha256::digest(pcm));
             fs::write(stage.join(format!("{hash}.f32le")), pcm)?;
             fs::write(stage.join("answers.json"), "private")?;
             let pairs: Vec<_> = (0..210).map(|i| json!({
@@ -639,7 +640,7 @@ mod tests {
                 fs::create_dir(bad_root.join("blind-input"))?;
                 fs::copy(&manifest, bad_root.join("odaq/manifest.json"))?;
                 let bad_bytes = serde_json::to_vec(&tampered)?;
-                let bad_pin = format!("{:x}", Sha256::digest(&bad_bytes));
+                let bad_pin = to_hex(Sha256::digest(&bad_bytes));
                 fs::write(bad_root.join("blind-input/manifest.json"), &bad_bytes)?;
                 let bad_pairs = tampered["pairs"].as_array().unwrap();
                 let bad_rows: Vec<_> = bad_pairs
@@ -850,7 +851,7 @@ mod tests {
             let root = &dir.0;
             let stage = root.join("odaq");
             fs::create_dir(&stage)?;
-            let hash = format!("{:x}", Sha256::digest(&bad_pcm));
+            let hash = to_hex(Sha256::digest(&bad_pcm));
             fs::write(stage.join(format!("{hash}.f32le")), &bad_pcm)?;
             let pairs: Vec<_> = (0..210)
                 .map(|i| {

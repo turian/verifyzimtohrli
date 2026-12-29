@@ -3,7 +3,7 @@
 use super::{BLOCK, LINEAR_KERNEL, RESO_FEEDBACK, RESO_KERNEL, sha256_f32_le};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use verifyzimtohrli::{alignment::valid_path, gradient::conditioning};
+use verifyzimtohrli::{alignment::valid_path, gradient::conditioning, hex::to_hex};
 
 #[path = "frontend_operands.rs"]
 mod frontend_operands;
@@ -48,11 +48,11 @@ struct Pair {
 
 fn evidence() -> (Evidence, Vec<f32>) {
     assert_eq!(
-        format!("{:x}", Sha256::digest(RECEIPT)),
+        to_hex(Sha256::digest(RECEIPT)),
         "e44c0e13c251e6b03b1ba12ae813c0a21a79dde1966ab357a69d0927491b1101"
     );
     assert_eq!(
-        format!("{:x}", Sha256::digest(SAMPLES)),
+        to_hex(Sha256::digest(SAMPLES)),
         "c8b1991641e2ce5aa96acedf5daf98a2fe9e723dc14f03589f74c5ddeca9aff3"
     );
     let samples: Vec<_> = SAMPLES

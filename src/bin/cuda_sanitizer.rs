@@ -5,6 +5,7 @@
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{env, fs, process::Command};
+use verifyzimtohrli::hex::to_hex;
 use verifyzimtohrli::json::parse_unique_str;
 
 const WHEEL: &str = "3b2d98b407a057cbdade2dfde1fb3719484bd83d6afc34a3d22853cfa9d70cd1";
@@ -104,7 +105,7 @@ const WORKLOADS: &str = "sanitizer_workloads";
 const SCHEMA: &str = "verifyzimtohrli/cuda-sanitizer-v1";
 
 fn sha(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    to_hex(Sha256::digest(bytes))
 }
 
 fn version(row: &Value) -> Result<(u64, u64), String> {

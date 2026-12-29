@@ -2,6 +2,7 @@
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{env, process};
+use verifyzimtohrli::hex::to_hex;
 
 fn array(dtype: &str, axes: &[&str], shape: &[usize], bits: &[u64]) -> Value {
     let width = if dtype == "f64" { 8 } else { 4 };
@@ -13,7 +14,7 @@ fn array(dtype: &str, axes: &[&str], shape: &[usize], bits: &[u64]) -> Value {
     }
     json!({
         "axes": axes, "shape": shape, "origin": vec![0; axes.len()], "valid": shape,
-        "dtype": dtype, "words": words, "sha256": format!("{:x}", digest.finalize())
+        "dtype": dtype, "words": words, "sha256": to_hex(digest.finalize())
     })
 }
 
@@ -81,7 +82,7 @@ fn main() {
     };
     let doc = json!({
         "version": 1, "profile": "codec-example", "source_revision": "running-sum-v1",
-        "policy_id": "codec-only", "policy_sha256": format!("{:x}", Sha256::digest(b"codec-only")),
+        "policy_id": "codec-only", "policy_sha256": to_hex(Sha256::digest(b"codec-only")),
         "execution": "analytical, binary32 running sums and binary64 difference",
         "redistribution": "private", "cases": cases
     });

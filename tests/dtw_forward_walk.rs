@@ -20,6 +20,7 @@
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use verifyzimtohrli::alignment::{Alignment, Position, align, from_costs, nsim};
+use verifyzimtohrli::hex::to_hex;
 use verifyzimtohrli::json::parse_unique_str;
 
 const DISCOUNT: f64 = 0.90394786214451761;
@@ -40,7 +41,7 @@ fn sha256_f32_le(samples: &[f32]) -> String {
     for &sample in samples {
         hasher.update(sample.to_le_bytes());
     }
-    format!("{:x}", hasher.finalize())
+    to_hex(hasher.finalize())
 }
 
 fn tri_int(i: usize, period: usize, amp_int: i32) -> i32 {
@@ -547,7 +548,7 @@ fn equal_duration_chirps_can_leave_a_reference_window_empty() {
 
     let raw = include_str!("../fixtures/alignment/chirp-paths.jsonl");
     assert_eq!(
-        format!("{:x}", Sha256::digest(raw)),
+        to_hex(Sha256::digest(raw)),
         "0e96a4e43d3ffb8f6ee2a0203a2f63e5d58edbff0af854c5ace65b53aedb5868"
     );
     let paths: Vec<Vec<Position>> = raw

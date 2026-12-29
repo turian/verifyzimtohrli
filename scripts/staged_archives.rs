@@ -8,6 +8,7 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use verifyzimtohrli::hex::to_hex;
 use verifyzimtohrli::json::{parse_record, parse_unique_value};
 
 #[path = "../verification/feed.rs"]
@@ -57,7 +58,7 @@ struct Part {
 }
 
 fn digest(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    to_hex(Sha256::digest(bytes))
 }
 
 fn metadata(path: &Path) -> Check<Vec<u8>> {
@@ -168,7 +169,7 @@ impl Entry {
                 whole.update(&buffer[..n]);
                 out.write_all(&buffer[..n])?;
             }
-            if format!("{:x}", part.finalize()) != sha {
+            if to_hex(part.finalize()) != sha {
                 return Err(format!("digest mismatch for {file}").into());
             }
             Ok(())
@@ -199,7 +200,7 @@ impl Entry {
             }
         }
         if out.metadata()?.len() != self.size_bytes
-            || format!("{:x}", whole.finalize()) != self.sha256
+            || to_hex(whole.finalize()) != self.sha256
         {
             return Err(format!("reassembled digest or size mismatch for {name}").into());
         }

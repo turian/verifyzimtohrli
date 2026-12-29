@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{env, fs, path::Path, process::ExitCode};
+use verifyzimtohrli::hex::to_hex;
 use verifyzimtohrli::json::parse_record;
 
 type Check<T> = Result<T, &'static str>;
@@ -84,7 +85,7 @@ struct Summary {
 }
 
 fn sha(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    to_hex(Sha256::digest(bytes))
 }
 
 fn read(path: impl AsRef<Path>) -> Check<Vec<u8>> {

@@ -1,5 +1,6 @@
 //! Reproducible synthetic input pairs. No candidate or reference scores enter this module.
 
+use crate::hex::to_hex;
 use crate::schema::Fixture;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -25,7 +26,7 @@ struct Record {
 
 fn inventory() -> Result<Vec<Record>, String> {
     const SHA256: &str = "bfb6fba02f9cb89e24056236aeb1bb56ff3b5e3b26c291d0da29339f16042bee";
-    if format!("{:x}", Sha256::digest(INVENTORY.as_bytes())) != SHA256 {
+    if to_hex(Sha256::digest(INVENTORY.as_bytes())) != SHA256 {
         return Err("synthetic-v1 inventory digest mismatch".into());
     }
     serde_json::from_str(INVENTORY).map_err(|e| e.to_string())

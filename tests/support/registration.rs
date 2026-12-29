@@ -1,9 +1,10 @@
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{fs, path::Path};
+use verifyzimtohrli::hex::to_hex;
 
 pub fn hash(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    to_hex(Sha256::digest(bytes))
 }
 
 pub fn write(dir: &Path, file: &str, value: &Value) -> String {

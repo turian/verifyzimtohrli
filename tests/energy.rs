@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{env, fs, path::PathBuf, process::Command};
 use support::Scratch;
+use verifyzimtohrli::hex::to_hex;
 
 #[test]
 #[ignore = "requires private native and installed CPU observations on the same worker"]
@@ -47,7 +48,7 @@ fn recount_private_exports_and_restore() {
     };
     let rebind = |raw: &[u8]| {
         let prefix = receipt.split_once("CPU_ENERGY_SHA256 ").unwrap().0;
-        format!("{prefix}CPU_ENERGY_SHA256 {:x}\n", Sha256::digest(raw))
+        format!("{prefix}CPU_ENERGY_SHA256 {}\n", to_hex(Sha256::digest(raw)))
     };
     // Toggle equality at the last band of the last case, even if Torch and
     // native already differ there. Rehashing must not bypass the recount.
@@ -88,9 +89,9 @@ fn recount_private_exports_and_restore() {
         let saved = wrong[key].take();
         wrong[key] = if saved.as_f64() == Some(0.0) { json!(1.0) } else { json!(0.0) };
         let false_summary = format!(
-            "{}\nCPU_FRAME_ENERGY {wrong}\nCPU_ENERGY_SHA256 {:x}\n",
+            "{}\nCPU_FRAME_ENERGY {wrong}\nCPU_ENERGY_SHA256 {}\n",
             receipt.lines().next().unwrap(),
-            Sha256::digest(&original),
+            to_hex(Sha256::digest(&original)),
         );
         reject(&original, &false_summary, "energy recount disagrees");
         wrong[key] = saved;
